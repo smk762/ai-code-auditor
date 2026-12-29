@@ -55,6 +55,12 @@ MERGE_POLICY: tuple[str, ...] = (
     # who is a person on the routes that record a grant: the JWT check and the secret it accepts, and whether an auth
     # code counts and which env var holds it (auth_mode, auth_code_env); and which file's value of a variable wins
     "auditor/auth.py", "auditor/settings.py", "auditor/config.py", "config/ecosystem.yaml", "auditor/env_loader.py",
+    # what the API that merges and tags runs with: its image, its settings and its mounts. Every name compose reads
+    # without being told to; "dockerfile" in lower case, as every path is matched. Held in every repo, since these paths
+    # are matched without one
+    "dockerfile",
+    "docker-compose.yml", "docker-compose.yaml", "docker-compose.override.yml", "docker-compose.override.yaml",
+    "compose.yaml", "compose.yml", "compose.override.yaml", "compose.override.yml",
     # which GitHub repo a merge or a tag acts on, from the name its grant covers (merge_trust.github_slug)
     "auditor/merge_poll.py", "conductor/mirrors.py", "config/repo_mirrors.yaml",
     # which directory reverts and readiness are read from, and which commit in it says that CI runs the tests
@@ -98,7 +104,7 @@ JUDGES: tuple[str, ...] = (
 
 # In a suite repo that is its CLAUDE.md, AGENTS.md and rules files.
 AGENT_TEXT: tuple[str, ...] = (
-    "auditor/llm_client.py", "config/prompts.yaml", "*standing_agents.yaml", "*agents.yaml", "*routing.yaml",
+    "auditor/llm_client.py", "config/prompts.yaml", "*agents.yaml", "*routing.yaml",
     "config/agent_box.yaml",
     "auditor/pack_awareness.py", "auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py",
     "auditor/pr_state.py",  # applies them to every open PR whose state changed

@@ -111,6 +111,7 @@ NOT_A_DECIDER = {
     "auditor/api_models/trust.py": "response shapes",
     "auditor/pr_labels.py": "label names and texts; in AGENT_TEXT, so a PR on it is labelled needs-human",
     "auditor/pre_escalation.py": "the evidence sweep's diagnosis before it asks a person",
+    "auditor/standing_agents.py": "the evidence sweep records that it ran; no merge or tag reads that record",
     "auditor/routes/__init__.py": "the tag the UI routes carry",
     "conductor/publish.py": "where the audit API is, for the sweep's calls; the merge route reads its own record",
     "conductor/webhook.py": "posts a suspension to the status webhooks",
@@ -209,6 +210,23 @@ def test_the_pre_merge_review_check_is_protected() -> None:
 def test_the_config_that_says_which_auth_code_is_a_person_is_protected() -> None:
     """No import shows it: ``auditor/config.py`` reads ``auth_mode`` and ``auth_code_env`` from it."""
     assert autonomy.policy_reason(["config/ecosystem.yaml"])
+
+
+def test_every_file_compose_reads_by_itself_is_protected() -> None:
+    """The API runs with the settings and mounts it names. Compose picks up each of these names without being told to, so
+    a new one beside docker-compose.yml counts as much."""
+    assert (ROOT / "docker-compose.yml").is_file()
+    for stem in ("docker-compose", "docker-compose.override", "compose", "compose.override"):
+        for path in (f"{stem}.yml", f"{stem}.yaml"):
+            assert autonomy.policy_reason([path]), path
+            assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
+
+
+def test_the_dockerfile_is_protected() -> None:
+    """Its ``ENV`` lines and files are part of what the API runs with."""
+    assert (ROOT / "Dockerfile").is_file()
+    assert autonomy.policy_reason(["Dockerfile"])
+    assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive(["Dockerfile"], "tidy up")
 
 
 def test_what_picks_the_repo_the_policy_file_and_devs_tip_is_protected() -> None:

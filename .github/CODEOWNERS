@@ -46,6 +46,15 @@ guard_seeds.yaml @smk762
 /auditor/settings.py @smk762
 /auditor/config.py @smk762
 /config/ecosystem.yaml @smk762
+/Dockerfile @smk762
+/docker-compose.yml @smk762
+/docker-compose.yaml @smk762
+/docker-compose.override.yml @smk762
+/docker-compose.override.yaml @smk762
+/compose.yaml @smk762
+/compose.yml @smk762
+/compose.override.yaml @smk762
+/compose.override.yml @smk762
 /auditor/merge_poll.py @smk762
 /conductor/mirrors.py @smk762
 /config/repo_mirrors.yaml @smk762

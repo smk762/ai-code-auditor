@@ -443,7 +443,7 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
     before = _before(out)
     rep.asked = dict(before.get("asked") or {})  # kept through a pass that stops early
     if not who.enabled:
-        rep.stopped = f"{who.name} is off in config/cleanup_crew.yaml"
+        rep.stopped = f"{who.name} is off (runtime.enabled in config/agents.yaml)"
         return ""
     if halted := suspension.covering(output_dir=out):
         rep.stopped = f"autonomy suspended ({halted['id']}): {halted['reason']}"

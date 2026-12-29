@@ -263,3 +263,18 @@ def notify_extra_targets(
         result = _post(target.url, payload, headers=headers, timeout_s=timeout_s)
         results.append({"name": target.name, **result})
     return results
+
+
+def reached(results: Any) -> bool:
+    """Whether a target took the event: some result of :func:`notify_extra_targets` (it never raises) is ``sent``. One
+    taker is enough, so a retry doesn't send it twice to a target that has it. A notifier that answers no list counts
+    as sent unless it says False."""
+    if isinstance(results, list):
+        return any(isinstance(r, dict) and r.get("sent") for r in results)
+    return results is not False
+
+
+def nothing_to_retry(results: Any) -> bool:
+    """:func:`reached`, or no target is configured (an empty list): nobody asked to be told, so sending again later
+    changes nothing. A configured target that is malformed or lacks its token has a result, and so is a failure."""
+    return results == [] or reached(results)

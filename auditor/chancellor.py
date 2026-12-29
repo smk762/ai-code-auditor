@@ -1609,9 +1609,11 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         )
     elif item.feed == "unapplied_harness_commands":
         pr_num = item.metadata.get("pr_number")
-        action = str(item.metadata.get("primary_command") or "")
-        if item.metadata.get("command_extracted", True):
-            action = _safe_harness_action(action, repo=item.repo, pr_number=pr_num)
+        action = _safe_harness_action(
+            str(item.metadata.get("primary_command") or ""),
+            repo=item.repo,
+            pr_number=pr_num,
+        )
         why = (
             f"Merged PR {item.repo}#{pr_num} changed harness/policy or specified a post-merge command "
             "that has not been recorded in harness_changes.jsonl."
