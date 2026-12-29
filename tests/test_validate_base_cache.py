@@ -180,7 +180,7 @@ def test_a_confirmation_that_cannot_run_leaves_the_failure_standing(tmp_path, mo
     # a failure in a later request that its own run would not
     (ENV_FAIL + "1 failed, 40 passed in 9.0s\n", ["E  timed out"], False, True),
 ])
-def test_an_incomplete_or_doubtful_base_run_is_never_kept(tmp_path, monkeypatch, out, errors, timed_out, excused) -> None:
+def test_an_incomplete_base_run_is_never_kept(tmp_path, monkeypatch, out, errors, timed_out, excused) -> None:
     base = _trees(tmp_path)
     monkeypatch.setattr(validator, "_run_project_tests",
                         lambda *a, **k: ("ran", _result(out, errors=errors, timed_out=timed_out)))

@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **validate_patch:** a failing test's message was read as a run timeout when it said "timed out". A run is now timed
-  out only when it was killed at its limit.
+  out only when it was killed at its limit. The timeout circuit and the fix loop still go by the text.
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
 
