@@ -300,7 +300,8 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
     auth = AUTH_HEADER
     return [
         f"Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
-        + ("-d '{\"status\":\"claimed\",\"take_reserved\":true}'. A 409 means another agent holds it: skip that pack."
+        + ("-d '{\"status\":\"claimed\",\"take_reserved\":true}'. A 409 means another agent holds it: skip that pack. "
+           "take_reserved is for the pack you were given: claim any other pack without it, and leave one that gets a 409."
            if loop else "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it, or it is reserved for a "
                         "comparison: skip that pack."),
         "Check it against the current code. If it is wrong or blocked, say why with "

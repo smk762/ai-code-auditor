@@ -457,6 +457,8 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     assert claim in loop["prompt"] and "take_reserved" not in page["prompt"]
     assert work.SEVERAL_PACKS in page["prompt"] and work.SEVERAL_PACKS not in loop["prompt"]
     assert (loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP).replace(claim, '{"status":"claimed"}')
+            .replace(" take_reserved is for the pack you were given: claim any other pack without it, and leave one that "
+                     "gets a 409.", "")
             == page["prompt"].replace(work.SEVERAL_PACKS, "").replace(", or it is reserved for a comparison", ""))
     assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
 
