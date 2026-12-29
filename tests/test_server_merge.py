@@ -1826,7 +1826,7 @@ def test_record_failure_after_merge_is_logged_and_surfaced_without_crashing(worl
     def boom(*a, **k):
         raise RuntimeError(f"record exploded {MERGE_SECRET}")
 
-    monkeypatch.setattr(server_merge, "_record", boom)
+    monkeypatch.setattr(server_merge, "record_call", boom)
     o2 = server_merge.merge("demo", 7, agent=CC, output_dir=world["out"], hub=world["hub"], cfg=world["cfg"])
     assert o2.merged is True and o2.merge_sha == MERGE_SHA
     assert o2.record_error and "RuntimeError" in o2.record_error

@@ -8,7 +8,7 @@ facts decide. :func:`wanted` reads a PR's diff, title, packs and the validate_pa
 
 Two primary labels gate work. A PR with one always gets at least one secondary label that says why:
 
-* ``needs-human``: a person must act before the PR merges, and the merge route holds it (``server_merge._holds``).
+* ``needs-human``: a person must act before the PR merges, and the merge route holds it (``server_merge.check_holds``).
   Its ``touches-*`` secondaries come from the diff. They match ``autonomy.sensitive_reason`` and more besides
   (workflows, the harness), because a missed sensitive change costs more than a false alarm. The others come from
   the loops: ``fix-attempts-exhausted`` (every try used), ``agent-cant-fix`` (one session said so),
@@ -71,6 +71,7 @@ BLOCKED_BY_DEV = "blocked-by-dev"
 WAITING_FOR_PR = "waiting-for-pr"
 HUMAN_ONLY = "human-only"
 HOLD_LIFTED = "hold-lifted"
+APPROVED_TO_LAND = "approved-to-land"  # a person's, for the landing queue (auditor/landing_queue.py)
 SWEEP_FAILED = "sweeper-unblock-failed"
 # A session is working the PR right now (auditor/pr_progress.py), by the block it works.
 PROGRESS_FOR = {"conflict": "conflict-in-progress", "red": "ci-fix-in-progress", "review": "review-in-progress"}
@@ -100,6 +101,8 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(AGENT_UNAVAILABLE, _PINK, "No agent that may work this PR can run unattended", "human"),
     Label(HUMAN_ONLY, _RED, "A person is handling this PR; agents must not push, fix or review it", "human"),
     Label(HOLD_LIFTED, "0E8A16", "A person lifted the hold; server will not re-add needs-human or touches-*",
+          "override"),
+    Label(APPROVED_TO_LAND, "0E8A16", "A person approved this commit: the landing queue tests it on dev and merges it",
           "override"),
     Label(BLOCKED_BY_DEV, "C5DEF5", "Red CI from outside this PR: dev needs the fix first, then dev is merged in here", "wait"),
     Label(WAITING_FOR_PR, "C5DEF5", "Waits for the PR its description names; comes back by itself once that one merges", "wait"),

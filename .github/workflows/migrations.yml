@@ -2,7 +2,7 @@ name: Migrations
 
 on:
   push:
-    branches: [dev, main]  # any other branch is tested by its PR, on its merge with dev
+    branches: [dev, main, "landing/**"]  # landing: the queue's batches. Any other branch is tested by its PR
   pull_request:
 
 # One run per PR: a newer push cancels that PR's older run. A dev or main push is grouped by its own run id, so it

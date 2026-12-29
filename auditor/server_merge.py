@@ -87,8 +87,8 @@ MAX_GITHUB_RESPONSE_BYTES = 20 * 1024 * 1024
 REASON_MAX = 400
 WORKFLOWS_DIR = ".github/workflows/"  # the App has no Workflows permission: a change here is a person's to merge
 HOLD_LABEL = "needs-human"
-_CUT_SHORT = frozenset({"CANCELLED", "ACTION_REQUIRED", "STALE"})  # should have tested the commit, and didn't
-_TESTED_NOTHING = _CUT_SHORT | {"SKIPPED", "NEUTRAL"}
+CUT_SHORT = frozenset({"CANCELLED", "ACTION_REQUIRED", "STALE"})  # should have tested the commit, and didn't
+_TESTED_NOTHING = CUT_SHORT | {"SKIPPED", "NEUTRAL"}
 DEV_COMMITS = 30  # how far back dev is read for a commit whose checks all finished; a burst of merges is shorter
 COMPARE_FILES_CAP = 300  # GitHub's compare lists at most this many files: a list that reaches it may be cut
 
@@ -501,7 +501,7 @@ def _decide(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, cf
     return allowed
 
 
-def _github(o: Outcome, hub: MergeHub, slug: str, pr: int) -> Any:
+def check_pull(o: Outcome, hub: MergeHub, slug: str, pr: int) -> Any:
     """Steps 5 and 6: the PR as GitHub has it now, and CI on the head decide judged. The rollup it read, or None."""
     from auditor import repo_readiness
 
@@ -539,7 +539,7 @@ def _github(o: Outcome, hub: MergeHub, slug: str, pr: int) -> Any:
     return got
 
 
-def _check_rows(commit: Any) -> list[dict[str, Any]]:
+def commit_checks(commit: Any) -> list[dict[str, Any]]:
     """The checks of a commit GitHub answered with its rollup, without the cancelled runs a later one replaced; [] when
     none started. ValueError when the list was cut short or isn't the shape asked for."""
     if not isinstance(commit, dict):
@@ -567,7 +567,7 @@ def _before_rerun(hub: MergeHub, slug: str, sha: str, unanswered: list[dict[str,
     return [(name, check_runs.is_red(r)) for (_, name), r in last.items()]
 
 
-def _red_on_dev(hub: MergeHub, slug: str, names: set[str]) -> dict[str, str]:
+def failing_on_dev(hub: MergeHub, slug: str, names: set[str]) -> dict[str, str]:
     """``{check: dev commit}`` for each check of *names* whose newest finished run on ``dev`` failed. Read back from the
     tip, along first parents, to the first commit with every check finished and none of *names* still without an answer
     for being cancelled (:data:`DEV_COMMITS` at most): a cancelled run tested nothing, so the one before it stands. A
@@ -578,18 +578,18 @@ def _red_on_dev(hub: MergeHub, slug: str, names: set[str]) -> dict[str, str]:
         raise ValueError("GitHub named no dev commit")
     for _ in range(DEV_COMMITS):
         commit = hub.dev_ci(slug, sha)
-        rows = _check_rows(commit)
+        rows = commit_checks(commit)
         running = [c for c in rows if check_runs.pending(c)]
         ended = [(check_runs.label(c), check_runs.is_red(c)) for c in rows
                  if not check_runs.pending(c) and check_runs.outcome(c) not in _TESTED_NOTHING]
-        unanswered = [*running, *(c for c in rows if check_runs.outcome(c) in _CUT_SHORT)]
+        unanswered = [*running, *(c for c in rows if check_runs.outcome(c) in CUT_SHORT)]
         ended += _before_rerun(hub, slug, sha, [c for c in unanswered if check_runs.label(c) in names - newest.keys()])
         here: dict[str, bool] = {}
         for name, red in ended:
             here[name] = here.get(name, False) or red
         for name, red in here.items():
             newest.setdefault(name, (sha, red))
-        cut_short = {check_runs.label(c) for c in rows if check_runs.outcome(c) in _CUT_SHORT} & names - newest.keys()
+        cut_short = {check_runs.label(c) for c in rows if check_runs.outcome(c) in CUT_SHORT} & names - newest.keys()
         if here and not running and not cut_short:
             break
         parents = (commit.get("parents") or {}).get("nodes") or []
@@ -603,8 +603,8 @@ def _dev_ci(o: Outcome, hub: MergeHub, slug: str, rollup: Any) -> None:
     """Step 6b: nothing merges onto a red ``dev`` but its fix. *rollup* is the PR head's own, read green: a check that
     passed there on a branch holding the commit it fails on passes because of the PR."""
     try:
-        passed = {check_runs.label(c) for c in _check_rows(rollup) if check_runs.outcome(c) == "SUCCESS"}
-        red = _red_on_dev(hub, slug, passed)
+        passed = {check_runs.label(c) for c in commit_checks(rollup) if check_runs.outcome(c) == "SUCCESS"}
+        red = failing_on_dev(hub, slug, passed)
         held = {at: hub.contains(slug, at, o.head) for at in sorted(set(red.values()))}
     except Exception as exc:  # a dev whose CI can't be read isn't known to be green
         logger.exception("merge route: dev's CI couldn't be read for %s#%s", o.repo, o.pr)
@@ -660,7 +660,7 @@ def _is_bot(author: Any) -> bool:
     return isinstance(author, dict) and author.get("__typename") == "Bot"
 
 
-def _holds(o: Outcome, hub: MergeHub, slug: str, pr: int) -> None:
+def check_holds(o: Outcome, hub: MergeHub, slug: str, pr: int) -> None:
     """Step 8: nobody asked for the PR to wait. Reasons never quote a review or a thread: their text is the
     reviewer's, and agents repeat these reasons."""
     try:
@@ -760,14 +760,14 @@ def merge(repo: str, pr: int, *, agent: str, output_dir: str | Path | None = Non
             o.outcome = "refused"
         o.refuse("internal_error", f"the merge route hit an internal error ({type(exc).__name__}): nothing merged")
     try:
-        _record(o, output_dir, now)
+        record_call(o, output_dir, now)
     except Exception as exc:  # never let a record failure escape after a possible merge
         logger.exception("merge route: could not record %s#%s", repo, pr)
         o.note_record_error(f"could not record call ({type(exc).__name__}): {exc}")
     return o
 
 
-def _source(o: Outcome, cred: Any, slug: str) -> str | TokenSource | None:
+def token_source(o: Outcome, cred: Any, slug: str) -> str | TokenSource | None:
     """The hub's credential: the static token, or the App's token source for *slug* with a token minted now (so a
     mint that fails refuses before anything reads GitHub). None, refused, when the App's mint fails."""
     from auditor import github_auth, merge_app
@@ -788,7 +788,7 @@ def _source(o: Outcome, cred: Any, slug: str) -> str | TokenSource | None:
     return source
 
 
-def _credential(o: Outcome, repo: str) -> tuple[Any, str] | None:
+def repo_credential(o: Outcome, repo: str) -> tuple[Any, str] | None:
     """Step 2 from the settings alone (nothing minted) and the repo's GitHub slug: ``(credential, slug)``, or None
     with the refusal on *o*."""
     from auditor import github_auth, merge_trust
@@ -866,7 +866,7 @@ def _policy(o: Outcome, cfg: Any) -> Any:
 
 def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: Any = None,
             fetch: Callable[[str, int], dict[str, Any]] | None = None, now: datetime | None = None) -> dict[str, Any]:
-    """Whether the merge route would merge PR *pr* now, by the route's own steps (:func:`_credential`,
+    """Whether the merge route would merge PR *pr* now, by the route's own steps (:func:`repo_credential`,
     :func:`_decide` with its grants, :func:`_signal`), without merging, minting or reading GitHub beyond decide's
     own read of the PR (pass decide's *fetch* and it isn't read again). For ``/audit/autonomy/decide``'s ``route``
     block, which takes no token: the answer is for the agent decide credits (``agent``), the only one whose own
@@ -877,7 +877,7 @@ def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: An
     try:
         now = now or datetime.now(UTC)
         o.pr = int(pr)
-        if (cfg := _policy(o, cfg)) is not None and _credential(o, repo) is not None:
+        if (cfg := _policy(o, cfg)) is not None and repo_credential(o, repo) is not None:
             _decide(o, repo, o.pr, output_dir=output_dir, cfg=cfg, fetch=cached_fetch(fetch), now=now, as_credited=True)
             if "pr_unreadable" not in o.codes:
                 _signal(o, repo, output_dir, now)
@@ -900,11 +900,11 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
         return
     if (cfg := _policy(o, cfg)) is None:
         return  # no policy to judge by: nothing is minted or read
-    checked = _credential(o, repo)
+    checked = repo_credential(o, repo)
     if checked is None:
         return
     cred, slug = checked
-    credential = _source(o, cred, slug)
+    credential = token_source(o, cred, slug)
     if credential is None:
         return
     once = cached_fetch(fetch)  # one GitHub read of the PR for every decide this call makes
@@ -912,7 +912,7 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     if "pr_unreadable" in o.codes:
         return
     hub = hub or GitHubMergeHub(credential)
-    rollup = _github(o, hub, slug, pr)
+    rollup = check_pull(o, hub, slug, pr)
     if not o.codes:
         _pinned(o, hub, slug, once(repo, pr))
     if not o.codes:
@@ -920,7 +920,7 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     if not o.codes:
         _dev_ci(o, hub, slug, rollup)
     _signal(o, repo, output_dir, now)
-    _holds(o, hub, slug, pr)  # the last read before the merge, and made on a refusal too: every reason is said at once
+    check_holds(o, hub, slug, pr)  # the last read before the merge, and made on a refusal too: every reason is said at once
     if o.codes:
         return
     title = str(once(repo, pr).get("title") or f"PR #{pr}")
@@ -947,7 +947,7 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
         o.refuse("merge_refused", f"GitHub didn't merge it: {got.get('message') or 'no reason given'}")
 
 
-def _record(o: Outcome, output_dir: str | Path | None, now: datetime) -> None:
+def record_call(o: Outcome, output_dir: str | Path | None, now: datetime) -> None:
     """The call onto its action-log line (labels only) and into the merge route's own log (reasons in words)."""
     from auditor import action_log
 

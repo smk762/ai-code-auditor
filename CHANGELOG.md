@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A landing queue, on trial (#2660):** a person approves a PR with the `approved-to-land` label instead of merging it.
+  The server tests up to 10 approved PRs together on current `dev`, merges them when CI passes, and halves a failed batch
+  to find the bad one. A push after the label takes the approval away. PRs that change a code-owned file are still merged
+  by hand. `config/landing_queue.yaml`, `ai-audit landing-queue`, `GET /audit/landing.json`.
 - **A harm label can name one commit of the PR** (`/ui/harm-labels`, `harm-label add --fix`). Recorded only: ranks
   still count harm per PR.
 - **A fourth harm label, `deferred`:** what the follow-up fixes was known before the merge and left on purpose.

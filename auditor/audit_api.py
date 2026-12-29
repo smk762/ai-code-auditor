@@ -129,6 +129,8 @@ POST /audit/prs/reviewed              Record that the token's agent reviewed a P
 GET  /audit/agent-flow?repo=<name>    The pack flow for one repo (markdown): what each repo's AGENTS.md stub fetches
 GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR, and whether the merge route would merge it (route)
 POST /audit/autonomy/merge            The server merges an agent's PR itself, or refuses why (#546 task 5; work token)
+POST /audit/landing/run               One pass of the landing queue: test and merge the PRs a person labelled (#2660)
+GET  /audit/landing.json              The landing queue: what is queued, what is being tested, and the trial's numbers
 GET  /audit/autonomy/grants.json      Live merge grants: a person's standing permission, with an expiry
 POST /audit/autonomy/grants           Record a merge grant (a person only: no agent token, admin included)
 POST /audit/autonomy/grants/{id}/revoke  End a live merge grant (a person only)
@@ -4576,6 +4578,24 @@ def post_autonomy_merge(body: _MergeRequest) -> JSONResponse:
     if o.merged:
         return JSONResponse(out)
     return JSONResponse(status_code=409, content={"detail": {**out, "error": "not merged: " + "; ".join(o.reasons)}})
+
+
+@app.post("/audit/landing/run", dependencies=[Depends(_require_mutating_auth)])
+def post_landing_run() -> JSONResponse:
+    """One pass of the landing queue (``auditor/landing_queue.py``): test the PRs a person labelled ``approved-to-land``
+    together on current dev, and merge a batch that passed. The caller decides nothing and names no PR: the host's timer
+    calls it."""
+    from auditor import landing_queue
+
+    return JSONResponse(landing_queue.run(_output_dir()))
+
+
+@app.get("/audit/landing.json")
+def get_landing() -> JSONResponse:
+    """What the landing queue holds and tests, why each PR waits, and the trial's numbers. Read-only, no auth."""
+    from auditor import landing_queue
+
+    return JSONResponse(landing_queue.status(_output_dir()))
 
 
 def _require_person(

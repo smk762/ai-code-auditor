@@ -174,6 +174,11 @@ unresolved review thread a person started. If `human-only` is on the PR (§8), s
 rerun, comment or push). Otherwise do the work the hold asks for, push it and say so on the PR, but leave
 lifting the hold to a person: never remove the label, dismiss the review or resolve the thread to get a merge.
 
+A person may approve a PR with the `approved-to-land` label instead of merging it: the server then tests it on `dev`
+with other approved PRs and merges it (`GET /audit/landing.json` says where it stands). Never put that label on or take
+it off, even where your GitHub login would allow it. Don't push to a PR that has it unless it conflicts, its CI is red or
+a person asks: a push takes the approval away.
+
 Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypass, no push to `dev` or `main`, no
 change to a ruleset or the merge App's settings, even where your GitHub login would allow it.
 
@@ -300,6 +305,7 @@ Each primary label comes with at least one label that says why.
 | `agent-unavailable` | No agent that may work this PR can run unattended |
 | `human-only` | A person is handling this PR; agents must not push, fix or review it |
 | `hold-lifted` | A person lifted the hold; server will not re-add `needs-human` or `touches-*` |
+| `approved-to-land` | A person approved this commit: the landing queue tests it on `dev` with others and merges it |
 | `conflict-in-progress` | A session is working the PR's conflict now; it is a draft until the session ends |
 | `ci-fix-in-progress` | A session is working the PR's red CI now; it is a draft until the session ends |
 | `review-in-progress` | A session is reviewing the PR now; it is a draft until the session ends |
