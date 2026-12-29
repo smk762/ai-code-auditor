@@ -269,13 +269,17 @@ def check_standing_agent_runnable(
     An unregistered agent has no spend cap to check: refused with *require_llm_budget*, else ``(None, None)``.
     """
     agent, st = _standing_agent_state(agent_id, output_dir, now=now, config_path=config_path)
-    if agent is None or st is None:
+    if agent is None:
         if require_llm_budget:
             raise StandingAgentRefusedError(
                 f"standing agent {agent_id!r} is not registered: its spend cap could not be resolved; "
                 "paid LLM calls are forbidden"
             )
         return None, None
+    if st is None:
+        raise StandingAgentRefusedError(
+            f"standing agent {agent_id!r} is registered, but its run state could not be resolved"
+        )
     if st.status in ("stopped", "ended", "expired"):
         raise StandingAgentRefusedError(
             f"standing agent {agent_id!r} is {st.status}: {st.why}"
