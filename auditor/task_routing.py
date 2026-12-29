@@ -266,7 +266,9 @@ def _parse_int(raw: Any, where: str, *, lo: int) -> int:
 
 
 def _parse_nonempty_str(raw: Any, where: str) -> str:
-    val = str(raw or "").strip()
+    if not isinstance(raw, str):
+        raise RoutingConfigError(f"{where}: must be a non-empty string, got {raw!r}")
+    val = raw.strip()
     if not val:
         raise RoutingConfigError(f"{where}: must be a non-empty string")
     return val
