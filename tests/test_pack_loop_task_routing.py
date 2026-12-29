@@ -1346,7 +1346,7 @@ def test_record_routing_outcome_upserts_over_stale_daily_log_row(tmp_path: Path)
             "deal": {"pool": "standby", "task_type": "bug_security", "tier": "MEDIUM", "agent": "fix-loop:grok-4.7"},
             "started": True,
             "cost_usd": 0.2,
-            "status_after": "in_progress",
+            "status_after": "resolved",
             "is_error": False,
             "pr_url": _url(11),
         },
