@@ -5091,6 +5091,9 @@ class _PackFeedbackRequest(BaseModel):
     copied_from: str = Field(default="", max_length=300,
                              description="repo-relative path[:line] of the pattern the flagged code copies "
                                          "(needed for root_example)")
+    blocked_on: str = Field(default="", max_length=300,
+                            description="with blocked_on_repo: the GitHub PR or issue that unblocks the pack, as its "
+                                        "URL or owner/repo#number")
 
 
 @app.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
@@ -5105,7 +5108,7 @@ def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONRespo
     try:
         entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
                                      message=request.message, agent=action_log.agent() or request.agent,
-                                     copied_from=request.copied_from)
+                                     copied_from=request.copied_from, blocked_on=request.blocked_on)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse({**entry, "count": len(pack_feedback.for_pack(_output_dir(), pack_id))})

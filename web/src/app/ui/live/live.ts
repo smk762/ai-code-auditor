@@ -99,7 +99,7 @@ export const snapshotAge = (asOf: string | null | undefined, now = Date.now()) =
   now - ms(asOf) > SNAPSHOT_OLD ? mins((now - ms(asOf)) / 1000) : "";
 
 /** The standing agents that will run again: they say when in words ("daily at 08:30 UTC"), not as a time. */
-export const standingDue = (agents: Agents) => agents.filter((a) => a.status === "waiting" || a.status === "ok" || a.status === "overdue");
+export const standingDue = (agents: Agents) => agents.filter((a) => a.status === "waiting" || a.status === "ok" || a.status === "overdue" || a.status === "failing");
 
 /** The run statuses to ask for when listing finished runs: every one the facets name but "running", so a day of
  *  runs still marked running can't push finished ones off the page. Empty (no filter) when there are none. */

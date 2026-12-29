@@ -67,6 +67,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Status events expire:** each one sent to mithrandir or an `AI_AUDIT_STATUS_WEBHOOKS` target carries an
   `expires_at` (48 hours; 7 days for a new error signature), so old watchdog notices no longer pile up in an inbox.
   An event that needs an acknowledgement and an autonomy suspension still stay open.
+- **Standing agents:** the nightly pack loop and the evidence sweeper record their runs, so the watchdog doesn't report
+  both as missing from January. Their `term`, spend cap and failure stop in `config/agents.yaml` still stop nothing:
+  after failed runs in a row they show as `failing`, not `stopped`, until a run goes well.
+- **Watchdog:** an alert, notice or "cleared" line that no status webhook took is sent again by the next hourly run
+  instead of counting as sent for a day. One that some target took isn't repeated to it, and with no target configured
+  nothing is retried.
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
 - **`alembic upgrade head` works on SQLite:** on a new file, on one an earlier version made (its rows stay; a file
@@ -94,12 +100,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   GitHub repo a merge or tag acts on, which file the policy is read from, whether `dev` was just fetched, which
   directory and commit a repo is read at, whose token the evidence sweep sends, which model an
   agent is, what counts as code or as a finding that came back). A test now fails when a gate imports a module
-  that is neither protected nor reviewed.
+  that is neither protected nor reviewed. A repo's `Dockerfile` and compose files wait too: this repo's say what the API
+  runs with.
 - **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
   one validation per PR.
 
 ### Removed
 
+- **`config/cleanup_crew.yaml` and `config/standing_agents.yaml`:** `config/agents.yaml` replaced both, so a switch set
+  in them did nothing, though messages still named them. Set a bot's `enabled`, its timing and its term in
+  `config/agents.yaml`. A profile's own `standing_agents.yaml` isn't read any more either: name it `agents.yaml`.
 - **BREAKING: the agent PR label `awaiting-evidence` is renamed `needs-evidence`:** the old name is gone from what the
   server writes, so anything that filters on it — dashboards, MCP clients, the merge bot's own checks, external
   automation — must switch to `needs-evidence`. The nightly sweeper (`ai-audit awaiting-evidence`, `ai-audit

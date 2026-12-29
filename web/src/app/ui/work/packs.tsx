@@ -7,14 +7,14 @@ import { InfoTip, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, words } from "@/lib/format";
 import { findingsUrl, packUrl, safeUrl } from "@/lib/links";
-import { PackStatus } from "../packs/parts";
+import { BlockedNote, PackStatus } from "../packs/parts";
 
 export type PackRow = Json<"/audit/work/queue.json">["rows"][number];
 
 export { PackStatus };
 
-/** A hand-off takes only open or unverified work packs (never world-model reference packs). */
-export const canHandOver = (status: string, kind = "") => (status === "open" || status === "unverified") && kind !== "world_model";
+/** A hand-off takes only open or unverified work packs: never world-model reference packs, nor one blocked on another repo. */
+export const canHandOver = (status: string, kind = "", blocked = false) => !blocked && (status === "open" || status === "unverified") && kind !== "world_model";
 
 export const PrLink = ({ url }: { url: string }) => (safeUrl(url) ? <> <ExtLink href={url}>PR</ExtLink></> : null);
 
@@ -38,7 +38,8 @@ export function PackPanel({ id }: { id: string }) {
         {p.path && <><dt>Location</dt><dd className="mono">{place(p)}</dd></>}
         <dt>Repo</dt><dd>{p.repo} · <a href={findingsUrl({ repo: p.repo })}>findings</a> · <a href={`/ui/wiki/${encodeURIComponent(p.repo)}`}>wiki</a></dd>
       </dl>
-      {canHandOver(p.status, p.kind) && !state.open && (
+      {p.blocked && <BlockedNote blocked={p.blocked} />}
+      {canHandOver(p.status, p.kind, !!p.blocked) && !state.open && (
         <button type="button" className="primary" onClick={() => void handOff([p.id], p.repo)}>Hand this pack to an agent</button>
       )}
       <HandoffBox state={state} close={close} />

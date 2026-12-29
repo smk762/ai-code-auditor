@@ -127,7 +127,7 @@ test.describe("budget", () => {
   test("says what is spent, left and unknown", async ({ page }) => {
     await page.goto("/ui/usage");
     const kpis = page.getByRole("group", { name: "This budget month" });
-    for (const s of ["$50.40", "56% of $90.00 cap", "$39.60", "$2.35/day", "$73.89"]) await expect(kpis).toContainText(s);
+    for (const s of ["$50.40", "56% of $90.00 cap", "$39.60", "$2.35/day", "$76.23"]) await expect(kpis).toContainText(s);
     const title = "Budget and credit left, per provider";
     await expect(row(page, title, "Google Gemini")).toContainText("$1.07 over of $8.00");
     await expect(row(page, title, "Google Gemini")).toContainText("unknown"); // no reading is never $0

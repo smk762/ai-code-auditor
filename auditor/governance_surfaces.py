@@ -269,13 +269,17 @@ def check_standing_agent_runnable(
     An unregistered agent has no spend cap to check: refused with *require_llm_budget*, else ``(None, None)``.
     """
     agent, st = _standing_agent_state(agent_id, output_dir, now=now, config_path=config_path)
-    if agent is None or st is None:
+    if agent is None:
         if require_llm_budget:
             raise StandingAgentRefusedError(
                 f"standing agent {agent_id!r} is not registered: its spend cap could not be resolved; "
                 "paid LLM calls are forbidden"
             )
         return None, None
+    if st is None:
+        raise StandingAgentRefusedError(
+            f"standing agent {agent_id!r} is registered, but its run state could not be resolved"
+        )
     if st.status in ("stopped", "ended", "expired"):
         raise StandingAgentRefusedError(
             f"standing agent {agent_id!r} is {st.status}: {st.why}"
@@ -508,6 +512,9 @@ def _reported_completion_usd(result: Any) -> float | None:
     return round(usd, 6)
 
 
+_CHANCELLOR_COST_BUCKETS: tuple[str, ...] = ("prescreen_usd", "counsel_usd")
+
+
 def _meter_injected_completion(
     callback: Callable[..., Any],
     *,
@@ -522,6 +529,10 @@ def _meter_injected_completion(
     A public override replaces that callback entirely; without this wrapper ``costs`` stays 0 and
     the standing-agent cap is not reduced.
     """
+    if bucket not in _CHANCELLOR_COST_BUCKETS:
+        raise ValueError(
+            f"unknown chancellor cost bucket {bucket!r}; expected one of {', '.join(_CHANCELLOR_COST_BUCKETS)}"
+        )
 
     def wrapped(model: str, prompt: str) -> str:
         if max_run_usd is not None and costs["total_usd"] >= max_run_usd:
@@ -529,10 +540,9 @@ def _meter_injected_completion(
                 f"chancellor {stage} refused: run spend ${costs['total_usd']:.4f} "
                 f"reached remaining cap ${max_run_usd:.4f}"
             )
-
         def record(usd: float) -> None:
             costs[bucket] = round(costs[bucket] + usd, 6)
-            costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
+            costs["total_usd"] = round(costs["total_usd"] + usd, 6)
 
         completed = False
         try:
@@ -549,7 +559,6 @@ def _meter_injected_completion(
             if not completed:
                 usd = _estimate_completion_usd(model, prompt, "")
             record(usd)
-
 
     return wrapped
 
@@ -679,7 +688,7 @@ def _read_tripped_circuits(out_dir: Path) -> list[dict[str, Any]]:
                 "key": key or model,
                 "model": model,
                 "agent": str(entry.get("agent") or "").strip(),
-                "task_type": str(entry.get("task_type") or "").strip(),
+                "task_type": str(entry.get("task_type") or "").strip().lower(),
                 "severity": str(entry.get("severity") or "").strip().upper(),
                 "reason": str(entry.get("reason") or entry.get("error") or "circuit breaker tripped"),
             }
@@ -863,14 +872,16 @@ def _fallback_compute_rankings(
 
             circuit_tripped = False
             circuit_reason = ""
+            trip_task = g_task or want_task or None
+            trip_sev = g_sev or want_sev or None
             targets = {model, agent, _canonical_model_id(model)}
             for entry in tripped_entries:
                 ids = {entry["model"], _canonical_model_id(entry["model"]), entry["agent"], entry["key"]}
                 if not (ids & targets):
                     continue
-                if entry["task_type"] and g_task and entry["task_type"] != g_task:
+                if entry["task_type"] and entry["task_type"] != trip_task:
                     continue
-                if entry["severity"] and g_sev and entry["severity"] != g_sev:
+                if entry["severity"] and entry["severity"] != trip_sev:
                     continue
                 circuit_tripped = True
                 circuit_reason = entry["reason"]

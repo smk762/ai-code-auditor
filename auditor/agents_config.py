@@ -68,6 +68,7 @@ _RUNTIME_KEYS = frozenset({
     "comment",
     "min_merged_prs",
     "recheck_days",
+    "stale_days",
 })
 _DEFAULT_GRACE_HOURS = 6.0
 _ROUTING_TOP_KEYS = frozenset({"version", "defaults", "tasks", "trials", "pinned", "last_resort"})
@@ -94,6 +95,7 @@ class AgentRuntime:
     comment: bool | None = None
     min_merged_prs: int | None = None
     recheck_days: int | None = None
+    stale_days: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,6 +346,11 @@ def _parse_runtime(raw: Any, aid: str) -> AgentRuntime | None:
         if "min_merged_prs" in raw and raw["min_merged_prs"] is not None
         else None
     )
+    stale_days = (
+        _whole_int(raw["stale_days"], f"{aid}.runtime.stale_days", lo=1)
+        if "stale_days" in raw and raw["stale_days"] is not None
+        else None
+    )
     recheck_days = (
         _whole_int(raw["recheck_days"], f"{aid}.runtime.recheck_days", lo=1)
         if "recheck_days" in raw and raw["recheck_days"] is not None
@@ -359,6 +366,7 @@ def _parse_runtime(raw: Any, aid: str) -> AgentRuntime | None:
         comment=comment,
         min_merged_prs=min_merged_prs,
         recheck_days=recheck_days,
+        stale_days=stale_days,
     )
 
 
