@@ -19,6 +19,8 @@ bot of the cleanup crew (:mod:`auditor.pr_scanner`) looks at the agent PRs that 
 * **A PR refused because dev changed the lines next to it** is marked for the conflict bot, which merges dev in
   (:mod:`auditor.dev_moved`). Its new head is then sent to ``validate_patch`` once, as its author, before the merge is
   asked for, but only where the new diff changes exactly the lines its author's run validated.
+* **A red ``dev``** holds every merge but its fix (``dev_red``). The failed run is rerun once (:func:`rerun_dev`): with
+  nothing merging, no later push would show that the failure was a flaky test, and the hold would never end.
 * **A PR its author's own later session pushed to** (a CI fix, review fixes) is validated the same way at its new head,
   once, as its author (:mod:`auditor.followup_heads`): that session validates nothing, and a diff no agent's token
   validated credits nobody. These validations are the only calls here that aren't questions. GitHub is read with ``gh``, as everywhere else in the cleanup crew.
@@ -43,7 +45,7 @@ from typing import Any
 
 import yaml
 
-from auditor import (action_log, agent_tokens, dev_moved, followup_heads, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
+from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
                      standing_agents, suspension, unblock)
 from auditor.textio import read_text_lenient
 from auditor.trailers import CLAUDE_CODE_TOOL, parse_agent
@@ -166,6 +168,39 @@ def gh_pr_files(url: str) -> set[str] | None:
         if isinstance(prev, str) and prev.strip():
             paths.add(prev)
     return paths or None
+
+
+def _gh_json(path: str, *args: str) -> Any:
+    got = subprocess.run(["gh", "api", *args, path], capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+                         check=True).stdout
+    return json.loads(got) if got.strip() else {}
+
+
+def rerun_dev(slug: str, red: dict[str, str], *, gh: Callable[..., Any] = _gh_json) -> list[int]:
+    """Rerun the failed jobs of the ``dev`` push runs behind *red* (``{check: dev commit}``, the merge route's
+    ``red_on_dev``), each once ever: only a run on its first attempt, and only while the newest run of its workflow on
+    ``dev`` isn't running. That one answers by itself, and a rerun would cancel it in a repo whose workflows keep one
+    run per branch. The runs it started again. Never raises: the hold stands either way."""
+    started: list[int] = []
+    for check, sha in red.items():
+        try:
+            query = urllib.parse.urlencode({"check_name": check, "filter": "latest"})
+            for c in gh(f"repos/{slug}/commits/{sha}/check-runs?{query}").get("check_runs") or []:
+                m = check_runs.RUN_URL.match(str(c.get("details_url") or ""))
+                if not m or not check_runs.is_red(c) or (number := int(m.group(1))) in started:
+                    continue
+                run = gh(f"repos/{slug}/actions/runs/{number}")
+                if (run.get("event"), run.get("head_branch"), run.get("status"), run.get("run_attempt")) != (
+                        "push", "dev", "completed", 1):
+                    continue
+                newest = gh(f"repos/{slug}/actions/workflows/{run.get('workflow_id')}/runs"
+                            "?branch=dev&event=push&per_page=1").get("workflow_runs") or [{}]
+                if newest[0].get("status") == "completed":
+                    gh(f"repos/{slug}/actions/runs/{number}/rerun-failed-jobs", "--method", "POST")
+                    started.append(number)
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as exc:
+            logger.warning("merge_bot: couldn't rerun %s on dev of %s: %s", check, slug, exc)
+    return started
 
 
 def gh_compare(slug: str, head: str) -> tuple[str, str]:
@@ -361,6 +396,9 @@ def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry
     if code := next((c for c in got.get("codes") or [] if c in dev_moved.CODES), ""):
         dev_moved.mark(out, url, str(got.get("head") or item.get("head") or ""), code)
         rep.left[url] += "; handed to the conflict bot to merge dev in"
+    if "dev_red" in (got.get("codes") or []) and (m := _PR_URL.match(url)) and rerun_dev(
+            m.group(1), {str(k): str(v) for k, v in (got.get("red_on_dev") or {}).items()}):
+        rep.left[url] += "; the failed run on dev was started again, once"
     return got.get("outcome") != "refused"  # "error": the route doesn't know whether it merged
 
 
