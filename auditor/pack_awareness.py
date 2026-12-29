@@ -140,6 +140,7 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
 **Stuck?** If the pack is wrong, can't be reproduced, or you're blocked, say so before moving on:
 `POST {base}/audit/packs/<id>/feedback` `{{"category":"false_positive|cant_reproduce|blocked_by_env|blocked_on_repo|too_big|unclear|already_fixed|harness_problem|other","message":"<what you saw and tried>","agent":"<tool>:<model>"}}`.
 It never changes the pack's status (release your claim separately); the next agent sees it in the brief.
+For `blocked_on_repo`, add `"blocked_on":"<URL>"` of the PR or issue there that unblocks the pack, when there is one.
 **Copied code?** If the flagged code copies a pattern from elsewhere in the repo, fixed or not, send the same call with
 `"category":"root_example"` and `"copied_from":"<path>:<line>"` of the original, so the root gets fixed, not each copy.
 

@@ -8,6 +8,7 @@ until its material state changes.
 Smart auto-wake surfaces a snoozed item before its timer expires whenever its current fingerprint shows
 material escalation: unblock leverage increased (``blocks_count`` grew), a new revert appeared, new
 post-merge ADR drift landed, a PR gained a new commit (``head_sha`` changed), or new labels appeared.
+``until-change`` needs a fingerprint to compare with: one without is refused, and a stored one wakes.
 """
 from __future__ import annotations
 
@@ -225,6 +226,9 @@ def defer_item(
     days = PRESET_DAYS[dur]
     until = (at + timedelta(days=days)).isoformat() if days is not None else None
     fp = dict(fingerprint or {})
+    if days is None and not fp:
+        raise DeferralError(f"{cid} can't be deferred until-change: its current state wasn't read, so no change "
+                            "could ever wake it. Try again, or defer it for 3d, 7d or 14d")
     record = DeferralRecord(
         item_id=cid,
         duration=dur,
@@ -288,12 +292,15 @@ def evaluate_deferral(
       shows material escalation (``unblock_leverage_increased``, ``new_revert``,
       ``new_post_merge_drift``, ``new_commit``, ``labels_changed``, or ``material_change`` for
       ``until-change``).
+    - ``(False, "no_fingerprint")`` for an ``until-change`` record stored without one: nothing could ever wake it.
     - ``(True, "")`` when the item should remain deferred.
     """
     at = _now_utc(now)
     until_dt = _parse_iso(record.until)
     if until_dt is not None and at >= until_dt:
         return False, "expired"
+    if record.duration == "until-change" and not record.fingerprint:
+        return False, "no_fingerprint"
 
     if current_fingerprint is not None and record.fingerprint:
         prev = record.fingerprint

@@ -93,7 +93,7 @@ agents:
     engagement: The bot messages no one. A failed pass is recorded as failed, and three in a row stop it; the
       watchdog tells the user when it stops or goes missing.
     term:
-      until: 2026-12-31
+      until: 2027-01-31
       stop_after_failures: 3
       spend_cap_usd: 20
 
@@ -131,7 +131,7 @@ agents:
     engagement: The bot messages no one. A failed pass is recorded as failed, and three in a row stop it; the
       watchdog tells the user when it stops or goes missing.
     term:
-      until: 2026-12-31
+      until: 2027-01-31
       stop_after_failures: 3
       spend_cap_usd: 70
 
@@ -169,7 +169,7 @@ agents:
     engagement: The bot messages no one. A failed pass is recorded as failed, and three in a row stop it; the
       watchdog tells the user when it stops or goes missing.
     term:
-      until: 2026-12-31
+      until: 2027-01-31
       stop_after_failures: 3
       spend_cap_usd: 50
 
@@ -275,7 +275,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 0
+      spend_cap_usd: 15
 
   # Formalized fleet roles (#2259 / #2265): scheduled contracts for the deterministic sweepers, pack loop, eval-bot,
   # and chancellor. Each starts on 2027-01-01 (waiting until its timer is enabled) and carries the full six-part
@@ -354,7 +354,8 @@ agents:
     cadence:
       every_hours: 24
       when: daily at 00:30 Australia/Perth
-      grace_hours: 6
+      # a run is recorded when it ends: about 02:30 with nothing to do, as late as 10:00 after a full night
+      grace_hours: 12
     key_result:
       done_when: Eligible packs receive bounded fix attempts with credited validate_patch evidence and zero budget or
         isolation violations.

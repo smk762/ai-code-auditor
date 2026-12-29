@@ -1,6 +1,7 @@
 """atomic_write_text is durable, not only atomic (pack a22b3ee7f4)."""
 from __future__ import annotations
 
+import builtins
 import os
 import stat
 from pathlib import Path
@@ -147,6 +148,27 @@ def test_a_new_file_gets_the_mode_a_plain_open_gives_it(tmp_path: Path) -> None:
         os.umask(old)
     assert stat.S_IMODE((tmp_path / "report.json").stat().st_mode) == 0o644
     assert stat.S_IMODE((tmp_path / "narrow.json").stat().st_mode) == 0o640
+
+
+def test_the_umask_is_read_directly_when_proc_has_no_umask_line(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-7ffd2b317c: without a ``Umask:`` line in /proc/self/status (kernels before 4.7,
+    non-Linux), the mode came from a hardcoded 0o644, so a host running under umask 077 published its reports,
+    packs and wiki pages world-readable. The umask is now read from the process itself."""
+    real_open = builtins.open
+
+    def no_proc_status(file, *args, **kwargs):
+        if str(file) == "/proc/self/status":
+            raise FileNotFoundError(2, "No such file or directory", file)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", no_proc_status)
+    old = os.umask(0o077)
+    try:
+        fsutil.atomic_write_text(tmp_path / "private.json", "{}")
+        assert os.umask(0o077) == 0o077  # reading it left the process umask alone
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE((tmp_path / "private.json").stat().st_mode) == 0o600
 
 
 def test_an_explicit_mode_is_never_widened_while_written(tmp_path: Path, monkeypatch) -> None:

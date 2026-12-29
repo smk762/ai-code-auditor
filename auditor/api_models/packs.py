@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from auditor.api_models import Shape
+from auditor.api_models import Blocked, Shape
 from auditor.api_models.findings import MergedPr, WikiPage
 
 
@@ -39,6 +39,7 @@ class Feedback(Shape):
     agent: str
     at: str
     copied_from: str
+    blocked_on: str
 
 
 class RepoGuard(Shape):
@@ -93,6 +94,7 @@ class PackDetail(Shape):
     history: list[HistoryEntry]
     evidence: Evidence | None
     feedback: list[Feedback]
+    blocked: Blocked | None
     finding_class: str
     class_unverified: bool
     class_parent: str

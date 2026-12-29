@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
-from auditor import github_schema
+from auditor import agents_config, github_schema
 from auditor import issues_audit as ia
 from auditor import pr_scanner, proc, standing_agents, suspension
 
@@ -329,7 +330,8 @@ def test_a_run_where_every_answer_fails_is_a_failed_run_and_three_stop_it(out: P
 
 def test_off_it_reads_nothing(out: Path, root: Path) -> None:
     hub = Hub([_issue(1)], [])
-    assert "is off" in _run(out, hub, root, _never, who=pr_scanner.Bot(ia.NAME, "issues", enabled=False)).stopped
+    off = pr_scanner.Bot(ia.NAME, "issues", enabled=False)
+    assert "is off (runtime.enabled in config/agents.yaml)" in _run(out, hub, root, _never, who=off).stopped
 
 
 def test_what_it_posts_holds_no_link_mention_or_security_detail() -> None:
@@ -342,24 +344,32 @@ def test_what_it_posts_holds_no_link_mention_or_security_detail() -> None:
 
 def test_the_shipped_settings_are_whole_and_bad_ones_are_refused(tmp_path: Path) -> None:
     assert ia.settings().min_merged_prs == 10 and pr_scanner.bot(ia.NAME).retry > timedelta(hours=12)
-    bad = tmp_path / "crew.yaml"
+    live = _live_agent()
+    bad = tmp_path / "agents.yaml"
     for entry in ({"model": "nobody-1"}, {"comment": "yes"}, {"min_merged_prs": -1}, {"recheck_days": 0}):
-        good = {"model": "claude-sonnet-5-5", "comment": True, "min_merged_prs": 10, "recheck_days": 7}
-        bad.write_text(json.dumps({"bots": {ia.NAME: {**good, **entry}}}))
-        with pytest.raises(ValueError, match=ia.NAME):
+        runtime = {**live["runtime"], **entry}
+        bad.write_text(yaml.safe_dump({"agents": {"issues-audit-bot": {**live, "runtime": runtime}}}))
+        with pytest.raises(ValueError, match="model must be|comment must be|min_merged_prs|recheck_days"):
             ia.settings(bad)
 
 
-def test_a_crew_config_that_is_not_this_bots_mapping_is_a_value_error(tmp_path: Path) -> None:
-    """settings() documents ValueError for a bad crew file. A missing bots section, a missing bot, or a level that
-    is not a mapping used to raise KeyError, TypeError or AttributeError instead."""
-    bad = tmp_path / "crew.yaml"
-    for text in ("", "[]", "42", "just a string", "other: 1", "bots: {}", "bots: []", "bots: null",
-                 "bots: {other: {model: x}}", f"bots:\n  {ia.NAME}:\n", f"bots:\n  {ia.NAME}: []\n",
-                 f"bots:\n  {ia.NAME}: just-text\n"):
+def _live_agent() -> dict:
+    return yaml.safe_load(agents_config.agents_config_file().read_text(encoding="utf-8"))["agents"]["issues-audit-bot"]
+
+
+def test_an_agents_file_without_this_bots_settings_is_a_value_error(tmp_path: Path) -> None:
+    """settings() documents ValueError for a bad file: no agents section, no such bot, or no runtime mapping."""
+    live = _live_agent()
+    bad = tmp_path / "agents.yaml"
+    for text in ("", "[]", "42", "just a string", "other: 1", "agents: {}", "agents: []", "agents: null",
+                 yaml.safe_dump({"agents": {"issues-audit-bot": {k: v for k, v in live.items() if k != "runtime"}}}),
+                 yaml.safe_dump({"agents": {"issues-audit-bot": {**live, "runtime": "just-text"}}}),
+                 yaml.safe_dump({"agents": {"other": {k: v for k, v in live.items() if k != "aliases"}}})):
         bad.write_text(text)
-        with pytest.raises(ValueError, match=ia.NAME):
+        with pytest.raises(ValueError):
             ia.settings(bad)
+    with pytest.raises(ValueError):
+        ia.settings(tmp_path / "missing.yaml")
 
 
 def test_a_gone_file_is_one_that_was_there(root: Path) -> None:
@@ -828,12 +838,17 @@ def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
     assert set(ia.CLOSURE_CATEGORIES) == {"complete", "deprecated", "partly_done", "stale", "active"}
     assert set(ia.CLOSABLE_CATEGORIES) == {"complete", "deprecated"}
 
-    custom_cfg = tmp_path / "crew.yaml"
-    base_entry = {"model": "claude-sonnet-5-5", "comment": False, "min_merged_prs": 0, "recheck_days": 7}
-    custom_cfg.write_text(json.dumps({"bots": {ia.NAME: {**base_entry, "stale_days": 14}}}), encoding="utf-8")
+    custom_cfg, live = tmp_path / "agents.yaml", _live_agent()
+
+    def write(stale_days: object) -> None:
+        runtime = {**live["runtime"], "stale_days": stale_days}
+        custom_cfg.write_text(yaml.safe_dump({"agents": {"issues-audit-bot": {**live, "runtime": runtime}}}),
+                              encoding="utf-8")
+
+    write(14)
     assert ia.settings(custom_cfg).stale_days == 14
     for bad_days in (0, -5, "30", True):
-        custom_cfg.write_text(json.dumps({"bots": {ia.NAME: {**base_entry, "stale_days": bad_days}}}), encoding="utf-8")
+        write(bad_days)
         with pytest.raises(ValueError, match="stale_days"):
             ia.settings(custom_cfg)
 

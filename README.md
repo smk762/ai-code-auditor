@@ -129,7 +129,9 @@ Agents from several vendors work packs, each with its own token, so the server k
   an agent can resolve and gives each to one session, under a dollar cap. CRITICAL and every security pack go to Opus.
   The rest of each risk tier is dealt by a hash of the pack id across the arms in `config/comparisons.yaml`, so models
   are compared on like work and a pack keeps its arm on every retry (`ai-audit compare assign` shows why). What no
-  comparison deals goes to the tier's default: Opus for HIGH, Sonnet for MEDIUM, Haiku for LOW.
+  comparison deals goes to the tier's default: Opus for HIGH, Sonnet for MEDIUM, Haiku for LOW. With task routing on
+  (`AI_AUDIT_USE_TASK_ROUTING=1`) the shares come from `config/routing.yaml` instead, and only fixed samples stay
+  comparisons.
 - **Claude models** run in headless Claude Code. A session billed to the API runs in the **agent box**
   (`config/agent_box.yaml`): a throwaway container with its own clone, its own token and a GitHub App token for one
   repo, and no way out but an egress proxy that allows named hosts.
