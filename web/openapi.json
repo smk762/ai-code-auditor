@@ -29788,6 +29788,11 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "take_reserved": {
+            "default": false,
+            "title": "Take Reserved",
+            "type": "boolean"
           }
         },
         "required": [
