@@ -383,6 +383,9 @@ value as mithrandir's `MITHRANDIR_EVENTS_TOKEN`). `AI_AUDIT_STATUS_WEBHOOKS` add
 `{"name", "url", "token_env"}`. `token_env` names the variable with that target's bearer token; when it is empty the
 target is skipped rather than sent without a token.
 
+Events carry an `expires_at`, so an inbox that nobody clears doesn't fill up: 48 hours after it is sent, or 7
+days for a new pack-loop error signature. An event that needs an acknowledgement and an autonomy suspension have none.
+
 A token is sent only over https, to the same machine, or to a `host:port` listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS`
 (the suite file). A target on plain http to any other host is skipped (`plain_http_token`), and the watchdog's
 services check reports it as down. The same holds for `RAG_CHAT_API_KEY` and rag-chat's URL: unlisted, search and

@@ -356,3 +356,13 @@ def test_tokenize_fallback_line_numbers_do_not_drift_on_form_feed(suite, tmp_pat
     registry = {RULE: {"since": "0.21.0", "helpers": ["argus_cortex.numeric.clamp01"]}}
     row = _rows(sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry=registry))["ff"]
     assert row["copies"] == ["app/ff.py:4"]
+
+
+def test_the_report_names_the_dev_commit_it_scanned(suite: dict[str, Path], tmp_path: Path) -> None:
+    rep = sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry={RULE: {"since": "1", "helpers": ["x"]}})
+    for row in rep["rules"][RULE]["repos"]:
+        mirror = suite[row["repo"]]
+        assert row["dev_sha"] == subprocess.run(["git", "-C", str(mirror), "rev-parse", "origin/dev"],
+                                                capture_output=True, text=True, check=True).stdout.strip()
+        assert sh.contains(mirror, row["dev_sha"], row["dev_sha"])
+        assert not sh.contains(mirror, row["dev_sha"], "0" * 40) and not sh.contains(mirror, "", "")
