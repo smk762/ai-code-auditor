@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor.model_outage import worked_usd
 from auditor.textio import read_text_lenient
 
 REPORT_DIR = "pack_loop"  # pack_loop.REPORT_DIR, which is this
@@ -141,7 +142,7 @@ def judge(run: Mapping[str, Any], line: Line, *, next_start: datetime | None, pr
         return "handed_over", None
     if word == "blocked_by_dev":  # it found nothing of the PR's to fix (auditor/dev_blocked.py)
         return "unknown", None
-    if (run.get("refused") or run.get("limited") or run.get("box_refused")) and not run.get("cost_usd"):
+    if (run.get("refused") or run.get("limited") or run.get("box_refused")) and not worked_usd(run):
         # pack_loop.CiResult.untried
         return "unknown", None
     if run.get("error") or not word:

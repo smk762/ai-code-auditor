@@ -2,7 +2,8 @@
 
 One ``repo_runs`` row per (run_id, repo_name) and one ``pipeline_checkpoints`` row per
 (pipeline, run_id, repo_name): the writers update that row, and resume logic reads it. Existing
-duplicates are collapsed to the newest row (highest id) before the constraints are added.
+duplicates are collapsed to the newest row (highest id) before the constraints are added. A SQLite table the models
+made (``auditor.db``) already has its constraint and is left alone.
 
 Revision ID: 20261118_0002
 Revises: 20260310_0001
@@ -28,7 +29,11 @@ _KEYS = {
 
 
 def upgrade() -> None:
+    context = op.get_context()
+    on_sqlite = context.dialect.name == "sqlite" and not context.as_sql
     for table, (name, cols) in _KEYS.items():
+        if on_sqlite and name in {c["name"] for c in sa.inspect(op.get_bind()).get_unique_constraints(table)}:
+            continue
         group = ", ".join(cols)
         # The derived table keeps MySQL-style engines happy and is portable to Postgres/SQLite.
         op.execute(sa.text(

@@ -314,7 +314,7 @@ def _records_from_lifecycle_report(
     for item in items:
         to_dict = getattr(item, "to_dict", None)
         row = to_dict() if callable(to_dict) else item
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or row.get("attempted") is False:  # charged, but its provider never answered
             continue
         rec = _normalize_lifecycle_item(row, index)
         if rec is None:
@@ -406,7 +406,7 @@ def _own_resolves(records: list[LifecycleRecord], output_dir: Path) -> list[Life
 def _is_untried(row: dict[str, Any]) -> bool:
     return bool(
         (row.get("refused") or row.get("limited") or row.get("box_refused"))
-        and _safe_float(row.get("cost_usd")) == 0.0
+        and (row.get("unanswered") or _safe_float(row.get("cost_usd")) == 0.0)
     )
 
 
@@ -422,11 +422,13 @@ def _load_fallback_lifecycles(
     Joins initial fix sessions with follow-up sessions and CI cleanup sessions on the same
     ``pack_id`` or ``pr_url`` so models pay full lifecycle cost (initial + cleanup).
     """
+    from auditor.pack_loop import turned_away
+
     raw_loop, raw_ci = _load_pack_loop_logs(output_dir)
     if not raw_loop and not raw_ci:
         return []
-    initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r)]
-    ci_rows = [r for r in raw_ci if not _is_untried(r)]
+    initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r) and not turned_away(r)]
+    ci_rows = [r for r in raw_ci if not _is_untried(r) and not turned_away(r)]
 
     # Group initial + follow-up sessions per (pack_id, agent, model), preserving chronological order.
     lifecycles: dict[tuple[str, str, str], dict[str, Any]] = {}

@@ -371,6 +371,81 @@ def test_a_session_refused_in_the_body_before_a_paid_turn_leaves_the_pack_its_ou
     assert (pick.outside_failed, pick.worked) == (0, 0)
 
 
+@pytest.mark.parametrize(("replies", "tries"), [
+    ([requests.ReadTimeout("slow")], 0),
+    ([_error(429), requests.ReadTimeout("slow")], 0),  # turned away, then no answer: still nothing from the model
+    ([_calls(_call("read_file", path="pkg/m.py")), requests.ReadTimeout("slow")], 1),
+    ([_error(502, usage={"prompt_tokens": 1000, "completion_tokens": 0}), requests.ReadTimeout("slow")], 1),
+])
+def test_a_session_no_turn_of_which_was_answered_is_no_attempt_though_it_is_charged(
+        tmp_path: Path, checkout: Path, monkeypatch, keys, replies, tries) -> None:
+    """Two packs: each is sent once in the run, the charge is in the night's spend, and only a session the model (or
+    its bill) answered uses up its pack's outside try."""
+    out, left = tmp_path / "out", []
+
+    class Hand:
+        base = "http://audit.invalid"
+
+        def handoff(self, _repo: str, pid: str) -> dict[str, Any]:
+            left[:] = replies
+            worked.append(pid)
+            return {"ids": [pid], "prompt": ""}
+
+    def post(*_a: Any, **_k: Any) -> requests.Response:
+        got = left.pop(0) if len(left) > 1 else left[0]
+        if isinstance(got, Exception):
+            raise got
+        return _reply(200, got)
+
+    worked: list[str] = []
+    monkeypatch.setattr("auditor.retry.time.sleep", lambda _s: None)
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(fix_loop, "AgentApi", lambda *_a: Api())
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: {"r": checkout})
+    monkeypatch.setattr(pack_loop, "make_worktree", lambda _repo, pid: (checkout, f"fix/{pid}"))
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a, **_k: "")
+    monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
+    _index(out, [_e(f"p{i}", severity="LOW", title=PLAIN, file_path=f"pkg/{f}.py") for i, f in ((1, "m"), (2, "n"))])
+    rep = pack_loop.run(out, api=Hand(), binary="claude", limit=9, budget_usd=1, per_pack_usd=1, model=LUNA,
+                        provider_budgets={"openrouter": 5}, holds=lambda *_a: "", sync=lambda _r: "", recover_map={},
+                        ci=lambda *_a, **_k: [])
+    assert sorted(worked) == ["p1", "p2"] and all(o.is_error and o.cost_usd > 0 for o in rep.outcomes)
+    assert rep.spent == pytest.approx(sum(o.cost_usd for o in rep.outcomes), abs=1e-3)
+    now = datetime.now(UTC)
+    ledger = action_record.load_ledger(now - timedelta(hours=1), now + timedelta(hours=1)) or []
+    assert sum(r["cost_usd"] for r in ledger) == pytest.approx(sum(o.cost_usd for o in rep.outcomes), abs=1e-5)
+    picks, _skipped = pack_loop.select(out)
+    assert {(p.outside_failed, p.worked) for p in picks} == {(tries, tries)}
+
+
+def test_a_charge_for_no_answer_is_no_sign_of_work_to_any_reader(tmp_path: Path) -> None:
+    from auditor import model_outage, pr_fixes, watchdog
+
+    now = datetime.now(UTC)
+    at = (now - timedelta(hours=2)).isoformat(timespec="seconds")
+    lost = {"model": LUNA, "started_at": at, "is_error": True, "turns": 1, "cost_usd": 0.05, "unanswered": True,
+            "tokens": {"in": 0, "out": 0}, "status_after": "open"}
+    refused = {**lost, "refused": True, "outage": "no_credit", "error": "session ended on error: HTTPError: 402 x"}
+    paid = {**refused, "unanswered": False}
+    assert (model_outage.worked_usd(lost), model_outage.worked_usd(paid)) == (0, 0.05)
+    assert [pack_loop.refused_outright(r) for r in (lost, refused, paid)] == [False, True, False]
+    assert [pr_fixes.judge(r, [], next_start=None, pr={}, now=now)[0] for r in (refused, paid)] == ["unknown", "failed"]
+    for row, free in ((refused, True), (paid, False)):
+        ci = pack_loop.CiResult(url="u", pack_id="p", repo="r", state="red", refused=True, cost_usd=0.05,
+                                unanswered=bool(row["unanswered"]))
+        assert ci.untried is free
+    # a provider's refusals stay an alert: a session it never answered doesn't clear them
+    log = tmp_path / "pack_loop"
+    log.mkdir()
+
+    def status(last: dict[str, Any]) -> str:
+        rows = [{**refused, "cost_usd": 0}] * watchdog.REFUSED_RUN + [last]
+        (log / f"{at[:10]}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return next(c.status for c in watchdog.check_refusals(output_dir=tmp_path, now=now) if "openrouter" in c.name)
+
+    assert (status(lost), status({**lost, "unanswered": False})) == ("fail", "ok")
+
+
 @pytest.mark.parametrize(("queued", "named"), [(True, True), (False, False)])
 def test_a_fixed_sample_names_its_openrouter_arm_only_while_one_of_its_packs_waits(
         tmp_path: Path, monkeypatch, keys, set_comparisons, queued, named) -> None:
