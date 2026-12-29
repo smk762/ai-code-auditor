@@ -87,7 +87,7 @@ const totals = (points: Point[]): Plugin => ({
 function chartOf(points: Point[], layers: Layer[], resolved: Record<string, number>, open: (p: Point) => void): ChartConfiguration {
   const surface = token("--surface-1");
   const last = points.length - 1;
-  // Of the last run only, the part of each severity an agent has already resolved is a hatched segment of its own.
+  // Of the last column only, the part of each severity an agent has already resolved is a hatched segment of its own.
   const done = (l: Layer, i: number) => { const p = points[i]; return p && i === last ? Math.min(l.of(p), resolved[l.key] ?? 0) : 0; };
   const edge = { borderColor: surface, borderWidth: { top: 2 }, borderSkipped: false as const, maxBarThickness: 44, stack: "runs" };
   const datasets = layers.flatMap((l) => {
@@ -186,7 +186,7 @@ export function TrendsPage() {
       <StaleNote error={answer.error} />
       {!last ? <Empty>No history yet.</Empty> : (
         <Card title={`Open findings · ${scope}`}
-          info={<>After each run every repo counts with its latest audit, so a run that scanned one repo moves only that repo. A finding whose pack is closed as wontfix today is left out of every column, whenever that was decided; the table below lists them with the reason. The number above the columns also leaves out the newest run&apos;s findings whose pack is already resolved. Click a column to open that run&apos;s findings.</>}>
+          info={<>After each run every repo counts with its latest audit, so a run that scanned one repo moves only that repo. A finding whose pack is closed as wontfix today is left out of every column, whenever that was decided; the table below lists them with the reason. The number above the columns also leaves out the last column&apos;s findings whose pack is already resolved or obsolete. Click a column to open that run&apos;s findings.</>}>
           <div className="headline">
             <span className="big">{int(todo.left)}</span>
             <span>left to do <span className="muted">of {int(last.total)} reported{!!closed.length && ` (${closed.join(", ")})`}</span></span>
@@ -202,7 +202,7 @@ export function TrendsPage() {
             {layers.map((l) => <span key={l.key}><i style={{ background: css(l.colour) }} />{l.label}</span>)}
             {by === "severity" && !!sum(work.resolved) && (
               <span><i className="hatch" />resolved, waiting for a rescan
-                <InfoTip label="About hatching">Findings of the newest run whose pack an agent has resolved. They leave the count once the next scan of <span className="mono">dev</span> no longer reports them.</InfoTip></span>
+                <InfoTip label="About hatching">Findings of the last column whose pack an agent has resolved. They leave the count once the next scan of <span className="mono">dev</span> no longer reports them.</InfoTip></span>
             )}
             {partial && <span><i className="diamond" />partial scan<InfoTip term="partial_scan" /></span>}
           </div>
@@ -211,7 +211,7 @@ export function TrendsPage() {
             <ViewData id="runs" title="Run by run" columns={columns} rows={points.map((p, i) => ({ p, q: points[i - 1] })).reverse()} keyOf={({ p }) => p.run_id}
               note={`${scope}, without wontfix, the newest run first`} />
           </div>
-          <PackBar counts={{ ...s, wontfix: 0 }} of="the newest run's findings, without wontfix" />
+          <PackBar counts={{ ...s, wontfix: 0 }} of="the last column's findings, without wontfix" />
         </Card>
       )}
       <Wontfix runId={f.run_id} repo={f.repo} />
