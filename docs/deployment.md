@@ -31,6 +31,9 @@ alembic upgrade head
 
 `.env.example` sets `REDIS_LOCK_REQUIRED=true`.
 
+For SQLite in Docker, set `DATABASE_URL=sqlite:////app/index/audit.db`: the default, `./audit.db`, is in the image's own
+folder, which the container's user can't write.
+
 ## Repositories
 
 Each entry under `repos` in `config/ecosystem.yaml` needs a `name` and a `path`. `subpath` limits the scan to one folder.

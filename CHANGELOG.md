@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`alembic upgrade head` works on SQLite:** on a new file, on one an earlier version made (its rows stay; a file
+  from before v0.2.0 also gets the unique run-state keys, which keep the newest of duplicate rows) and when run again.
+  It failed with "table audit_runs already exists", so `docker compose` never started the API on SQLite (there,
+  set `DATABASE_URL=sqlite:////app/index/audit.db`). With `DATABASE_URL` unset it now uses the app's own SQLite file, not the Postgres placeholder in `alembic.ini`. Nothing
+  changes on Postgres.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.
