@@ -139,6 +139,7 @@ def test_a_pin_that_is_not_a_ref_carries_nothing(suite) -> None:
 def _cortex_modules() -> dict[str, ModuleType]:
     import argus_cortex.fs
     import argus_cortex.hashing
+    import argus_cortex.limits
     import argus_cortex.moderation.nudenet
     import argus_cortex.numeric
     import argus_cortex.server
@@ -147,6 +148,7 @@ def _cortex_modules() -> dict[str, ModuleType]:
     return {
         "argus_cortex.fs": argus_cortex.fs,
         "argus_cortex.hashing": argus_cortex.hashing,
+        "argus_cortex.limits": argus_cortex.limits,
         "argus_cortex.moderation.nudenet": argus_cortex.moderation.nudenet,
         "argus_cortex.numeric": argus_cortex.numeric,
         "argus_cortex.server": argus_cortex.server,
