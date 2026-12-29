@@ -1961,3 +1961,18 @@ def test_check_standing_agent_runnable_refuses_registered_agent_with_unresolved_
             config_path=cfg_path,
         )
     assert "not registered" not in str(exc_info.value)
+
+
+def test_load_optional_module_returns_none_when_parent_package_missing(tmp_path: Path, monkeypatch) -> None:
+    import importlib
+
+    real_import = importlib.import_module
+
+    def fake_import(name: str, *a, **k):
+        if name == "auditor.eval_bot":
+            raise ModuleNotFoundError("No module named 'auditor'", name="auditor")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+    res = governance_surfaces.get_eval_proposals(tmp_path)
+    assert isinstance(res, dict)
