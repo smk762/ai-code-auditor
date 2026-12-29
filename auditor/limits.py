@@ -1,4 +1,5 @@
-"""Every cap, limit and threshold the auditor enforces, read from one file: ``config/limits.yaml`` (#501).
+"""Every cap, limit and threshold the auditor enforces: ``config/limits.yaml`` (#501), and the host's own spend caps
+laid over it from a file outside git.
 
 The file holds spend caps (the monthly total, each outside provider's, each lane's, the nightly pack loop's),
 concurrency and cache sizes, nightly pass sizes, retry counts, rebuild intervals and similarity thresholds. Each
@@ -12,7 +13,12 @@ these settings from the environment any more.
   load, like ``config/ecosystem.yaml``'s validation. Nothing falls back to a default for a value that is there.
 - **Uncapped**: a ``usd`` entry set to ``null`` has no cap, as an empty ``AI_AUDIT_BUDGET_*`` variable used to.
   ``0`` is a cap of nothing (the call is refused), not "no cap".
-- **Profiles** (``auditor/profile.py``): a profile's own ``limits.yaml`` is laid over the shared file, key by key.
+- **This host's spend caps**: ``~/.config/ai-code-auditor/limits/limits.yaml`` (``AI_AUDIT_LOCAL_LIMITS`` names another
+  path), laid over the shared file key by key. What a host spends is its owner's business, so the checked-in file holds
+  only the code defaults for ``spend``. The local file may set nothing but ``spend``: every other key, the token scope
+  policy above all, still changes by a reviewed PR. No such file is normal (the defaults apply); one that is there and
+  can't be read or is bad is a ``LimitsError``.
+- **Profiles** (``auditor/profile.py``): a profile's own ``limits.yaml`` is laid over both, key by key.
   It may not set ``spend.total_usd``, ``spend.reset_day`` or ``spend.providers``: those bound the one shared bill,
   and a profile's own cap is ``budget_usd`` in its ``profile.yaml``.
 - **Scope policy** (``tokens.max_scope_by_model``, #512): the one mapping of names to words, not numbers. Each key is
@@ -39,13 +45,16 @@ from typing import Any
 
 import yaml
 
-from auditor.profile import REPO_ROOT, active, config_path
+from auditor.profile import REPO_ROOT, active, config_path, host_path
 from auditor.providers import BY_ID, MAKERS, PACK_LOOP
 
 logger = logging.getLogger(__name__)
 
 FILENAME = "limits.yaml"
 SHARED = REPO_ROOT / "config" / FILENAME
+LOCAL_ENV = "AI_AUDIT_LOCAL_LIMITS"  # a path, never a limit
+LOCAL_DEFAULT = "~/.config/ai-code-auditor/limits/limits.yaml"  # a directory of its own: compose mounts it
+LOCAL_ONLY = "spend."  # all the local file may set
 
 # Providers with their own cap. Anthropic has none of its own: spend.total_usd is its cap (it mirrors the
 # Console workspace limit, and counts Anthropic and manual entries only). A hosted platform (Vertex, Bedrock…) is an
@@ -213,10 +222,16 @@ class LimitsError(ValueError):
     """config/limits.yaml (or a profile's) holds a value this module refuses."""
 
 
+def local_path() -> Path:
+    """This host's own spend caps, outside git; it need not exist."""
+    return Path(host_path(os.getenv(LOCAL_ENV, "").strip() or LOCAL_DEFAULT))
+
+
 def paths() -> list[Path]:
-    """The files read, in order, a later one overriding: the shared file, then the active profile's own copy."""
+    """The files read, in order, a later one overriding: the shared file, this host's spend caps, then the active
+    profile's own copy."""
     own = config_path(FILENAME, SHARED)
-    return [SHARED] if own == SHARED else [SHARED, own]
+    return [SHARED, local_path()] if own == SHARED else [SHARED, local_path(), own]
 
 
 def _flatten(raw: Any, where: Path, prefix: str = "") -> dict[str, Any]:
@@ -269,11 +284,13 @@ def _check(key: str, value: Any, where: Path) -> Any:
     return int(value) if kind.integer else float(value)
 
 
-def _read(path: Path, *, profile_copy: bool) -> dict[str, Any] | None:
+def _read(path: Path, *, profile_copy: bool = False, local: bool = False) -> dict[str, Any] | None:
     """The file's checked values, or None when the file does not exist."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
+        if local:
+            return None
         logger.warning("can't read %s (FileNotFoundError): using the code defaults in auditor/limits.py", path)
         return None
     except OSError as exc:
@@ -285,6 +302,11 @@ def _read(path: Path, *, profile_copy: bool) -> dict[str, Any] | None:
     except yaml.YAMLError as exc:
         raise LimitsError(f"{path}: not valid YAML: {exc}") from exc
     values = {k: _check(k, v, path) for k, v in _flatten(raw or {}, path).items()}
+    if local:
+        other = sorted(k for k in values if not k.startswith(LOCAL_ONLY))
+        if other:
+            raise LimitsError(f"{path}: the local file sets spend caps only, not {', '.join(other)}: change "
+                              "config/limits.yaml in a PR")
     if profile_copy:
         shared = sorted(k for k in values if k.startswith(SHARED_ONLY))
         if shared:
@@ -331,7 +353,7 @@ def load() -> dict[str, Any]:
         _warn_retired()  # on a read of the files only: this runs on every lookup, and the walk of the environment was most of it
         values = {k: default for k, (_, default) in SPEC.items()}
         for i, p in enumerate(files):
-            got = _read(p, profile_copy=i > 0)
+            got = _read(p, local=i == 1, profile_copy=i > 1)
             if got:
                 values.update(got)
         _cache = (stamp, values)
@@ -421,4 +443,4 @@ def provider_caps() -> dict[str, float | None]:
 
 def source() -> str:
     """The files the values come from, for status output."""
-    return " + ".join(str(p) for p in paths())
+    return " + ".join(str(p) if p.exists() else f"{p} (no such file)" for p in paths())

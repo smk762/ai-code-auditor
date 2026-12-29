@@ -598,7 +598,7 @@ def _morning_checks(b: Basis) -> list[dict[str, str]]:
                   f"due by {MORNING_HOUR:02d}:00 on {day}, with the {b.margin * 100:g}% margin ({', '.join(parts)})"
                   + (f"; no history to size the {', the '.join(m['no_history'])}" if m["no_history"] else ""))
         step = topup if cap.startswith("credit:") else (
-            f"Raise {c.key} in config/limits.yaml to at least "
+            f"Raise {c.key} in {limits.LOCAL_DEFAULT} to at least "
             f"{_usd(math.ceil((c.cap or 0) + m['need'] - m['left']))}, and the Console workspace limit it mirrors")
         out.append(_check(f"forecast:morning:{c.key}", "warn", detail, step, alert_key=day))
     # Within a day (and an hour, for a clock change), not before morning: once the night's runs are done nothing is due
@@ -644,7 +644,7 @@ def checks(output_dir: str | Path, **kw: Any) -> list[dict[str, str]]:
                 detail = (f"{r['job']}: {s['stage']} ({lane} lane) is due {r['when']}, but {h['key']} is spent "
                           f"({_usd(h['spent'])} of {_usd(h['cap_usd'] or 0)} this budget month, "
                           f"{_usd(h['left'])} left), so it will be refused at once; no history to size it")
-                step = (f"Raise {h['key']} in config/limits.yaml (applies on the next read); if not, "
+                step = (f"Raise {h['key']} in {limits.LOCAL_DEFAULT} (applies on the next read); if not, "
                         f"{ON_SHORT.get(lane, 'the stage is refused at the cap')}")
             else:
                 stages = [s for s in r["stages"] if s["expected_usd"] is not None
@@ -662,12 +662,12 @@ def checks(output_dir: str | Path, **kw: Any) -> list[dict[str, str]]:
                     step = (f"Top up the account, then record the balance: ai-audit credit set "
                             f"{h['key'].split(':', 1)[1]} <usd>")
                 elif lane:
-                    step = (f"Raise {h['key']} in config/limits.yaml to at least "
+                    step = (f"Raise {h['key']} in {limits.LOCAL_DEFAULT} to at least "
                             f"{_usd(math.ceil((h['cap_usd'] or 0) + gap))} (applies on the next read, no restart); "
                             f"if not, {ON_SHORT.get(lane, 'the stage is refused at the cap')}")
                 else:
                     burning = _top_lanes(f)
-                    step = (f"Raise {h['key']} in config/limits.yaml to at least "
+                    step = (f"Raise {h['key']} in {limits.LOCAL_DEFAULT} to at least "
                             f"{_usd(math.ceil((h['cap_usd'] or 0) + gap))}"
                             + (" (and the Console workspace limit it mirrors)" if h["key"] == "spend.total_usd" else "")
                             + (f", or cut the lane that is burning (this month: {burning})" if burning else ""))

@@ -422,7 +422,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
             out.append(Check(f"spend:{acc}:cap", "fail",
                              f"{_usd(spent)} spent this budget month, at or over its {_usd(cap)} cap "
                              f"({key}): its calls are refused until the {reset} reset",
-                             f"Raise {key} in config/limits.yaml if the spend is meant", alert_key="over"))
+                             f"Raise {key} in {limits.LOCAL_DEFAULT} if the spend is meant", alert_key="over"))
             continue
         hit = (f"reaching the cap ~{today + timedelta(days=math.ceil((cap - spent) / per_day))}"
                if projected >= cap else f"within {margin:g}% of the cap")
@@ -430,7 +430,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
                          f"{_usd(spent)} of its {_usd(cap)} cap ({key}) spent this budget month; at "
                          f"{_usd(per_day)}/day (its 7-day burn) it heads for {_usd(projected)} by the {reset} "
                          f"reset, {hit}",
-                         f"Find the lane that is burning (ai-audit budget), or raise {key} in config/limits.yaml if "
+                         f"Find the lane that is burning (ai-audit budget), or raise {key} in {limits.LOCAL_DEFAULT} if "
                          "the use is meant: at the cap every call to it is refused", alert_key="near"))
 
     for acc, (at, usd, spent) in sorted(readings.items()):
