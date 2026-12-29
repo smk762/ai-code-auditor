@@ -351,6 +351,6 @@ def test_facets_never_read_a_tracked_symlink_out_of_the_repo(tmp_path: Path, mon
     out = tmp_path / "reports"
     out.mkdir()
     nodes = {n["id"]: n for n in ui_topology.topology_data(out)["nodes"]}
-    facets = {f["facet"]: f["evidence"] for f in nodes["svc"]["facets"]}
-    assert facets["API"] == "app.py:2"  # the tracked regular file is read: the scan really ran
-    assert "link.py" not in facets["API"]  # the tracked symlink contributed nothing
+    api_evidence = [f["evidence"] for f in nodes["svc"]["facets"] if f["facet"] == "API"]
+    assert "app.py:2" in api_evidence  # the tracked regular file is read: the scan really ran
+    assert all("link.py" not in ev for ev in api_evidence)  # the tracked symlink contributed nothing
