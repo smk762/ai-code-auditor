@@ -190,15 +190,22 @@ _HANDOFF_REASON = {"failed": pr_labels.TEST_FAILING, "weak": pr_labels.TEST_MISS
 def _to_person(o: Outcome, have_lower: set[str]) -> bool:
     """Whether giving up on a PR puts ``needs-human`` on: not when it only lacks proof (``weak``), which would stop the
     agents who could write the test, unless it re-lands a revert, which only a person can clear; and never after a
-    person's ``hold-lifted`` (house rules §8)."""
-    return (o.result != "weak" or o.relands) and not pr_labels.answered(have_lower)
+    person's ``hold-lifted`` (house rules §8). ``approved-to-land`` doesn't stop it: whoever approved didn't know this
+    verdict (:func:`_ends_approval`)."""
+    return _ends_approval(o) and pr_labels.HOLD_LIFTED not in have_lower
+
+
+def _ends_approval(o: Outcome) -> bool:
+    """Whether giving up on a PR takes ``approved-to-land`` off, so the landing queue can't merge it on an approval given
+    before the verdict. A hold alone wouldn't do: one that was on already gets no new date. Not when it only lacks proof."""
+    return o.result not in ("proven", "weak") or (o.result == "weak" and o.relands)
 
 
 def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]]:
     """``(add, remove)`` for a verdict on a PR carrying *current*. Proven: every evidence label off, and respects
     ``hold-lifted`` so a person's lifted hold is never re-added. Otherwise ``needs-human`` when :func:`_to_person` says
-    so, ``sweeper-unblock-failed``, and ``needs-evidence`` with the reason now known, in place of the reasons a re-run could
-    have cleared (#1456)."""
+    so, ``approved-to-land`` off when it :func:`_ends_approval`, ``sweeper-unblock-failed``, and ``needs-evidence`` with the
+    reason now known, in place of the reasons a re-run could have cleared (#1456)."""
     have_lower = {str(c).lower() for c in current}
     if o.result == "proven":
         # a sensitive diff the labels missed: proof clears the evidence flags, never the hold (#1456),
@@ -211,7 +218,8 @@ def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]
         else pr_labels.TEST_ENV_ERROR)
     hold = (NEEDS_HUMAN,) if _to_person(o, have_lower) else ()
     add = [x for x in (*hold, LABEL, reason, SWEEP_FAILED) if x.lower() not in have_lower]
-    remove = [x for x in (LEGACY, *sorted(pr_labels.REVALIDATE)) if x.lower() in have_lower and x != reason]
+    ended = (pr_labels.APPROVED_TO_LAND,) if _ends_approval(o) else ()
+    remove = [x for x in (LEGACY, *sorted(pr_labels.REVALIDATE), *ended) if x.lower() in have_lower and x != reason]
     return add, remove
 
 
@@ -405,7 +413,9 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
             return o
     had_lower = {str(x).lower() for x in (pr.get("labels") or [])}
     senior_diagnosis = ""
-    if output_dir is not None and o.result not in ("proven", "weak") and _to_person(o, had_lower):
+    # One a person approved goes back to that person, never to another session or a closed PR.
+    if (output_dir is not None and o.result not in ("proven", "weak") and _to_person(o, had_lower)
+            and pr_labels.APPROVED_TO_LAND not in had_lower):
         author, model = _pr_author_and_model(pr, output_dir)
         hub_close = getattr(hub, "close_pr", None)
 
@@ -494,9 +504,13 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         o.detail, o.unposted = f"{o.detail} (PR update failed: {exc})"[:500], True
         return o
     try:
-        hub.comment(slug, n, _comment(o, hold_lifted=pr_labels.HOLD_LIFTED in had_lower, draft=bool(pr.get("draft")),
-                                      on_hold=NEEDS_HUMAN in had_lower, to_person=_to_person(o, had_lower),
-                                      senior_diagnosis=senior_diagnosis))
+        said = _comment(o, hold_lifted=pr_labels.HOLD_LIFTED in had_lower, draft=bool(pr.get("draft")),
+                        on_hold=NEEDS_HUMAN in had_lower, to_person=_to_person(o, had_lower),
+                        senior_diagnosis=senior_diagnosis)
+        if pr_labels.APPROVED_TO_LAND in remove:
+            said += (f"\n\nThe approval came before this verdict, so `{pr_labels.APPROVED_TO_LAND}` is off. A person who wants the "
+                     "PR landed as it is puts it on again.")
+        hub.comment(slug, n, said)
     except Exception as exc:
         # The label change stuck and the comment did not. Put the selection back: what came off back on, and what
         # went on (needs-human) off, or the next night skips the PR (run ignores needs-human) and the verdict is never
@@ -505,7 +519,8 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         o.detail, o.unposted = f"{o.detail} (PR update failed: {exc})"[:500], True
         try:
             had = set(pr.get("labels") or [])
-            hub.labels(slug, n, add=remove, remove=[a for a in add if a not in had])
+            back = [x for x in remove if x != pr_labels.APPROVED_TO_LAND]  # only a person approves
+            hub.labels(slug, n, add=back, remove=[a for a in add if a not in had])
         except Exception:
             logger.warning("awaiting-evidence: could not restore labels on %s#%s", slug, n, exc_info=True)
     return o
