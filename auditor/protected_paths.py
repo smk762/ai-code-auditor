@@ -55,6 +55,10 @@ MERGE_POLICY: tuple[str, ...] = (
     # who is a person on the routes that record a grant: the JWT check and the secret it accepts, and whether an auth
     # code counts and which env var holds it (auth_mode, auth_code_env); and which file's value of a variable wins
     "auditor/auth.py", "auditor/settings.py", "auditor/config.py", "config/ecosystem.yaml", "auditor/env_loader.py",
+    # the settings and mounts the API that merges and tags runs with: every name compose reads without being told to. Held
+    # in every repo, since these paths are matched without one
+    "docker-compose.yml", "docker-compose.yaml", "docker-compose.override.yml", "docker-compose.override.yaml",
+    "compose.yaml", "compose.yml", "compose.override.yaml", "compose.override.yml",
     # which GitHub repo a merge or a tag acts on, from the name its grant covers (merge_trust.github_slug)
     "auditor/merge_poll.py", "conductor/mirrors.py", "config/repo_mirrors.yaml",
     # which directory reverts and readiness are read from, and which commit in it says that CI runs the tests
