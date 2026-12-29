@@ -2823,6 +2823,22 @@ def test_a_worktree_whose_directory_is_gone_and_a_head_never_fetched_are_cleared
     assert pack_loop.make_worktree(co, RETRY)[0] == wt
 
 
+@pytest.mark.parametrize("status", ["in_progress", "unverified"])
+def test_a_raised_pack_unverified_or_under_a_stale_claim_has_its_closed_attempt_cleared_too(tmp_path, monkeypatch, status):
+    from auditor import pre_escalation
+
+    out, asked = tmp_path / "out", []
+    _index(out, [_e("p0", status=status, status_updated_at="2026-01-01T00:00:00+00:00")])
+    monkeypatch.setattr(pack_loop.agent_box, "wanted", lambda: False)
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
+    monkeypatch.setattr(pack_loop, "clear_closed_attempt",
+                        lambda _c, pid, **_k: asked.append(pid) or "worktree_left: the closed attempt's work")
+    monkeypatch.setattr(pre_escalation, "is_pack_escalated", lambda _o, _pid: True)
+    pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=1, budget_usd=100, per_pack_usd=5,
+                  worker=_worker({}, {"p0"}), sync=lambda _repo: "", holds=lambda *_a: "", ci=lambda *_a, **_k: [])
+    assert asked == ["p0"]
+
+
 def test_only_an_open_raised_pack_has_its_closed_attempt_cleared_before_its_session(tmp_path, monkeypatch):
     from auditor import pre_escalation
 
@@ -2840,6 +2856,10 @@ def test_only_an_open_raised_pack_has_its_closed_attempt_cleared_before_its_sess
     ("before", "now", True),  # an earlier attempt's PR doesn't keep a dead session's claim
     ("after", "now", False),  # the dead session's own PR does
     ("before", "later", False),  # the worktree is older than the claim: someone else holds that
+    ("never", "later", False),  # also when no attempt ever opened a PR
+    ("unreadable", "later", False),  # or GitHub can't say
+    ("never", "now", True),
+    ("never", "stale", True),  # an abandoned claim: kept, the empty worktree would hold the pack for good
 ])
 def test_recover_tells_a_dead_sessions_pr_from_an_earlier_attempts(tmp_path, monkeypatch, opened, claimed, freed):
     from datetime import UTC, datetime, timedelta
@@ -2847,11 +2867,16 @@ def test_recover_tells_a_dead_sessions_pr_from_an_earlier_attempts(tmp_path, mon
     co, _git_ = _origin_checkout(tmp_path)
     wt, _ = pack_loop.make_worktree(co, RETRY)
     now = datetime.now(UTC)
-    at = now if claimed == "now" else now + timedelta(hours=2)
+    if claimed == "stale":
+        now -= timedelta(days=pack_loop.STALE_DAYS + 1)
+        made = (now - timedelta(days=1)).timestamp()
+        os.utime(Path(_git_(wt, "rev-parse", "--absolute-git-dir").strip()) / "commondir", (made, made))
+    at = now + timedelta(hours=2) if claimed == "later" else now
     created = now - timedelta(days=2) if opened == "before" else at + timedelta(minutes=1)
     row = {"url": "https://github.com/o/r/pull/7", "createdAt": created.isoformat(), "isCrossRepository": False,
            "state": "MERGED", "number": 7}
-    monkeypatch.setattr(pack_loop.agent_box, "branch_prs", lambda *_a, **_k: [row])
+    rows = {"never": [], "unreadable": None}.get(opened, [row])
+    monkeypatch.setattr(pack_loop.agent_box, "branch_prs", lambda *_a, **_k: rows)
     pack = {"status": "in_progress", "status_history": [
         {"status": "claimed", "at": (now - timedelta(days=3)).isoformat()},
         {"status": "open", "at": (now - timedelta(days=1)).isoformat()},

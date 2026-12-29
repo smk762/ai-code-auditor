@@ -2294,28 +2294,32 @@ def remove_if_empty(checkout: str | Path, worktree: Path, branch: str) -> bool:
         return False
 
 
-def _claim_began(pack: Mapping[str, Any], worktree: Path) -> datetime | None:
-    """When the claim *pack* is under now was made, if *worktree* was made for that claim; else None. A worktree
-    older than the claim is an earlier attempt's, and the claim someone else's: maybe a live interactive agent's."""
-    began = None
+def _claim_began(pack: Mapping[str, Any], worktree: Path) -> tuple[datetime | None, bool]:
+    """When the claim *pack* is under now was made (None: no claim, or nobody can say), and whether that claim is
+    someone else's: *worktree* is older than it, so an earlier attempt's, and a live interactive agent may hold it. Not
+    once it is stale: the worktree stops every session on the pack, so nothing else would free it."""
+    began = last = None
     for entry in reversed(pack.get("status_history") or []):
         if not isinstance(entry, Mapping) or entry.get("status") not in CLAIMED:
             break
         began = work._ts(entry.get("at"))
+        last = last or began
     if began is None:
-        return None
+        return None, False
     try:  # git writes `commondir` once, when it makes the worktree
         git_dir = Path(_git(worktree, "rev-parse", "--absolute-git-dir").strip())
         made = datetime.fromtimestamp((git_dir / "commondir").stat().st_mtime, UTC)
     except (subprocess.SubprocessError, OSError):
-        return None
-    return began if made >= began - agent_box.PR_CLOCK_SKEW else None
+        return None, False
+    live = last is not None and last > datetime.now(UTC) - timedelta(days=STALE_DAYS)
+    return began, live and made < began - agent_box.PR_CLOCK_SKEW
 
 
 def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[str]:
     """Clean up after a run that died mid-session. Called under the run lock, so no session of ours is live: each
     loop worktree with nothing in it and no PR is removed, and its pack, if still claimed, is released. A PR from
-    before that claim is an earlier attempt's (:func:`_claim_began`), so it doesn't keep the dead session's claim."""
+    before that claim is an earlier attempt's (:func:`_claim_began`), so it doesn't keep the dead session's claim. A
+    claim newer than the worktree is someone else's: until it is stale, it and the worktree stay."""
     from auditor import stranded
     from auditor.agent_pack import load_pack
 
@@ -2331,11 +2335,11 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
                 continue  # work in it: the stranded sweep reports it, a person decides
             pack_id = "pack-" + branch.removeprefix(BRANCH_PREFIX)
             try:
-                since = _claim_began(load_pack(output_dir, pack_id) or {}, Path(wt.path))
+                since, others = _claim_began(load_pack(output_dir, pack_id) or {}, Path(wt.path))
             except Exception as exc:  # one bad pack must not stop the others' recovery
                 logger.warning("pack-loop: couldn't read %s, keeping its worktree: %s", pack_id, exc, exc_info=True)
                 continue
-            if pr_for(Path(wt.path), branch, since=since):
+            if others or pr_for(Path(wt.path), branch, since=since):
                 continue
             # release first, remove after: the worktree is what brings this pack back to the next pass, so it
             # goes only once the claim is freed (a failed release keeps it for a retry)
@@ -4650,7 +4654,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 # the rest of the plan's would be refused too (not a miss)
                 return _No("plan_limited", "the plan refused a session tonight")
             boxed = harness_for(on) != OUTSIDE_TOOL and agent_box.wanted()
-            if pick.status == "open" and pre_escalation.is_pack_escalated(out, pick.id) and (
+            # as select() picks: an unverified pack is free too, and a stale claim is released only once its session starts
+            if (pick.status in FREE or pick.stale_claim) and pre_escalation.is_pack_escalated(out, pick.id) and (
                     why := clear_closed_attempt(pick.checkout, pick.id, boxed=boxed)):
                 skip_preflight(out, rep, pick, why, feedback=False)
                 return _SKIP  # nothing spent: not a session, not a miss
