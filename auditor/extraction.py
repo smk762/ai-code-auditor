@@ -259,10 +259,12 @@ def stabilize_ids(candidates: list[dict[str, Any]], output_dir: str | Path,
         seen = {k: str(v) for k, v in (raw.get("last_seen") or {}).items() if k in known}
     except (OSError, ValueError, AttributeError):
         pass
+    decided_ids: set[str] = set()
     for cid, d in (decisions or {}).items():  # a decision's units win: they're what was approved
         keys = {unit_key(u) for u in d.get("all_units") or d.get("units") or [] if isinstance(u, dict)}
         if keys:
             known[cid] = keys
+            decided_ids.add(cid)
 
     mine = [{unit_key(u) for u in units_of(c)} for c in candidates]
     pairs = sorted(((s, i, k) for i, keys in enumerate(mine) for k, kk in known.items()
@@ -288,9 +290,9 @@ def stabilize_ids(candidates: list[dict[str, Any]], output_dir: str | Path,
     last_seen = {cid: now for cid in record}
     cutoff = (datetime.now(UTC) - timedelta(days=IDS_KEEP_DAYS)).isoformat()
     for k, keys in known.items():  # unmatched this run: keep, so a cluster back from a partial run keeps its id
-        if k not in record and seen.get(k, now) >= cutoff:
+        if k not in record and (k in decided_ids or (k in seen and seen[k] >= cutoff)):
             record[k] = sorted(keys)
-            last_seen[k] = seen.get(k, now)
+            last_seen[k] = seen[k] if k in seen and seen[k] >= cutoff else now
     atomic_write_text(ids_path, json.dumps({"updated_at": now, "ids": record, "last_seen": last_seen},
                                            indent=1) + "\n")
     return candidates

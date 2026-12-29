@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,7 @@ def _loop_row(
             "severity": severity,
             "score": 5.0,
             "status": "open",
-            "checkout": f"/tmp/{repo}",
+            "checkout": tempfile.mkdtemp(prefix=f"{repo}-"),
             "kind": kind,
             "finding_class": finding_class,
             "title": f"Finding for {pack_id}",
@@ -109,7 +110,22 @@ def _ci_row(
     }
 
 
+def test_loop_fixture_uses_private_unique_checkout_paths() -> None:
+    first = _loop_row("pack-one")["pick"]["checkout"]
+    second = _loop_row("pack-one")["pick"]["checkout"]
+
+    assert first != second
+    assert Path(first).parent == Path(tempfile.gettempdir())
+    assert Path(first).name.startswith("ai-code-auditor-")
+
+
 # ── Constants & classifiers ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("started_at", [float("nan"), float("inf"), float("-inf"), 10**100, True, False])
+def test_lifecycle_join_ignores_invalid_numeric_timestamps(started_at: Any) -> None:
+    row = _loop_row("pack-invalid-timestamp", started_at=started_at)
+    assert len(lc.join_lifecycle_records([row], [])) == 1
 
 
 def test_lifecycle_join_discards_non_finite_cost_amounts() -> None:
@@ -134,6 +150,26 @@ def test_canonical_constants() -> None:
     assert lc.TASK_TYPES == ("bug_security", "architecture", "module_cycle", "cortex_dedupe")
     assert lc.SEVERITY_TIERS == ("LOW", "MEDIUM", "HIGH")
     assert lc.POOLS == ("trial", "standby", "regular_share", "pinned")
+
+
+def test_join_ignores_ci_run_without_matching_lifecycle_record() -> None:
+    records = lc.join_lifecycle_records(
+        [_loop_row("pack-existing")],
+        [_ci_row(pack_id="pack-missing", started_at="2026-12-25T02:00:00+00:00")],
+    )
+    assert [record.pack_id for record in records] == ["pack-existing"]
+
+
+def test_pick_ci_target_returns_none_for_empty_candidates() -> None:
+    records = lc.join_lifecycle_records(
+        [],
+        [_ci_row(
+            pack_id="pack-missing",
+            agent="fix-loop:gpt-5.6-luna",
+            model="openrouter/openai/gpt-5.6-luna",
+        )],
+    )
+    assert records == []
 
 
 @pytest.mark.parametrize(
@@ -762,4 +798,44 @@ def test_plan_billed_pr_with_api_external_review_does_not_pollute_priced_unit_ec
     assert cell.mean_lifecycle_usd == 0.0
     assert cell.usd_per_resolved is None
     assert cell.usd_per_success is None
+
+
+def test_preflight_rows_with_cost_or_turns_are_not_skipped(tmp_path: Path) -> None:
+    loop_dir = tmp_path / "pack_loop"
+    _write_jsonl(
+        loop_dir / "2026-12-25.jsonl",
+        [
+            # True $0 / 0-turn preflight skip must still be excluded.
+            _loop_row(
+                "pack-preflight-free",
+                preflight="already fixed on dev",
+                cost_usd=0.0,
+                turns=0,
+                status_after="open",
+            ),
+            # Preflight row that recorded real spend must still be counted.
+            _loop_row(
+                "pack-preflight-cost",
+                preflight="preflight model step failed",
+                cost_usd=0.12,
+                turns=0,
+                status_after="open",
+            ),
+            # Preflight row that ran turns without recorded USD must still be counted.
+            _loop_row(
+                "pack-preflight-turns",
+                preflight="preflight ran turns",
+                cost_usd=0.0,
+                turns=2,
+                status_after="open",
+            ),
+        ],
+    )
+
+    rep = lc.build_lifecycle_report(tmp_path)
+
+    assert rep["records"]["total"] == 2
+    assert rep["records"]["initial_usd"] == pytest.approx(0.12)
+    assert rep["records"]["total_usd"] == pytest.approx(0.12)
+
 

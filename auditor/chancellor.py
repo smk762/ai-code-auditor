@@ -98,10 +98,25 @@ _HARNESS_CMD_RE = re.compile(
     r"(?:^|\n)[ \t]*(?:\$\s*)?(ai-audit\s+harness-change\s+add[^\n]*)",
     re.IGNORECASE,
 )
+# Shell metacharacters. Post-merge matches are rejected when this hits, before they are stored.
+# Newline is a command boundary, so the line-tail lookahead omits it: a trailing newline is not injection.
+_SHELL_META_RE = re.compile(r"[;&|`$\n\r<>]")
+_SAFE_POST_MERGE_ARG = r"[A-Za-z0-9_./:=@%+,~-]+"
+_SAFE_POST_MERGE_ARG_RE = re.compile(rf"^{_SAFE_POST_MERGE_ARG}$")
+_POST_MERGE_AI_AUDIT_CMDS = frozenset({
+    "merge-poll", "merge-refresh", "packs", "eval", "autonomy",
+})
+_POST_MERGE_SYSTEMCTL_VERBS = frozenset({
+    "enable", "restart", "start", "daemon-reload",
+})
+_POST_MERGE_INSTALL_RE = re.compile(r"scripts/install_[A-Za-z0-9_.-]+\.sh", re.IGNORECASE)
 _POST_MERGE_CMD_RE = re.compile(
     r"(?:^|\n)[ \t]*(?:\$\s*)?((?:ai-audit\s+(?:merge-poll|merge-refresh|packs|eval|autonomy)|"
     r"(?:sudo\s+)?systemctl\s+(?:enable|restart|start|daemon-reload)|"
-    r"bash\s+scripts/install_[A-Za-z0-9_.-]+\.sh)[^\n]*)",
+    r"bash\s+scripts/install_[A-Za-z0-9_.-]+\.sh)"
+    rf"(?:[ \t]+{_SAFE_POST_MERGE_ARG})*)"
+    # Same metacharacters as _SHELL_META_RE, minus newline (already the line boundary).
+    r"(?![^\n]*[;&|`$<>\r])",
     re.IGNORECASE,
 )
 _REVERT_RE = re.compile(r"\brevert\b", re.IGNORECASE)
@@ -889,13 +904,19 @@ def _normalize_shell_cmd(raw: str) -> str:
 
 
 def extract_harness_commands(text: str) -> list[str]:
-    """Extract post-merge ``ai-audit harness-change add`` and related commands from PR prose."""
+    """Extract post-merge ``ai-audit harness-change add`` and related commands from PR prose.
+
+    Post-merge matches containing shell metacharacters, or trailing arguments outside a safe
+    set, are dropped before they can be stored or run.
+    """
     cleaned = _CODE_FENCE_STRIP_RE.sub("", str(text or "").replace("\r\n", "\n"))
     joined = re.sub(r"\\[ \t]*\n[ \t]*", " ", cleaned)
     found: list[str] = []
     for pattern in (_HARNESS_CMD_RE, _POST_MERGE_CMD_RE):
         for match in pattern.findall(joined):
             cmd = _normalize_shell_cmd(match)
+            if pattern is _POST_MERGE_CMD_RE:
+                cmd = _safe_post_merge_command(cmd)
             if cmd and cmd not in found:
                 found.append(cmd)
     return found
@@ -939,12 +960,50 @@ _ACTION_CHOICES = {
 _METRIC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
 
 
+def _post_merge_argv_ok(parts: Sequence[str]) -> bool:
+    """True when *parts* is an allowlisted post-merge command with safe arguments."""
+    if not parts or any(_SAFE_POST_MERGE_ARG_RE.fullmatch(part) is None for part in parts):
+        return False
+    idx = 1 if parts[0].lower() == "sudo" else 0
+    if idx >= len(parts):
+        return False
+    head = parts[idx].lower()
+    rest = parts[idx + 1:]
+    if head == "ai-audit":
+        return bool(rest) and rest[0].lower() in _POST_MERGE_AI_AUDIT_CMDS
+    if head == "systemctl":
+        return bool(rest) and rest[0].lower() in _POST_MERGE_SYSTEMCTL_VERBS
+    if head == "bash":
+        return bool(rest) and _POST_MERGE_INSTALL_RE.fullmatch(rest[0]) is not None
+    return False
+
+
+def _safe_post_merge_command(raw_cmd: str) -> str:
+    """Return a shell-safe post-merge command, or ``""`` if it must not be stored or run.
+
+    Rejects shell metacharacters (:data:`_SHELL_META_RE`) and any argument outside the safe
+    set, then re-emits an argv-quoted string so a later shell cannot reinterpret the tokens.
+    """
+    if not raw_cmd or _SHELL_META_RE.search(raw_cmd):
+        return ""
+    try:
+        parts = shlex.split(raw_cmd)
+    except ValueError:
+        return ""
+    if not _post_merge_argv_ok(parts):
+        return ""
+    return " ".join(shlex.quote(part) for part in parts)
+
+
 def _safe_harness_action(cmd: str, *, repo: str, pr_number: Any) -> str:
     """Rebuild a PR's ``ai-audit harness-change add`` with every value checked and quoted, or ``""`` to refuse it.
 
     The command is text anyone who can write a PR body or comment chose, so none of it is passed on as shell: any
-    other command, unknown flag, stray word (``;``, ``&&``, a pipe) or bad value leaves nothing to execute.
+    other command, unknown flag, stray word, bad value or shell metacharacter (:data:`_SHELL_META_RE`), quoted or
+    not, leaves nothing to execute.
     """
+    if not cmd or _SHELL_META_RE.search(cmd):
+        return ""
     try:
         words = shlex.split(cmd)
     except ValueError:
@@ -967,7 +1026,7 @@ def _safe_harness_action(cmd: str, *, repo: str, pr_number: Any) -> str:
     if not {"component", "change", "metric"} <= values.keys() or not _METRIC_RE.fullmatch(values["metric"]):
         return ""
     values.setdefault("why", f"Record merged harness change from {repo}#{pr_number}")
-    order = ("component", "change", "why", "metric", "expect", "better")
+    order = ("component", "metric", "change", "why", "expect", "better")
     return "ai-audit harness-change add " + " ".join(
         f"--{name} {shlex.quote(values[name])}" for name in order if name in values
     )
@@ -1578,7 +1637,7 @@ def _decide_later_option(item_id: str) -> DecisionOption:
             "reverts, post-merge drift, or increased unblock leverage."
         ),
         recommended=False,
-        action=f"ai-audit chancellor defer {item_id} --for 7d",
+        action=shlex.join(["ai-audit", "chancellor", "defer", item_id, "--for", "7d"]),
     )
 
 
@@ -1590,7 +1649,7 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         reasons = item.metadata.get("human_reasons") or []
         reason_text = ", ".join(reasons) if reasons else "needs-human"
         slug = str(item.metadata.get("slug") or item.repo)
-        num = item.metadata.get("number")
+        num = str(item.metadata.get("number") or "")
         if item.blocks_count > 0:
             why = (
                 f"PR {item.repo}#{num} is held on `{reason_text}` and currently blocks "
@@ -1609,21 +1668,21 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
                 label="Review & lift hold / approve PR",
                 tradeoffs="Unblocks merge immediately once CI is green; requires human sign-off on sensitive changes.",
                 recommended=True,
-                action=f"gh pr review {num} -R {slug} --approve",
+                action=shlex.join(["gh", "pr", "review", num, "-R", slug, "--approve"]),
             ),
             DecisionOption(
                 id="request_changes",
                 label="Request changes with guidance",
                 tradeoffs="Keeps PR open for another agent or human pass; delays downstream PRs.",
                 recommended=False,
-                action=f"gh pr review {num} -R {slug} --request-changes -b '<guidance>'",
+                action=shlex.join(["gh", "pr", "review", num, "-R", slug, "--request-changes", "-b", "<guidance>"]),
             ),
             DecisionOption(
                 id="close_pr",
                 label="Close PR as superseded or unwanted",
                 tradeoffs="Clears the queue immediately; any dependent PRs must be repointed.",
                 recommended=False,
-                action=f"gh pr close {num} -R {slug}",
+                action=shlex.join(["gh", "pr", "close", num, "-R", slug]),
             ),
             decide_later,
         )
@@ -1650,8 +1709,8 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
             )
         else:
             counsel = (
-                "The PR's command is not a plain `ai-audit harness-change add`, so it is shown for review only "
-                "(`primary_command`). Read it in the PR before running anything by hand."
+                "The PR's command is not a plain `ai-audit harness-change add`, so it is not offered to run. "
+                "Read it in the PR (`primary_command`) and decide by hand."
             )
             primary_option = DecisionOption(
                 id="review_command",
@@ -1666,7 +1725,9 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
                 label="Skip if refactor-only (no behavioral harness change)",
                 tradeoffs="Avoids cluttering harness_changes.jsonl, but leaves no baseline if behavior shifted.",
                 recommended=False,
-                action=f"ai-audit chancellor defer {item.item_id} --for until-change --note 'refactor only'",
+                action=shlex.join(
+                    ["ai-audit", "chancellor", "defer", item.item_id, "--for", "until-change", "--note", "refactor only"]
+                ),
             ),
             decide_later,
         )
@@ -1764,7 +1825,7 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
                 label="Reject routing proposal",
                 tradeoffs="Keeps current routing unchanged.",
                 recommended=False,
-                action=f'ai-audit chancellor reject {item.item_id} --why "<reason>"',
+                action=shlex.join(["ai-audit", "chancellor", "reject", item.item_id, "--why", "<reason>"]),
             ),
             decide_later,
         )
@@ -1870,6 +1931,8 @@ def _merge_llm_counsel(
                 if not isinstance(ro, Mapping) or not ro.get("label"):
                     continue
                 opt_id = str(ro.get("id") or f"opt_{idx + 1}")
+                if opt_id not in allowed_actions:
+                    continue
                 opts.append(
                     DecisionOption(
                         id=opt_id,
@@ -1877,7 +1940,7 @@ def _merge_llm_counsel(
                         tradeoffs=str(ro.get("tradeoffs") or ""),
                         recommended=bool(ro.get("recommended", False)),
                         # Never accept model-supplied action strings: map known option ids to the card's deterministic actions.
-                        action=allowed_actions.get(opt_id, ""),
+                        action=allowed_actions[opt_id],
                     )
                 )
         if opts and (own := next((o for o in card.options if o.id == "reject_proposal"), None)):

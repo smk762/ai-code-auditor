@@ -398,14 +398,30 @@ def test_a_run_writes_only_its_report_and_moves_no_pack(tmp_path: Path) -> None:
     assert set(after) - set(before) == {rr.REPORT_NAME} and {k: after[k] for k in before} == before
 
 
+def _readiness_guard_sources(root: Path) -> list[tuple[Path, str]]:
+    """Return every auditor source that the report-only guard must inspect."""
+    allowed = {root / name for name in (
+        "repo_readiness.py", "audit_api.py", "prose_rules.py", "readiness_packs.py", "readiness_shown.py",
+        "repo_tree.py", "secret_screen.py", "server_merge.py", "server_tag.py", "ui_repos.py",
+        "protected_paths.py",
+    )}
+    return [(f, f.read_text(encoding="utf-8").replace('"auditor/repo_readiness.py"', ""))
+            for f in root.rglob("*.py") if f not in allowed]
+
+
+def test_a_new_auditor_module_is_included_in_the_report_only_guard(tmp_path: Path) -> None:
+    new_module = tmp_path / "new_auditor_module.py"
+    new_module.write_text("from auditor import repo_readiness\n")
+    with pytest.raises(AssertionError, match="new_auditor_module.py"):
+        for f, src in _readiness_guard_sources(tmp_path):
+            assert "repo_readiness" not in src, f"{f.name} reads repo readiness"
+
+
 def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
     root = Path(rr.__file__).resolve().parent
-    for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
-                "trust_metrics", "autonomy", "suspension", "extraction", "structure_packs", "outcome_causes",
-                "harness_changes", "pack_classes", "work", "mcp_server"):
+    for f, src in _readiness_guard_sources(root):
         # autonomy's POLICY_PATHS names the file as a glob a PR may touch (#546 task 5): a path, not a read
-        src = (root / f"{mod}.py").read_text(encoding="utf-8").replace('"auditor/repo_readiness.py"', "")
-        assert "repo_readiness" not in src, f"{mod}.py reads repo readiness: it is report-only until it predicts outcomes"
+        assert "repo_readiness" not in src, f"{f.name} reads repo readiness: it is report-only until it predicts outcomes"
     for f in (root.parent / "conductor").rglob("*.py"):
         assert "repo_readiness" not in f.read_text(encoding="utf-8"), f"{f.name} reads repo readiness"
     # the API only serves it: every mention is inside the readiness GET, not merely near its decorator
@@ -690,6 +706,13 @@ def test_ruff_run_by_ci_with_no_config_file_is_a_linter() -> None:
     assert _run_one("linter", only_installed, TEST_ENV_READY).status == FAIL
 
 
+def test_typecheck_test_name_does_not_match_type_substrings() -> None:
+    ci = {".github/workflows/t.yml": "jobs:\n  t:\n    steps:\n      - run: python -m pytest tests/ -q\n"}
+    for name in ("test_typical.py", "test_typed.py", "test_types_serialize.py", "test_prototype.py"):
+        files = {**ci, "a.py": "", "pyproject.toml": "[tool.mypy]\n", f"tests/{name}": 'api = pytest.importorskip("mypy.api")\n'}
+        assert rr.check_ci_type_check(DictTree(files), ctx()).status == UNKNOWN
+
+
 def test_a_type_checker_the_test_suite_runs_counts_and_an_unfound_one_is_unknown() -> None:
     ci = {".github/workflows/t.yml": "jobs:\n  t:\n    steps:\n      - run: python -m pytest tests/ -q\n"}
     suite = {**ci, "auditor/a.py": "", "pyproject.toml": "[tool.mypy]\nstrict = true\n",
@@ -843,6 +866,21 @@ def test_a_zero_coverage_floor_on_the_command_line_is_no_threshold() -> None:
                        ("--cov-fail-under=70", PASS), ("--fail-under=0", FAIL)):
         files = {"a.py": "", ".github/workflows/ci.yml": f"jobs:\n  t:\n    steps:\n      - run: pytest --cov=a {flag}\n"}
         assert _run_one("coverage_threshold", files, TEST_ENV_READY).status == want, flag
+
+
+def test_changing_inputs_cannot_recurse_through_own_workflows_forever() -> None:
+    files = {
+        ".github/workflows/ci.yml": ("jobs:\n  call:\n    uses: ./.github/workflows/a.yml\n"
+                                      "    with:\n      value: start\n"),
+        ".github/workflows/a.yml": ("on:\n  workflow_call:\n    inputs:\n      value:\n        type: string\n"
+                                    "jobs:\n  call:\n    uses: ./.github/workflows/b.yml\n"
+                                    "    with:\n      value: ${{ inputs.value }}a\n"),
+        ".github/workflows/b.yml": ("on:\n  workflow_call:\n    inputs:\n      value:\n        type: string\n"
+                                    "jobs:\n  call:\n    uses: ./.github/workflows/a.yml\n"
+                                    "    with:\n      value: ${{ inputs.value }}b\n"),
+    }
+    ci = rr.read_ci(DictTree(files), ctx())
+    assert any("own workflow call depth exceeds" in message for message in ci.unread)
 
 
 def test_a_composite_actions_inputs_are_strings() -> None:

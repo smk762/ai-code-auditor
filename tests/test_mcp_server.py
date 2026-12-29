@@ -189,6 +189,21 @@ def test_the_web_apps_mcp_page_has_every_tool_its_arguments_and_this_servers_url
     assert "$AI_AUDIT_PUBLIC_BASE_URL/mcp" not in d["connect_html"] and 'href="../' not in d["connect_html"]
 
 
+def test_a_multi_type_schema_reads_like_the_any_of_branch(mcp, monkeypatch) -> None:
+    """pack-ai-code-auditor-58ba594d1f: ``["string", "null"]`` (valid JSON Schema) showed as a Python list repr."""
+    from types import SimpleNamespace
+
+    tool = SimpleNamespace(name="probe", description="A probe.", parameters={
+        "type": "object", "required": ["note"],
+        "properties": {"note": {"type": ["string", "null"]},
+                       "tags": {"type": ["array", "null"], "items": {"type": "string"}}}})
+    monkeypatch.setattr(mcp_server, "mcp",
+                        SimpleNamespace(_tool_manager=SimpleNamespace(list_tools=lambda: [tool])))
+    monkeypatch.setitem(mcp_server.TOOLS, "probe", "read")
+    probe = next(t for t in mcp.get("/audit/mcp.json").json()["tools"] if t["name"] == "probe")
+    assert {a["name"]: a["type"] for a in probe["arguments"]} == {"note": "string", "tags": "list of string"}
+
+
 def test_the_ui_page_uses_the_requests_own_base_without_a_public_one(mcp, monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_PUBLIC_BASE_URL", raising=False)
     assert mcp.get("/audit/mcp.json").json()["endpoint"] == "http://testserver/mcp"
@@ -327,3 +342,17 @@ def test_a_planted_title_and_path_stay_inside_the_bundles_untrusted_block(mcp, t
 def test_a_bundle_with_no_packs_has_no_titles(mcp) -> None:
     _, got = _bundle(mcp, limit_specialists=0)
     assert got["specialists"] == [] and got["titles"] == ""
+
+
+def test_the_doc_says_merge_decide_is_a_no_token_read_that_grants_nothing() -> None:
+    """pack-ai-code-auditor-6d83d513a6: merge_decide answers anyone with the route block, a person's merge grant
+    included. The design is kept (the grant facts are already on the open trust pages), so the doc states it."""
+    from scripts import gen_mcp_docs
+
+    doc = gen_mcp_docs.DOC.read_text(encoding="utf-8")
+    auth = doc.split("- **Auth.**", 1)[1].split("\n- **", 1)[0]
+    assert "merge_decide" in auth and "grant" in auth
+    assert "grants nothing" in " ".join(auth.split())
+    section = doc.split("### `merge_decide(repo, pr)`", 1)[1].split("### ", 1)[0]
+    assert "takes no token" in " ".join(section.split()) and "grants nothing" in " ".join(section.split())
+    assert "takes no token" in " ".join(mcp_server.merge_decide.__doc__.split())

@@ -159,6 +159,48 @@ def _refused(w: dict, code: str, **kw) -> dict:
     return body
 
 
+def test_authed_closes_an_http_error_before_retry_or_reraise() -> None:
+    class Response:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class Source:
+        refreshable = True
+
+        def __init__(self) -> None:
+            self.tokens = iter(("old", "new"))
+            self.invalidated: list[str] = []
+
+        def get(self) -> str:
+            return next(self.tokens)
+
+        def invalidate(self, stale: str) -> None:
+            self.invalidated.append(stale)
+
+    source = Source()
+    response = Response()
+    calls: list[str] = []
+
+    def request(token: str) -> str:
+        calls.append(token)
+        if token == "old":
+            raise urllib.error.HTTPError("u", 401, "Unauthorized", None, response)
+        assert response.closed, "the failed response must be closed before retry"
+        return "ok"
+
+    assert server_merge.GitHubRest(source)._authed(request) == "ok"
+    assert response.closed and calls == ["old", "new"] and source.invalidated == ["old"]
+
+    final = Response()
+    static = server_merge.GitHubRest(server_merge.StaticToken("token"))
+    with pytest.raises(urllib.error.HTTPError):
+        static._authed(lambda _: (_ for _ in ()).throw(
+            urllib.error.HTTPError("u", 401, "Unauthorized", None, final)))
+    assert final.closed
+
+
 def _grant(w: dict, **kw) -> dict:
     now = datetime.now(UTC)
     args = {"agent": CC, "repos": ["demo"], "reason": "merge on green for epic 546, said the owner",
@@ -737,6 +779,33 @@ def test_a_grant_just_past_clock_skew_is_refused_on_that_clause_alone(tmp_path: 
     assert [x["id"] for x in merge_grants.live(tmp_path, now=now)] == [g["id"], "mg-within-skew"]
 
 
+@pytest.mark.parametrize("broken", ["no_expiry", "no_repos", "star_repo", "bad_tier"])
+def test_a_malformed_grant_reusing_an_id_does_not_cancel_the_valid_one(tmp_path: Path, broken: str) -> None:
+    """pack-ai-code-auditor-87691788d8: the fold stored every row with an id and dropped the bad ones afterwards, so a
+    later malformed row with a valid grant's id erased that grant. A row that isn't a whole grant grants nothing."""
+    now = datetime.now(UTC)
+    g = merge_grants.add(agent=CC, repos=["demo"], reason="merge on green for epic 546", by="owner",
+                         expires=now + timedelta(days=7), output_dir=tmp_path, now=now)
+    bad = {**g,
+           "no_expiry": {**g, "expires": "not a date"},
+           "no_repos": {**g, "repos": []},
+           "star_repo": {**g, "repos": [merge_grants.ANY]},
+           "bad_tier": {**g, "tier_ceiling": "ULTRA"}}[broken]
+    with (tmp_path / merge_grants.LOG_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(bad) + "\n")
+    assert [x["id"] for x in merge_grants.live(tmp_path, now=now)] == [g["id"]]
+
+
+def test_an_expired_well_formed_regrant_cancels_the_earlier_grant(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    g = merge_grants.add(agent=CC, repos=["demo"], reason="merge on green for epic 546", by="owner",
+                         expires=now + timedelta(days=7), output_dir=tmp_path, now=now)
+    expired = {**g, "expires": (now - timedelta(seconds=1)).isoformat()}
+    with (tmp_path / merge_grants.LOG_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(expired) + "\n")
+    assert merge_grants.live(tmp_path, now=now) == []
+
+
 def test_the_grant_record_is_append_only(tmp_path: Path) -> None:
     now = datetime.now(UTC)
     g = merge_grants.add(agent="*", repos=["demo"], reason="merge on green for epic 546", by="owner",
@@ -876,6 +945,70 @@ class ReadHub:
             if path.startswith(prefix):
                 return ans
         return 404, {}
+
+
+def test_requires_pr_is_unknown_not_false_when_the_rules_or_classic_protection_arent_read() -> None:
+    no_rules = ReadHub({"/repos/o/a/branches/dev/protection": (200, {"enforce_admins": {"enabled": False}}),
+                        "/repos/o/a/branches/dev": (200, {"protected": True}),
+                        "/repos/o/a/rules/branches/dev": (500, {})})
+    assert merge_enforcement.check_repo("a", "o/a", no_rules)["requires_pr"] is None
+    no_classic = ReadHub({"/repos/o/b/branches/dev/protection": (403, {}),
+                          "/repos/o/b/branches/dev": (200, {"protected": True}),
+                          "/repos/o/b/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("b", "o/b", no_classic)["requires_pr"] is None
+    classic_pr = ReadHub({"/repos/o/c/branches/dev/protection": (200, {"required_pull_request_reviews": {"required_approving_review_count": 1}}),
+                          "/repos/o/c/branches/dev": (200, {"protected": True}),
+                          "/repos/o/c/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("c", "o/c", classic_pr)["requires_pr"] is True
+    unprotected = ReadHub({"/repos/o/d/branches/dev": (200, {"protected": False}),
+                           "/repos/o/d/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("d", "o/d", unprotected)["requires_pr"] is False
+    ruleset_only = ReadHub({"/repos/o/e/branches/dev/protection": (404, {"message": "Branch not protected"}),
+                            "/repos/o/e/branches/dev": (200, {"protected": True}),
+                            "/repos/o/e/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("e", "o/e", ruleset_only)["requires_pr"] is False
+    assert merge_enforcement.check_repo("e", "o/e", ruleset_only)["status"] == merge_enforcement.OPEN
+    ruleset_pr = ReadHub({"/repos/o/f/branches/dev/protection": (404, {"message": "Branch not protected"}),
+                          "/repos/o/f/branches/dev": (200, {"protected": True}),
+                          "/repos/o/f/rules/branches/dev": (200, [{"type": "pull_request"}])})
+    assert merge_enforcement.check_repo("f", "o/f", ruleset_pr)["requires_pr"] is True
+    unexplained_404 = ReadHub({"/repos/o/g/branches/dev/protection": (404, {}),
+                               "/repos/o/g/branches/dev": (200, {"protected": True}),
+                               "/repos/o/g/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("g", "o/g", unexplained_404)["requires_pr"] is None
+
+
+def test_the_real_hub_keeps_github_s_error_body_so_a_ruleset_only_dev_reads_as_known() -> None:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.endswith("/branches/dev/protection"):
+                body, code = b'{"message": "Branch not protected"}', 404
+            elif "/rules/" in self.path:
+                body, code = b"[]", 200
+            else:
+                body, code = b'{"protected": true}', 200
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        hub = merge_enforcement.GitHubReadHub(token="t", api=f"http://127.0.0.1:{server.server_port}")
+        assert hub.get("/repos/o/e/branches/dev/protection") == (404, {"message": "Branch not protected"})
+        r = merge_enforcement.check_repo("e", "o/e", hub)
+        assert r["requires_pr"] is False and r["status"] == merge_enforcement.OPEN
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path: Path) -> None:

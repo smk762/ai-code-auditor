@@ -410,3 +410,28 @@ def test_a_turn_does_not_go_through_the_environments_proxy(monkeypatch):
     with pytest.raises(requests.ConnectionError):
         local_models.Server(URL).chat(MODEL, [], [], prompt_tokens=1, max_tokens=10)
     assert len(used) == 1 and not any(used[0].values())
+
+
+def test_parallel_tool_calls_without_ids_keep_each_result_matched_to_its_call():
+    server = Ollama({"done": {}})
+    messages = [
+        {"role": "user", "content": "check both"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "look", "arguments": {"at": "a.py"}}},
+            {"id": "", "function": {"name": "grep", "arguments": {"pattern": "x"}}},
+            {"id": "c3", "function": {"name": "edit", "arguments": {"path": "b.py"}}},
+        ]},
+        {"role": "tool", "content": "contents of a.py"},
+        {"role": "tool", "tool_call_id": "c3", "content": "edited b.py"},
+        {"role": "tool", "tool_call_id": "", "content": "grep hits"},
+        {"role": "tool", "content": "stray"},
+    ]
+    local_models.Server(URL).chat(MODEL, messages, TOOLS, prompt_tokens=100, max_tokens=100, post=server)
+    sent_tools = [m for m in server.sent[0]["body"]["messages"] if m["role"] == "tool"]
+    assert [(m["tool_name"], m["content"]) for m in sent_tools] == [
+        ("look", "contents of a.py"),
+        ("edit", "edited b.py"),
+        ("grep", "grep hits"),
+        ("", "stray"),
+    ]
+

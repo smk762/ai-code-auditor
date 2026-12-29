@@ -1,5 +1,6 @@
 """Tools baked into the image stay at the versions the rest of the repo expects."""
 import json
+import posixpath
 import re
 import tomllib
 from pathlib import Path
@@ -38,22 +39,80 @@ def test_the_scanners_semgrep_is_the_images_pin() -> None:
     assert not [r for r in every if _is_semgrep_requirement(r)]
 
 
+def _copy_destination(workdir: str, src_raw: str, dest_raw: str) -> str:
+    """The absolute path a `COPY src dest` writes to, normalised so `.`, `./` and `/dir/` forms all compare equal."""
+    dest = dest_raw if dest_raw.startswith("/") else f"{workdir.rstrip('/')}/{dest_raw}"
+    # A destination ending in '/' or naming '.' names a directory: the file lands inside it under the source's basename.
+    if dest_raw.endswith("/") or posixpath.basename(dest.rstrip("/")) in (".", ".."):
+        dest = f"{dest.rstrip('/')}/{posixpath.basename(src_raw)}"
+    return posixpath.normpath(dest)
+
+
 def _semgrep_install_and_pins() -> tuple[str, str]:
     """The image's semgrep install instruction, continuations joined, and the text of the locked file it reads."""
     text = (ROOT / "Dockerfile").read_text()
     joined, buf = [], ""
+    workdir = "/app"
     for line in text.splitlines():
         if line.lstrip().startswith("#"):
             continue
+        stripped_line = line.strip()
+        if stripped_line.startswith("WORKDIR "):
+            workdir = stripped_line.split(maxsplit=1)[1]
         buf += line.rstrip().rstrip("\\").strip() + " "
         if not line.rstrip().endswith("\\"):
-            joined.append(buf)
+            joined.append(buf.strip())
             buf = ""
     [install] = [i for i in joined if "uv pip install" in i and "semgrep" in i]
-    req = re.search(r"-r (\S+)", install)[1]
-    copied = re.search(r"^COPY (\S*semgrep-requirements\.txt) ", text, re.M)
-    assert copied and copied[1].rsplit("/", 1)[-1] == req.rsplit("/", 1)[-1], (copied, req)  # it is in the build
-    return install, (ROOT / copied[1]).read_text()
+    req_match = re.search(r"-r (\S+)", install)
+    assert req_match, f"No -r requirements path found in install instruction: {install}"
+    req_raw = req_match[1]
+    if req_raw.startswith("/"):
+        req_path = req_raw
+    else:
+        req_path = f"{workdir.rstrip('/')}/{req_raw}"
+    req_path = posixpath.normpath(req_path)
+
+    # Find all COPY lines matching semgrep-requirements.txt
+    # copy_matches = [m[1] for m in re.findall(r"^COPY\s+(.+?)\s+(\S+)\s*$", text, re.M) if "semgrep-requirements.txt" in m[0] or "semgrep-requirements.txt" in m[1]]
+    # Let's inspect how COPY lines are structured or use re.finditer / findall more precisely
+    # Or simply:
+    copies = []
+    copy_workdir = "/app"
+    for line in text.splitlines():
+        if line.lstrip().startswith("WORKDIR "):
+            copy_workdir = line.strip().split(maxsplit=1)[1]
+        elif line.lstrip().startswith("COPY "):
+            parts = line.split()[1:]
+            if len(parts) >= 2:
+                src_part = parts[0]
+                dest_part = parts[-1]
+                if "semgrep-requirements.txt" in src_part or "semgrep-requirements.txt" in dest_part:
+                    copies.append((src_part, dest_part, copy_workdir))
+
+    matching_copies = []
+    for src_raw, dest_raw, copy_workdir in copies:
+        if _copy_destination(copy_workdir, src_raw, dest_raw) == req_path:
+            matching_copies.append(src_raw)
+
+    assert len(matching_copies) == 1, f"Expected exactly one COPY matching semgrep requirements path {req_path}, found {matching_copies} (copies: {copies})"
+    src = matching_copies[0]
+    return install, (ROOT / src).read_text()
+
+
+def test_copy_destination_normalization_accepts_dot_and_relative_source_forms() -> None:
+    """pack-ai-code-auditor-17c62bb159: `COPY .`, `COPY ./` and `-r ./file` are ordinary Dockerfile spellings; comparing
+    them against the install's requirements path must not report a correct image as broken."""
+    src = "docker/semgrep-requirements.txt"
+    for dest in ("/tmp/semgrep-requirements.txt", "/tmp/", "/tmp/."):
+        assert _copy_destination("/app", src, dest) == "/tmp/semgrep-requirements.txt", dest
+    # './' and '.' resolve against the WORKDIR in force at that COPY, and keep the source's basename
+    for dest in ("./", ".", "/app/"):
+        assert _copy_destination("/app", "./" + src, dest) == "/app/semgrep-requirements.txt", dest
+    assert _copy_destination("/tmp", src, ".") == "/tmp/semgrep-requirements.txt"
+    assert _copy_destination("/app", src, "/tmp/other.txt") == "/tmp/other.txt"
+    # the install's `-r ./semgrep-requirements.txt` resolves to the same path as the COPY's destination
+    assert posixpath.normpath("/app/./semgrep-requirements.txt") == _copy_destination("/app", src, "/app/")
 
 
 def test_semgrep_is_installed_by_hash_at_the_images_pin() -> None:

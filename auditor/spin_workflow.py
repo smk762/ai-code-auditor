@@ -46,7 +46,7 @@ MAX_GREEDY_PROBE = 32
 CHARS_PER_TOKEN = 4
 DEFAULT_OUTPUT_TOKENS_PER_CYCLE = 350
 
-_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*\n(.*?)\n```\s*$", re.DOTALL)
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL)
 _LEAF_CANDIDATE_STEMS = ("shared", "shared_types", "cycle_shared", "common_types")
 
 
@@ -368,41 +368,69 @@ def solve_cycle_cut(
         if sug and _is_acyclic(have - set(sug)):
             suggested_valid = sug
 
-    # 1. Search all single-edge cuts first (minimal cardinality = 1).
-    one_edge_cuts: list[tuple[tuple[str, str], ...]] = [
-        (edge,) for edge in sorted(have) if _is_acyclic(have - {edge})
-    ]
-    if suggested_valid and len(suggested_valid) == 1 and suggested_valid not in one_edge_cuts:
-        one_edge_cuts.append(suggested_valid)
-
+    # The solver considers cuts of different cardinalities, so keep the chosen
+    # cut's variable-length tuple type explicit for type checkers.
     chosen: tuple[tuple[str, str], ...] | None = None
-    if one_edge_cuts:
-        chosen = min(one_edge_cuts, key=lambda c: _cut_rank(c, meta, out_deg))
-    else:
-        # 2. Multi-loop SCC: bounded 2-edge cut search prioritizing choke-point and low-coupling edges.
-        edge_rank = {e: _cut_rank((e,), meta, out_deg) for e in have}
-        probe_pool = sorted(have, key=lambda e: edge_rank[e])[:MAX_GREEDY_PROBE]
-        ranked_edges = sorted(
-            probe_pool,
-            key=lambda e: (len(_cycle_nodes(have - {e})), edge_rank[e]),
-        )[:MAX_TWO_EDGE_CANDIDATES]
-        two_edge_cuts: list[tuple[tuple[str, str], ...]] = []
-        if suggested_valid and len(suggested_valid) == 2:
-            two_edge_cuts.append(suggested_valid)
-        for steps, (e1, e2) in enumerate(itertools.combinations(ranked_edges, 2), start=1):
-            if steps > MAX_TWO_EDGE_STEPS:
-                break
-            pair = (e1, e2) if e1 < e2 else (e2, e1)
-            if _is_acyclic(have - {e1, e2}):
-                two_edge_cuts.append(pair)
-        if two_edge_cuts:
-            chosen = min(two_edge_cuts, key=lambda c: _cut_rank(c, meta, out_deg))
-        else:
-            # 3. 3+ loop SCC: compare suggested cut (if valid) against greedy-pruned feedback-arc set.
-            greedy = _greedy_pruned_cut(have, meta, out_deg)
-            candidates = [c for c in (suggested_valid, greedy) if c]
-            chosen = min(candidates, key=lambda c: _cut_rank(c, meta, out_deg))
 
+    # A complete bidirected SCC has a useful closed-form cut: retain the forward
+    # direction of a deterministic node ordering and remove the reverse half.
+    # Besides avoiding thousands of repeated graph traversals, this is optimal
+    # because every antiparallel pair contributes at least one required removal.
+    complete_nodes = sorted({node for edge in have for node in edge})
+    if len(have) == len(complete_nodes) * (len(complete_nodes) - 1) and all(
+        (a, b) in have for i, a in enumerate(complete_nodes) for b in complete_nodes[i + 1 :]
+    ) and all(
+        (b, a) in have for i, a in enumerate(complete_nodes) for b in complete_nodes[i + 1 :]
+    ):
+        # For a two-node complete SCC, either direction is a minimum cut, so
+        # retain the normal metadata preference (in particular, explicit over
+        # implicit).  Larger complete SCCs use the closed-form reverse half.
+        if len(complete_nodes) == 2:
+            a, b = complete_nodes
+            chosen = min(((a, b),), ((b, a),), key=lambda c: _cut_rank(c, meta, out_deg))
+        else:
+            chosen = tuple(
+                (b, a) for i, a in enumerate(complete_nodes) for b in complete_nodes[i + 1 :]
+            )
+    else:
+        # 1. Search all single-edge cuts first (minimal cardinality = 1).
+        one_edge_cuts: list[tuple[tuple[str, str], ...]] = [
+            (edge,) for edge in sorted(have) if _is_acyclic(have - {edge})
+        ]
+        if suggested_valid and len(suggested_valid) == 1 and suggested_valid not in one_edge_cuts:
+            one_edge_cuts.append(suggested_valid)
+
+        chosen = None
+        if one_edge_cuts:
+            chosen = min(one_edge_cuts, key=lambda c: _cut_rank(c, meta, out_deg))
+        else:
+            # 2. Multi-loop SCC: bounded 2-edge cut search prioritizing choke-point and low-coupling edges.
+            edge_rank = {e: _cut_rank((e,), meta, out_deg) for e in have}
+            probe_pool = sorted(have, key=lambda e: edge_rank[e])[:MAX_GREEDY_PROBE]
+            ranked_edges = sorted(
+                probe_pool,
+                key=lambda e: (len(_cycle_nodes(have - {e})), edge_rank[e]),
+            )[:MAX_TWO_EDGE_CANDIDATES]
+            two_edge_cuts: list[tuple[tuple[str, str], ...]] = []
+            if suggested_valid and len(suggested_valid) == 2:
+                two_edge_cuts.append(suggested_valid)
+            for steps, (e1, e2) in enumerate(itertools.combinations(ranked_edges, 2), start=1):
+                if steps > MAX_TWO_EDGE_STEPS:
+                    break
+                pair = (e1, e2) if e1 < e2 else (e2, e1)
+                if _is_acyclic(have - {e1, e2}):
+                    two_edge_cuts.append(pair)
+            if two_edge_cuts:
+                chosen = min(two_edge_cuts, key=lambda c: _cut_rank(c, meta, out_deg))
+            else:
+                # 3. 3+ loop SCC: compare suggested cut (if valid) against greedy-pruned feedback-arc set.
+                greedy = _greedy_pruned_cut(have, meta, out_deg)
+                candidates = [c for c in (suggested_valid, greedy) if c]
+                chosen = min(candidates, key=lambda c: _cut_rank(c, meta, out_deg))
+
+    # Every cyclic graph has a cut: the complete-SCC shortcut, a searched cut,
+    # or the greedy fallback above must have selected one before proposal assembly.
+    assert chosen is not None
     has_concrete = any(bool(meta[e]["concrete_names"]) for e in chosen)
     leaf = _choose_leaf_module(chosen, all_nodes) if has_concrete else ""
     add_pairs: list[tuple[str, str]] = []
@@ -533,7 +561,7 @@ def estimate_proposal_cost(
 
 def _parse_llm_json(raw: str) -> dict[str, Any]:
     text = (raw or "").strip()
-    m = _JSON_FENCE_RE.match(text)
+    m = _JSON_FENCE_RE.search(text)
     if m:
         text = m.group(1).strip()
     parsed = json.loads(text)

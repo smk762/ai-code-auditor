@@ -145,7 +145,7 @@ def test_the_site_builds_every_pack_page_with_no_inline_script_or_style(tmp_path
         assert not re.search(r"<style\b|<[a-z][^>]*\sstyle=", html), f.name
 
 
-@pytest.mark.parametrize("sha", ["def5678", "9999999"])
+@pytest.mark.parametrize("sha", ["def5678", "9999999", 42798, 0])
 def test_a_fix_sha_with_no_recorded_commit_is_refused_not_dropped(sha):
     """pack-ai-code-auditor-8caa0a6b76: a sha with no recorded commit never records 'no fix'."""
     with pytest.raises(demo_tape.TapeError, match="isn't among the recorded commits"):

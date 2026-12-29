@@ -1250,7 +1250,10 @@ def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
             applies = req.marker is None or req.marker.evaluate(
                 {"python_version": minor, "python_full_version": f"{minor}.0", "extra": ""})
         except ValueError:  # a marker packaging can't evaluate: leave the name to pip
-            applies = False
+            # Not a false marker: pip may still install it. Record it as not exactly pinned so torch is
+            # dropped from the CPU set whenever any torch package the project names is left to pip.
+            pins.setdefault(name, set()).add("")
+            continue
         if not applies:
             continue
         specs = list(req.specifier)
@@ -1918,7 +1921,7 @@ def merge_counts(parts: list[dict[str, Any]]) -> dict[str, Any]:
         for p in known:
             total.update(p[k])
         out[k] = dict(total.most_common(_TOP_SKIPS))
-    if len(known) < len(parts):
+    if len(known) < len(parts) or any(p.get("partial") for p in known):
         out["partial"] = True
     return out
 
@@ -2053,7 +2056,12 @@ def validate_patch_tree(
                                     raw_output="no tests to run and the patch changes no Python file: a lint "
                                                "of the repo's untouched code says nothing about it")
         return whole
-    cache = cache_dir or Path(".validate_venvs")
+    if cache_dir is None:
+        configured = os.getenv("AI_AUDIT_OUTPUT_DIR")
+        output_dir = Path(configured) if configured and Path(configured).is_absolute() else Path.home() / ".cache" / "ai-code-auditor"
+        cache = output_dir / "_validate_venvs"
+    else:
+        cache = cache_dir
     notes: list[str] = []
     ran: list[tuple[str, ValidationResult]] = []
     tools: list[str] = []

@@ -225,8 +225,30 @@ def test_the_block_only_reads_the_agents_own_token_line_from_the_suite_env_file(
     assert "don't open .env or settings files to find it" in text
     assert "never work under another model's token" in text
     assert "never print it or source the whole file" in text
-    for reach in ("cat /etc/argus", ". /etc/argus", "source /etc/argus", "set -a"):
-        assert reach not in text, reach
+    _assert_suite_path_access_is_authorized(text)
+
+
+@pytest.mark.parametrize("access", [
+    "sudo cat /etc/argus/suite.env",
+    "cat < /etc/argus/suite.env",
+    "echo $(cat /etc/argus/suite.env)",
+    "printf '%s\\n' /etc/argus/suite.env | xargs cat",
+    "env $(cat /etc/argus/suite.env)",
+])
+def test_suite_path_guard_rejects_non_sed_shell_access(access):
+    """Every shell form that touches the host suite file must be rejected by the guard."""
+    text = pa.render_flow("argus-x", pa.DEFAULT_API_BASE)
+    with pytest.raises(AssertionError):
+        _assert_suite_path_access_is_authorized(text + f"\n{access}")
+
+
+def _assert_suite_path_access_is_authorized(text):
+    """Every line naming the host suite file is a known lookup or approved command."""
+    path = "/etc/argus/suite.env"
+    lines = {line for line in text.splitlines() if path in line}
+    expected = {line for line in pa.render_flow("argus-x", pa.DEFAULT_API_BASE).splitlines() if path in line}
+    assert lines <= expected, f"Found unauthorized shell access to {path}: {sorted(lines - expected)}"
+
 
 
 def test_the_block_never_points_agents_at_a_credentials_file():

@@ -73,6 +73,7 @@ Every threshold is in config/limits.yaml under ``watchdog`` (``tokens`` for the 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -705,9 +706,16 @@ def check_tokens(*, rows: list[dict[str, Any]] | None = None, actions: list[dict
 
 def _merge_key(u: dict[str, Any]) -> str:
     """A flagged merge's alert key: its merge sha, or repo#pr when there is none (a null merge commit is written as
-    "None"), so two unidentified merges don't share a key and hide each other's alert."""
+    "None"), or a content hash when both repo and pr are missing, so two unidentified merges don't share a key and
+    hide each other's alert."""
     sha = str(u.get("merge_sha") or "").strip()
-    return sha[:12] if sha and sha != "None" else f"{u.get('repo')}#{u.get('pr')}"
+    if sha and sha != "None":
+        return sha[:12]
+    repo = u.get("repo")
+    pr = u.get("pr")
+    if repo or pr:
+        return f"{repo}#{pr}"
+    return hashlib.sha256(json.dumps(u, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
 
 
 def check_merges(*, report: dict[str, Any] | None = None, now: float | None = None) -> list[Check]:

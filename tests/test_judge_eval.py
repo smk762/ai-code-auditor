@@ -174,8 +174,6 @@ def _script(monkeypatch):
 
 def test_dry_run_prints_the_price_and_calls_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
     """Without --yes (or with --dry-run) the run stops after the price and no client is made."""
-    import anthropic
-
     from auditor.contracts import CodeUnit
 
     mod = _script(monkeypatch)
@@ -193,7 +191,9 @@ def test_dry_run_prints_the_price_and_calls_nothing(tmp_path: Path, monkeypatch,
     def no_client(*a, **k):
         raise AssertionError("a model client was made")
 
-    monkeypatch.setattr(anthropic, "Anthropic", no_client)
+    # Patch the exact factory name used by the script, rather than the SDK package: this
+    # remains a real guard if the factory later binds Anthropic at import time.
+    monkeypatch.setattr(mod, "anthropic_sdk_client", no_client)
     monkeypatch.setattr(mod, "load_ecosystem_config",
                         lambda: type("E", (), {"repos": [type("R", (), {"name": "r", "enabled": True})()]})())
     monkeypatch.delenv("AI_AUDIT_EVAL_SYNC", raising=False)

@@ -10,6 +10,7 @@ import importlib.util
 import io
 import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,13 @@ def test_real_stale_copies_are_flagged() -> None:
     missing = [name for name in OBSERVED if not (FIX / name).is_dir()]
     assert not missing, missing
     assert len(flagged) == len(repos) * len(pa.AWARENESS_FILES)
+
+
+def test_cull_requires_human_approval_for_bug_or_security_waivers() -> None:
+    cull = (FIX / "argus-cull" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "For bug or security packs" in cull
+    assert "a person must approve the waiver before it can resolve" in cull
+    assert "record that approval with the waiver" in cull
 
 
 def test_the_fixtures_are_the_copies_observed_on_dev() -> None:
@@ -180,6 +188,25 @@ def test_a_failed_read_is_not_a_clean_result(check, monkeypatch, capsys) -> None
     assert pa.INSTALLER not in out
 
 
+_CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+_CHECKER = "python scripts/check_pack_awareness.py"
+
+
+def _workflow_has_required_steps(data) -> tuple[bool, bool]:
+    found_checker = False
+    found_checkout = False
+    for job in data.get("jobs", {}).values():
+        for step in job.get("steps", []):
+            if step.get("uses") == _CHECKOUT:
+                found_checkout = True
+            run = step.get("run")
+            if run and not step.get("if") and any(
+                line.strip().startswith(_CHECKER) for line in run.splitlines()
+            ):
+                found_checker = True
+    return found_checker, found_checkout
+
+
 def _target_one_repo(check):
     return [check.Target("argus-x", "smk762/argus-x", "dev")]
 
@@ -194,7 +221,7 @@ def test_a_missing_file_beside_a_failed_read_is_still_drift(check, monkeypatch, 
 
     def fake_fetch(_slug, _branch, rel):
         if rel == pa.AWARENESS_FILES[0]:
-            return None
+            return
         raise check.ReadFailure("HTTP 503")
 
     def fake_get(url, timeout=20):
@@ -220,7 +247,7 @@ def test_a_missing_file_beside_a_failed_read_on_an_absent_branch_is_not_drift(
 
     def fake_fetch(_slug, _branch, rel):
         if rel == pa.AWARENESS_FILES[0]:
-            return None
+            return
         raise check.ReadFailure("HTTP 503")
 
     def fake_get(url, timeout=20):
@@ -242,20 +269,19 @@ def test_a_missing_file_beside_a_failed_read_on_an_absent_branch_is_not_drift(
 def test_the_workflow_runs_the_checker() -> None:
     text = (ROOT / ".github" / "workflows" / "pack-awareness.yml").read_text(encoding="utf-8")
     data = yamlio.safe_load(text)
-    jobs = data.get("jobs", {})
-    found_checker = False
-    found_checkout = False
-    for job_id, job in jobs.items():
-        steps = job.get("steps", [])
-        for step in steps:
-            run = step.get("run")
-            if run and "scripts/check_pack_awareness.py" in run:
-                found_checker = True
-            uses = step.get("uses")
-            if uses and "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in uses:
-                found_checkout = True
+    found_checker, found_checkout = _workflow_has_required_steps(data)
     assert found_checker, "Workflow does not run scripts/check_pack_awareness.py in a step"
     assert found_checkout, "Workflow does not check out with the pinned commit SHA"
+
+
+def test_workflow_checker_guard_ignores_nonexecuting_matches() -> None:
+    data = {"jobs": {"job": {"steps": [
+        {"run": "echo scripts/check_pack_awareness.py"},
+        {"run": "# python scripts/check_pack_awareness.py"},
+        {"if": "false", "run": _CHECKER},
+        {"uses": _CHECKOUT + "-suffix"},
+    ]}}}
+    assert _workflow_has_required_steps(data) == (False, False)
 
 
 # ── #667: the one-time move onto the stub ───────────────────────────────────────────────────────
@@ -410,7 +436,23 @@ def test_the_github_token_goes_to_the_api_only_and_never_through_a_redirect(monk
     assert seen[-1][1] is None
 
 
-@pytest.mark.parametrize("url", ["ftp://api.github.com/repos/o/r", "file://api.github.com/etc/passwd",
+def test_github_token_is_not_copied_by_the_redirect_handler(monkeypatch) -> None:
+    """A cross-host 302 must not forward the API token to the raw-content host."""
+    check = _script()
+    req = urllib.request.Request(check.repo_url("o/r"))
+    req.add_unredirected_header("Authorization", "Bearer t0k")
+
+    redirected = check._GuardRedirects().redirect_request(
+        req, object(), 302, "Found", {}, check.copy_url("o/r", "dev", "AGENTS.md")
+    )
+
+    assert redirected is not None
+    assert redirected.host == "raw.githubusercontent.com"
+    assert redirected.unredirected_hdrs.get("Authorization") is None
+    assert redirected.headers.get("Authorization") is None
+
+
+@pytest.mark.parametrize("url", ["ftp://api.github.com/repos/o/r", "file://api.github.com/etc/passwd", 
                                  "http://raw.githubusercontent.com/o/r/dev/AGENTS.md"])
 def test_get_opens_only_https(check, monkeypatch, url) -> None:
     """pack-ai-code-auditor-ba6a332deb: urllib's default opener also speaks file:, ftp: and data:; only https goes."""
@@ -473,3 +515,10 @@ def test_a_redirect_to_another_scheme_is_refused(check) -> None:
     req = urllib.request.Request(check.repo_url("o/r"))
     with pytest.raises(check.ReadFailure, match="scheme"):
         check._GuardRedirects().redirect_request(req, None, 302, "Found", {}, "ftp://api.github.com/x")
+
+
+def test_survey_waivers_require_human_review() -> None:
+    rule = (FIX / "argus-survey" / pa.RULE_RELPATH).read_text(encoding="utf-8")
+    assert '"evidence_waiver":"<why>"' in rule
+    assert "human reviewer signs off on the reason" in rule
+    assert "leave the pack `unverified` and ask for that review" in rule
