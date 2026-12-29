@@ -422,10 +422,12 @@ def _load_fallback_lifecycles(
     Joins initial fix sessions with follow-up sessions and CI cleanup sessions on the same
     ``pack_id`` or ``pr_url`` so models pay full lifecycle cost (initial + cleanup).
     """
+    from auditor.pack_loop import turned_away
+
     raw_loop, raw_ci = _load_pack_loop_logs(output_dir)
     if not raw_loop and not raw_ci:
         return []
-    initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r)]
+    initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r) and not turned_away(r)]
     ci_rows = [r for r in raw_ci if not _is_untried(r)]
 
     # Group initial + follow-up sessions per (pack_id, agent, model), preserving chronological order.

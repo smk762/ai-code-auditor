@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from auditor import lifecycle_cost as lc
+from auditor import rankings
 
 
 def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -839,3 +840,30 @@ def test_preflight_rows_with_cost_or_turns_are_not_skipped(tmp_path: Path) -> No
     assert rep["records"]["total_usd"] == pytest.approx(0.12)
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+def test_a_session_its_provider_turned_away_is_no_failure_of_the_model(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fallback: bool) -> None:
+    """A 402 or a 429 on the first turn: one turn, no token, no cost. The model never saw the pack."""
+    http = "session ended on error: HTTPError: "
+    paid = http + "402 Client Error: Payment Required for url: https://x/v1"
+    busy = http + "429 Client Error: Too Many Requests for url: https://x/v1"
+    away = {"is_error": True, "tokens": {}, "status_after": "open"}
+    rows = [
+        {**_loop_row("pack-ok", turns=8), "tokens": {"in": 10, "out": 5}},
+        {**_loop_row("pack-old", cost_usd=0.0, turns=1), **away, "error": paid},  # before the loop kept the answer
+        {**_loop_row("pack-credit", cost_usd=0.0, turns=1), **away, "error": paid, "refused": True, "outage": "no_credit"},
+        {**_loop_row("pack-busy", cost_usd=0.0, turns=1), **away, "error": busy, "refused": True, "outage": "rate_limited"},
+        # these worked: a failure, one of them refused only after it had begun, and one that spent nothing by its own fault
+        {**_loop_row("pack-late", cost_usd=0.03, turns=4), **away, "error": busy, "refused": True,
+         "outage": "rate_limited", "tokens": {"in": 9, "out": 2}},
+        {**_loop_row("pack-silent", cost_usd=0.0, turns=1), **away, "error": "session ended on silent: no tool call"},
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    assert {r.pack_id for r in lc.join_lifecycle_records(rows, [])} == {"pack-ok", "pack-late", "pack-silent"}
+    if fallback:  # the reader rankings uses when this join fails must agree
+        def broken(*a: Any, **k: Any) -> Any:
+            raise ValueError("no join")
+        monkeypatch.setattr(lc, "join_lifecycle_records", broken)
+    (group,) = rankings.compute_rankings(tmp_path)["groups"]
+    (model,) = group["ranked_models"]
+    assert (model["n_total"], model["n_resolved"]) == (3, 1)

@@ -1316,10 +1316,14 @@ class _History:
 def _no_attempt(row: dict[str, Any]) -> bool:
     """Whether a run-log line is no attempt on its pack: the pre-flight's, a session that never started (a line from
     before that was kept counts as started), or one its provider or the agent box refused before anything was done."""
+    return bool(row.get("preflight") or row.get("box_refused") or not row.get("started", True)) or _refused_unworked(row)
+
+
+def _refused_unworked(row: dict[str, Any]) -> bool:
+    """Whether the loop recorded that a provider refused the session or was down, with no token or cost spent."""
     got = row.get("tokens")
     tokens = got if isinstance(got, dict) else {}
-    return bool(row.get("preflight") or row.get("box_refused") or not row.get("started", True)) or not (
-        row.get("cost_usd") or any(tokens.values())) and bool(row.get("refused") or row.get("outage"))
+    return not (row.get("cost_usd") or any(tokens.values())) and bool(row.get("refused") or row.get("outage"))
 
 
 # How a run-log line's error opens when the provider's HTTP answer ended the session: the fix loop's, and Claude Code's.
@@ -1343,6 +1347,13 @@ def refused_outright(row: dict[str, Any]) -> bool:
         return True  # as read when it ended, from the whole answer; ``refused`` leaves out a key we never set
     said = _ANSWERED.match(error := str(row.get("error") or ""))
     return said is not None and model_outage.account_refused(int(said.group(1)), error)
+
+
+def turned_away(row: dict[str, Any]) -> bool:
+    """Whether a run-log line's session ended before its model did anything because its provider wouldn't serve it, a
+    rate limit or an outage included. It says nothing of how well the model works packs. :func:`refused_outright` also
+    reads the lines from before the loop kept ``refused`` and ``outage``."""
+    return not row.get("preflight") and (refused_outright(row) or _refused_unworked(row))
 
 
 def _history(out: Path) -> _History:
