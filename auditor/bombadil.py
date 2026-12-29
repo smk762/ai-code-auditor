@@ -124,8 +124,14 @@ class Workflow:
 
     @property
     def spec_for_replay(self) -> str:
-        """The spec path the replay is run with, from the workflow's working directory."""
-        return posixpath.relpath(self.spec or "bombadil/spec.ts", self.workdir or ".")
+        """The spec path the replay is run with, from the workflow's working directory.
+
+        ``spec`` is repo-relative, so one outside ``workdir`` gets its ``..`` segments. The default is Bombadil's
+        own, which is already relative to the working directory.
+        """
+        if not self.spec:
+            return "bombadil/spec.ts"
+        return posixpath.relpath(self.spec, self.workdir or ".")
 
 
 @dataclass
@@ -230,15 +236,16 @@ def _join_workdir(workdir: str, rel: str, *, relative: bool = False) -> str:
     An action's input (the specification) is written either way in real workflows, from the repo root or from the
     working directory, so one that already starts with the working directory is taken as rooted. A path from a
     ``run`` step's command is always *relative* to the step's working directory: it is joined whatever it starts
-    with (``app/check.mjs`` under ``app`` is ``app/app/check.mjs``).
+    with (``app/check.mjs`` under ``app`` is ``app/app/check.mjs``). ``..`` is resolved, and a path that leaves the
+    repo is empty.
     """
-    rel = _safe_rel(rel)
-    if not rel:
+    rel = rel.strip().removeprefix("./")
+    if not rel or rel.startswith(("/", "$")):
         return ""
     wd = _safe_rel(workdir) if workdir and workdir != "." else ""
-    if not wd or (not relative and (rel == wd or rel.startswith(wd + "/"))):
-        return rel
-    return f"{wd}/{rel}"
+    rooted = not wd or (not relative and (rel == wd or rel.startswith(wd + "/")))
+    joined = rel if rooted else f"{wd}/{rel}"
+    return _safe_rel(posixpath.normpath(joined)) if ".." in Path(rel).parts else joined
 
 
 def _as_dict(value: Any) -> dict[Any, Any]:
