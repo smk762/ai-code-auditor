@@ -470,6 +470,33 @@ def test_an_empty_trial_claims_nothing(tmp_path: Path) -> None:
     assert "Too few merged PRs" in pr_audit.render(got)
 
 
+def test_a_zero_control_bootstrap_draw_does_not_produce_a_conditioned_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    audited = [_pr(AUDITED), _pr(AUDITED, 2)]
+    control = [_pr(CONTROL), _pr(CONTROL, 2)]
+    for pr in audited:
+        _run(tmp_path, pr)
+        _merged(tmp_path, pr, medium=1)
+    for i, pr in enumerate(control):
+        _run(tmp_path, pr, review=_never)
+        _merged(tmp_path, pr, medium=i)
+
+    class ScriptedRandom:
+        def __init__(self, _seed: int) -> None:
+            self.calls = 0
+
+        def choices(self, population, *, k: int):
+            self.calls += 1
+            # _interval samples audited first, then control.  Make the first
+            # control resample all-zero, followed by usable draws.
+            return [population[0 if self.calls == 2 else -1]] * k
+
+    monkeypatch.setattr(pr_audit.random, "Random", ScriptedRandom)
+    got = pr_audit.report(tmp_path)
+    assert got["change_low"] is None and got["change_high"] is None
+
+
 def test_nothing_that_decides_reads_the_trial() -> None:
     from auditor import autonomy, merge_trust, pre_merge_review, trust_metrics
 

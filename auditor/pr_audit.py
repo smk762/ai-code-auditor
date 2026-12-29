@@ -494,10 +494,11 @@ def _interval(audited: Sequence[tuple[int, int]], control: Sequence[tuple[int, i
     for _ in range(draws):
         a = _rate(rng.choices(audited, k=len(audited)))
         c = _rate(rng.choices(control, k=len(control)))
-        if a is not None and c:
-            got.append(a / c - 1)
-    if len(got) < draws * 0.95:  # the control often draws no finding at all: no ratio to give
-        return None
+        # An undefined ratio must invalidate the whole interval, rather than silently
+        # conditioning its percentiles on the draws with a usable denominator.
+        if a is None or c is None or c == 0:
+            return None
+        got.append(a / c - 1)
     got.sort()
     return round(got[int(len(got) * 0.025)], 3), round(got[int(len(got) * 0.975)], 3)
 
