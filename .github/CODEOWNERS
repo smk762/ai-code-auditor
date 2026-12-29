@@ -38,8 +38,15 @@ guard_seeds.yaml @smk762
 /auditor/diff_size.py @smk762
 /auditor/http_credential.py @smk762
 /auditor/http_open.py @smk762
+/auditor/pr_intel.py @smk762
+/auditor/netns.py @smk762
+/auditor/proc.py @smk762
+/auditor/tripwire.py @smk762
 /auditor/auth.py @smk762
 /auditor/settings.py @smk762
+/auditor/config.py @smk762
+/config/ecosystem.yaml @smk762
+/auditor/providers.py @smk762
 /auditor/change_kinds.py @smk762
 /auditor/finding_match.py @smk762
 /config/models.yaml @smk762

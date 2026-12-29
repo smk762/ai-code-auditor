@@ -67,32 +67,28 @@ def test_each_gate_is_built_from_the_one_list() -> None:
 # ── what the gates import ────────────────────────────────────────────────────
 
 AUDIT_API = "auditor/audit_api.py"  # every route: only what its autonomy routes use is walked
-# What a gate module imports that decides no merge or tag, so an agent may still change it. Each was read, and has the
-# reason. A module that holds a verdict, a threshold, an identity or a credential rule the merge or tag decision relies
+# What a gate module imports that decides no merge or tag (the last group aside), so an agent may still change it. Each
+# was read, and has the reason. A module that holds a verdict, a threshold, an identity or a credential rule the merge or tag decision relies
 # on belongs in MERGE_POLICY instead.
 NOT_A_DECIDER = {
     # reads or carries data; the gate judges it
-    "auditor/agent_pack.py": "loads a pack's YAML; autonomy tiers and classes it, and one it can't read is unknown",
     "auditor/bombadil.py": "a source name the trust metrics leave out of the scans",
     "auditor/contracts.py": "the shape of a parsed diff",
     "auditor/db.py": "the findings tables",
+    "auditor/github_schema.py": "reads a PR body's status card, for the PR report",
+    "auditor/linchpin.py": "the PR report's cross-repo blockers",
     "auditor/merge_poll.py": "a repo's GitHub slug from the mirror config, and the read token",
-    "auditor/pr_intel.py": "sends the GraphQL query; the merge route refuses an answer that isn't whole",
+    "auditor/pr_model.py": "the PR report's records",
     "auditor/repo_paths.py": "where a repo's mirror is, and paths relative to it",
     "auditor/repo_tree.py": "reads files out of a mirror's commit",
     "auditor/run_views.py": "the statuses of a finished scan",
     "auditor/validate_base.py": "fetches dev; trust_recompute refuses a base that wasn't fetched",
     "conductor/mirrors.py": "loads the mirror config",
     # general helpers and config loaders
-    "auditor/config.py": "loads the ecosystem config",
     "auditor/env_loader.py": "loads .env",
-    "auditor/limits.py": "loads config/limits.yaml",
     "auditor/merge_hook.py": "the name of the dev branch",
-    "auditor/netns.py": "runs a command without the network, or says it couldn't",
     "auditor/persistence.py": "writes the log line of an auth check",
-    "auditor/proc.py": "runs a subprocess",
     "auditor/profile.py": "which profile is active; autonomy checks the policy file it reads itself",
-    "auditor/providers.py": "a model's own name and maker; model_registry and agent_tokens say who may hold a token",
     "auditor/safe_paths.py": "joins and normalises paths",
     "auditor/secret_screen.py": "redacts text before it is posted",
     "auditor/spend_ledger.py": "the priced model names the token form offers",
@@ -102,8 +98,6 @@ NOT_A_DECIDER = {
     "auditor/install_cause.py": "words why an install failed",
     "auditor/validate_cache.py": "keeps the test environments",
     "auditor/validate_client.py": "calls validate_patch for the evidence sweep",
-    "auditor/validate_node.py": "installs and runs node projects",
-    "auditor/validator.py": "builds the test environments",
     # reports and readiness checks beside the ones a gate reads
     "auditor/comparison_report.py": "a report people read; no rank or tag does",
     "auditor/cost_efficiency.py": "a report people read; no rank or tag does",
@@ -124,6 +118,11 @@ NOT_A_DECIDER = {
     "auditor/pre_escalation.py": "the evidence sweep's diagnosis before it asks a person",
     "auditor/routes/__init__.py": "the tag the UI routes carry",
     "conductor/webhook.py": "posts a suspension to the status webhooks",
+    # not held although part of each is read by a gate: agents change them most weeks, so holding one is the owner's call
+    "auditor/agent_pack.py": "loads a pack's YAML; also links a finding that came back to the pack it repeats",
+    "auditor/limits.py": "loads config/limits.yaml, which holds a few of the gates' thresholds",
+    "auditor/validate_node.py": "installs and runs node projects, and says whether their tests passed",
+    "auditor/validator.py": "builds the test environments, and says whether a patch's tests passed",
 }
 
 
@@ -209,3 +208,8 @@ def test_the_walk_sees_each_way_a_gate_imports() -> None:
 def test_the_pre_merge_review_check_is_protected() -> None:
     """No gate imports it: CI runs it, and its commit status is in the rollup the merge route needs green."""
     assert autonomy.policy_reason(["auditor/pre_merge_review.py"])
+
+
+def test_the_config_that_says_which_auth_code_is_a_person_is_protected() -> None:
+    """No import shows it: ``auditor/config.py`` reads ``auth_mode`` and ``auth_code_env`` from it."""
+    assert autonomy.policy_reason(["config/ecosystem.yaml"])

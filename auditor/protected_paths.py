@@ -42,12 +42,20 @@ MERGE_POLICY: tuple[str, ...] = (
     # and what feeds that gate: the merge signal, the token scopes, the merge credential, the forge reconciliation
     "auditor/repo_readiness.py", "auditor/agent_tokens.py", "auditor/github_auth.py", "auditor/merge_app.py",
     "auditor/merge_enforcement.py",
-    # whether CI is green on a head, and the one check in that rollup this repo decides itself (its size floor included)
+    # whether CI is green on a head, and the one check in that rollup this repo decides itself, with how it counts a PR's
+    # size (the floor it compares with is in config/limits.yaml, which isn't held)
     "auditor/check_runs.py", "auditor/pre_merge_review.py", "auditor/diff_size.py",
-    # which host the merge credential is sent to, first and after a redirect
-    "auditor/http_credential.py", "auditor/http_open.py",
-    # who is a person on the routes that record a grant: the JWT check and the secret it accepts
-    "auditor/auth.py", "auditor/settings.py",
+    # which host the merge credential is sent to, first and after a redirect; pr_intel's github_graphql sends it to read
+    # the CI rollup and a person's holds
+    "auditor/http_credential.py", "auditor/http_open.py", "auditor/pr_intel.py",
+    # what a patch's tests can read while they run: never the merge App's key file (merge_app.exposed_reason), nor a
+    # token in the host's env (proc.child_env); and the decoys that fail a run that goes looking
+    "auditor/netns.py", "auditor/proc.py", "auditor/tripwire.py",
+    # who is a person on the routes that record a grant: the JWT check and the secret it accepts, and whether an auth
+    # code counts and which env var holds it (auth_mode, auth_code_env)
+    "auditor/auth.py", "auditor/settings.py", "auditor/config.py", "config/ecosystem.yaml",
+    # which model an agent id names (trailers.canonical_model), and so whose rank and grants a PR is judged by
+    "auditor/providers.py",
     # what evidence.py and trust_metrics.py judge by: which changed files are code, and whether a finding came back
     "auditor/change_kinds.py", "auditor/finding_match.py",
     # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
