@@ -1921,7 +1921,7 @@ def merge_counts(parts: list[dict[str, Any]]) -> dict[str, Any]:
         for p in known:
             total.update(p[k])
         out[k] = dict(total.most_common(_TOP_SKIPS))
-    if len(known) < len(parts):
+    if len(known) < len(parts) or any(p.get("partial") for p in known):
         out["partial"] = True
     return out
 

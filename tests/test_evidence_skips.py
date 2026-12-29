@@ -61,6 +61,8 @@ def test_output_with_no_summary_is_unknown_not_zero() -> None:
     one = validator.pytest_counts("2 passed, 1 skipped in 0.10s")
     assert validator.merge_counts([one, {}])["partial"] is True
     assert validator.merge_counts([one, one])["passed"] == 4
+    partial_one = dict(one, partial=True)
+    assert validator.merge_counts([partial_one, one])["partial"] is True
 
 
 def test_all_unknown_runs_are_partial_not_an_empty_record() -> None:

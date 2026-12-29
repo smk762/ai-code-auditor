@@ -284,10 +284,10 @@ def _resolve_agent(row: Mapping[str, Any]) -> str:
 
 
 def _is_skipped_loop_row(row: Mapping[str, Any]) -> bool:
-    if row.get("preflight"):
-        return True
     cost = _safe_usd(row.get("cost_usd"))
     turns = _safe_turns(row.get("turns"))
+    if row.get("preflight") and cost == 0.0 and turns == 0:
+        return True
     if row.get("started") is False and cost == 0.0 and turns == 0:
         return True
     return bool(row.get("box_refused")) and cost == 0.0 and turns == 0

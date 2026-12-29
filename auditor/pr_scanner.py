@@ -191,7 +191,11 @@ class Pass:
 def day_start(now: datetime) -> datetime:
     """The start of *now*'s day on the host's clock: the day the cap counts."""
     local = now.astimezone()
-    return local.replace(hour=0, minute=0, second=0, microsecond=0)
+    if local.tzinfo is not None:
+        naive = local.replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+        return naive.astimezone()
+    began = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return began.astimezone()
 
 
 def spent_today(now: datetime) -> float | None:
