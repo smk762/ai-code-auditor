@@ -263,6 +263,17 @@ def test_a_merged_fix_that_left_the_copy_on_dev_reopens_the_pack(tmp_path: Path,
     assert "its PR merged" in _reopened(tmp_path, mirror, pid)["status_note"]
 
 
+@pytest.mark.parametrize("state", ["red", "conflict"])
+def test_a_merge_counts_though_the_loop_stopped_reading_the_pr(state: str, tmp_path: Path, mirror, caplog) -> None:
+    """The loop never reads a PR again once a person has it, so its record keeps the last state after the merge."""
+    pid = _closed(tmp_path, "resolved")
+    entry = {"pack_id": pid, "repo": "mono", "state": state, "checked_at": LATER, "needs_human": True}
+    _write(tmp_path, {"pack_loop/prs.json": json.dumps({URL: entry})})
+    _stays(tmp_path, mirror, pid, "still open", caplog)
+    _prs(tmp_path, pid, merged=(mirror[1], LATER))
+    assert "its PR merged" in _reopened(tmp_path, mirror, pid)["status_note"]
+
+
 def test_a_fix_whose_pr_was_closed_unmerged_reopens_the_pack(tmp_path: Path, mirror) -> None:
     pid = _closed(tmp_path, "resolved")
     _prs(tmp_path, pid, loop=("closed", LATER))
