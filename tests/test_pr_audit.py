@@ -473,8 +473,10 @@ def test_an_empty_trial_claims_nothing(tmp_path: Path) -> None:
 def test_a_zero_control_bootstrap_draw_does_not_produce_a_conditioned_interval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    audited = [_pr(AUDITED), _pr(AUDITED, 2)]
-    control = [_pr(CONTROL), _pr(CONTROL, 2)]
+    audited_first = _pr(AUDITED)
+    audited = [audited_first, _pr(AUDITED, audited_first + 1)]
+    control_first = _pr(CONTROL)
+    control = [control_first, _pr(CONTROL, control_first + 1)]
     for pr in audited:
         _run(tmp_path, pr)
         _merged(tmp_path, pr, medium=1)
