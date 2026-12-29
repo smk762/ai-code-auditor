@@ -294,13 +294,15 @@
        "outside": true,
        "source": "config/comparisons.yaml:11"
       }
-     ]
+     ],
+     "in_use": true
     }
    ],
    "comparisons_source": "config/comparisons.yaml",
    "comparisons_page": "/ui/trust/comparisons",
    "security_title_pattern": "injection|secret",
-   "note": "The pack loop picks the model by the pack's tier."
+   "note": "The pack loop picks the model by the pack's tier.",
+   "task_routing": false
   }
  },
  "overrides": {

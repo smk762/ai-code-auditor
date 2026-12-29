@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -136,7 +137,7 @@ def test_a_refused_pr_keeps_its_reason_and_is_asked_about_again_only_after_the_w
 def test_off_suspended_or_dry_it_merges_nothing(out: Path, monkeypatch) -> None:
     _follow(out, (1, "a"))
     off = pr_scanner.Bot("merge_bot", "green", enabled=False)
-    assert "is off" in _run(out, _never, who=off).stopped
+    assert "is off (runtime.enabled in config/agents.yaml)" in _run(out, _never, who=off).stopped
     server = Server({1: YES})
     assert _run(out, server, dry_run=True).todo == [_url(1, "a")] and server.asked == []
     monkeypatch.setattr("auditor.suspension.covering", lambda *a, **k: {"id": "s1", "reason": "kill switch"})
@@ -779,3 +780,68 @@ def test_an_opening_diff_two_agents_validated_credits_neither_with_the_next_one(
     server.routes = {1: {"would_merge": False}}
     merge_bot.run(out, WHO, ask=server, view=_at("h2"), now=NOW)
     assert server.validations == []
+
+
+class Actions:
+    """GitHub Actions for :func:`merge_bot.rerun_dev`: one failed dev push run behind each check."""
+
+    def __init__(self, newest: str = "completed", **run) -> None:
+        self.run = {"event": "push", "head_branch": "dev", "status": "completed", "run_attempt": 1, "workflow_id": 9, **run}
+        self.newest = newest  # the status of the workflow's newest push run on dev
+        self.reruns: list[str] = []
+
+    def __call__(self, path: str, *args: str) -> dict:
+        if path.endswith("/rerun-failed-jobs"):
+            assert args == ("--method", "POST")
+            self.reruns.append(path)
+            self.run["run_attempt"] += 1
+            return {}
+        if "/check-runs?" in path:
+            return {"check_runs": [{"conclusion": "failure",
+                                    "details_url": "https://github.com/acme/a/actions/runs/77/job/5"}]}
+        if path == "repos/acme/a/actions/workflows/9/runs?branch=dev&event=push&per_page=1":
+            return {"workflow_runs": [{"id": 78, "status": self.newest}]}
+        assert path == "repos/acme/a/actions/runs/77"
+        return self.run
+
+
+def test_a_failed_run_on_dev_is_rerun_once_ever() -> None:
+    gh = Actions()
+    assert merge_bot.rerun_dev("acme/a", {"pytest (2)": "d1", "pytest (4)": "d1"}, gh=gh) == [77]
+    assert merge_bot.rerun_dev("acme/a", {"pytest (2)": "d1"}, gh=gh) == []
+    assert gh.reruns == ["repos/acme/a/actions/runs/77/rerun-failed-jobs"]
+
+
+@pytest.mark.parametrize("run", [{"event": "pull_request"}, {"head_branch": "main"}, {"status": "in_progress"},
+                                 {"run_attempt": 2}])
+def test_only_a_finished_first_push_run_on_dev_is_rerun(run: dict) -> None:
+    gh = Actions(**run)
+    assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=gh) == [] and gh.reruns == []
+
+
+def test_a_failed_run_is_not_rerun_while_a_newer_one_runs_on_dev() -> None:
+    gh = Actions(newest="in_progress")  # with cancel-in-progress, a rerun would cancel it: the fix's own run, say
+    assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=gh) == [] and gh.reruns == []
+    gh.newest = "completed"
+    assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=gh) == [77]
+
+
+def test_a_rerun_github_refuses_leaves_the_pass_standing() -> None:
+    def refused(*_a):
+        raise subprocess.CalledProcessError(1, "gh")
+    assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=refused) == []
+
+
+def test_a_merge_refused_for_a_red_dev_starts_the_failed_run_again(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"))
+    asked: list[tuple[str, dict]] = []
+    monkeypatch.setattr(merge_bot, "rerun_dev", lambda slug, red: asked.append((slug, red)) or [77])
+
+    def ask(method: str, path: str, body: dict | None, agent: str) -> dict:
+        if method == "GET":
+            return {"route": YES}
+        return {"merged": False, "outcome": "refused", "codes": ["dev_red"], "red_on_dev": {"pytest": "d1"},
+                "reasons": ["dev is red (pytest at d1)"]}
+    rep = _run(out, ask)
+    assert asked == [("acme/a", {"pytest": "d1"})] and "started again, once" in rep.left[_url(1, "a")]
+    assert rep.merged == []
