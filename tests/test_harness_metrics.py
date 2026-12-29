@@ -281,6 +281,37 @@ def test_a_day_straddling_the_logs_start_is_not_a_day(tmp_path: Path) -> None:
     assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["manual"] == 1
 
 
+def test_a_truncated_days_rows_are_not_a_move_the_margin_misses(tmp_path: Path) -> None:
+    """That day is not in the day sample, so its rows are not in the reading. Left in, a steady week reads as a rise
+    and the margin, taken from the whole days, is 0: the nightly would call the inclusive rate the effect."""
+    _days(tmp_path, T0 - 7 * DAY + timedelta(hours=12), [0.0])
+    _days(tmp_path, T0 - 6 * DAY, [0.5] * 6)
+    _days(tmp_path, T0, [0.5] * 7)
+    logs = hm.Logs(tmp_path)
+    name = "pack_loop_resolve_rate"
+    before, after = (T0 - 7 * DAY, T0), (T0, T0 + 7 * DAY)
+    assert hm.read(logs, name, *before) == {"value": 0.5, "n": 180}
+    assert hm.margin(logs, name, before, after) == 0.0
+    _add(tmp_path, before={"value": 0.4286, "n": 210, "min_n": 30})  # the inclusive rate, rounded as read() rounds
+    assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["manual"] == 1
+
+
+def test_a_truncated_days_hours_are_not_a_quieter_week(tmp_path: Path) -> None:
+    """Half a day of the same work is fewer hours, not a quieter week. Counted in the before reading, it is a rise the
+    margin cannot explain."""
+    rows = [{"at": (T0 - 7 * DAY + timedelta(hours=12)).isoformat(), "route": "/audit/validate_patch", "ms": 3_600_000}]
+    for i in range(-6, 7):
+        for hour in (0, 12):
+            rows.append({"at": (T0 + i * DAY + timedelta(hours=hour)).isoformat(),
+                         "route": "/audit/validate_patch", "ms": 3_600_000})
+    (tmp_path / "api_actions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    logs = hm.Logs(tmp_path)
+    name = "validate_patch_hours_per_week"
+    before, after = (T0 - 7 * DAY, T0), (T0, T0 + 7 * DAY)
+    assert hm.read(logs, name, *before)["value"] == hm.read(logs, name, *after)["value"] == 14.0
+    assert hm.margin(logs, name, before, after) == 0.0
+
+
 def _transcript(out: Path, name: str, at: datetime, command: str = "", result: str = "") -> None:
     d = out / "pack_loop" / "transcripts"
     d.mkdir(parents=True, exist_ok=True)
