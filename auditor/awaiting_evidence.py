@@ -190,7 +190,7 @@ def _to_person(o: Outcome, have_lower: set[str]) -> bool:
     """Whether giving up on a PR puts ``needs-human`` on: not when it only lacks proof (``weak``), which would stop the
     agents who could write the test, unless it re-lands a revert, which only a person can clear; and never after a
     person's ``hold-lifted`` (house rules §8)."""
-    return (o.result != "weak" or o.relands) and pr_labels.HOLD_LIFTED not in have_lower
+    return (o.result != "weak" or o.relands) and not pr_labels.answered(have_lower)
 
 
 def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]]:
@@ -202,7 +202,7 @@ def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]
     if o.result == "proven":
         # a sensitive diff the labels missed: proof clears the evidence flags, never the hold (#1456),
         # unless a person explicitly added hold-lifted.
-        lifted = pr_labels.HOLD_LIFTED in have_lower
+        lifted = pr_labels.answered(have_lower)
         held = [] if lifted else [x for x in ((NEEDS_HUMAN, *o.held) if o.held else ()) if x.lower() not in have_lower]
         return held, [x for x in (LABEL, LEGACY, *sorted(pr_labels.EVIDENCE_REASONS), SWEEP_FAILED) if x.lower() in have_lower]
     reason = _HANDOFF_REASON.get(o.result) or (

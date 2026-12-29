@@ -291,6 +291,11 @@ class Verdict:
                 and NEEDS_EVIDENCE not in self.want and may_ready(self.reasons, [*current, *self.want]))
 
 
+def answered(have: Iterable[str]) -> bool:
+    """Whether a person answered the PR's hold: they lifted it, or approved the PR for the landing queue."""
+    return not {HOLD_LIFTED, APPROVED_TO_LAND}.isdisjoint(have)
+
+
 def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
     """``(add, remove)`` to bring labels *current* to verdict *v*. Changes nothing when the PR couldn't be read.
     Respects ``hold-lifted`` and ``approved-to-land`` by not re-adding ``needs-human`` or ``touches-*``: a person answered. Removes only evidence labels, and
@@ -299,7 +304,7 @@ def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
     if not v.readable:
         return [], []
     have = {c.lower() for c in current}
-    lifted = HOLD_LIFTED in have or APPROVED_TO_LAND in have
+    lifted = answered(have)
     add = [
         n for n in v.want
         if n.lower() not in have and not (lifted and (n == NEEDS_HUMAN or n in TOUCHES))

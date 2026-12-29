@@ -92,11 +92,11 @@ class FakeGitHub:
     def merge_into(self, slug: str, branch: str, sha: str, message: str) -> str:
         assert branch != "dev", "the queue lands through GitHub's merge of the PR, never by a push"
         tree, new = self.commits[self.branches[branch]][0], self.commits[sha][0]
-        if any({new[0], c} in self.conflicts for c in tree):
+        if any({x, c} in self.conflicts for c in tree for x in new):
             raise landing_queue.Conflict(sha)
-        if new[0] in tree:
+        if not (more := [x for x in new if x not in tree]):
             return ""
-        self.branches[branch] = self._commit((*tree, *new), [self.branches[branch], sha])
+        self.branches[branch] = self._commit((*tree, *more), [self.branches[branch], sha])
         return self.branches[branch]
 
     def commit(self, slug: str, sha: str) -> tuple[str, list[str]]:
@@ -137,6 +137,9 @@ class FakeGitHub:
                  "conclusion": None if self.running else c, "checkSuite": {"workflowRun": {"databaseId": 1, "workflow": {"name": w}}}}
                 for w, n, c in rows]}}}
 
+    def contains(self, slug: str, commit: str, head: str) -> bool:
+        return set(self.commits[commit][0]) <= set(self.commits[head][0])
+
     def finished_checks(self, slug: str, sha: str) -> list[dict]:
         return []
 
@@ -148,7 +151,8 @@ class FakeGitHub:
                 raise urllib.error.HTTPError("u", err[1], "no", Message(), None)
         p = self.prs[number]
         assert sha == p["head"] and p["state"] == "open"
-        self.branches["dev"] = self._commit((*self.commits[self.branches["dev"]][0], *self.commits[sha][0]),
+        tree = self.commits[self.branches["dev"]][0]
+        self.branches["dev"] = self._commit((*tree, *(x for x in self.commits[sha][0] if x not in tree)),
                                             [self.branches["dev"], sha])
         p["state"] = "merged"
         return {"merged": True, "sha": self.branches["dev"]}
@@ -292,7 +296,7 @@ def test_a_failure_dev_has_too_blames_nobody_and_the_fix_still_lands(world) -> N
     world.hub.bad = {"broken"}
     world.hub.pr(1)
     world.run(6)
-    assert len(world.hub.ci_runs) == 1 and world.told == [], "it waits, and doesn't test the same thing again"
+    assert len(world.hub.ci_runs) == 2 and world.told == [], "one more try for a flaky test, then it waits"
     world.hub.pr(2)  # the fix
     dev_ci = world.hub.dev_ci
     world.hub.dev_ci = lambda slug, sha: (_green if "c2" in world.hub.commits[sha][0] else dict)(dev_ci(slug, sha))
@@ -342,6 +346,84 @@ def test_a_pr_that_conflicts_with_dev_leaves_and_one_that_conflicts_with_the_bat
     assert world.hub.dev == ("x", "c2", "c3")
 
 
+def _broken_dev(world, *, fix: int) -> None:
+    """``dev`` holds "broken", which is red until PR *fix* is in; that PR has merged ``dev`` in."""
+    world.hub.land_by_hand("broken")
+    world.hub.pr(fix)
+    world.hub.commits[f"head{fix}"] = (("broken", f"c{fix}"), ["base"])
+    dev_ci = world.hub.dev_ci
+
+    def ci(slug: str, sha: str) -> dict:
+        tree = world.hub.commits[sha][0]
+        red = "broken" in tree and f"c{fix}" not in tree or world.hub.bad & set(tree)
+        world.hub.checks.setdefault(sha, [("Lint", "ruff", "SUCCESS"), ("Tests", "pytest", "FAILURE" if red else "SUCCESS")])
+        return dev_ci(slug, sha)
+    world.hub.dev_ci = ci
+
+
+def test_the_fix_for_dev_lands_though_it_was_batched_with_a_pr_that_breaks_the_same_check(world) -> None:
+    _broken_dev(world, fix=1)
+    world.hub.pr(2)
+    world.hub.pr(3)
+    world.hub.bad = {"c2"}
+    world.run(3)
+    assert world.hub.dev == ("broken", "c1"), "it goes first, alone"
+    world.run(12)
+    assert world.hub.dev == ("broken", "c1", "c3") and [n for n, _ in world.told] == [2]
+
+
+def test_a_flaky_run_of_the_fix_for_dev_doesnt_park_it(world) -> None:
+    _broken_dev(world, fix=1)
+    world.run()
+    world.hub.checks[world.hub.ci_runs[0]] = [("Lint", "ruff", "SUCCESS"), ("Tests", "pytest", "FAILURE")]
+    world.run(2)
+    assert world.hub.dev == ("broken", "c1")
+
+
+def test_two_prs_that_fix_dev_only_together_land_once_they_are_approved_again(world) -> None:
+    world.hub.land_by_hand("broken")
+    dev_ci = world.hub.dev_ci
+
+    def ci(slug: str, sha: str) -> dict:
+        world.hub.bad = set() if {"c1", "c2"} <= set(world.hub.commits[sha][0]) else {"broken"}
+        return dev_ci(slug, sha)
+    world.hub.dev_ci = ci
+    world.hub.pr(1)
+    world.run(4)
+    world.hub.pr(2)
+    world.run(6)
+    assert world.why(1) == world.why(2) == "dev_red" and world.told == []
+    for n in (1, 2):
+        world.hub.prs[n]["events"].append(_label(at=world.minute))
+    world.run(3)
+    assert world.hub.dev == ("broken", "c1", "c2")
+
+
+@pytest.mark.parametrize("status", [403, 502])
+def test_an_outage_fails_the_pass_and_costs_no_pr_its_place(world, status: int) -> None:
+    world.hub.pr(1)
+    world.hub.merge_errors = [(1, status)] * 5
+    got = [world.run()["repos"]["demo"] for _ in range(12)]
+    assert sum("failed" in g for g in got) == 5 and world.told == [] and world.hub.dev == ("c1",)
+
+
+def test_a_title_cant_switch_ci_off(world) -> None:
+    said = []
+    world.hub.pr(1)
+    merge_into, merge, approved = world.hub.merge_into, world.hub.merge, world.hub.approved
+
+    def titled(slug: str) -> dict:
+        got = approved(slug)
+        for n in got["nodes"]:
+            n["title"] = "Change [skip ci]"
+        return got
+    world.hub.approved = titled
+    world.hub.merge_into = lambda slug, branch, sha, message: (said.append(message), merge_into(slug, branch, sha, message))[1]
+    world.hub.merge = lambda slug, n, *, sha, message: (said.append(message), merge(slug, n, sha=sha, message=message))[1]
+    world.run(2)
+    assert len(said) == 2 and not any("[skip ci]" in m for m in said)
+
+
 def test_ci_that_never_ends_for_one_pr_doesnt_hold_up_the_others(world) -> None:
     for n in (1, 2):
         world.hub.pr(n)
@@ -369,6 +451,8 @@ def test_a_pr_github_keeps_refusing_leaves_and_the_others_land(world, where: str
                 raise urllib.error.HTTPError("u", 422, "no", Message(), None)
             return real(slug, branch, sha, message)
         world.hub.merge_into = refuse
+    world.run()
+    assert world.told == [], "one pass is one try"
     world.run(12)
     assert world.hub.dev == ("c2",) and [n for n, _ in world.told] == [1]
 
@@ -388,10 +472,6 @@ def test_a_pr_whose_commits_another_one_holds_keeps_its_place(world) -> None:
     world.hub.pr(1)
     world.hub.pr(2)
     world.hub.commits["head1"] = (("c1", "c2"), ["base"])
-    merge_into = world.hub.merge_into
-    world.hub.merge_into = lambda slug, branch, sha, message: (
-        "" if set(world.hub.commits[sha][0]) <= set(world.hub.commits[world.hub.branches[branch]][0])
-        else merge_into(slug, branch, sha, message))
     world.hub.bad = {"c1"}
     world.run(8)
     assert world.hub.dev == ("c2",) and [n for n, _ in world.told] == [1]
