@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Weekly hunt:** a finding an open pack already covers is counted as known, also when the pack carries the mirror's
+  absolute path. Until now all were counted new, so `new_per_usd` read too high.
 - **Google usage:** a failed Cloud Monitoring read always shows "Not up to date"; a stale Antigravity quota no longer
   hides it.
 - **Findings over time:** "left to do" takes off the resolved and obsolete packs of every repo it counts, also after a
