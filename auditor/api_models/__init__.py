@@ -9,7 +9,7 @@ missing here still reaches an agent that reads the route, and the mismatch fails
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -19,6 +19,24 @@ class Shape(BaseModel):
     the app's types) name it."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class ForgeRef(Shape):
+    """A pull request or an issue on GitHub. ``kind`` is "" when the reference didn't say which."""
+
+    url: str
+    label: str
+    kind: Literal["PR", "issue", ""]
+
+
+class Blocked(Shape):
+    """Why a pack is left out of hand-offs: an agent reported that its fix lives in another repo."""
+
+    agent: str
+    at: str
+    message: str
+    unblocked_by: ForgeRef | None
+    mentioned: list[ForgeRef]
 
 
 def answers(model: Any) -> dict[int | str, dict[str, Any]]:

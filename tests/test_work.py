@@ -163,6 +163,13 @@ def test_packs_blocked_on_another_repo_take_no_place_in_the_next_hand_off(tmp_pa
     q = work.queue(tmp_path, "r")
     assert q["next_up"] == ["lower"] and q["open"] == work.MAX_HANDOFF + 1
     assert work.handoff(tmp_path, "r", q["next_up"], base_url="http://h")["ids"] == ["lower"]
+    assert q["blocked"] == work.MAX_HANDOFF
+    why = {r["id"]: r["blocked"] and r["blocked"]["message"] for r in q["rows"]}
+    assert why["b00"] == "the fix belongs in another repo" and why["lower"] is None
+    assert (work.pack_row(tmp_path, "b00") or {})["blocked"] and (work.pack_row(tmp_path, "lower") or {})["blocked"] is None
+    write_index(tmp_path, [entry("b00", status="claimed")])  # not up for a hand-off anyway: nothing to say
+    q = work.queue(tmp_path, "r")
+    assert q["blocked"] == 0 and q["rows"][0]["blocked"] is None
 
 
 def test_the_queue_lists_every_repo_when_none_is_named(tmp_path: Path) -> None:
@@ -451,9 +458,15 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     assert trailers.LOOP_PR_STEP in loop["prompt"] and trailers.PR_STEP not in loop["prompt"]
     for said in ("watch CI,", "GET /audit/house-rules", "/audit/autonomy/decide"):
         assert said not in loop["prompt"]
-    # only the last step and the several-packs note differ, and the page's copy line and URL are the same
+    # only the claim (the loop dealt it the pack: tests/test_reserved_packs.py), the last step and the several-packs note
+    # differ, and the page's copy line and URL are the same
+    claim = '{"status":"claimed","take_reserved":true}'
+    assert claim in loop["prompt"] and "take_reserved" not in page["prompt"]
     assert work.SEVERAL_PACKS in page["prompt"] and work.SEVERAL_PACKS not in loop["prompt"]
-    assert loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP) == page["prompt"].replace(work.SEVERAL_PACKS, "")
+    assert (loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP).replace(claim, '{"status":"claimed"}')
+            .replace(" take_reserved is for the pack you were given: claim any other pack without it, and leave one that "
+                     "gets a 409.", "")
+            == page["prompt"].replace(work.SEVERAL_PACKS, "").replace(", or it is reserved for a comparison", ""))
     assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))

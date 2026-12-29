@@ -1,5 +1,5 @@
 import type { Json } from "@/lib/api";
-import { int, SEVERITIES, words } from "@/lib/format";
+import { int, plural, SEVERITIES, words } from "@/lib/format";
 
 export type Night = Json<"/audit/night.json">;
 export type Session = NonNullable<Night["session"]>;
@@ -39,4 +39,17 @@ export function missionCounts(counts: Record<string, number>): Record<string, nu
   const known = { COMPLETED: counts.COMPLETED ?? 0, PARTIAL: counts.PARTIAL ?? 0, ESCALATE: (counts.ESCALATE ?? 0) + (counts.ESCALATED ?? 0), FAILED: counts.FAILED ?? 0 };
   const other = Object.entries(counts).reduce((a, [s, n]) => a + (s in known || s === "ESCALATED" ? 0 : n || 0), 0);
   return { ...known, OTHER: other };
+}
+
+/** What to say when nothing needs attention: how the missions ended, as counted. A partial mission, or one with no
+ *  result, is no problem to list, but it didn't complete. Scanners and decisions come from the night's record, so
+ *  without one nothing is said for them. */
+export function allClear(s: Pick<Session, "mission_counts" | "missions_total" | "mithrandir_generated_at">): string {
+  const { COMPLETED = 0, PARTIAL = 0, OTHER = 0 } = missionCounts(s.mission_counts);
+  const rest = [PARTIAL && `${int(PARTIAL)} partial`, OTHER && `${int(OTHER)} with no result this page can read`].filter(Boolean).join(", ");
+  const missions = !s.missions_total ? "no mission left a file"
+    : COMPLETED === s.missions_total ? "every mission completed"
+      : `no mission failed, and ${int(COMPLETED)} of ${plural(s.missions_total, "mission")} completed (${rest})`;
+  return s.mithrandir_generated_at ? `Nothing: ${missions}, every scanner ran and no decisions are pending.`
+    : `Nothing listed: ${missions}. The session left no record, so its scanners and decisions are unknown.`;
 }

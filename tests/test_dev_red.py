@@ -25,6 +25,12 @@ def _run(name: str, conclusion: str, at: str = "2026-12-24T18:00:00Z", status: s
             "completed_at": at if status == "completed" else None}
 
 
+def _ago(minutes: int) -> str:
+    """A timestamp *minutes* before now. The wait these tests count against is :data:`dev_blocked.WAIT`, and the pass
+    reads the real clock, so a date written down here names the day the test was written and fails later."""
+    return (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class Forge:
     """GitHub for the tests: each PR's red checks and labels, dev's runs, and every path that was read."""
 
@@ -33,6 +39,8 @@ class Forge:
         self.heads = {n: f"h{n}" for n in red}
         self.dev_down = self.label_down = False
         self.labelled_at = ""
+        self.behind = 3  # commits of dev each PR lacks
+        self.pr_at = "2026-12-24T18:00:00Z"  # when the PRs' red checks last ran
         self.label_events: dict[int, str] = {}  # when this fixed forge put a label on, per PR
 
     def api(self, path: str, _jq: str) -> list[dict]:
@@ -40,7 +48,7 @@ class Forge:
         if "/commits/dev/" in path and self.dev_down:
             raise subprocess.CalledProcessError(1, "gh")
         if "/compare/" in path:
-            return [{"behind_by": 3}]
+            return [{"behind_by": self.behind}]
         if "/events" in path:
             # a label this forge put on is an event on it: the pass parks a PR now, so the wait runs from now
             n = int(path.split("/issues/", 1)[1].split("/", 1)[0])
@@ -51,7 +59,7 @@ class Forge:
         if "/commits/dev/" in path:
             return self.dev
         n = next(n for n, head in self.heads.items() if f"/commits/{head}/" in path)
-        return [_run(name, "failure") for name in self.red[n]]
+        return [_run(name, "failure", self.pr_at) for name in self.red[n]]
 
     def view(self, url: str) -> dict:
         n = int(url.rsplit("/", 1)[1])
@@ -189,15 +197,41 @@ def test_a_cant_fix_asks_dev_again_since_it_may_have_broken_meanwhile(loop, monk
 
 def test_a_parked_pr_comes_back_with_no_attempt_used_once_dev_passes(loop, monkeypatch) -> None:
     forge = Forge({1: ["adr"]}, [_run("adr", "failure")])
+    forge.pr_at = _ago(60)  # red an hour ago, so the PR is well inside dev_blocked.WAIT as the pass reads the clock
     loop(forge)
     monkeypatch.setitem(dev_blocked.release.__kwdefaults__, "unlabel", lambda _u: forge.labels[1].clear())
     assert loop(forge) == [] and forge.labels[1] == ["blocked-by-dev"]  # dev still fails: it waits
-    forge.dev = [_run("adr", "success", "2026-12-24T23:00:00Z")]
+    forge.dev = [_run("adr", "success", _ago(30))]
     assert loop(forge) == [] and forge.labels[1] == [] and loop.results[0].error.startswith("blocked-by-dev: merge")
     entry = loop.prs()[_url(1)]
     assert entry["fixes"] == 0 and not entry["needs_human"] and not entry["dev_red"]
     loop(forge)
     assert loop.results[0].state == "conflict"  # dev, which has the fix, is merged in next
+
+
+def test_a_let_go_pr_red_on_its_own_account_gets_its_session_on_the_next_pass(loop, monkeypatch) -> None:
+    forge = Forge({1: ["adr"]}, [_run("adr", "failure")])
+    monkeypatch.setitem(dev_blocked.release.__kwdefaults__, "unlabel", lambda _u: forge.labels[1].clear())
+    loop(forge)
+    forge.behind = 0
+    assert loop(forge) == [] and forge.labels[1] == ["blocked-by-dev"]  # dev still fails: not let go to be parked again
+    forge.dev = [_run("adr", "success", "2026-12-24T19:00:00Z")]
+    assert loop(forge) == [] and loop.results[0].error.startswith("blocked-by-dev: clear") and forge.labels[1] == []
+    assert loop(forge, scan=True) == [1] and forge.labels[1] == []
+
+
+def test_a_pr_whose_blocker_is_gone_but_red_on_dev_too_is_parked_for_dev_once(loop, monkeypatch) -> None:
+    forge = Forge({1: ["adr"]}, [_run("adr", "failure")])
+    forge.labels[1] = ["waiting-for-pr"]
+    api = forge.api
+    monkeypatch.setattr(forge, "api", lambda path, jq: [{"body": "", "draft": False}] if path.endswith("/pulls/1")
+                        else api(path, jq))
+    monkeypatch.setitem(dev_blocked.release.__kwdefaults__, "unlabel", lambda _u: forge.labels[1].clear())
+    seen = []
+    for _ in range(4):
+        assert loop(forge) == []
+        seen.append(list(forge.labels[1]))
+    assert seen == [[], ["blocked-by-dev"], ["blocked-by-dev"], ["blocked-by-dev"]]
 
 
 def test_the_pr_that_fixes_dev_is_worked_when_red_for_anything_else_or_its_label_is_taken_off(loop) -> None:
@@ -257,3 +291,26 @@ def test_the_conflict_bot_letting_one_go_takes_it_off_the_count(loop, monkeypatc
                     per_session_usd=3, view=forge.view, ci=lambda *_a, **_k: [], spent=lambda _n: 0.0,
                     month=lambda: 100.0, preflight=lambda _b: "ok", now=NOW)
     assert forge.labels[1] == [] and dev_blocked.waiting(loop.prs()) == {}
+
+
+def _route_log(out: Path, *rows: tuple[int, str, list[str]]) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(UTC)
+    (out / "server_merges.jsonl").write_text("".join(json.dumps({
+        "at": (now - timedelta(minutes=ago)).isoformat(), "repo": "demo", "outcome": outcome, "codes": codes,
+        "red_on_dev": {"pytest": "d1"} if "dev_red" in codes else {}}) + "\n" for ago, outcome, codes in rows))
+
+
+@pytest.mark.parametrize("rows, told", [
+    ([(90, "refused", ["dev_red"]), (50, "refused", ["dev_red"]), (10, "refused", ["dev_red"])], True),
+    ([(30, "refused", ["dev_red"]), (10, "refused", ["dev_red"])], False),  # not an hour yet
+    ([(90, "refused", ["dev_red"]), (50, "merged", []), (10, "refused", ["dev_red"])], False),  # merged since
+    ([(200, "refused", ["dev_red"]), (150, "refused", ["dev_red"])], False),  # over
+    ([(300, "refused", ["dev_red"]), (10, "refused", ["dev_red"])], False),  # an earlier hold, and a new one
+    ([(90, "refused", ["draft"]), (10, "refused", ["draft"])], False),
+])
+def test_a_red_dev_that_holds_every_merge_for_an_hour_is_told(tmp_path: Path, rows: list, told: bool) -> None:
+    _route_log(tmp_path, *rows)
+    got = [c for c in watchdog.check_dev_red(output_dir=tmp_path) if c.status == "warn"]
+    assert [c.name for c in got] == (["dev_red:demo:merges"] if told else [])
+    assert not told or "pytest" in got[0].detail

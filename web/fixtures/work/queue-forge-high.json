@@ -38,7 +38,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0143",
@@ -57,7 +58,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0009",
@@ -76,7 +78,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0007",
@@ -95,7 +98,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0021",
@@ -114,7 +118,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0072",
@@ -133,7 +138,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0085",
@@ -152,7 +158,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0016",
@@ -171,7 +178,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0146",
@@ -190,7 +198,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0002",
@@ -209,7 +218,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0083",
@@ -228,7 +238,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0141",
@@ -247,7 +258,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0061",
@@ -266,7 +278,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0022",
@@ -285,7 +298,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0105",
@@ -304,7 +318,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0147",
@@ -323,7 +338,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0003",
@@ -342,7 +358,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0001",
@@ -361,7 +378,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   }
  ],
  "total": 18,
@@ -393,6 +411,7 @@
   "unbounded_retry"
  ],
  "open": 14,
+ "blocked": 0,
  "next_up": [
   "pack-forge-0153",
   "pack-forge-0143",

@@ -206,44 +206,59 @@ def source_hits(source: str, path: str, rules: list[str], *, cdir: Path | None =
 
     None when the scan couldn't run or didn't read all of *source*, *source* is Python that doesn't parse, or the
     catalogue lacks one of *rules*: that is never "no hits" (#771)."""
-    source = source.removeprefix("\ufeff")  # ast.parse refuses a BOM in a str; a file may start with one
-    if len(source.encode("utf-8", "replace")) > SOURCE_MAX_BYTES:
-        return None
-    if path.endswith(".py"):
-        try:
-            ast.parse(source)
-        except (SyntaxError, ValueError):
-            return None  # the rules skip what they can't parse, so the file would read as clean
+    found = sources_hits({path: source}, rules, cdir=cdir)
+    return None if found is None else found[path]
+
+
+def sources_hits(sources: dict[str, str], rules: list[str], *,
+                 cdir: Path | None = None) -> dict[str, list[tuple[str, int]]] | None:
+    """:func:`source_hits` for several files in one scan, by path: None when it can't answer for every one of them."""
+    where = ", ".join(sorted(sources)[:3])
+    texts = {path: source.removeprefix("\ufeff")  # ast.parse refuses a BOM in a str; a file may start with one
+             for path, source in sources.items()}
+    for path, source in texts.items():
+        if len(source.encode("utf-8", "replace")) > SOURCE_MAX_BYTES:
+            return None
+        if path.endswith(".py"):
+            try:
+                ast.parse(source)
+            except (SyntaxError, ValueError):
+                return None  # the rules skip what they can't parse, so the file would read as clean
+    placed: dict[str, str] = {}  # the path as the scan reports it -> the caller's
     try:
         cdir = cdir or catalogue_dir()
         if cdir is None:
             return None
         with tempfile.TemporaryDirectory(prefix="suite-source-") as tmp:
             root = Path(tmp).resolve()
-            target = fs.safe_join(root, path, label="path")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(_WAIVER.sub("waived", source), encoding="utf-8")
+            for path, source in texts.items():
+                target = fs.safe_join(root, path, label="path")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(_WAIVER.sub("waived", source), encoding="utf-8")
+                placed[target.relative_to(root).as_posix()] = path
             r = _run(cdir, ["scan", "--root", str(root), "--json"], timeout=SOURCE_TIMEOUT_S)
             data = json.loads(r.stdout or "null") if r.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        logger.warning("suite rules: could not scan %s: %s", path, exc)
+        logger.warning("suite rules: could not scan %s: %s", where, exc)
         return None
     # check.py exits 0 when semgrep timed out on the file or read only part of it, and says so on stderr. A full
     # scan prints nothing there, so anything at all counts: argus-ci may reword the message.
     if r.stderr.strip():
-        logger.warning("suite rules: %s was not fully checked: %s", path, r.stderr.strip()[-300:])
+        logger.warning("suite rules: %s was not fully checked: %s", where, r.stderr.strip()[-300:])
         return None
     known, hits = (data.get("rules"), data.get("hits")) if isinstance(data, dict) else (None, None)
     if not isinstance(known, dict) or not isinstance(hits, list) or not set(rules) <= set(known):
-        logger.warning("suite rules: no usable answer for %s on %s", ", ".join(rules), path)
+        logger.warning("suite rules: no usable answer for %s on %s", ", ".join(rules), where)
         return None
-    out = []
+    out: dict[str, list[tuple[str, int]]] = {path: [] for path in sources}
     for h in hits:
         if not isinstance(h, dict) or not isinstance(h.get("line"), int) or h["line"] < 1:
             return None  # a hit that can't be placed may be one of ours
         if h.get("rule") in rules:
-            out.append((h["rule"], h["line"]))
-    return sorted(out)
+            if (at := placed.get(str(h.get("path")))) is None:
+                return None
+            out[at].append((h["rule"], h["line"]))
+    return {path: sorted(found) for path, found in out.items()}
 
 
 def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, *,

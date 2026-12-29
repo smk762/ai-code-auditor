@@ -71,7 +71,7 @@ from argus_cortex.fs import PathRefused, is_within, safe_name
 from auditor import (action_log, agent_tokens, gpu_lease, http_credential, http_open, local_models, lost_tests,
                      model_scope, pack_feedback, review_findings, secret_screen, session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
-from auditor.model_outage import SPENDING_CAP, SPENDING_CAP_WHY, NoKey, dead_key, session_end, session_error
+from auditor.model_outage import SPENDING_CAP, SPENDING_CAP_WHY, NoKey, dead_key, never_sent, session_end, session_error
 from auditor.outside_models import ENDPOINTS
 from auditor.providers import (BY_ID, LOCAL, api_key, billed_tokens, cached_tokens, is_free_variant, key_var,
                                provider_of)
@@ -94,6 +94,10 @@ MAX_SESSION_S = 5400        # wall clock, as a Claude session's (pack_loop.run_s
 EXTRA_TURNS = 10           # once, for a session that has edited a file by MAX_TURNS (see _edited)
 LOW_TURNS = 5              # from here on the model is told to wrap up
 MAX_NUDGES = 2             # replies without a tool call before the session ends
+# A local model's replies cut off while it was still thinking, after which it stops thinking for the session. Each one
+# is sent again at once without thinking. On 8 packs that had ended silent, all 23 such turns then called a tool, while
+# a 20,000-token cap mostly gave the loop longer to run (qwen3.6:35b-a3b, 2026-12-28).
+MAX_RUNAWAYS = 2
 MAX_SUMMARY_CHARS = 1500
 CHARS_PER_TOKEN = 3.0      # low on purpose: the worst case of a turn must not be under-priced
 BUSY_WAIT_S = 1800         # how long a validation waits on 429s in all
@@ -529,7 +533,8 @@ class AgentApi:
         return self._open("GET", f"/audit/packs/{urllib.parse.quote(pack_id)}/brief", None).decode("utf-8", "replace")
 
     def claim(self, pack_id: str) -> None:
-        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status", {"status": "claimed"})
+        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status",
+                   {"status": "claimed", "take_reserved": True})  # the loop, or a person, dealt it this pack
 
     def feedback(self, pack_id: str, category: str, message: str, agent: str) -> None:
         self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/feedback",
@@ -633,8 +638,11 @@ class Chat:
     prompt_sha: str = ""    # the version of its system prompt and tools (session_archive.prompt_sha)
     served: list[str] = field(default_factory=list)  # the model names the provider said answered, in order seen
     refused: bool = False   # the provider turned the last call away (_turned_away)
+    answered: bool = False  # the provider answered a try, or billed one it failed
+    lost: int = 0           # tries that got no answer, charged their worst case
     outage: str = ""        # what the error that ended it says of the provider (model_outage.session_error)
     server: local_models.Server | None = None  # a local model's, for the session (converse)
+    runaways: int = 0       # a local model's replies cut off while it was still thinking (_runaway)
     archived: str = ""      # the kept conversation's file name (session_archive.save_chat)
 
     def _size(self) -> int:
@@ -667,17 +675,29 @@ class Chat:
         messages = secret_screen.screen_request(self.messages, where=self.note)
         self.turns += 1
         try:
-            return with_retries(lambda: server.chat(self.model, messages, tools, prompt_tokens=prompt,
-                                                    max_tokens=MAX_OUTPUT_TOKENS, post=self.post),
-                                retries=3, base_delay_s=10.0, what=f"{self.model} turn {self.turns}",
-                                retry_if=lambda exc: _transient(exc) and not isinstance(exc, requests.Timeout))
+            def ask(think: bool) -> dict[str, Any]:
+                return with_retries(lambda: server.chat(self.model, messages, tools, prompt_tokens=prompt,
+                                                        max_tokens=MAX_OUTPUT_TOKENS, think=think, post=self.post),
+                                    retries=3, base_delay_s=10.0, what=f"{self.model} turn {self.turns}",
+                                    retry_if=lambda exc: _transient(exc) and not isinstance(exc, requests.Timeout))
+
+            think = self.runaways < MAX_RUNAWAYS
+            data = ask(think)
+            if think and _runaway(data):
+                self.runaways += 1
+                _, tin, cached, tout, usd = self._book(data.get("usage") or {}, ":runaway")
+                self.trace.append({"turn": self.turns, "in": tin, "cached": cached, "out": tout, "usd": round(usd, 6),
+                                   "calls": 0, "runaway": self.runaways})
+                data = ask(False)
+            return data
         except requests.ConnectionError:
             self.refused = not self.trace  # the server is off: nothing was tried, so a PR keeps its attempt
             raise
 
-    def _book(self, usage: dict[str, Any], tail: str = "") -> tuple[int, int, int, int, float]:
+    def _book(self, usage: dict[str, Any], tail: str = "", said: str = "") -> tuple[int, int, int, int, float]:
         """Charge one reply's *usage* to the ledger and the session: its prompt tokens, those billed in full, those read
-        from the cache, the output tokens, and dollars. *tail* sets a failed try's row apart from its turn's."""
+        from the cache, the output tokens, and dollars. *tail* sets a failed try's row apart from its turn's; *said* is
+        added to the note of a try that got no answer, whose *usage* is our guess."""
         prompt, tout = billed_tokens(usage)
         # every turn resends the conversation, and the provider reads most of it from its cache: that part
         # bills at the cache rate, as on the invoice (the turn's worst case assumes no cache at all).
@@ -685,12 +705,15 @@ class Chat:
         cached = cached_tokens(usage) if cache_rate_known(self.model) else 0
         tin = prompt - cached
         try:
-            usd = get_ledger().record(self.lane, self.model, tin, tout, cache_read=cached, note=self.note,
+            usd = get_ledger().record(self.lane, self.model, tin, tout, cache_read=cached, note=self.note + said,
                                       agent=self.agent, key=f"{self.lane}:{self.session}:{self.turns}{tail}")
         except Exception:  # the ledger is accounting: the session's own count still caps it
             logger.exception("could not record fix-loop spend for %s", self.note)
             usd = cost_usd(self.model, tin, tout, cache_read=cached)
         self.spent += usd
+        if said:  # no answer: the figures are ours, so they are no tokens the model used
+            return prompt, tin, cached, tout, usd
+        self.answered = True
         self.tokens_in, self.tokens_cached, self.tokens_out = self.tokens_in + tin, self.tokens_cached + cached, \
             self.tokens_out + tout
         return prompt, tin, cached, tout, usd
@@ -728,14 +751,22 @@ class Chat:
         def call() -> dict[str, Any]:
             nonlocal failed
             self.refused = False
-            if failed:  # a failed reply may have been billed
+            if failed:  # a failed try may have been billed
                 if self.spent + worst > self.budget_usd:
                     raise OverBudget(f"${self.spent:.2f} spent; another try could pass the ${self.budget_usd:.2f} cap")
                 if hold_key:
                     ledger.reserve(self.lane, {hold_key: worst}, model=self.model)
                 else:
                     ledger.check(self.lane, self.model)
-            resp = post(ENDPOINTS[provider], json=body, timeout=300, headers=headers)
+            try:
+                resp = post(ENDPOINTS[provider], json=body, timeout=300, headers=headers)
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+                if not never_sent(exc):  # it may be billed, and no answer will say how much: charged its worst case
+                    failed += 1
+                    self.lost += 1
+                    self._book({"prompt_tokens": self._prompt_tokens(tools), "completion_tokens": MAX_OUTPUT_TOKENS},
+                               f":failed-{failed}", " (no answer, worst case)")
+                raise
             self.refused = _turned_away(resp)
             resp.raise_for_status()
             data = resp.json()
@@ -771,6 +802,14 @@ class Chat:
         self.trace.append({"turn": self.turns, "in": tin, "cached": cached, "out": tout, "usd": round(usd, 6),
                            "calls": len(calls), **({} if calls else {"shape": _reply_shape(data)})})
         return kept
+
+
+def _runaway(data: dict[str, Any]) -> bool:
+    """Whether a local model's reply hit the output cap while it was still thinking: no text, no tool call."""
+    choice = (data.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    return bool(data.get("thought") and choice.get("finish_reason") == "length" and not msg.get("tool_calls")
+                and not str(msg.get("content") or "").strip())
 
 
 def _reply_shape(data: dict[str, Any]) -> str:
@@ -1029,6 +1068,7 @@ def _result(chat: Chat | None, *, token: str, session: str, line: str, error: st
     """The session's result, in the shape the pack loop reads from a Claude Code session's JSON."""
     return {"is_error": bool(error), "result": f"{error}\n{line}".strip() if error else line, "subtype": subtype,
             "total_cost_usd": round(chat.spent, 6) if chat else 0.0, "num_turns": chat.turns if chat else 0,
+            "unanswered": bool(chat and chat.lost and not chat.answered),
             "refused": bool(error and chat and chat.refused), "outage": chat.outage if error and chat else "",
             "session_id": session, "token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN] if token else "",
             "tokens": {"in": chat.tokens_in, "out": chat.tokens_out, "cache_read": chat.tokens_cached,
