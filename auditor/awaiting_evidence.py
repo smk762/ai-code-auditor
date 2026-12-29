@@ -108,7 +108,7 @@ class Outcome:
     repo: str
     number: int
     head: str
-    result: str = ""  # proven | env | escalated | failed | weak | rejected | unrunnable | no_packs | no_patch | error | dry_run
+    result: str = ""  # proven | env | escalated | failed | weak | rejected | unrunnable | no_packs | no_patch | ended | error | dry_run
     detail: str = ""
     packs: list[str] = field(default_factory=list)
     evidence: dict[str, str] = field(default_factory=dict)
@@ -391,6 +391,17 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
     if dry_run or o.result in ("env", "error"):
         return o
     slug, n = pr["slug"], o.number
+    read_state = getattr(hub, "pr_state", None)
+    if callable(read_state):  # the list is from the start of the run, hours ago: the PR may have merged since
+        try:
+            now_state = read_state(slug, n)
+        except Exception as exc:  # nobody can say, so nothing is done to it: the next night retries
+            logger.warning("awaiting-evidence: could not read %s#%s: %s", slug, n, exc, exc_info=True)
+            o.result, o.detail = "error", f"the PR's state could not be read: {exc}"[:300]
+            return o
+        if now_state != "open":
+            o.result, o.detail = "ended", f"the PR is {now_state or 'in an unknown state'} by now"
+            return o
     had_lower = {str(x).lower() for x in (pr.get("labels") or [])}
     senior_diagnosis = ""
     if output_dir is not None and o.result not in ("proven", "weak") and _to_person(o, had_lower):
@@ -423,9 +434,13 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
             diff_excerpt=diff,
             failure_detail=o.detail,
             close_pr_fn=_close_with_comment if callable(hub_close) else None,
+            pr_state_fn=(lambda: read_state(slug, n)) if callable(read_state) else None,
             routing_cfg=routing_cfg,
             senior_llm_fn=senior_llm_fn,
         )
+        if decision.action == "none":  # merged or closed during the run, or nobody can say
+            o.result, o.detail = "ended", decision.reason
+            return o
         if decision.action == "tier_up":
             o.result = "tier_up"
             o.detail = f"{o.detail} ({decision.reason})"[:500] if o.detail else decision.reason
@@ -569,7 +584,7 @@ def _remember(saved: dict[str, Any], o: Outcome) -> None:
         prev = saved.get(o.url) or {}
         kept = {"result": prev["result"]} if prev.get("result") and prev.get("head") == o.head else {}
         saved[o.url] = {"head": o.head, "env_failures": o.env_failures, "at": now, **kept}
-    elif o.result == "proven":
+    elif o.result in ("proven", "ended"):
         saved.pop(o.url, None)
     elif o.result != "error" and not o.unposted:  # unposted: nobody was told, so this commit isn't given up on
         # handed to a person: remembered by head, so a new commit is re-validated (selected)
@@ -899,6 +914,13 @@ class GitHubHub:
     def mark_ready(self, node_id: str) -> None:
         self._graphql("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
                       "{ pullRequest { isDraft } } }", {"id": node_id})
+
+    def pr_state(self, slug: str, number: int) -> str:
+        """``open``, ``closed`` or ``merged``; "" when GitHub's answer doesn't say. REST calls a merged PR closed."""
+        meta = self._call("GET", f"/repos/{slug}/pulls/{int(number)}")
+        if not isinstance(meta, dict):
+            return ""
+        return "merged" if meta.get("merged") else str(meta.get("state") or "")
 
     def close_pr(self, slug: str, number: int) -> None:
         self._call("PATCH", f"/repos/{slug}/pulls/{int(number)}", {"state": "closed"})

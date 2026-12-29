@@ -1255,12 +1255,18 @@ def get_work_handoff(
     the loop's CI pass follows CI (#417)."""
     from conductor.publish import agent_api_base
 
+    from auditor import clear_packs
     from auditor.work import handoff, handoff_many
 
     # The instruction is a curl an agent runs from its own shell, so a relative URL won't do.
-    base = agent_api_base()
-    res = (handoff(_output_dir(), repo.strip(), ids.split(","), base_url=base, loop=loop) if repo.strip()
-           else handoff_many(_output_dir(), ids.split(","), base_url=base))
+    base, out = agent_api_base(), _output_dir()
+
+    def reserved(pack_ids: list[str]) -> dict[str, str]:
+        return clear_packs.reserved_reasons(out, pack_ids)
+
+    res = (handoff(out, repo.strip(), ids.split(","), base_url=base, loop=loop,
+                   reserved=reserved) if repo.strip()
+           else handoff_many(out, ids.split(","), base_url=base, reserved=reserved))
     if format == "text":
         return PlainTextResponse(res["prompt"])
     return JSONResponse(res)
@@ -4891,6 +4897,7 @@ def get_agent_pack_bundle(
     ),
 ) -> JSONResponse:
     """One-call mission bundle: world model + ranked specialist packs + capped briefs."""
+    from auditor import clear_packs
     from auditor.agent_pack import build_pack_bundle, index_path, rebuild_index
     from conductor.publish import public_base_url
 
@@ -4906,6 +4913,7 @@ def get_agent_pack_bundle(
             limit_specialists=limit_specialists,
             status=status,
             public_base_url=public_base_url(),
+            reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -4927,6 +4935,9 @@ class _PackStatusRequest(BaseModel):
     expect_status: list[str] | None = None
     # A claim fails with 409 when the pack is already claimed or in progress; force takes it over.
     force: bool = False
+    # An agent takes a pack a comparison's fixed sample waits for, which is refused (409) without this: the loop dealt it
+    # the pack, or a person named it. Recorded in the action log.
+    take_reserved: bool = False
     # "resolved" only: a person's reason for resolving without validate_patch (>= 20 chars), recorded and counted.
     override_reason: str = Field(default="", max_length=1000)
 
@@ -4961,12 +4972,14 @@ def record_class_guard(pack_id: str, request: _ClassGuardRequest) -> JSONRespons
 def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
                           background_tasks: BackgroundTasks) -> JSONResponse:
     """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json)."""
+    from auditor import clear_packs
     from auditor.agent_pack import (
         CLAIMABLE_STATUSES,
         BulkWontfixRefused,
         DirectResolveRefused,
         DuplicateKeeperRefused,
         PackStatusConflict,
+        load_pack,
         refresh_pack_rag,
         update_pack_status,
     )
@@ -4991,6 +5004,19 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
 
         action_log.refuse("shared_token_claim")
         raise HTTPException(status_code=403, detail=f"{SHARED_TOKEN_CLAIM_REFUSED} {ISSUE_OWN}")
+    if request.status in HOLDING_STATUSES and (agent := action_log.agent()):
+        # in_progress on a pack somebody holds already is its holder's next step, not a taking
+        free = request.status == "claimed" or str((load_pack(_output_dir(), pack_id) or {}).get("status")
+                                                  or "open") in CLAIMABLE_STATUSES
+        held_for = clear_packs.reserved(_output_dir(), [pack_id]).get(pack_id) if free else None
+        if held_for and held_for[1] != agent:
+            action_log.note(reserved=held_for[0])
+            if not request.take_reserved:
+                action_log.refuse("pack_reserved")
+                raise HTTPException(status_code=409, detail={
+                    "error": f"pack {pack_id} is {clear_packs.reserved_why(*held_for)}; pick another pack. Only if a "
+                             "person named this pack to you, send \"take_reserved\": true",
+                    "reserved_for": held_for[1], "comparison": held_for[0]})
     expect = request.expect_status
     if request.status == "claimed" and not request.force:
         # A caller's expect_status may narrow the claimable set, never widen it: otherwise naming the

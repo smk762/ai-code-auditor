@@ -4132,6 +4132,7 @@ def main() -> None:
                 args.link_duplicates and args.apply):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
         if args.bundle:
+            from auditor import clear_packs
             from auditor.agent_pack import BUNDLE_STATUSES, build_pack_bundle
 
             if not args.repo:
@@ -4144,6 +4145,7 @@ def main() -> None:
                 limit_specialists=args.limit_specialists,
                 status=args.status or ",".join(BUNDLE_STATUSES),
                 public_base_url=public_base_url(),
+                reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
             )
             if args.json:
                 print(json.dumps(bundle, indent=2))

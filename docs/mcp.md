@@ -60,7 +60,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `chancellor_digest(include_deferred, limit)`
 
-**Read-only.** Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. Read-only; never spends paid LLM tokens.
+**Read-only.** Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. `unread_feeds` names each feed that couldn't be read and why: those are unknown, not empty. Read-only; never spends paid LLM tokens.
 
 ### `cleanup_status()`
 
@@ -124,7 +124,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `chancellor_defer(item_id, duration, note, clear, fingerprint)`
 
-**Changes state (needs the token).** Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for until-change and smart auto-wake; omitted fingerprints snapshot the live card when present. Person-authenticated write.
+**Changes state (needs the token).** Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for until-change and smart auto-wake; omitted fingerprints snapshot the live card when present. until-change without a snapshot is refused. Person-authenticated write.
 
 ### `cleanup_run(bot)`
 
@@ -138,9 +138,9 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo: name it; later hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately. Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy.
 
-### `pack_set_status(pack_id, status, note, force)`
+### `pack_set_status(pack_id, status, note, force, take_reserved)`
 
-**Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A pack resolves only through validate_patch, never here.
+**Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A claim also fails on a pack reserved for a comparison between models; take_reserved takes it, only when a person named that pack to you. A pack resolves only through validate_patch, never here.
 
 ### `pr_audit_answer(repo, pr, answers)`
 

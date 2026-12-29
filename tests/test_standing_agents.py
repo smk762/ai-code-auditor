@@ -50,7 +50,7 @@ def test_memory_audit_session_may_spend(tmp_path: Path) -> None:
     AskUserQuestion prompts. That call records spend. 0 forbids any paid call and stops the job.
     """
     now = datetime(2026, 12, 27, 2, tzinfo=UTC)  # started that midnight; still inside the term
-    path = profile.REPO_ROOT / "config/standing_agents.yaml"
+    path = profile.REPO_ROOT / "config/agents.yaml"
     agent = standing_agents.get("memory-audit", path)
     assert "AskUserQuestion" in agent.look_at, "memory-audit's operations changed; revisit the cap"
     # One weekly session, at the house pack-loop session cap. A zero cap stops on any of this.
