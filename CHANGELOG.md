@@ -16,12 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **`alembic upgrade head` works on SQLite:** on a new file, on one an earlier version made (its rows stay; a file
-  from before v0.2.0 also gets the unique run-state keys, which keep the newest of duplicate rows) and when run again.
-  It failed with "table audit_runs already exists", so `docker compose` never started the API on SQLite. There,
-  set `DATABASE_URL=sqlite:///./index/audit.db`, which the containers and the host both open, and move an existing
-  `audit.db` into `index/` first. With `DATABASE_URL` unset, alembic now uses the app's own SQLite file, not the
-  Postgres placeholder in `alembic.ini`. Nothing changes on Postgres.
+- **validate_patch:** a failing test's message was read as a run timeout when it said "timed out". A run is now timed
+  out only when it was killed at its limit. The timeout circuit and the fix loop still go by the text.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.
@@ -37,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   An event that needs an acknowledgement and an autonomy suspension still stay open.
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
+- **`alembic upgrade head` works on SQLite:** on a new file, on one an earlier version made (its rows stay; a file
+  from before v0.2.0 also gets the unique run-state keys, which keep the newest of duplicate rows) and when run again.
+  It failed with "table audit_runs already exists", so `docker compose` never started the API on SQLite. There,
+  set `DATABASE_URL=sqlite:///./index/audit.db`, which the containers and the host both open, and move an existing
+  `audit.db` into `index/` first. With `DATABASE_URL` unset, alembic now uses the app's own SQLite file, not the
+  Postgres placeholder in `alembic.ini`. Nothing changes on Postgres.
 - **Shared-helper copy packs resolve only when the copy is gone:** `validate_patch` runs the rule that reported the
   copy on dev and on the patched tree, and a renamed, moved or exempted copy stays `unverified`. A resolved pack
   reopens when its PR merged and `dev` still holds the copy, or its PR was closed unmerged; while that isn't known it
