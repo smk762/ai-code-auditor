@@ -178,3 +178,14 @@ def test_a_host_less_redirect_gets_no_credential(then: str) -> None:
     kept = http_open.SameOriginRedirect().redirect_request(same, None, 302, "Found", {}, "http://named.test/second")
     assert kept is not None and kept.get_header("Authorization") == "Bearer t0ken", "a readable origin still is one"
 
+
+
+def test_a_header_given_twice_is_refused_not_one_of_its_values_dropped() -> None:
+    """Every credential given is sent: a name given twice (a bearer and an Authorization pair, or the same header
+    twice in ``credentials``, in any case) would overwrite one silently, so it is refused."""
+    url = "https://api.github.com/x"
+    with pytest.raises(ValueError, match="given twice"):
+        http_credential.request(url, bearer="t", credential=("Authorization", "Basic abc"))
+    with pytest.raises(ValueError, match="given twice"):
+        http_credential.request(url, credentials=(("X-API-Token", "a"), ("x-api-token", "b")))
+    assert http_credential.request(url, credentials=(("X-API-Token", "a"), ("X-Auth-Code", "b"))).get_header("X-api-token") == "a"
