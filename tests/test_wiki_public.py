@@ -330,7 +330,7 @@ def test_publish_publishes_validated_bytes_when_a_file_is_swapped_for_a_symlink(
     monkeypatch.setattr(pub, "verify_bundle", swap_after_validation)
 
     co = tmp_path / "co"
-    with pytest.raises(RuntimeError, match="symlink"):  # the copy's O_NOFOLLOW open refuses the swapped entry
+    with pytest.raises(RuntimeError, match="symlink"):  # the pre-copy symlink refusal raises; the copy's O_NOFOLLOW open is not reached
         pub.publish(bundle, repo=_bare(tmp_path), checkout=co, push=False, denylist_path=deny, visibility=VIS.get)
     assert swapped
     assert not any(b"super-secret-key-material" in p.read_bytes() for p in co.rglob("*") if p.is_file())
