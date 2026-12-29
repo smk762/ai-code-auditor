@@ -1080,7 +1080,7 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     The same for the agent box (``refusals:box``), whichever provider's sessions it refused to start. A repo's
     refusals are cleared by a boxed session that ran on that repo: what refuses one repo's (no App token for it) may
     let every other's through."""
-    from auditor.model_outage import SPENDING_CAP, SPENDING_CAP_WHY
+    from auditor.model_outage import SPENDING_CAP, SPENDING_CAP_WHY, worked_usd
     from auditor.pack_loop import MODEL, REPORT_DIR
     from auditor.provider_credit import account_of
     from auditor.providers import BY_ID, LOCAL, provider_of
@@ -1115,7 +1115,7 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
         tokens = row["tokens"] if isinstance(row.get("tokens"), dict) else {}
         if _ended_night(row) or row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
             run.append(row)
-        elif row.get("cost_usd") or local and any(tokens.values()):  # it answered: that clears the provider, and of a model that failed only itself
+        elif worked_usd(row) or local and any(tokens.values()):  # it answered: that clears the provider, and of a model that failed only itself
             run[:] = [r for r in run if r.get("ended_night") == _MODEL_ENDED and r.get("model") != row.get("model")]
     out = []
     for pid, run in sorted(runs.items()):

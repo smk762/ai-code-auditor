@@ -166,6 +166,7 @@ const comparisonColumns: Column<ModelTiers["comparisons"][number]>[] = [
     ))}</>
   ) },
   { key: "start", label: "From", render: (c) => c.start ?? <span className="muted">always</span> },
+  { key: "in_use", label: "Deals packs now", value: (c) => (c.in_use ? "yes" : "no: not in use since task routing") },
   source(),
 ];
 
@@ -175,8 +176,8 @@ function Models({ of: m }: { of: ModelTiers }) {
       <p className="hint">{m.note}</p>
       <DataTable id="tiers" label="Model tiers" columns={modelRuleColumns} rows={m.rules} />
       <h3>Hash-split comparisons</h3>
-      <p className="hint">Every split the pack loop makes, in the order it tries them, from <Code>{m.comparisons_source}</Code>. What each arm has done with its packs, and the paired gaps: <AppLink href={m.comparisons_page}>Comparisons</AppLink>. A comparison informs a person; it moves no rank.</p>
-      <DataTable label="Comparisons" columns={comparisonColumns} rows={m.comparisons} empty="no comparison: every LOW and MEDIUM pack goes to its tier's model" />
+      <p className="hint">{m.task_routing ? "Declared in" : "Every split the pack loop makes, in the order it tries them, from"} <Code>{m.comparisons_source}</Code>{m.task_routing && ": with task routing on, only the fixed samples still deal packs"}. What each arm has done with its packs, and the paired gaps: <AppLink href={m.comparisons_page}>Comparisons</AppLink>. A comparison informs a person; it moves no rank.</p>
+      <DataTable label="Comparisons" columns={comparisonColumns} rows={m.comparisons} empty={m.task_routing ? "no comparison is declared" : "no comparison: every LOW and MEDIUM pack goes to its tier's model"} />
     </Part>
   );
 }

@@ -170,6 +170,12 @@ def test_the_report_counts_only_the_trials_own_sessions_and_credited_resolves(mo
     assert rep["rate_gap"] == 0.5 and "+50 points" in effort_report.render(rep) and json.dumps(rep)
 
 
+def test_a_session_no_turn_of_which_was_answered_is_on_no_side(monkeypatch, trial, tmp_path: Path):
+    monkeypatch.setattr(comparison_report, "load_credits", lambda _o: {})
+    monkeypatch.setattr(comparison_report, "load_runs", lambda _o: ([_row("a", "low"), _row("b", "low", unanswered=True)], [], []))
+    assert sum(r["packs"] for r in effort_report.report(tmp_path)["rows"] if r["model"] == "all") == 1
+
+
 def test_the_trials_first_lines_and_prs_which_name_no_salt_are_still_the_first_trials(monkeypatch, tmp_path: Path):
     first = dataclasses.replace(TRIAL, salt="fix-effort-1")
     monkeypatch.setattr(effort_report, "REGISTRY", dataclasses.replace(effort_report.REGISTRY, fix_loop_effort=first))

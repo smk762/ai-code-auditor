@@ -4483,19 +4483,25 @@ def main() -> None:
                     auth_token=token,
                 )
 
-        result = poll_dev_tips(
+        polled = poll_dev_tips(
             enqueue=not args.baseline_only,
             baseline_only=bool(args.baseline_only),
             force_queue=True,
             dispatch=dispatch,
         )
         # Retries of unaudited merges run in this process's worker too: a daemon thread that dies with it.
-        if not args.schedule and (result.queued or result.retried):
+        if not args.schedule and (polled.queued or polled.retried):
             get_scheduler().wait_idle()
-        out = result.to_dict()
+        out = polled.to_dict()
         if not args.no_pr_intel:
             out["pr_intel"] = _refresh_pr_intel_quietly()
         print(json.dumps(out, indent=2))
+        if polled.refused:
+            repos = ", ".join(r["repo"] for r in polled.refused)
+            why = f"{len(polled.refused)} merge refresh(es) not sent ({repos}): {polled.refused[0]['error']}"
+            if not (polled.queued or polled.retried):  # exit 1: the timer's job reads as failed, not as a quiet hour
+                raise SystemExit(f"merge-poll: {why}")
+            print(f"merge-poll: {why}", file=sys.stderr)
     elif args.command == "pr-intel":
         _run_pr_intel(as_json=args.json, cached=args.cached, label_p0=args.label_p0, dry_run=args.dry_run)
     elif args.command == "bombadil":
