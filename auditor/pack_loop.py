@@ -4025,35 +4025,34 @@ def record_routing_outcome(
 
     with pr_lease.locked(history_path):
         records: list[dict[str, Any]] = []
-        seen_keys: set[tuple[str, str, str, str]] = set()
+        key_index: dict[tuple[str, str, str, str], int] = {}
 
-        def add_record(item: dict[str, Any]) -> bool:
+        def upsert_record(item: dict[str, Any]) -> None:
             key = _standby_dedupe_key(item)
             if key is not None:
-                if key in seen_keys:
-                    return False
-                seen_keys.add(key)
+                if (idx := key_index.get(key)) is not None:
+                    records[idx] = item
+                    return
+                key_index[key] = len(records)
             records.append(item)
-            return True
 
         # 1. Load daily pack-loop logs first (chronological order).
         for log_file in sorted(report_dir.glob("*.jsonl")):
-            if not _DAILY_LOG_RE.match(log_file.name):
-                continue
-            try:
-                lines = read_text_lenient(log_file).splitlines()
-            except OSError:
-                continue
-            for line in lines:
+            if _DAILY_LOG_RE.match(log_file.name):
                 try:
-                    parsed = json.loads(line)
-                except ValueError:
+                    lines = read_text_lenient(log_file).splitlines()
+                except OSError:
                     continue
-                if isinstance(parsed, Mapping) and (daily_obs := _standby_obs_from_row(parsed)):
-                    add_record(daily_obs)
+                for line in lines:
+                    try:
+                        parsed = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(parsed, Mapping) and (daily_obs := _standby_obs_from_row(parsed)):
+                        upsert_record(daily_obs)
 
-        # 2. Load persisted standby history (covers direct calls without daily log files).
-        persisted_keys: set[tuple[str, str, str, str]] = set()
+        # 2. Load persisted standby history (covers direct calls and overrides stale daily-log rows).
+        persisted_by_key: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         if history_path.exists():
             try:
                 hist_lines = read_text_lenient(history_path).splitlines()
@@ -4066,13 +4065,13 @@ def record_routing_outcome(
                     continue
                 if isinstance(parsed, dict) and parsed.get("task_type") and parsed.get("tier") and parsed.get("agent"):
                     if (k := _standby_dedupe_key(parsed)) is not None:
-                        persisted_keys.add(k)
-                    add_record(parsed)
+                        persisted_by_key[k] = parsed
+                    upsert_record(parsed)
 
-        # 3. Include and persist the current observation.
-        add_record(obs)
+        # 3. Upsert and persist the current observation so it overrides any stale earlier row.
+        upsert_record(obs)
         cur_key = _standby_dedupe_key(obs)
-        if cur_key is None or cur_key not in persisted_keys:
+        if cur_key is None or persisted_by_key.get(cur_key) != obs:
             with history_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(obs) + "\n")
 

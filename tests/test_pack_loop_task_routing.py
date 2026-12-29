@@ -1303,3 +1303,66 @@ def test_fallback_cell_models_apply_scope_breaker_and_hold_filters(
     # Outside / public-only MODEL on a private, non-opted-in repo must also be filtered out on both fallback paths.
     monkeypatch.setattr(pack_loop, "MODEL", "openrouter/openai/gpt-5.6-luna")
     assert not pack_loop.exclusive(p_unmapped, r_unmapped, routing_cfg=cfg, output_dir=tmp_path)
+
+
+def test_record_routing_outcome_upserts_over_stale_daily_log_row(tmp_path: Path) -> None:
+    cfg = _routing_cfg()
+    report_dir = tmp_path / pack_loop.REPORT_DIR
+    report_dir.mkdir(parents=True)
+
+    # Seed 2 earlier failures plus a 3rd row in the daily log recorded in a stale pre-failure state
+    # (status_after="resolved", is_error=False) sharing the same (started_at, pack_id, agent) dedupe key.
+    daily_rows = [
+        {
+            "pick": {"id": "p-fail-1", "repo": "demo", "severity": "MEDIUM", "kind": "nightly"},
+            "started_at": "2026-12-20T01:00:00+00:00",
+            "ended_at": "2026-12-20T01:00:30+00:00",
+            "model": "xai/grok-4.7",
+            "agent": "fix-loop:grok-4.7",
+            "deal": {"pool": "standby", "task_type": "bug_security", "tier": "MEDIUM", "agent": "fix-loop:grok-4.7"},
+            "started": True,
+            "cost_usd": 0.2,
+            "status_after": "open",
+            "is_error": True,
+        },
+        {
+            "pick": {"id": "p-fail-2", "repo": "demo", "severity": "MEDIUM", "kind": "nightly"},
+            "started_at": "2026-12-20T01:05:00+00:00",
+            "ended_at": "2026-12-20T01:05:30+00:00",
+            "model": "xai/grok-4.7",
+            "agent": "fix-loop:grok-4.7",
+            "deal": {"pool": "standby", "task_type": "bug_security", "tier": "MEDIUM", "agent": "fix-loop:grok-4.7"},
+            "started": True,
+            "cost_usd": 0.2,
+            "status_after": "open",
+            "is_error": True,
+        },
+        {
+            "pick": {"id": "p-same-attempt", "repo": "demo", "severity": "MEDIUM", "kind": "nightly"},
+            "started_at": "2026-12-20T01:10:00+00:00",
+            "ended_at": "2026-12-20T01:10:05+00:00",
+            "model": "xai/grok-4.7",
+            "agent": "fix-loop:grok-4.7",
+            "deal": {"pool": "standby", "task_type": "bug_security", "tier": "MEDIUM", "agent": "fix-loop:grok-4.7"},
+            "started": True,
+            "cost_usd": 0.2,
+            "status_after": "in_progress",
+            "is_error": False,
+            "pr_url": _url(11),
+        },
+    ]
+    (report_dir / "2026-12-20.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in daily_rows) + "\n", encoding="utf-8"
+    )
+
+    # Now pass the authoritative failed finish for p-same-attempt (same started_at + pack_id + agent):
+    # it must override the stale daily-log row and trip consecutive_failures == 3!
+    st = pack_loop.record_routing_outcome(
+        tmp_path,
+        _standby_outcome("p-same-attempt", started_at="2026-12-20T01:10:00+00:00", status_after="open", is_error=True),
+        routing_cfg=cfg,
+    )
+    assert st is not None and st.tripped
+    assert st.metrics["consecutive_failures"] == 3
+    assert st.metrics["n_completed"] == 3
+    assert st.metrics["n_resolved"] == 0
