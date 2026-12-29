@@ -663,7 +663,8 @@ def test_the_configs_workflows_are_those_that_run_on_a_batch() -> None:
         branches = push.get("branches") or []
         assert not any(b.startswith(landing_queue.BUILD_BRANCH) for b in branches)
         if landing_queue.BRANCH + "**" in branches:
-            assert "paths" not in push, f"{f.name}: a filtered run would leave the batch waiting"
+            filtered = {"paths", "paths-ignore", "branches-ignore"} & set(push)
+            assert not filtered, f"{f.name}: a filtered run would leave the batch waiting ({sorted(filtered)})"
             on_batches.add(flow["name"])
     assert landing_queue.load_config().workflows == on_batches
     assert not landing_queue.BUILD_BRANCH.startswith(landing_queue.BRANCH)
