@@ -244,6 +244,17 @@ def test_a_post_merge_command_with_shell_syntax_never_becomes_a_card(tmp_path: P
     assert build_digest(tmp_path, sources=sources).cards == ()
 
 
+def test_a_provider_that_fails_leaves_the_digest_as_if_it_were_not_called(tmp_path: Path) -> None:
+    sources = FakeSources(open_prs=[_pr(10, title="Multi-blocker"), _pr(12, title="Noisy single PR")])
+
+    def down(_model: str, _prompt: str) -> str:
+        raise RuntimeError("provider down")
+
+    without_llm = build_digest(tmp_path, sources=sources)
+    with_down_llm = build_digest(tmp_path, sources=sources, dry_run=False, prescreen_complete=down, llm_complete=down)
+    assert with_down_llm.cards == without_llm.cards and with_down_llm.cards
+
+
 def test_shell_in_a_harness_change_value_is_refused_and_a_plain_value_is_quoted(tmp_path: Path) -> None:
     def first(change: str):
         body = f'ai-audit harness-change add --component guard --change "{change}" --metric=manual:review --better up'
