@@ -147,7 +147,7 @@ def test_each_openrouter_model_is_credited_as_itself_from_the_pack_to_its_prs_ci
     monkeypatch.setattr(fix_loop, "run_pack", partial(fix_loop.run_pack, pr=open_pr))
     monkeypatch.setattr(pack_loop, "checkouts", lambda: {"r": checkout})
     monkeypatch.setattr(pack_loop, "make_worktree", worktree)
-    monkeypatch.setattr(pack_loop, "pr_for", lambda _wt, branch: prs.get(branch, ""))
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _wt, branch, **_k: prs.get(branch, ""))
     _index(out, [_e(f"p{i}", severity="LOW", title=PLAIN, file_path="pkg/m.py") for i in (1, 2)])
 
     run = partial(pack_loop.run, out, api=Hand(), binary="claude", limit=1, budget_usd=1, per_pack_usd=1,
@@ -360,7 +360,7 @@ def test_a_session_refused_in_the_body_before_a_paid_turn_leaves_the_pack_its_ou
     monkeypatch.setattr(fix_loop, "AgentApi", lambda *_a: Api())
     monkeypatch.setattr(pack_loop, "checkouts", lambda: {"r": checkout})
     monkeypatch.setattr(pack_loop, "make_worktree", lambda _repo, pid: (checkout, f"fix/{pid}"))
-    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a, **_k: "")
     monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
     _index(out, [_e("p1", severity="LOW", title=PLAIN, file_path="pkg/m.py")])
     rep = pack_loop.run(out, api=Hand(), binary="claude", limit=1, budget_usd=1, per_pack_usd=1, model=LUNA,

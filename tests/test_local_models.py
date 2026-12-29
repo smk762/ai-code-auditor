@@ -346,7 +346,7 @@ def test_a_pack_named_for_a_local_model_goes_from_the_brief_to_its_pr(tmp_path, 
     monkeypatch.setattr(fix_loop, "AgentApi", lambda *_a: AuditApi(RESOLVED))
     monkeypatch.setattr(pack_loop, "checkouts", lambda: {"r": checkout})
     monkeypatch.setattr(pack_loop, "make_worktree", worktree)
-    monkeypatch.setattr(pack_loop, "pr_for", lambda _wt, branch: prs.get(branch, ""))
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _wt, branch, **_k: prs.get(branch, ""))
     monkeypatch.setattr(pack_loop, "run_session", lambda *_a, **_k: pytest.fail("Claude Code ran a local model"))
     server = Ollama({"replace_in_file": {"path": "pkg/m.py", "old": "n // size", "new": "-(-n // size)"}},
                     {"validate": {"summary": "Round up.", "pack_tests": ["tests/test_m.py::t"]}})

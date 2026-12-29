@@ -123,7 +123,7 @@ def test_other_providers_and_handed_over_packs_get_none_of_it(night, claude_cost
 def test_a_ci_pass_never_gets_the_money_below_high(night, claude_costs, monkeypatch):
     claude_costs(h=1.0, m=0.5)
     left: list[float] = []
-    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b: "https://github.com/o/r/pull/1")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b, **_k: "https://github.com/o/r/pull/1")
     night.run(_queue(high=4, medium=3), budget_usd=5, ci=lambda *_a, budget_left, **_k: left.append(budget_left()) or [],
               **CAPS)
     assert left == [5, 2]  # before the sessions, and after three HIGH ones at $1
