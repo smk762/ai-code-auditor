@@ -1256,3 +1256,50 @@ def test_pack_escalation_never_lowers_a_higher_severity_tier(tmp_path: Path, mon
     r_comp = pack_loop.route(p_high, output_dir=tmp_path)
     assert r_comp.deal["tier"] == "HIGH"
     assert r_comp.model != pack_loop.SONNET
+
+
+def test_fallback_cell_models_apply_scope_breaker_and_hold_filters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _routing_cfg()
+    monkeypatch.setattr("auditor.model_scope.public", lambda _repo: False)
+    monkeypatch.setattr("auditor.model_scope.opted_in", lambda _repo: False)
+
+    # module_cycle only defines MEDIUM in _routing_cfg(), so LOW hits the missing-cell fallback,
+    # and an unknown severity hits the unmapped-tier fallback.
+    p_missing_cell = _pick("pack-mc-low", severity="LOW", kind="module_cycle", finding_class="module_cycle")
+    r_low = pack_loop.Route(
+        pack_loop.MODEL, "regular_share", "LOW", deal={"tier": "LOW", "routing_mode": "task_routing"}
+    )
+    p_unmapped = _pick("pack-unmapped", severity="UNMAPPED_SEV", kind="nightly", finding_class="null_deref")
+    r_unmapped = pack_loop.Route(
+        pack_loop.MODEL, "regular_share", "HIGH", deal={"tier": "HIGH", "routing_mode": "task_routing"}
+    )
+
+    # When MODEL is eligible, fallback keeps MODEL (1 provider -> exclusive == True).
+    assert pack_loop.exclusive(p_missing_cell, r_low, routing_cfg=cfg, output_dir=tmp_path)
+    assert pack_loop.exclusive(p_unmapped, r_unmapped, routing_cfg=cfg, output_dir=tmp_path)
+
+    # Hold callback, outside opt-in, public-only scope, and tripped circuit breakers must all filter the fallback.
+    assert not pack_loop.exclusive(
+        p_missing_cell,
+        r_low,
+        hold=lambda m, _p: ("held", "blocked") if m == pack_loop.MODEL else ("", ""),
+        routing_cfg=cfg,
+        output_dir=tmp_path,
+    )
+
+    task_routing.evaluate_and_trip(
+        tmp_path,
+        task_type="module_cycle",
+        tier="LOW",
+        agent=pack_loop.AGENT,
+        consecutive_failures=3,
+        n_completed=3,
+        n_resolved=0,
+    )
+    assert not pack_loop.exclusive(p_missing_cell, r_low, routing_cfg=cfg, output_dir=tmp_path)
+
+    # Outside / public-only MODEL on a private, non-opted-in repo must also be filtered out on both fallback paths.
+    monkeypatch.setattr(pack_loop, "MODEL", "openrouter/openai/gpt-5.6-luna")
+    assert not pack_loop.exclusive(p_unmapped, r_unmapped, routing_cfg=cfg, output_dir=tmp_path)

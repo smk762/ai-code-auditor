@@ -1020,26 +1020,28 @@ def _task_routing_cell_models(
     day = today or datetime.now(UTC).date()
     task_type = task_routing.classify_task_type(kind=pick.kind, finding_class=pick.finding_class)
     tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
-    if not tier:
-        return [MODEL]
     escalation = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
-    if escalation is not None and tier != "CRITICAL":
+    pinned_to_top = not tier
+    if escalation is not None and tier and tier != "CRITICAL":
         min_sev = escalation.min_severity.upper()
-        tier_rank = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-        if min_sev in TIER_MODEL and tier_rank.get(min_sev, 0) > tier_rank.get(tier, 0):
+        if min_sev in OPUS_SEVERITIES:
+            pinned_to_top = True
+        elif min_sev in TIER_MODEL and _TIER_RANK.get(min_sev, 0) > _TIER_RANK.get(tier, 0):
             tier = min_sev
-    cell = (loaded.tasks.get(task_type) or {}).get(tier)
-    if cell is None:
-        return [MODEL]
+    cell = None if pinned_to_top else (loaded.tasks.get(task_type) or {}).get(tier)
+    check_tier = "CRITICAL" if pick.severity in OPUS_SEVERITIES or pinned_to_top and escalation is not None else (tier or "HIGH")
     is_public = model_scope.public(pick.repo)
     allow_outside = model_scope.opted_in(pick.repo)
     store = task_routing.CircuitBreakerStore(output_dir) if output_dir is not None else None
     models: list[str] = []
     seen: set[str] = set()
-    arms: list[tuple[str, str, bool]] = [
-        *((a.agent, a.model, a.stopped(day)) for a in cell.regular_share),
-        *((a.agent, a.model, a.stopped(day)) for a in cell.standby if cell.standby_pct > 0),
-    ]
+    if cell is None:
+        arms: list[tuple[str, str, bool]] = [(session_agent(MODEL), MODEL, False)]
+    else:
+        arms = [
+            *((a.agent, a.model, a.stopped(day)) for a in cell.regular_share),
+            *((a.agent, a.model, a.stopped(day)) for a in cell.standby if cell.standby_pct > 0),
+        ]
     for agent, model, stopped in arms:
         if model in seen or stopped:
             continue
@@ -1054,7 +1056,7 @@ def _task_routing_cell_models(
             continue
         if had_its_try(model, pick) or is_outside(model) and outside_spent(model, pick):
             continue
-        if store is not None and store.is_tripped(task_type=task_type, tier=tier, agent=agent):
+        if store is not None and store.is_tripped(task_type=task_type, tier=check_tier, agent=agent):
             continue
         if hold is not None and hold(model, pick)[1]:
             continue
@@ -1083,9 +1085,9 @@ def exclusive(
             pick,
             routing_cfg=routing_cfg,
             output_dir=output_dir,
-            hold=None if routing_cfg is not None else hold,
+            hold=None if (routing_cfg is not None and hold is arm_hold_code) else hold,
         )
-        return len({provider_of(m) for m in models}) <= 1
+        return len({provider_of(m) for m in models}) == 1
     return len({provider_of(m) for m in may_have(pick, tier, hold)}) == 1
 
 
@@ -1119,7 +1121,11 @@ def exclusive_first(
                 routing_cfg=routing_cfg,
                 output_dir=output_dir,
             )
-            is_excl = exclusive(p, r, hold, routing_cfg=routing_cfg, output_dir=output_dir)
+            is_excl = (
+                exclusive(p, r, routing_cfg=routing_cfg, output_dir=output_dir)
+                if routing_cfg is not None
+                else exclusive(p, r, hold, output_dir=output_dir)
+            )
         elif output_dir is not None and pre_escalation.is_pack_escalated(output_dir, p.id):
             r = route(p, cfg=cfg, hold=hold, output_dir=output_dir)
             is_excl = exclusive(p, r, hold, output_dir=output_dir)
