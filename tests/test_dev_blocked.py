@@ -147,6 +147,14 @@ def _release(out: Path, api) -> tuple[dict[str, str], list[str]]:
     return got, did
 
 
+def _release_clear(out: Path, api) -> tuple[dict[str, str], list[str]]:
+    """:func:`_release` for a PR no person is to get and that isn't marked for the conflict bot when it is let go."""
+    did: list[str] = []
+    got = dev_blocked.release(out, [{"url": URL, "head": "h1"}], now=NOW, api=api, hand_over=_never,
+                              unlabel=lambda _u: did.append("unlabel"))
+    return got, did
+
+
 def test_a_fixed_dev_sends_the_pr_to_the_conflict_bot(out: Path) -> None:
     got, did = _release(out, _api(FAILED, [_run("bake", "success", "07:57")]))
     assert got[URL].startswith("merge") and did == ["unlabel"]
@@ -169,9 +177,35 @@ def test_a_waiting_or_unreadable_pr_keeps_its_label(out: Path) -> None:
     assert got[URL].startswith("wait") and did == [] and dev_moved.load(out) == {}
 
 
+def test_one_whose_red_check_is_its_own_is_let_go(out: Path) -> None:
+    """Kept parked for being red, it would wait for ever: no session runs on it and no person is asked."""
+    got, did = _release_clear(out, _api(FAILED, [_run("bake", "success", "07:57")], behind=0))
+    assert got[URL].startswith("clear") and did == ["unlabel"] and dev_moved.load(out) == {}
+    assert unblock.selection(out, view=lambda _u: RED, max_age_s=0, now=NOW)[0]["state"] == "red"  # its own CI's again
+
+
+@pytest.mark.parametrize("dev", [[_run("bake", "failure", "07:57")], [_run("bake", "", "07:57", "in_progress")], []])
+def test_one_that_holds_all_of_a_dev_not_yet_fixed_stays_parked(out: Path, dev) -> None:
+    got, did = _release_clear(out, _api(FAILED, dev, behind=0))
+    assert got[URL].startswith("wait") and did == []
+
+
+def test_dev_breaking_again_after_the_verdict_keeps_the_label_and_leaves_no_mark(out: Path) -> None:
+    for behind in (0, 27):
+        reads = iter([[_run("bake", "success", "07:57")], [_run("bake", "failure", "08:30")]])
+
+        def api(path: str, jq: str, behind: int = behind, reads=reads) -> list[dict]:
+            return _api(FAILED, next(reads) if "/commits/dev/check-runs" in path else [], behind)(path, jq)
+
+        got, did = _release_clear(out, api)
+        assert got[URL].startswith("wait") and did == [] and dev_moved.load(out) == {}
+
+
 def test_one_nobody_fixed_reaches_a_person_before_its_label_comes_off(out: Path) -> None:
     old = [{**_run("bake", "failure", "06:46"), "completed_at": "2026-12-19T06:46:30Z"}]
-    assert _release(out, _api(old, []))[1] == ["person", "unlabel"]
+    for dev in ([], [_run("bake", "failure", "07:57")]):  # dev still broken is why a person gets it
+        got, did = _release(out, _api(old, dev))
+        assert got[URL].startswith("person") and did == ["person", "unlabel"]
 
 
 def test_a_refused_green_pr_that_went_red_is_still_red(out: Path) -> None:

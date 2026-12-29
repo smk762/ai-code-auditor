@@ -11,6 +11,7 @@ from typing import Any
 
 from auditor import comparison_report, cost_efficiency
 from auditor.effort_trial import DEFAULT
+from auditor.model_outage import worked_usd
 from auditor.model_registry import REGISTRY
 
 UNNAMED = "fix-effort-1"  # the first trial: its earliest lines (from 2026-12-24) name a side and no salt
@@ -54,8 +55,8 @@ def report(output_dir: str | Path) -> dict[str, Any]:
     packs: dict[tuple[str, str], dict[str, dict[str, Any]]] = defaultdict(dict)
     for r in sorted(sessions, key=lambda r: str(r.get("started_at") or "")):
         arm, pid = str(r.get("effort_arm") or ""), str((r.get("pick") or {}).get("id") or "")
-        # forced: a person picked the pack; no cost: refused or failed before the model worked
-        if not arm or not pid or r.get("preflight") or r.get("tier") == "forced" or not r.get("cost_usd"):
+        # forced: a person picked the pack; no cost, or one for tries nothing answered: the model never worked
+        if not arm or not pid or r.get("preflight") or r.get("tier") == "forced" or not worked_usd(r):
             continue
         p = packs[str(r.get("model")), arm].setdefault(pid, {"since": str(r.get("started_at") or "")[:19], "usd": 0.0,
                                                              "out": 0, "agent": r.get("agent")})

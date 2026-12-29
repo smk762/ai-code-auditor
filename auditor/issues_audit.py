@@ -23,7 +23,7 @@ beside what merged into dev since each was opened and the code each names, and a
   agent's term cap. An issue whose call might not fit waits for the next run, longest unread first.
 * **The kill switch stops it** (:mod:`auditor.suspension`), as it stops the rest of the crew.
 
-With ``comment: false`` in ``config/cleanup_crew.yaml`` (or ``--list-only``) it only lists its verdicts. They are in
+With ``comment: false`` in ``config/agents.yaml`` (or ``--list-only``) it only lists its verdicts. They are in
 ``pack_loop/issues_audit.json``.
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor import (agents_config, github_schema, pack_loop, pr_lease, pr_scanner, proc, secret_screen, spend_ledger,
-                     standing_agents, suspension, untrusted, yamlio)
+                     standing_agents, suspension, untrusted)
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -132,63 +132,24 @@ class Settings:
     stale_days: int = DEFAULT_STALE_DAYS
 
 
-def _settings_from_entry(entry: Any, source: str) -> Settings:
+def settings(path: Path | None = None) -> Settings:
+    """The bot's own keys in ``config/agents.yaml`` (or *path*), and its run cap. ValueError for a bad one."""
     from auditor import limits
 
-    if not isinstance(entry, dict):
-        raise ValueError(f"{NAME}: {source} must have a mapping for {NAME}")
-    model, comment = entry.get("model"), entry.get("comment")
-    least, days = entry.get("min_merged_prs"), entry.get("recheck_days")
-    stale_days = entry.get("stale_days", DEFAULT_STALE_DAYS)
-    if stale_days is None:
-        stale_days = DEFAULT_STALE_DAYS
-    if not isinstance(model, str) or not spend_ledger.is_priced(model):
-        raise ValueError(f"{NAME}: model must be one with a price in config/models.yaml")
-    if not isinstance(comment, bool) or type(least) is not int or least < 0 or type(days) is not int or days < 1:
-        raise ValueError(f"{NAME}: comment must be true or false, min_merged_prs a whole number from 0, recheck_days from 1")
-    if type(stale_days) is not int or stale_days < 1:
-        raise ValueError(f"{NAME}: stale_days must be a whole number from 1")
-    return Settings(model, comment, least, timedelta(days=days), limits.usd("spend.issues_audit_run_usd") or 0.0,
-                    stale_days=stale_days)
-
-
-def _settings_from_agents_cfg(cfg_path: Path) -> Settings:
+    cfg_path = path or agents_config.agents_config_file()
     cfg = agents_config.load_agents_config(cfg_path)
     try:
-        agent = cfg.resolve(NAME)
+        rt = cfg.resolve(NAME).runtime
     except KeyError as exc:
         raise ValueError(f"{NAME}: missing from {cfg_path.name}") from exc
-    rt = agent.runtime
     if rt is None:
         raise ValueError(f"{NAME}: {cfg_path.name} must define a runtime mapping")
-    return _settings_from_entry(
-        {
-            "model": rt.model or None,
-            "comment": rt.comment,
-            "min_merged_prs": rt.min_merged_prs,
-            "recheck_days": rt.recheck_days,
-            "stale_days": getattr(rt, "stale_days", None),
-        },
-        cfg_path.name,
-    )
-
-
-def settings(path: Path | None = None) -> Settings:
-    """The bot's own keys in ``config/agents.yaml`` (or fallback ``config/cleanup_crew.yaml``), and its run cap.
-    ValueError for a bad one."""
-    if path is None:
-        agents_path = agents_config.agents_config_file()
-        if agents_path.exists():
-            return _settings_from_agents_cfg(agents_path)
-        target = pr_scanner.CONFIG
-    else:
-        target = Path(path)
-    data = yamlio.safe_load(target.read_text(encoding="utf-8"))
-    if isinstance(data, dict) and isinstance(data.get("agents"), dict):
-        return _settings_from_agents_cfg(target)
-    bots = data.get("bots") if isinstance(data, dict) else None
-    entry = bots.get(NAME) if isinstance(bots, dict) else None
-    return _settings_from_entry(entry, "config/cleanup_crew.yaml")
+    if not spend_ledger.is_priced(rt.model):
+        raise ValueError(f"{NAME}: model must be one with a price in config/models.yaml")
+    if rt.comment is None or rt.min_merged_prs is None or rt.recheck_days is None:
+        raise ValueError(f"{NAME}: comment must be true or false, min_merged_prs a whole number from 0, recheck_days from 1")
+    return Settings(rt.model, rt.comment, rt.min_merged_prs, timedelta(days=rt.recheck_days),
+                    limits.usd("spend.issues_audit_run_usd") or 0.0, stale_days=rt.stale_days or DEFAULT_STALE_DAYS)
 
 
 # ── what GitHub and dev say ──────────────────────────────────────────────────
@@ -1207,7 +1168,7 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
          available_labels: Collection[str] | None = None,
          lookup_issue: IssueStateLookup | None = None) -> None:
     if not who.enabled:
-        rep.stopped = f"{NAME} is off in config/cleanup_crew.yaml"
+        rep.stopped = f"{NAME} is off (runtime.enabled in config/agents.yaml)"
         return
     if halted := suspension.covering(output_dir=out):
         rep.stopped = f"autonomy suspended ({halted['id']}): {halted['reason']}"

@@ -3,7 +3,7 @@
 The nightly and day pack loops look at their PRs once a run, so a PR that went red at 09:00 waited for the night. Each
 bot (:data:`BOTS`) looks hourly and works one kind of block: ``conflict_resolution_bot`` a conflict with
 dev, ``red_ci_bot`` red CI, ``review_bot`` a PR whose only red check is the pre-merge review. Each has its own timer, so
-a long review never holds up a conflict, and its own switch, retry wait and share per pass (``config/cleanup_crew.yaml``),
+a long review never holds up a conflict, and its own switch, retry wait and share per pass (``config/agents.yaml``),
 standing agent (what stops it after failures) and status file. What a PR waits on is read from the forge every pass, so
 a hand-off needs no message: once red_ci_bot's push leaves only the review red, the PR is review_bot's. ``ai-audit
 pr-scanner --bot NAME`` runs one bot's pass; without ``--bot``, each bot's in turn.
@@ -25,7 +25,7 @@ pr-scanner --bot NAME`` runs one bot's pass; without ``--bot``, each bot's in tu
   most ``max_sessions``. Each session holds the PR's lease, not the pack loop's run lock, so the scanner runs
   beside a nightly run and neither starts a second session on one PR. Every fix is pushed to the PR's own branch.
 * **What it costs** is capped three ways: ``spend.pr_scanner_day_usd`` a day, the ``pr_scanner`` ledger lane's
-  month, and the bot's standing agent's term cap (``config/standing_agents.yaml``, which also stops it
+  month, and the bot's standing agent's term cap (``config/agents.yaml``, which also stops it
   after failed passes in a row). Every bot's and provider's sessions come out of the one day cap: a running session
   holds its whole cap (:func:`_held`) until its cost is in the ledger, so bots running at once can't each spend it, and an outside provider's
   month cap binds too. A session whose cap doesn't fit in what is left doesn't start. An outside model's PR is left
@@ -56,13 +56,12 @@ from typing import Any
 import yaml
 from argus_cortex.fs import safe_name
 
-from auditor import agents_config, dev_blocked, limits, local_models, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, pr_progress, providers, standing_agents, suspension, unblock, waiting_pr, yamlio
+from auditor import agents_config, dev_blocked, limits, local_models, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, pr_progress, providers, standing_agents, suspension, unblock, waiting_pr
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
 LANE = "pr_scanner"  # the spend-ledger lane its sessions are recorded in
-CONFIG = Path(__file__).resolve().parents[1] / "config" / "cleanup_crew.yaml"
 REQUESTS = "cleanup_requests.json"  # bot → who asked for its next pass, and when, in pack_loop/
 HOLDS = "cleanup_holds.json"  # session → what it may still spend, in pack_loop/
 HOLDS_UNREADABLE = f"pack_loop/{HOLDS} can't be read, so what other bots' sessions may spend is unknown"
@@ -87,7 +86,7 @@ class Bot:
 
     @property
     def agent_id(self) -> str:
-        """Its canonical hyphenated entry in config/agents.yaml (or legacy config/standing_agents.yaml)."""
+        """Its canonical hyphenated entry in config/agents.yaml."""
         return agents_config.canonical_agent_id(self.name)
 
     @property
@@ -107,35 +106,8 @@ STATES_FOR: dict[str, tuple[str, ...]] = {
 BOTS = {**SESSION_BOTS, "merge_bot": "green", "issues_audit_bot": "issues"}
 
 
-def _bot_from_runtime(legacy_name: str, entry: Any, source: str) -> Bot:
-    if not isinstance(entry, dict) or not isinstance(entry.get("enabled"), bool):
-        raise ValueError(f"{legacy_name}: {source} must say enabled: true or false")
-    retry, most = entry.get("retry_minutes"), entry.get("max_sessions")
-    if type(retry) is not int or retry < 1 or type(most) is not int or not 1 <= most <= 2:
-        raise ValueError(
-            f"{legacy_name}: retry_minutes must be a whole number from 1, and max_sessions 1 or 2 (the unit's timeout)"
-        )
-    return Bot(legacy_name, BOTS[legacy_name], entry["enabled"], timedelta(minutes=retry), most)
-
-
-def _bot_from_agents_cfg(legacy_name: str, cfg_path: Path) -> Bot:
-    cfg = agents_config.load_agents_config(cfg_path)
-    try:
-        agent = cfg.resolve(legacy_name)
-    except KeyError as exc:
-        raise ValueError(f"{legacy_name}: missing from {cfg_path.name}") from exc
-    rt = agent.runtime
-    if rt is None:
-        raise ValueError(f"{legacy_name}: {cfg_path.name} must define a runtime mapping")
-    return _bot_from_runtime(
-        legacy_name,
-        {"enabled": rt.enabled, "retry_minutes": rt.retry_minutes, "max_sessions": rt.max_sessions},
-        cfg_path.name,
-    )
-
-
 def bot(name: str, path: Path | None = None) -> Bot:
-    """Bot *name* as ``config/agents.yaml`` (or fallback ``config/cleanup_crew.yaml``) sets it.
+    """Bot *name* as ``config/agents.yaml`` (or *path*) sets it.
 
     Accepts both legacy underscore names (``red_ci_bot``) and canonical hyphenated IDs (``red-ci-bot``).
     ValueError for an unknown one or a bad entry: a bot whose switch can't be read doesn't run.
@@ -143,18 +115,19 @@ def bot(name: str, path: Path | None = None) -> Bot:
     legacy_name = name if name in BOTS else agents_config.legacy_bot_id(name)
     if legacy_name not in BOTS:
         raise ValueError(f"unknown bot {name!r}; one of {', '.join(BOTS)}")
-    if path is None:
-        agents_path = agents_config.agents_config_file()
-        if agents_path.exists():
-            return _bot_from_agents_cfg(legacy_name, agents_path)
-        target = CONFIG
-    else:
-        target = Path(path)
-    data = yamlio.safe_load(target.read_text(encoding="utf-8"))
-    if isinstance(data, dict) and isinstance(data.get("agents"), dict):
-        return _bot_from_agents_cfg(legacy_name, target)
-    entry = (data.get("bots") or {}).get(legacy_name) if isinstance(data, dict) else None
-    return _bot_from_runtime(legacy_name, entry, "config/cleanup_crew.yaml")
+    cfg_path = path or agents_config.agents_config_file()
+    cfg = agents_config.load_agents_config(cfg_path)
+    try:
+        rt = cfg.resolve(legacy_name).runtime
+    except KeyError as exc:
+        raise ValueError(f"{legacy_name}: missing from {cfg_path.name}") from exc
+    if rt is None:
+        raise ValueError(f"{legacy_name}: {cfg_path.name} must define a runtime mapping")
+    if rt.retry_minutes is None or rt.max_sessions is None or not 1 <= rt.max_sessions <= 2:
+        raise ValueError(
+            f"{legacy_name}: retry_minutes must be a whole number from 1, and max_sessions 1 or 2 (the unit's timeout)"
+        )
+    return Bot(legacy_name, BOTS[legacy_name], rt.enabled, timedelta(minutes=rt.retry_minutes), rt.max_sessions)
 
 
 REGISTERED_WHY = "a registered PR: its author takes it at GET /audit/work/unblock"
@@ -191,7 +164,11 @@ class Pass:
 def day_start(now: datetime) -> datetime:
     """The start of *now*'s day on the host's clock: the day the cap counts."""
     local = now.astimezone()
-    return local.replace(hour=0, minute=0, second=0, microsecond=0)
+    if local.tzinfo is not None:
+        naive = local.replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+        return naive.astimezone()
+    began = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return began.astimezone()
 
 
 def spent_today(now: datetime) -> float | None:
@@ -355,7 +332,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
           spent: Callable[[datetime], float | None], month: Callable[[], float], preflight: Callable[[str], str],
           now: datetime) -> None:
     if not who.enabled:
-        rep.stopped = f"{who.name} is off in config/cleanup_crew.yaml"
+        rep.stopped = f"{who.name} is off (runtime.enabled in config/agents.yaml)"
         return
     # the kill switch and the job's own term first: both are free, and either starts nothing
     if halted := suspension.covering(output_dir=out):
@@ -364,7 +341,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
     try:
         agent = standing_agents.get(who.agent_id)
     except (KeyError, ValueError) as exc:
-        rep.stopped = f"no standing agent {who.agent_id!r} in config/standing_agents.yaml: {exc}"
+        rep.stopped = f"no standing agent {who.agent_id!r} in config/agents.yaml: {exc}"
         return
     st = standing_agents.state(agent, out, now=now)
     # waiting: before `started` its runs aren't recorded, so neither its term cap nor its failures would hold

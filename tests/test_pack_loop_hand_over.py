@@ -70,7 +70,7 @@ class Night:
         monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
         monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
         monkeypatch.setattr(pack_loop, "session_metrics", lambda _p: ({}, []))
-        monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b: "")
+        monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b, **_k: "")
         monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
         monkeypatch.setattr(pack_loop, "premint", lambda _a: None)
         monkeypatch.setattr(ap, "load_pack", lambda _o, _pid: {"status": "open"})
@@ -1138,7 +1138,7 @@ def test_the_report_counts_neither_a_takers_refusal_nor_a_hand_over_as_routed(ni
 def test_a_pr_from_a_handed_over_pack_is_followed_as_the_model_that_opened_it(night, monkeypatch):
     ids = _dealt(GROK, 3)
     night.says["xai"] = NO_CREDIT
-    monkeypatch.setattr(pack_loop, "pr_for", lambda wt, _b: "" if len(night.ran) == 1 else f"https://x/{Path(wt).name}")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda wt, _b, **_k: "" if len(night.ran) == 1 else f"https://x/{Path(wt).name}")
     night.run(_packs(ids), provider_budgets={"xai": 50, "gemini": 50}, budget_usd=0)
     assert night.ran[1:] == [(p, NEON) for p in ids]
     fixed: list[str] = []

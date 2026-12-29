@@ -18,7 +18,7 @@ from typing import Any
 RED = frozenset({"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"})
 _OK = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 _REPLACES_NOTHING = frozenset({"SKIPPED", "NEUTRAL", "STALE"})
-_RUN_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/actions/runs/(\d+)(?:/|$)")
+RUN_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/actions/runs/(\d+)(?:/|$)")
 
 # The fields of a GraphQL ``CheckRun`` that say which workflow run it belongs to. In a private repo they need a token
 # with Actions: read, which the merge App's lacks: see :func:`run_refused`.
@@ -61,7 +61,7 @@ def _run(check: dict[str, Any]) -> tuple[tuple[str, str], int] | None:
     workflow = str((flow.get("name") if isinstance(flow, dict) else "") or check.get("workflowName") or "")
     number = run.get("databaseId")
     if not isinstance(number, int):
-        m = _RUN_URL.match(str(check.get("detailsUrl") or ""))
+        m = RUN_URL.match(str(check.get("detailsUrl") or ""))
         number = int(m.group(1)) if m else None
     name = str(check.get("name") or "")
     return ((workflow, name), number) if workflow and name and number is not None else None
