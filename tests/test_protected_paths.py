@@ -212,6 +212,23 @@ def test_the_config_that_says_which_auth_code_is_a_person_is_protected() -> None
     assert autonomy.policy_reason(["config/ecosystem.yaml"])
 
 
+def test_every_file_compose_reads_by_itself_is_protected() -> None:
+    """The API runs with the settings and mounts it names. Compose picks up each of these names without being told to, so
+    a new one beside docker-compose.yml counts as much."""
+    assert (ROOT / "docker-compose.yml").is_file()
+    for stem in ("docker-compose", "docker-compose.override", "compose", "compose.override"):
+        for path in (f"{stem}.yml", f"{stem}.yaml"):
+            assert autonomy.policy_reason([path]), path
+            assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
+
+
+def test_the_dockerfile_is_protected() -> None:
+    """Its ``ENV`` lines and files are part of what the API runs with."""
+    assert (ROOT / "Dockerfile").is_file()
+    assert autonomy.policy_reason(["Dockerfile"])
+    assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive(["Dockerfile"], "tidy up")
+
+
 def test_what_picks_the_repo_the_policy_file_and_devs_tip_is_protected() -> None:
     """The mirror config (no import shows it) names the GitHub repo a grant's repo is; ``profile`` picks the policy file
     autonomy opens; ``validate_base`` says whether dev was fetched, and ``trust_recompute`` can't tell otherwise."""

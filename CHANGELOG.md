@@ -96,7 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   GitHub repo a merge or tag acts on, which file the policy is read from, whether `dev` was just fetched, which
   directory and commit a repo is read at, whose token the evidence sweep sends, which model an
   agent is, what counts as code or as a finding that came back). A test now fails when a gate imports a module
-  that is neither protected nor reviewed.
+  that is neither protected nor reviewed. A repo's `Dockerfile` and compose files wait too: this repo's say what the API
+  runs with.
 - **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
   one validation per PR.
 
