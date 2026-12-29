@@ -406,7 +406,7 @@ def _own_resolves(records: list[LifecycleRecord], output_dir: Path) -> list[Life
 def _is_untried(row: dict[str, Any]) -> bool:
     return bool(
         (row.get("refused") or row.get("limited") or row.get("box_refused"))
-        and _safe_float(row.get("cost_usd")) == 0.0
+        and (row.get("unanswered") or _safe_float(row.get("cost_usd")) == 0.0)
     )
 
 

@@ -940,10 +940,10 @@ def may_move(pick: Pick, r: Route | None) -> bool:
 
 
 def untouched(o: Outcome) -> bool:
-    """Whether a session its provider turned away did nothing for its pack: no money, no tokens, no PR, no worktree kept
-    for what is in it, and the pack free again. Only then may the pack go to another model tonight. Not ``turns``: the
-    fix loop counts the refused one."""
-    return not (o.cost_usd or any(o.tokens.values()) or o.pr_url or o.worktree and Path(o.worktree).exists()
+    """Whether a session its provider turned away did nothing for its pack: no money (but for tries nothing answered),
+    no tokens, no PR, no worktree kept for what is in it, and the pack free again. Only then may the pack go to another
+    model tonight. Not ``turns``: the fix loop counts the refused one."""
+    return not (o.cost_usd and not o.unanswered or any(o.tokens.values()) or o.pr_url or o.worktree and Path(o.worktree).exists()
                 ) and o.status_after in FREE
 
 
@@ -1142,6 +1142,7 @@ class Outcome:
     limited: bool = False  # a plan session refused for usage
     refused: bool = False  # its provider turned it away (provider_refused)
     outage: str = ""  # session_outage(): what the error that ended it says of its provider
+    unanswered: bool = False  # no turn was ever answered, though its tries were charged (model_outage.worked_usd)
     box_refused: bool = False  # the agent box refused to start it: a fault of the host, not of the work
     started: bool = False  # a model was asked: not so when the hand-off, the claim, the worktree or a token failed first
     ended_at: str = ""
@@ -1223,6 +1224,7 @@ class CiResult:
     box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     limited: bool = False
     refused: bool = False  # its provider turned it away (provider_refused)
+    unanswered: bool = False  # no turn was ever answered, though its tries were charged (model_outage.worked_usd)
     box_refused: bool = False  # the agent box refused to start it: a fault of the host, not of the work
     cost_usd: float = 0.0
     turns: int = 0
@@ -1246,7 +1248,7 @@ class CiResult:
     def untried(self) -> bool:
         """The provider, or the agent box, turned the session away before it cost anything, so nobody worked on the
         PR."""
-        return (self.refused or self.limited or self.box_refused) and not self.cost_usd
+        return (self.refused or self.limited or self.box_refused) and (self.unanswered or not self.cost_usd)
 
 
 # ── selection: free, from the index, feedback and attempts ───────────────────
@@ -1330,10 +1332,11 @@ class _History:
 
 def _no_attempt(row: dict[str, Any]) -> bool:
     """Whether a run-log line is no attempt on its pack: the pre-flight's, a session that never started (a line from
-    before that was kept counts as started), or one its provider or the agent box refused before anything was done."""
+    before that was kept counts as started), one its provider or the agent box refused before anything was done, or one
+    no turn of which was answered, whatever its tries were charged."""
     got = row.get("tokens")
     tokens = got if isinstance(got, dict) else {}
-    return bool(row.get("preflight") or row.get("box_refused") or not row.get("started", True)) or not (
+    return bool(row.get("preflight") or row.get("box_refused") or row.get("unanswered") or not row.get("started", True)) or not (
         row.get("cost_usd") or any(tokens.values())) and bool(row.get("refused") or row.get("outage"))
 
 
@@ -1351,7 +1354,7 @@ def refused_outright(row: dict[str, Any]) -> bool:
     if provider_of(str(row.get("model") or MODEL)) == providers.LOCAL:
         return not row.get("preflight") and _no_attempt(row)
     got = row.get("tokens")
-    did = row.get("cost_usd") or row.get("pr_url") or (isinstance(got, dict) and any(got.values()))
+    did = model_outage.worked_usd(row) or row.get("pr_url") or (isinstance(got, dict) and any(got.values()))
     if did or not row.get("is_error") or row.get("preflight") or row.get("billing") == "plan" or int(row.get("turns") or 0) > 1:
         return False
     if row.get("outage") in (model_outage.NO_CREDIT, model_outage.SPENDING_CAP) or row.get("outage") == model_outage.KEY and row.get("refused"):
@@ -2566,6 +2569,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.pr_url = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
         o.limited = o.billing == "plan" and usage_limited(res)
         o.refused = provider_refused(res)
+        o.unanswered = bool(res.get("unanswered"))
         o.outage = "" if o.box_refused else session_outage(res, o.billing)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
@@ -3466,7 +3470,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     if r.result_line.startswith("RESULT: cant_fix"):
                         dev_broken.clear()  # dev may have moved while the session ran
                     if r.result_line.startswith("RESULT: blocked_by_dev"):
-                        outside = r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500]
+                        outside = (_review_stopped(r) if state == "review" else
+                                   r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500])
                     elif (r.result_line.startswith("RESULT: cant_fix") and state == "red"
                           and (on_dev := dev_blocked.red_on_dev(url, str(v.get("headRefOid") or ""), known=dev_broken))):
                         said = r.result_line.removeprefix("RESULT: cant_fix").strip(" ,:") if r.turns else ""
@@ -3487,8 +3492,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     }:
                         (swap_test_failing or _swap_test_failing_to_stale)(url, Path(str(p.get("checkout"))))
                     if r.result_line.startswith("RESULT: cant_fix") and not parked_it:
-                        needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500],
-                                    reason=pr_labels.AGENT_CANT_FIX)
+                        # no agent: no session started, and the loop wrote the line itself (fix_pr)
+                        why = (f"cant_fix {_review_stopped(r)}" if state == "review" and r.agent else
+                               r.result_line.removeprefix("RESULT: ")[:500])
+                        needs_human(url, Path(str(p.get("checkout"))), why, reason=pr_labels.AGENT_CANT_FIX)
                         p["needs_human"] = True
                         r.action = "needs_human"
             if now and now.why:
@@ -3501,6 +3508,14 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     if n := past_deadline(results):
         logger.warning("pack-loop: %s", past_deadline_line(n))
     return results
+
+
+def _review_stopped(r: CiResult) -> str:
+    """What a PR is told of review session *r* that stopped. The PR may be public and the bug is still there, so the
+    session's own words stay in the run log, as the fix loop's do in its trace (:func:`fix_loop.run_review`)."""
+    day = (r.started_at or datetime.now(UTC).isoformat())[:10]  # as _append_ci files it
+    return ("the pre-merge review found something it can't fix safely here; what it is is in the session's record on the "
+            f"audit host (this PR's review line in {REPORT_DIR}/ci-{day}.jsonl, which names its transcript)")
 
 
 def _note_followup(out: Path, r: CiResult, author: str) -> None:
@@ -3746,6 +3761,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             r.box_refused = bool(res.get("box_fault"))
         r.limited = r.billing == "plan" and usage_limited(res)
         r.refused = provider_refused(res)
+        r.unanswered = bool(res.get("unanswered"))
         r.cost_usd = float(res.get("total_cost_usd") or 0)
         if r.refused and not r.cost_usd:  # no turn was answered, so the box holds no work: don't keep one per retry
             ran = False

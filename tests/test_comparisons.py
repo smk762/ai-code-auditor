@@ -589,6 +589,13 @@ def test_a_sample_is_priced_from_the_run_logs_and_spends_nothing(tmp_path, set_c
         comparison_report.sample(tmp_path, "nope", 5)
 
 
+def test_a_charge_for_no_answer_is_no_price_of_a_session():
+    own = [_session(f"pack-r-{i:04d}", pack_loop.SONNET, cost=0.8) for i in range(4)]
+    lost = {**_session("pack-r-0009", pack_loop.SONNET, cost=0.01), "unanswered": True}
+    assert comparison_report.session_estimate(pack_loop.SONNET, [*own, lost]) == \
+        comparison_report.session_estimate(pack_loop.SONNET, own)
+
+
 def test_an_estimate_of_its_own_sessions_is_never_over_the_session_cap(set_limits):
     """The cap is "the most it can cost", so it binds both branches: sessions billed over a cap that was lowered
     after they ran must not make ``usd`` say more than ``cap_usd``."""

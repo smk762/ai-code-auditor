@@ -63,6 +63,7 @@ from typing import Any
 
 from auditor import comparisons
 from auditor.comparisons import Arm, Comparison
+from auditor.model_outage import worked_usd
 from auditor.providers import LOCAL, provider_of
 
 MIN_PER_ARM = 10  # attempted packs on each arm before a pair's interval is read
@@ -377,7 +378,7 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
               and r.get("model") == arm.model and str((r.get("pick") or {}).get("id") or "") in mine]
     # the arm's packs another model worked while the arm's was down: their lines name no comparison, so they are in no count
     # (nor is a session its taker's provider refused: that one worked nothing)
-    moved = [r for r in sessions if r.get("cost_usd") and isinstance(h := r.get("handed"), dict)
+    moved = [r for r in sessions if worked_usd(r) and isinstance(h := r.get("handed"), dict)
              and h.get("comparison") == c.name and h.get("from") == arm.model]
     by_pack: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in sorted(rows, key=lambda r: str(r.get("started_at") or "")):
@@ -561,7 +562,7 @@ def no_sessions_why(c: Comparison, arms: list[dict[str, Any]], sessions: list[di
         return None
     # not a session handed over from another model, nor one refused before any work: neither ran by a deal
     routed = [r for r in sessions if not r.get("preflight") and r.get("tier") not in (None, "", "forced", "handed")
-              and not (r.get("outage") and not r.get("cost_usd"))]
+              and not (r.get("unanswered") or r.get("outage") and not r.get("cost_usd"))]
     by_tier = Counter(tier_of({"severity": (r.get("pick") or {}).get("severity")}) or "unknown" for r in routed)
     if not routed:
         line = "The pack loop hasn't routed a session yet"
@@ -733,7 +734,7 @@ def session_estimate(model: str, sessions: list[dict[str, Any]]) -> dict[str, An
     cap = float(limits.number("spend.pack_loop_session_usd"))
     costs: dict[str, list[float]] = defaultdict(list)
     for r in sessions:
-        if r.get("preflight") or (r.get("billing") or "api") != "api" or not r.get("cost_usd"):
+        if r.get("preflight") or (r.get("billing") or "api") != "api" or not worked_usd(r):
             continue
         costs[_price_key(str(r.get("model") or ""))].append(float(r["cost_usd"]))
     own = costs.get(_price_key(model), [])
