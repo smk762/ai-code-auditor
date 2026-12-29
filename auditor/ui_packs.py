@@ -17,6 +17,7 @@ from auditor.evidence import tests_from
 from auditor.trust_metrics import PRS_CACHE_NAME
 from auditor.ui_repos import _class_meta
 from auditor.ui_runs import _display_path
+from auditor.work import blocked_now
 
 logger = logging.getLogger(__name__)
 
@@ -113,8 +114,9 @@ def pack_detail(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
         "history": [{"status": str(h.get("status") or ""), "at": str(h.get("at") or ""), "note": str(h.get("note") or ""),
                      "agent": str(h.get("agent") or "")} for h in pack.status_history],
         "evidence": _evidence((pack.verification or {}).get("evidence")),
-        "feedback": [{k: str(f.get(k) or "") for k in ("category", "message", "agent", "at", "copied_from")}
+        "feedback": [{k: str(f.get(k) or "") for k in ("category", "message", "agent", "at", "copied_from", "blocked_on")}
                      for f in pack_feedback.for_pack(output_dir, pack.work_item_id)],
+        "blocked": blocked_now(output_dir, pack.work_item_id, str(pack.status or "open")),
         "finding_class": str(meta["finding_class"]),
         "class_unverified": meta["class_unverified"],
         "class_parent": str(meta["class_parent"]),

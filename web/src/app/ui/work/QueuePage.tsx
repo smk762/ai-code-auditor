@@ -17,7 +17,7 @@ import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { usePref } from "@/lib/prefs";
 import { PackDetail } from "../packs/PackDetail";
-import { type Status, STATUSES } from "../packs/parts";
+import { BlockedBadge, type Status, STATUSES } from "../packs/parts";
 import { canHandOver, handoffLimit, PackPanel, PackStatus, place, PrLink } from "./packs";
 import { RepoPick } from "./repo";
 import { Pipeline, repoWork } from "./marks";
@@ -95,7 +95,7 @@ export function QueuePage() {
     updated: { key: "updated", label: "Updated", value: (r) => r.status_updated_at || r.detected_at },
   } satisfies Record<string, Column<Row>>;
   const { shown: drawn, head } = useTable<Row>(Object.values(columns), shown?.rows ?? [], { filter: false });
-  const gone = new Set(shown?.rows.filter((r) => !canHandOver(rowStatus(r), r.kind)).map((r) => r.id));
+  const gone = new Set(shown?.rows.filter((r) => !canHandOver(rowStatus(r), r.kind, !!r.blocked)).map((r) => r.id));
   const selected = new Map([...(ticks.repo === repo ? ticks.ids : [])].filter(([id]) => !gone.has(id)));
   // next_up's may be off this page; an id can't be read for its repo (`pack-<finding id>`, a slugged repo name)
   const repoOf = (id: string) => shown?.rows.find((r) => r.id === id)?.repo ?? shown?.next_up_repos[id] ?? (repo || id);
@@ -156,11 +156,12 @@ export function QueuePage() {
     }
   };
 
-  const here = shown?.rows.filter((r) => canHandOver(rowStatus(r), r.kind)).map((r) => r.id) ?? [];
+  const here = shown?.rows.filter((r) => canHandOver(rowStatus(r), r.kind, !!r.blocked)).map((r) => r.id) ?? [];
   const allHere = here.length > 0 && here.every((id) => selected.has(id));
   const max = shown?.handoff_max ?? 25;
   // One button hands over: the ticked packs, or with none ticked the next set (the most severe open packs nobody holds)
   const nextUp = shown?.next_up ?? [];
+  const blocked = shown?.blocked ?? 0; // on another repo: open, but no hand-off takes them
   const giving = selected.size ? perRepo : nextUp.reduce((m, id) => { const r = repoOf(id); return m.set(r, (m.get(r) ?? 0) + 1); }, new Map<string, number>());
   const over = [...perRepo.values()].some((n) => n > max); // the server takes the most severe `max` of each repo
   const handed = [...giving.values()].reduce((a, n) => a + Math.min(n, max), 0);
@@ -206,8 +207,8 @@ export function QueuePage() {
             {!!selected.size && <button type="button" className="secondary" onClick={clearTicks}>Clear</button>}
             <span className="muted" role="status">
               {over ? handoffLimit(selected.size, max, !repo) : selected.size ? `${plural(selected.size, "pack")} selected`
-                : nextUp.length ? <>The {int(handed)} most severe of {int(shown.open)} open that nobody holds, copied as one instruction. Tick packs to choose others, or let an agent <AppLink href="/ui/work/pack-loop">clear them one at a time</AppLink>.</>
-                : <>No open pack is free to hand over.</>}
+                : nextUp.length ? <>{int(shown.open - blocked)} ready{!!blocked && <>, {int(blocked)} blocked on another repo<InfoTip term="blocked_on_repo" label="About blocked packs" /></>}. The button copies the {int(handed)} most severe ready as one instruction. Tick packs to choose others, or let an agent <AppLink href="/ui/work/pack-loop">clear them one at a time</AppLink>.</>
+                : <>No open pack is free to hand over{!!blocked && <>: {int(blocked)} blocked on another repo<InfoTip term="blocked_on_repo" label="About blocked packs" /></>}.</>}
             </span>
             {said && <span className={said.ok ? "status ok" : "err"} role="status">{said.text}</span>}
           </div>
@@ -232,13 +233,14 @@ export function QueuePage() {
               <tbody>
                 {drawn.map((r) => {
                   const now = rowStatus(r);
-                  const handable = canHandOver(now, r.kind);
+                  const handable = canHandOver(now, r.kind, !!r.blocked);
+                  const isBlocked = canHandOver(now, r.kind) && r.blocked;
                   return (
                     <tr key={r.id} {...rowProps(panel, r.id)}>
                       <td className="pick"><input type="checkbox" aria-label={`Select ${r.id}`} checked={selected.has(r.id)} disabled={!handable}
-                        title={handable ? undefined : r.kind === "world_model" ? "World-model packs are reference context, not work to hand over" : "Only open or unverified packs can be handed over"} onChange={(e) => tick([r.id], e.target.checked)} /></td>
+                        title={handable ? undefined : r.kind === "world_model" ? "World-model packs are reference context, not work to hand over" : isBlocked ? "Blocked on another repo: no hand-off takes it" : "Only open or unverified packs can be handed over"} onChange={(e) => tick([r.id], e.target.checked)} /></td>
                       <td>{r.severity ? <Severity value={r.severity} /> : <span className="muted">—</span>}</td>
-                      <td className="title"><RowLink panel={panel} id={r.id}>{r.title}</RowLink>
+                      <td className="title"><RowLink panel={panel} id={r.id}>{r.title}</RowLink>{isBlocked && <> <BlockedBadge id={r.id} blocked={isBlocked} /></>}
                         <div className="muted mono">
                           {!repo && <>{r.repo} · </>}{r.id}
                           {r.finding_class && <> · {r.class_parent ? <a href={packUrl(r.class_parent)}>{r.finding_class}</a> : r.finding_class}</>}

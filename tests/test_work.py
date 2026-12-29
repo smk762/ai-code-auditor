@@ -163,6 +163,13 @@ def test_packs_blocked_on_another_repo_take_no_place_in_the_next_hand_off(tmp_pa
     q = work.queue(tmp_path, "r")
     assert q["next_up"] == ["lower"] and q["open"] == work.MAX_HANDOFF + 1
     assert work.handoff(tmp_path, "r", q["next_up"], base_url="http://h")["ids"] == ["lower"]
+    assert q["blocked"] == work.MAX_HANDOFF
+    why = {r["id"]: r["blocked"] and r["blocked"]["message"] for r in q["rows"]}
+    assert why["b00"] == "the fix belongs in another repo" and why["lower"] is None
+    assert (work.pack_row(tmp_path, "b00") or {})["blocked"] and (work.pack_row(tmp_path, "lower") or {})["blocked"] is None
+    write_index(tmp_path, [entry("b00", status="claimed")])  # not up for a hand-off anyway: nothing to say
+    q = work.queue(tmp_path, "r")
+    assert q["blocked"] == 0 and q["rows"][0]["blocked"] is None
 
 
 def test_the_queue_lists_every_repo_when_none_is_named(tmp_path: Path) -> None:

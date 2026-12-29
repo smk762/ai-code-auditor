@@ -31,3 +31,5 @@
 .item-detail ol.timeline li:last-child::before { display: none; }
 .item-detail ol.timeline .note { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
 .item-detail .chart-foot .view-data { margin-left: auto; }
+.item-detail .blocked-note { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); overflow-wrap: anywhere; }
+.item-detail .blocked-note p { margin: 4px 0; }
