@@ -501,7 +501,13 @@ def _group_copies(
                         "dev_sha": str(row.get("dev_sha") or ""),
                     }
                     grouped[key] = bucket
-                bucket["lines"].append(line)
+                else:  # the same repo listed again for this rule: keep what either row says, and each line once
+                    bucket["pin"] = bucket["pin"] or pin
+                    bucket["reaches"] = bucket["reaches"] or reaches
+                    bucket["exempt_count"] = max(bucket["exempt_count"], exempt_count)
+                    bucket["dev_sha"] = bucket["dev_sha"] or str(row.get("dev_sha") or "")
+                if line not in bucket["lines"]:
+                    bucket["lines"].append(line)
 
     return grouped, scanned_pairs
 
