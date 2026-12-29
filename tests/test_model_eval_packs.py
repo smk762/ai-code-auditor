@@ -428,16 +428,18 @@ def _unit(uid: str, repo: str, *, risky: bool) -> "object":
 
 
 def test_a_short_bucket_is_topped_up_so_the_sample_holds_all_n_units(tmp_path: Path, monkeypatch, capsys) -> None:
-    """min(len(other), n - n_risky) alone returned fewer than n units when a bucket was thin, with no warning."""
+    """A thin bucket is topped up from the other bucket without warning when the pool is large enough."""
     units = [_unit(f"risky{i}", "r0", risky=True) for i in range(5)] + [_unit("other0", "r0", risky=False)]
     mod = _sampling_mod(monkeypatch, tmp_path, units)
 
     got = mod.sample_units(4, seed=1, risky_share=0.5)
-    assert len(got) == 4  # 2 risky + 2 from the other bucket's short pool
+    assert len(got) == 4  # 1 other + 3 risky: the other bucket has only 1 unit
+    assert sum(u.id.startswith("risky") for u, _, _ in got) == 3
+    assert sum(u.id.startswith("other") for u, _, _ in got) == 1
     assert len({u.id for u, _, _ in got}) == 4
     assert {root for _, root, _ in got} == {str(tmp_path)}
     assert all(briefing == "briefing:r0" for _, _, briefing in got)
-    assert capsys.readouterr().err == ""  # nothing to warn about: the pool is big enough
+    assert capsys.readouterr().err == ""  # a thin bucket is topped up; only a too-small pool warns
 
     got = mod.sample_units(4, seed=1, risky_share=0.5)
     assert len(got) == 4
