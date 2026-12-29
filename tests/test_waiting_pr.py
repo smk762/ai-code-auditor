@@ -231,7 +231,10 @@ def test_a_closed_blocker_reaches_a_person_before_the_label_comes_off(out: Path)
 def test_no_session_runs_on_a_waiting_pr_and_both_passes_ask_about_it(out: Path, monkeypatch) -> None:
     assert unblock.state_of(PARKED) == waiting_pr.STATE and waiting_pr.STATE not in unblock.STATES
     assert unblock.state_of({**PARKED, "labels": [{"name": n} for n in ("waiting-for-pr", "human-only")]}) == "needs_human"
-    monkeypatch.setattr(dev_blocked, "gh_api", _api({FIX: OPEN}))
+    # ci_pass asks with the wall clock. A fixed 2026-12-22 label time ages past WAIT and
+    # hands the PR to a person; pin the label to now so this still checks an open blocker.
+    labelled = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    monkeypatch.setattr(dev_blocked, "gh_api", _api({FIX: OPEN}, labelled=labelled))
     r = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_a: 10.0, view=lambda _u: PARKED,
                           fixer=_never, sync=lambda _r: "")[0]
     assert (r.action, r.error) == ("left", "waiting-for-pr: wait: #1590 hasn't merged into dev yet")

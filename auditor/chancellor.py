@@ -243,6 +243,8 @@ class DecisionCard:
     rethink_suggested: bool = False
     deferred: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Stage-1 prose, kept so a stored command can be checked without re-reading the feed item.
+    summary: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -262,6 +264,7 @@ class DecisionCard:
             "rethink_suggested": self.rethink_suggested,
             "deferred": self.deferred,
             "metadata": dict(self.metadata),
+            "summary": self.summary,
         }
 
 
@@ -1163,23 +1166,31 @@ def _collect_unapplied_harness_commands(
             continue
         combined_text = "\n\n".join([pr.body, *pr.comments])
         commands = extract_harness_commands(combined_text)
+        # A harness-change line that still contains shell metacharacters was not reduced to an
+        # allowlisted prefix. It must not create a card by itself. A path-heuristic card may still
+        # exist; its action is blanked later because the raw command is kept as primary.
+        safe_commands = [c for c in commands if _SHELL_META_RE.search(c) is None]
         # Path-heuristic fallback tracks ai-code-auditor's own harness/policy files; other repos only trigger on explicit commands.
         touched = _touches_harness_paths(pr.changed_files) if pr.repo == "ai-code-auditor" else []
-        if not commands and not touched:
+        if not safe_commands and not touched:
             continue
-        if _is_harness_pr_recorded(pr, commands, recorded):
+        if _is_harness_pr_recorded(pr, safe_commands or commands, recorded):
             continue
 
-        primary_cmd = (
-            commands[0]
-            if commands
-            else (
+        if safe_commands:
+            primary_cmd = safe_commands[0]
+            stored_commands = safe_commands
+        elif commands:
+            primary_cmd = commands[0]
+            stored_commands = commands
+        else:
+            primary_cmd = (
                 f"ai-audit harness-change add --component other "
                 f"--change {shlex.quote(f'PR #{pr.number}: {pr.title}')} "
                 f"--why {shlex.quote(f'Record merged harness change from {pr.repo}#{pr.number}')} "
                 f"--metric manual:review --better up"
             )
-        )
+            stored_commands = [primary_cmd]
         items.append(
             RawFeedItem(
                 item_id=f"harness:{pr.repo}#{pr.number}",
@@ -1198,7 +1209,7 @@ def _collect_unapplied_harness_commands(
                     "pr_number": pr.number,
                     "slug": pr.slug,
                     "merged_at": pr.merged_at,
-                    "commands": commands or [primary_cmd],
+                    "commands": stored_commands,
                     "command_extracted": bool(commands),
                     "primary_command": primary_cmd,
                     "touched_harness_paths": touched,
@@ -1840,6 +1851,7 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         rethink_suggested=item.rethink_suggested,
         deferred=item.deferred,
         metadata=dict(item.metadata),
+        summary=item.summary,
     )
 
 
@@ -1941,6 +1953,7 @@ def _merge_llm_counsel(
                 rethink_suggested=card.rethink_suggested,
                 deferred=card.deferred,
                 metadata=card.metadata,
+                summary=card.summary,
             )
         )
     return merged
