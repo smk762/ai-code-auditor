@@ -178,8 +178,9 @@ def _gh_json(path: str, *args: str) -> Any:
 
 def rerun_dev(slug: str, red: dict[str, str], *, gh: Callable[..., Any] = _gh_json) -> list[int]:
     """Rerun the failed jobs of the ``dev`` push runs behind *red* (``{check: dev commit}``, the merge route's
-    ``red_on_dev``), each once ever: only a run on its first attempt. The runs it started again. Never raises: the hold
-    stands either way."""
+    ``red_on_dev``), each once ever: only a run on its first attempt, and only while the newest run of its workflow on
+    ``dev`` isn't running. That one answers by itself, and a rerun would cancel it in a repo whose workflows keep one
+    run per branch. The runs it started again. Never raises: the hold stands either way."""
     started: list[int] = []
     for check, sha in red.items():
         try:
@@ -189,8 +190,12 @@ def rerun_dev(slug: str, red: dict[str, str], *, gh: Callable[..., Any] = _gh_js
                 if not m or not check_runs.is_red(c) or (number := int(m.group(1))) in started:
                     continue
                 run = gh(f"repos/{slug}/actions/runs/{number}")
-                if (run.get("event"), run.get("head_branch"), run.get("status"), run.get("run_attempt")) == (
+                if (run.get("event"), run.get("head_branch"), run.get("status"), run.get("run_attempt")) != (
                         "push", "dev", "completed", 1):
+                    continue
+                newest = gh(f"repos/{slug}/actions/workflows/{run.get('workflow_id')}/runs"
+                            "?branch=dev&event=push&per_page=1").get("workflow_runs") or [{}]
+                if newest[0].get("status") == "completed":
                     gh(f"repos/{slug}/actions/runs/{number}/rerun-failed-jobs", "--method", "POST")
                     started.append(number)
         except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as exc:

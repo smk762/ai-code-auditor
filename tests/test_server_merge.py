@@ -72,6 +72,7 @@ class FakeHub:
         self.ci: object = {"statusCheckRollup": {"state": "SUCCESS", "contexts": _contexts(pytest="SUCCESS")}}
         self.dev_runs: dict[str, dict[str, str]] = {DEV: {"pytest": "SUCCESS"}}  # dev commit -> its checks, tip first
         self.holds_commits: set[str] = set()  # the dev commits the PR's head has in its history
+        self.replaced: dict[str, list[dict]] = {}  # dev commit -> the finished runs a rerun replaced
         self.merges: list[dict] = []
         self.merge_error: Exception | None = None
         self.change: dict | None = None  # the change pinned to a head; None: the world's own diff
@@ -94,6 +95,9 @@ class FakeHub:
         runs = self.dev_runs[sha]
         return {"parents": {"nodes": [{"oid": s} for s in older]},
                 "statusCheckRollup": {"state": "?", "contexts": _contexts(**runs)} if runs else None}
+
+    def finished_checks(self, slug: str, sha: str) -> list[dict]:
+        return self.replaced.get(sha, [])
 
     def contains(self, slug: str, commit: str, head: str) -> bool:
         assert head == HEAD
@@ -504,6 +508,7 @@ D2, D3 = "2" * 40, "3" * 40
     ({DEV: {"pytest": ""}, D2: {"pytest": "FAILURE"}}, D2),  # the tip still runs: the last finished run stands
     ({DEV: {}, D2: {"pytest": "FAILURE"}}, D2),  # nothing started on the tip yet
     ({DEV: {"pytest": "CANCELLED"}, D2: {"pytest": "FAILURE"}}, D2),  # a cancelled run tested nothing
+    ({DEV: {"pytest": "CANCELLED", "lint": "SUCCESS"}, D2: {"pytest": "FAILURE"}}, D2),  # nor when others finished
     ({DEV: {"pytest": "", "lint": "SUCCESS"}, D2: {"pytest": "TIMED_OUT", "lint": "FAILURE"}}, D2),
 ])
 def test_nothing_merges_onto_a_red_dev(world, runs: dict, red_at: str) -> None:
@@ -523,6 +528,44 @@ def test_nothing_merges_onto_a_red_dev(world, runs: dict, red_at: str) -> None:
 def test_a_dev_that_is_not_red_for_the_pr_holds_nothing(world, runs: dict) -> None:
     world["hub"].dev_runs = runs
     assert _merge(world)[0] == 200
+
+
+def _suite_run(name: str, conclusion: str, suite: int) -> dict:
+    return {"__typename": "CheckRun", "name": name, "status": "COMPLETED" if conclusion else "QUEUED",
+            "conclusion": conclusion or None, "checkSuite": {"databaseId": suite}}
+
+
+def _tip(world, monkeypatch, *nodes: dict) -> None:
+    """dev's tip has the checks *nodes*; the commit before it passed."""
+    hub = world["hub"]
+    hub.dev_runs = {DEV: {}, D2: {"pytest": "SUCCESS"}}
+    real = hub.dev_ci
+    monkeypatch.setattr(hub, "dev_ci", lambda slug, sha: real(slug, sha) if sha != DEV else {
+        "parents": {"nodes": [{"oid": D2}]},
+        "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": list(nodes)}}})
+
+
+def test_a_failure_on_dev_holds_while_it_is_rerun(world, monkeypatch) -> None:
+    """The rollup shows the queued rerun in place of the failure: the commit before it must not answer instead."""
+    hub = world["hub"]
+    _tip(world, monkeypatch, _suite_run("pytest", "", 5))
+    failed = {"id": 1, "name": "pytest", "status": "completed", "conclusion": "failure", "check_suite": {"id": 5}}
+    hub.replaced = {DEV: [failed]}
+    assert _refused(world, "dev_red")["red_on_dev"] == {"pytest": DEV}
+    hub.replaced = {DEV: [{**failed, "check_suite": {"id": 6}}]}  # another workflow's check of that name
+    assert _merge(world)[0] == 200
+
+
+def test_the_hub_reads_every_page_of_the_finished_checks(monkeypatch) -> None:
+    hub = server_merge.GitHubMergeHub("t")
+    asked: list[str] = []
+
+    def call(method, path, **kw):
+        asked.append(path)
+        return {"total_count": 3, "check_runs": [{"id": 1}, {"id": 2}] if path.endswith("page=1") else [{"id": 3}]}
+    monkeypatch.setattr(hub, "_call", call)
+    assert [r["id"] for r in hub.finished_checks("o/r", DEV)] == [1, 2, 3] and len(asked) == 2
+    assert all("filter=all" in path for path in asked)
 
 
 def test_the_fix_merges_onto_a_red_dev_only_with_the_broken_commit_in_it(world) -> None:

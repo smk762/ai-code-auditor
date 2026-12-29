@@ -33,7 +33,8 @@ of these holds, all checked at call time on the PR's current head:
    .rollup_result``). Pending, missing, failing or unreadable is not green.
    And ``dev`` isn't red (:func:`_dev_ci`): of the checks that passed on the PR, none fails in its newest finished run
    on ``dev``. A PR that holds the commit it fails on and passes it has the fix, and merges. ``dev``'s tip is often
-   still running, so its older commits are read until one is finished. A check the PR didn't run holds nothing.
+   still running, so its older commits are read until one is finished. A failed run being rerun is still a failure
+   until the rerun ends. A check the PR didn't run holds nothing.
 7. **The repo's CI counts as a merge signal** (``repo_readiness.ci_merge_signal``): CI runs the tests and is green
    on dev in a fresh readiness report.
 8. **No person holds it** (#1156): the PR carries no ``needs-human`` label (whoever put it there), no person's latest
@@ -86,7 +87,8 @@ MAX_GITHUB_RESPONSE_BYTES = 20 * 1024 * 1024
 REASON_MAX = 400
 WORKFLOWS_DIR = ".github/workflows/"  # the App has no Workflows permission: a change here is a person's to merge
 HOLD_LABEL = "needs-human"
-_TESTED_NOTHING = frozenset({"CANCELLED", "ACTION_REQUIRED", "SKIPPED", "NEUTRAL", "STALE"})
+_CUT_SHORT = frozenset({"CANCELLED", "ACTION_REQUIRED", "STALE"})  # should have tested the commit, and didn't
+_TESTED_NOTHING = _CUT_SHORT | {"SKIPPED", "NEUTRAL"}
 DEV_COMMITS = 30  # how far back dev is read for a commit whose checks all finished; a burst of merges is shorter
 COMPARE_FILES_CAP = 300  # GitHub's compare lists at most this many files: a list that reaches it may be cut
 
@@ -164,7 +166,7 @@ query($owner: String!, $name: String!, $sha: GitObjectID!) {
     object(oid: $sha) { ... on Commit { parents(first: 1) { nodes { oid } } statusCheckRollup { state
       contexts(first: 100) { pageInfo { hasNextPage } nodes {
         __typename
-        ... on CheckRun { name conclusion status """ + check_runs.RUN_FIELDS + """ }
+        ... on CheckRun { name conclusion status checkSuite { databaseId } """ + check_runs.RUN_FIELDS + """ }
         ... on StatusContext { context state }
       } }
     } } }
@@ -179,6 +181,7 @@ class MergeHub(Protocol):
     def pull_state(self, slug: str, number: int) -> dict[str, Any]: ...
     def rollup(self, slug: str, sha: str) -> Any: ...
     def dev_ci(self, slug: str, sha: str) -> Any: ...
+    def finished_checks(self, slug: str, sha: str) -> list[dict[str, Any]]: ...
     def contains(self, slug: str, commit: str, head: str) -> bool: ...
     def change_at(self, slug: str, base: str, sha: str) -> dict[str, Any]: ...
     def tip(self, slug: str, branch: str) -> str: ...
@@ -292,6 +295,18 @@ class GitHubMergeHub(GitHubRest):
     def dev_ci(self, slug: str, sha: str) -> Any:
         """A commit's check rollup and its first parent, as :data:`DEV_CI_QUERY` reads them."""
         return self._repository(DEV_CI_QUERY, slug, sha=sha).get("object")
+
+    def finished_checks(self, slug: str, sha: str) -> list[dict[str, Any]]:
+        """Every finished check run of a commit, those a rerun replaced included: the rollup has only the newest."""
+        rows: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            got = self._call("GET", f"/repos/{slug}/commits/{quote(sha, safe='')}/check-runs"
+                                    f"?filter=all&status=completed&per_page=100&page={page}")
+            rows += got["check_runs"]
+            if not got["check_runs"] or len(rows) >= int(got["total_count"]):
+                return rows
+            page += 1
 
     def contains(self, slug: str, commit: str, head: str) -> bool:
         """Whether *head* has *commit* in its history."""
@@ -533,10 +548,30 @@ def _check_rows(commit: Any) -> list[dict[str, Any]]:
     return check_runs.current(_whole(rollup, "contexts")) if rollup is not None else []
 
 
-def _red_on_dev(hub: MergeHub, slug: str) -> dict[str, str]:
-    """``{check: dev commit}`` for each check whose newest finished run on ``dev`` failed. Read back from the tip, along
-    first parents, to the first commit with every check finished (:data:`DEV_COMMITS` at most). A cancelled or skipped
-    run tested nothing, so the one before it stands."""
+def _suite(check: dict[str, Any]) -> dict[str, Any]:
+    got = check.get("checkSuite")
+    return got if isinstance(got, dict) else {}
+
+
+def _before_rerun(hub: MergeHub, slug: str, sha: str, running: list[dict[str, Any]]) -> list[tuple[str, bool]]:
+    """``(check, red)`` for each of the *running* checks that is a rerun: how the run it replaced ended. A rerun keeps
+    its check suite, so that is where the replaced run is found."""
+    wanted = {(_suite(c).get("databaseId"), check_runs.label(c)) for c in running if _suite(c).get("databaseId")}
+    if not wanted:
+        return []
+    last: dict[tuple[Any, str], dict[str, Any]] = {}
+    for r in sorted(hub.finished_checks(slug, sha), key=lambda r: int(r["id"])):  # ids only go up
+        key = ((r.get("check_suite") or {}).get("id"), check_runs.label(r))
+        if key in wanted and check_runs.outcome(r) not in _TESTED_NOTHING:
+            last[key] = r
+    return [(name, check_runs.is_red(r)) for (_, name), r in last.items()]
+
+
+def _red_on_dev(hub: MergeHub, slug: str, names: set[str]) -> dict[str, str]:
+    """``{check: dev commit}`` for each check of *names* whose newest finished run on ``dev`` failed. Read back from the
+    tip, along first parents, to the first commit with every check finished and none of *names* still without an answer
+    for being cancelled (:data:`DEV_COMMITS` at most): a cancelled run tested nothing, so the one before it stands. A
+    run being rerun counts as it ended until the rerun ends."""
     newest: dict[str, tuple[str, bool]] = {}
     sha = hub.tip(slug, BASE_BRANCH)
     if not sha:
@@ -544,20 +579,23 @@ def _red_on_dev(hub: MergeHub, slug: str) -> dict[str, str]:
     for _ in range(DEV_COMMITS):
         commit = hub.dev_ci(slug, sha)
         rows = _check_rows(commit)
+        running = [c for c in rows if check_runs.pending(c)]
+        ended = [(check_runs.label(c), check_runs.is_red(c)) for c in rows
+                 if not check_runs.pending(c) and check_runs.outcome(c) not in _TESTED_NOTHING]
+        ended += _before_rerun(hub, slug, sha, [c for c in running if check_runs.label(c) in names - newest.keys()])
         here: dict[str, bool] = {}
-        for c in rows:
-            if not check_runs.pending(c) and check_runs.outcome(c) not in _TESTED_NOTHING:
-                name = check_runs.label(c)
-                here[name] = here.get(name, False) or check_runs.is_red(c)
+        for name, red in ended:
+            here[name] = here.get(name, False) or red
         for name, red in here.items():
             newest.setdefault(name, (sha, red))
-        if here and not any(check_runs.pending(c) for c in rows):
+        cut_short = {check_runs.label(c) for c in rows if check_runs.outcome(c) in _CUT_SHORT} & names - newest.keys()
+        if here and not running and not cut_short:
             break
         parents = (commit.get("parents") or {}).get("nodes") or []
         if not parents:
             break
         sha = str(parents[0]["oid"])
-    return {name: at for name, (at, red) in newest.items() if red}
+    return {name: at for name, (at, red) in newest.items() if red and name in names}
 
 
 def _dev_ci(o: Outcome, hub: MergeHub, slug: str, rollup: Any) -> None:
@@ -565,7 +603,7 @@ def _dev_ci(o: Outcome, hub: MergeHub, slug: str, rollup: Any) -> None:
     passed there on a branch holding the commit it fails on passes because of the PR."""
     try:
         passed = {check_runs.label(c) for c in _check_rows(rollup) if check_runs.outcome(c) == "SUCCESS"}
-        red = {name: at for name, at in _red_on_dev(hub, slug).items() if name in passed}
+        red = _red_on_dev(hub, slug, passed)
         held = {at: hub.contains(slug, at, o.head) for at in sorted(set(red.values()))}
     except Exception as exc:  # a dev whose CI can't be read isn't known to be green
         logger.exception("merge route: dev's CI couldn't be read for %s#%s", o.repo, o.pr)
