@@ -3,6 +3,7 @@ CI splits it too (validator.parallel_args), and a failure that comes from the sp
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from auditor import validator, yamlio
+from auditor import netns, validator, yamlio
 from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 
@@ -360,11 +361,21 @@ def test_a_base_suite_that_finished_is_not_noted_as_timed_out(tmp_path: Path, mo
 
 @pytest.mark.parametrize("limit_s,body", [(3, "import time; time.sleep(60)"),
                                           (60, "raise TimeoutError('timed out after 3s')")], ids=["killed", "says-so"])
-def test_only_a_run_killed_at_its_limit_is_marked_timed_out(tmp_path: Path, limit_s: int, body: str) -> None:
+def test_only_a_run_killed_at_its_limit_is_marked_timed_out(tmp_path: Path, monkeypatch, limit_s: int, body: str) -> None:
     (tmp_path / "test_a.py").write_text(f"def test_x():\n    {body}\n", encoding="utf-8")
     killed = limit_s == 3
     _, res = validator._run_project_tests(tmp_path, Path(sys.executable), limit_s)
-    ran = validator._exec([sys.executable, "-c", body], cwd=tmp_path, tool="go_test", timeout_s=limit_s)
+    mod, tools = tmp_path / "mod", tmp_path / "bin"  # a Go module, tested by a stand-in for go
+    mod.mkdir()
+    tools.mkdir()
+    (mod / "go.mod").write_text("module m\n", encoding="utf-8")
+    (tools / "go").write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
+    (tools / "go").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv(netns.MODE_ENV, netns.ALLOW)
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)
+    ran = validator.validate_repo(RepoConfig(name="m", path=str(mod)), path_override=mod, timeout_s=limit_s)
+    assert ran.tool == "go_test"
     for got in (res, ran):
         assert not got.passed and "timed out after 3s" in got.errors[0] and got.timed_out is killed
 

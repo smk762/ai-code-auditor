@@ -171,30 +171,24 @@ def test_a_confirmation_that_cannot_run_leaves_the_failure_standing(tmp_path, mo
     assert not res.passed
 
 
-@pytest.mark.parametrize("out,timed_out", [
-    ("", True),                                                             # a timeout
-    (ENV_FAIL + "3 failed, 40 passed in 9.0s\n", False),                    # a tail missing two failures
-    (ENV_FAIL, False),                                                      # no summary line: a crash
-    (ENV_FAIL + "1 failed, 40 passed in 9.0s\n", True),
+@pytest.mark.parametrize("out,errors,timed_out,excused", [
+    ("", ["x"], True, False),                                               # a timeout
+    (ENV_FAIL + "3 failed, 40 passed in 9.0s\n", ["x"], False, None),       # a tail missing two failures
+    (ENV_FAIL, ["x"], False, None),                                         # no summary line: a crash
+    (ENV_FAIL + "1 failed, 40 passed in 9.0s\n", ["x"], True, None),
+    # finished, with a failure that says "timed out": it excuses this request's failure, but one kept could excuse
+    # a failure in a later request that its own run would not
+    (ENV_FAIL + "1 failed, 40 passed in 9.0s\n", ["E  timed out"], False, True),
 ])
-def test_an_incomplete_base_run_is_never_kept(tmp_path, monkeypatch, out, timed_out) -> None:
+def test_an_incomplete_or_doubtful_base_run_is_never_kept(tmp_path, monkeypatch, out, errors, timed_out, excused) -> None:
     base = _trees(tmp_path)
-    monkeypatch.setattr(validator, "_run_project_tests", lambda *a, **k: ("ran", _result(out, timed_out=timed_out)))
-    kept = _runs(tmp_path)
-    validator._against_base(tmp_path / "patched", tmp_path / "patched", lambda: base, Path("py"), 30,
-                            _result(ENV_FAIL + "1 failed in 1.0s\n"), ".", [], kept=kept)
-    assert kept.stored == 0 and not list((tmp_path / "kept").glob("*.json"))
-
-
-def test_a_base_run_whose_failure_says_timed_out_is_not_kept(tmp_path, monkeypatch) -> None:
-    """It finished, but one kept could excuse a failure in a later request that its own run would not."""
-    base = _trees(tmp_path)
-    out = ENV_FAIL + "1 failed, 40 passed in 9.0s\n"
-    monkeypatch.setattr(validator, "_run_project_tests", lambda *a, **k: ("ran", _result(out, errors=["E  timed out"])))
+    monkeypatch.setattr(validator, "_run_project_tests",
+                        lambda *a, **k: ("ran", _result(out, errors=errors, timed_out=timed_out)))
     kept = _runs(tmp_path)
     res = validator._against_base(tmp_path / "patched", tmp_path / "patched", lambda: base, Path("py"), 30,
-                                  _result(out), ".", [], kept=kept)
-    assert res.passed and kept.stored == 0
+                                  _result(ENV_FAIL + "1 failed in 1.0s\n"), ".", [], kept=kept)
+    assert kept.stored == 0 and not list((tmp_path / "kept").glob("*.json"))
+    assert excused is None or res.passed is excused
 
 
 def test_a_tripped_wire_keeps_nothing(tmp_path, monkeypatch) -> None:
