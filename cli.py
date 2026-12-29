@@ -998,7 +998,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "dates, missing files and broken links (auditor/memory_audit.py; no LLM, changes nothing)")
     ma.add_argument("--dir", type=Path, help="The memory folder (default: this host's ai-code-auditor sessions')")
 
-    sa = sub.add_parser("standing-agent", help="Recurring agent jobs (config/standing_agents.yaml): list where each "
+    sa = sub.add_parser("standing-agent", help="Recurring agent jobs (config/agents.yaml): list where each "
                         "stands, print one run's prompt, or record a run, quiet ones too (no LLM)")
     sa.add_argument("action", choices=["list", "prompt", "record"])
     sa.add_argument("id", nargs="?", default="", help="The job's id (prompt, record)")

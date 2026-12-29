@@ -26,7 +26,7 @@ DAY2 = datetime(2026, 1, 2, 9, tzinfo=UTC)
 
 
 def _cfg(tmp_path: Path, job: dict | None = None) -> Path:
-    p = tmp_path / "standing_agents.yaml"
+    p = tmp_path / "agents.yaml"
     p.write_text(yaml.safe_dump({"agents": {"job": job or JOB}}))
     return p
 
@@ -40,7 +40,7 @@ def _record(cfg: Path, out: Path, outcome: str, now: datetime, **kw) -> standing
 
 
 def test_the_checked_in_jobs_load() -> None:
-    assert standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
+    assert standing_agents.load(profile.REPO_ROOT / "config/agents.yaml")
 
 
 def test_memory_audit_session_may_spend(tmp_path: Path) -> None:
@@ -82,7 +82,7 @@ def _names_a_zone(when: str) -> bool:
 
 def test_each_cadence_when_names_a_time_zone() -> None:
     """'the host's clock' is not a zone, so a missed run cannot be read from the config alone."""
-    jobs = standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
+    jobs = standing_agents.load(profile.REPO_ROOT / "config/agents.yaml")
     assert jobs
     missing = sorted(agent.id for agent in jobs.values() if "host's clock" in agent.when or not _names_a_zone(agent.when))
     assert missing == []
@@ -132,7 +132,7 @@ def test_a_job_with_duplicate_id_is_refused(tmp_path: Path) -> None:
     first = yaml.safe_dump({"dup-job": {**JOB, "responsibility": "First."}}).rstrip()
     second = yaml.safe_dump({"dup-job": {**JOB, "responsibility": "Second."}}).rstrip()
     indented = "\n".join(f"  {line}" for line in f"{first}\n{second}".splitlines())
-    cfg = tmp_path / "standing_agents.yaml"
+    cfg = tmp_path / "agents.yaml"
     cfg.write_text(f"agents:\n{indented}\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"dup-job.*twice"):
         standing_agents.load(cfg)
@@ -215,7 +215,7 @@ def test_a_cap_of_zero_is_a_zero_cap_and_the_config_says_so(tmp_path: Path) -> N
     st = standing_agents.state(agent, tmp_path, now=DAY2)
     assert "no calls to a paid model" in standing_agents.prompt(agent, st, now=DAY2)
     assert _record(cfg, tmp_path, "quiet", DAY2, cost_usd=0.01).status == "stopped"
-    header = (profile.REPO_ROOT / "config/standing_agents.yaml").read_text(encoding="utf-8")
+    header = (profile.REPO_ROOT / "config/agents.yaml").read_text(encoding="utf-8")
     assert "0 is a cap" in header and "(0: none)" not in header
 
 
@@ -299,7 +299,7 @@ def test_a_profile_has_only_its_own_jobs(tmp_path: Path, monkeypatch: pytest.Mon
         "  - name: acme-app\n    url: https://github.com/example/acme-app.git\n    path: ~/mirrors/acme-app\n",
         encoding="utf-8",
     )
-    (profile_dir / "standing_agents.yaml").write_text(
+    (profile_dir / "agents.yaml").write_text(
         yaml.safe_dump({"agents": {"acme-job": JOB}}), encoding="utf-8"
     )
     monkeypatch.setenv(profile.PROFILE_ENV, str(profile_dir))

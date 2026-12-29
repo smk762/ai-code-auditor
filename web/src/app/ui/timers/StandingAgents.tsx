@@ -1,5 +1,5 @@
 "use client";
-// Recurring jobs an agent session works (config/standing_agents.yaml). A job's schedule holds only the line copied
+// Recurring jobs an agent session works (config/agents.yaml). A job's schedule holds only the line copied
 // here, which fetches that run's instructions from GET /audit/standing-agents/{id}/handoff.
 import { useRef, useState } from "react";
 import { type Column, useTable } from "@/components/DataTable";

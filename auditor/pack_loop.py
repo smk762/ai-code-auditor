@@ -2802,7 +2802,7 @@ def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", mo
                     cur[k] = entry[k]
         if bump:
             cur[bump] = entry[bump] = int(cur.get(bump) or 0) + 1
-            # when the attempt was taken: the PR scanner spaces a PR's sessions by it (config/cleanup_crew.yaml, retry_minutes)
+            # when the attempt was taken: the PR scanner spaces a PR's sessions by it (config/agents.yaml, retry_minutes)
             at = cur["attempt_at"] = entry["attempt_at"] = datetime.now(UTC).isoformat(timespec="seconds")
             # and per kind: a review that follows a CI fix doesn't wait for it
             cur["attempts_at"] = entry["attempts_at"] = {**(cur.get("attempts_at") or {}), bump: at}

@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **`config/cleanup_crew.yaml` and `config/standing_agents.yaml`:** `config/agents.yaml` replaced both, so a switch set
+  in them did nothing, though messages still named them. Set a bot's `enabled`, its timing and its term in
+  `config/agents.yaml`. A profile's own `standing_agents.yaml` isn't read any more either: name it `agents.yaml`.
 - **BREAKING: the agent PR label `awaiting-evidence` is renamed `needs-evidence`:** the old name is gone from what the
   server writes, so anything that filters on it — dashboards, MCP clients, the merge bot's own checks, external
   automation — must switch to `needs-evidence`. The nightly sweeper (`ai-audit awaiting-evidence`, `ai-audit

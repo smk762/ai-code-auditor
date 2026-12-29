@@ -3,7 +3,7 @@
 A scheduled prompt written by hand leaves things out, and the gaps are the same each time: what the agent must ask
 about first, what shows a run went well, when the job ends. And a job told to stay quiet when all is well looks the
 same as one that stopped running (a Claude Code cron job fires only while a session is open). So
-``config/standing_agents.yaml`` holds each job and this module:
+``config/agents.yaml`` holds each job and this module:
 
 - **loads** it (:func:`load`), refusing a job with a part missing or empty: responsibility, operations, cadence, key
   result, engagement and term;
@@ -154,13 +154,10 @@ def _agent(aid: Any, raw: Any) -> Agent:
 
 
 def config_file() -> Path:
-    """This checkout's ``config/agents.yaml`` (falling back to ``config/standing_agents.yaml``), or the profile's own."""
+    """This checkout's ``config/agents.yaml``, or the profile's own."""
     if CONFIG_PATH is not None:
         return CONFIG_PATH
-    agents_path = profile.config_path("agents.yaml", profile.REPO_ROOT / "config" / "agents.yaml")
-    if agents_path.exists():
-        return agents_path
-    return profile.config_path("standing_agents.yaml", profile.REPO_ROOT / "config/standing_agents.yaml")
+    return profile.config_path("agents.yaml", profile.REPO_ROOT / "config" / "agents.yaml")
 
 
 def load(path: str | Path | None = None) -> dict[str, Agent]:
