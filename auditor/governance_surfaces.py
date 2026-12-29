@@ -120,7 +120,7 @@ def _load_optional_module(module_name: str) -> Any | None:
     try:
         return importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
-        if exc.name == module_name:
+        if exc.name == module_name or (exc.name and module_name.startswith(exc.name + ".")):
             return None
         raise
 

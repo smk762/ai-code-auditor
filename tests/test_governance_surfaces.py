@@ -1949,3 +1949,17 @@ def test_within_window_fails_closed_on_malformed_bounds(tmp_path: Path, monkeypa
     bad_until = governance_surfaces.get_rankings(tmp_path, until="not-a-date")
     assert bad_until["summary"]["total_records"] == 0
 
+
+def test_load_optional_module_returns_none_when_parent_package_missing(tmp_path: Path, monkeypatch) -> None:
+    import importlib
+
+    real_import = importlib.import_module
+
+    def fake_import(name: str, *a, **k):
+        if name == "auditor.eval_bot":
+            raise ModuleNotFoundError("No module named 'auditor'", name="auditor")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+    res = governance_surfaces.get_eval_proposals(tmp_path)
+    assert isinstance(res, dict)
