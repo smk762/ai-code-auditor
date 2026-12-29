@@ -55,8 +55,7 @@ connect a client.
 4. **Close** — `POST /audit/validate_patch {"repo","patch","pack_id":"<id>"}`. A pass resolves the pack only with
    evidence (see "Done means" in the brief): for bug and security packs, a test in the patch that **fails on `dev` and
    passes with the fix**; for structural packs (`module_cycle`, `private_import`), the violation gone with none added
-   or moved, and the tests run (a waiver can replace the tests, never the structure); for shared-helper copies
-   (`cortex_dedupe`), the same, with the copy not renamed or exempted either. Otherwise the pack becomes `unverified` and `pack.reason` says what's missing;
+   or moved, and the tests run (a waiver can replace the tests, never the structure). Otherwise the pack becomes `unverified` and `pack.reason` says what's missing;
    `"evidence_waiver": "<why no test can exercise it>"` resolves it anyway, recorded on the pack.
    The "fails on `dev`" run uses your patched test files whole (anything under `tests/` too), so a helper defined
    inside a test file runs its fixed version on `dev` as well and can't show the failure. A patch that changes only
