@@ -350,6 +350,17 @@ def test_a_failed_sweep_never_puts_a_lifted_hold_back(tmp_path, answer):
     assert ae.NEEDS_HUMAN not in hub.comments[0][1]
 
 
+@pytest.mark.parametrize("answer", [RELANDS, {"passed": False, "patch_applied": True, "failure_summary": ["test_x failed"]}])
+def test_a_failed_validation_holds_an_approved_pr_for_a_person(tmp_path, monkeypatch, answer):
+    """The approval came before this verdict: ``needs-human`` is what keeps the landing queue from merging the PR."""
+    monkeypatch.setattr(ae.pre_escalation, "evaluate_pre_escalation", lambda *a, **k: pytest.fail("no session, no close"))
+    hub = FakeHub([_pr(labels=(ae.LABEL, "approved-to-land"))])
+    _run(tmp_path, hub, lambda b: answer)
+    [(_, added, removed)] = hub.label_calls
+    assert ae.NEEDS_HUMAN in added and "approved-to-land" not in removed
+    assert hub.comments[0][1].startswith(ae.NEEDS_HUMAN)
+
+
 def test_the_sweeper_takes_a_held_or_test_missing_pr_once_per_commit(tmp_path):
     """A touches-* hold stops the merge, not the sweeper (argus-cull#225 was never tried); what it can't clear gets
     sweeper-unblock-failed and is left alone until a new commit."""

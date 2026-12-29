@@ -52,7 +52,7 @@ class FakeGitHub:
         self.commits[head] = ((f"c{number}",), ["base"])
         self.prs[number] = {"number": number, "head": head, "state": "open", "draft": False, "mergeable": True, "ci": "SUCCESS",
                             "labels": [landing_queue.LABEL], "reviews": [], "fork": False, "pushed": pushed,
-                            "events": events or [_label(at=-30 + number)], "retargeted": [], "files": {f"src/f{number}.py", *files}, **kw}
+                            "events": events or [_label(at=-30 + number)], "retargeted": [], "forced": [], "files": {f"src/f{number}.py", *files}, **kw}
         return self.prs[number]
 
     def land_by_hand(self, change: str) -> None:
@@ -71,6 +71,7 @@ class FakeGitHub:
         return {"nodes": [{
             "number": n, "title": f"Change {n}", "isCrossRepository": p["fork"], "headRefOid": p["head"], "headRefName": f"b{n}",
             "timelineItems": {"nodes": p["events"]}, "retargets": {"nodes": [{"createdAt": _at(t)} for t in p["retargeted"]]},
+            "forced": {"nodes": [{"createdAt": _at(t)} for t in p["forced"]]},
             "labels": {"nodes": [{"name": x} for x in p["labels"]]},
             "commits": {"nodes": [{"commit": {"oid": p["head"], "checkSuites": {"nodes": [
                 suite("Tests", "pull_request", p["pushed"], f"b{n}"), suite("PR schema", "pull_request", 5, f"b{n}"),
@@ -511,6 +512,7 @@ def test_a_batch_ci_never_answers_is_built_again(world) -> None:
     ({"events": [_label(at=-20), _label(at=-5, actor={"__typename": "Bot", "login": "helper"})]}, "not_an_approver"),
     ({"pushed": -5}, "pushed_since"),
     ({"pushed": -29}, "pushed_since"),
+    ({"forced": [-5]}, "pushed_since"),  # back to a commit whose CI ran before the approval: no new run
     ({"fork": True}, "fork"),
     ({"retargeted": [-5]}, "retargeted"),
     ({"mergeable": False}, "conflict"),
@@ -532,6 +534,9 @@ def test_what_isnt_a_persons_approval_of_this_commit_leaves_and_never_lands(worl
     ({"reviews": ["CHANGES_REQUESTED"]}, "changes_requested"),
     ({"events": [_label(at=-20), _label("needs-human", at=-10)], "labels": [landing_queue.LABEL, "needs-human"]}, "held"),
     ({"events": [_label(at=-20), _label("human-only", at=-10)], "labels": [landing_queue.LABEL, "human-only"]}, "held"),
+    ({"events": [_label(at=-20), _label("test-failing", at=-10)], "labels": [landing_queue.LABEL, "test-failing"]}, "held"),
+    ({"events": [_label("waiting-for-pr", at=-40), _label(at=-20)], "labels": [landing_queue.LABEL, "waiting-for-pr"]}, "parked"),
+    ({"events": [_label(at=-20), _label("blocked-by-dev", at=-10)], "labels": [landing_queue.LABEL, "blocked-by-dev"]}, "parked"),
 ], ids=lambda v: v if isinstance(v, str) else None)
 def test_a_pr_that_isnt_ready_waits_with_its_label_on(world, kw: dict, code: str) -> None:
     world.hub.pr(1, **kw)
@@ -540,13 +545,14 @@ def test_a_pr_that_isnt_ready_waits_with_its_label_on(world, kw: dict, code: str
 
 
 def test_a_hold_the_approval_answered_doesnt_stop_it(world) -> None:
-    world.hub.pr(1, events=[_label("needs-human", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "needs-human"])
+    world.hub.pr(1, events=[_label("needs-human", at=-40), _label("test-failing", at=-40), _label(at=-20)],
+                 labels=[landing_queue.LABEL, "needs-human", "test-failing"])
     world.run(2)
     assert world.hub.dev == ("c1",)
 
 
 def test_a_hold_lifted_again_and_a_change_of_base_before_the_approval_dont_stop_it(world) -> None:
-    world.hub.pr(1, events=[_label(at=-20), _label("needs-human", at=-10)], retargeted=[-25])
+    world.hub.pr(1, events=[_label(at=-20), _label("needs-human", at=-10)], retargeted=[-25], forced=[-25])
     world.run(2)
     assert world.hub.dev == ("c1",)
 
@@ -559,11 +565,24 @@ def _push(p: dict) -> None:
     p["pushed"] = 1
 
 
+def _forced_back(p: dict) -> None:
+    p["forced"] = [1]
+
+
+def _tests_fail(p: dict) -> None:
+    p["labels"].append("test-failing")
+    p["events"].append(_label("test-failing", at=1))
+
+
+def _waits(p: dict) -> None:
+    p["labels"].append("waiting-for-pr")
+
+
 def _new_head(p: dict) -> None:
     p["head"] = "head9"
 
 
-@pytest.mark.parametrize("change", [_relabel, _push, _new_head, lambda p: p["reviews"].append("CHANGES_REQUESTED")])
+@pytest.mark.parametrize("change", [_relabel, _push, _forced_back, _tests_fail, _waits, _new_head, lambda p: p["reviews"].append("CHANGES_REQUESTED")])
 def test_a_pr_that_changed_while_its_batch_was_tested_doesnt_land(world, change) -> None:
     world.hub.pr(1)
     world.hub.pr(2)

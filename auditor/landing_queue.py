@@ -18,8 +18,11 @@ of pressing merge, and the server does the rest, one :func:`run` at a time (``ai
 
 **What an approval is.** The newest :data:`LABEL` event is by a login in ``approvers`` that GitHub calls a user, and it
 came after the PR's newest push and its newest change of base branch. The push is dated by GitHub: when the ``Tests`` run
-it started was made, never a commit's own date. A later push takes the approval away, whoever made it. ``needs-human`` doesn't hold an approved PR,
-as the approval is the person's answer to it, unless it (or ``human-only``) was put on after the approval and is still there.
+it started was made, never a commit's own date, and a force-push by its own event too, as one back to an older commit may
+start no run. A later push takes the approval away, whoever made it. ``needs-human`` doesn't hold an approved PR, as the
+approval is the person's answer to it, unless it was put on after the approval and is still there (:data:`HOLDS`, with
+``human-only`` and ``test-failing``). A PR that waits for another one or for ``dev`` (:data:`PARKED`) waits here too,
+whenever it was labelled.
 
 **What it never lands.** A change to a file with a code owner, workflows among them: the owner merges those on GitHub.
 The merge App can't bypass that rule, and must not be able to: anyone holding the owner's login can set a label, so a
@@ -55,7 +58,8 @@ from auditor.textio import read_text_lenient
 logger = logging.getLogger(__name__)
 
 LABEL = pr_labels.APPROVED_TO_LAND
-HOLDS = frozenset({pr_labels.NEEDS_HUMAN, pr_labels.HUMAN_ONLY})
+HOLDS = frozenset({pr_labels.NEEDS_HUMAN, pr_labels.HUMAN_ONLY, pr_labels.TEST_FAILING})  # put on after the approval
+PARKED = frozenset({pr_labels.WAITING_FOR_PR, pr_labels.BLOCKED_BY_DEV})  # whenever put on: a sweep takes them off
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "landing_queue.yaml"
 STATE_NAME, LOG_NAME, LOCK_NAME = "landing_queue.json", "landing_queue.jsonl", "landing_queue.lock"
 BRANCH, BUILD_BRANCH = "landing/", "landing-build/"  # CI runs on a push to the first; the second is work in progress
@@ -85,6 +89,9 @@ query($owner: String!, $name: String!, $label: String!) {
         }
         retargets: timelineItems(last: 1, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) {
           nodes { ... on BaseRefChangedEvent { createdAt } ... on AutomaticBaseChangeSucceededEvent { createdAt } }
+        }
+        forced: timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+          nodes { ... on HeadRefForcePushedEvent { createdAt } }
         }
         commits(last: 1) { nodes { commit { oid checkSuites(last: 100) {
           nodes { createdAt branch { name } workflowRun { event workflow { name } } }
@@ -217,6 +224,9 @@ def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
     if any(_when(e["createdAt"]) >= at for e in node["retargets"]["nodes"]):
         p.verdict, p.code, p.why = _LEAVES, "retargeted", "its base branch changed after it was approved"
         return p
+    if any(_when(e["createdAt"]) >= at for e in node["forced"]["nodes"]):
+        p.verdict, p.code, p.why = _LEAVES, "pushed_since", "it changed after it was approved"
+        return p
     on_now = {str(x["name"]).lower() for x in node["labels"]["nodes"]}
     commit = node["commits"]["nodes"][0]["commit"]
     runs = [_when(s["createdAt"]) for s in commit["checkSuites"]["nodes"]
@@ -229,7 +239,9 @@ def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
     elif max(runs) >= at:
         p.verdict, p.code, p.why = _LEAVES, "pushed_since", "it changed after it was approved"
     elif any((e.get("label") or {}).get("name", "").lower() in HOLDS & on_now and _when(e["createdAt"]) > at for e in events):
-        p.verdict, p.code, p.why = _WAITS, "held", "it was marked for a person after it was approved"
+        p.verdict, p.code, p.why = _WAITS, "held", "it was marked for a person, or its tests failed, after it was approved"
+    elif parked := sorted(PARKED & on_now):
+        p.verdict, p.code, p.why = _WAITS, "parked", f"it is labelled {parked[0]}: it goes on once that label is off"
     return p
 
 

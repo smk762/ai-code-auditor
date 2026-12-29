@@ -190,8 +190,9 @@ _HANDOFF_REASON = {"failed": pr_labels.TEST_FAILING, "weak": pr_labels.TEST_MISS
 def _to_person(o: Outcome, have_lower: set[str]) -> bool:
     """Whether giving up on a PR puts ``needs-human`` on: not when it only lacks proof (``weak``), which would stop the
     agents who could write the test, unless it re-lands a revert, which only a person can clear; and never after a
-    person's ``hold-lifted`` (house rules §8)."""
-    return (o.result != "weak" or o.relands) and not pr_labels.answered(have_lower)
+    person's ``hold-lifted`` (house rules §8). ``approved-to-land`` doesn't stop it: whoever approved didn't know this
+    verdict, and the label is what holds the PR in the landing queue."""
+    return (o.result != "weak" or o.relands) and pr_labels.HOLD_LIFTED not in have_lower
 
 
 def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]]:
@@ -405,7 +406,9 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
             return o
     had_lower = {str(x).lower() for x in (pr.get("labels") or [])}
     senior_diagnosis = ""
-    if output_dir is not None and o.result not in ("proven", "weak") and _to_person(o, had_lower):
+    # One a person approved goes back to that person, never to another session or a closed PR.
+    if (output_dir is not None and o.result not in ("proven", "weak") and _to_person(o, had_lower)
+            and pr_labels.APPROVED_TO_LAND not in had_lower):
         author, model = _pr_author_and_model(pr, output_dir)
         hub_close = getattr(hub, "close_pr", None)
 
