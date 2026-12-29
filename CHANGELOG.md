@@ -52,6 +52,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result are counted, and scanners and decisions are mentioned only when the night left a record.
 - **A test that failed on a busy CI runner** (`test_solve_dense_k20_scc…`, a 0.5 s limit) now bounds the work, not the
   time.
+- **Routing proposals** no longer drop a cell's other models: the snippet is the cell's current shares with points moved
+  between the two models it compares. One made before this, or whose cell has changed since, is marked `superseded` and
+  leaves the digest until the next run makes it again.
+- **Model rankings** no longer count a session the provider turned away before any work (no credit, a rate limit, an
+  outage) as the model failing the pack. What a session its provider never answered was charged stays in the spend
+  totals, in no attempt count or price.
 - **Status events expire:** each one sent to mithrandir or an `AI_AUDIT_STATUS_WEBHOOKS` target carries an
   `expires_at` (48 hours; 7 days for a new error signature), so old watchdog notices no longer pile up in an inbox.
   An event that needs an acknowledgement and an autonomy suspension still stay open.

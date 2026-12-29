@@ -1363,6 +1363,16 @@ def refused_outright(row: dict[str, Any]) -> bool:
     return said is not None and model_outage.account_refused(int(said.group(1)), error)
 
 
+def turned_away(row: dict[str, Any]) -> bool:
+    """Whether a run-log line's session ended before its model did anything because its provider wouldn't serve it, a
+    rate limit or an outage included. It says nothing of how well the model works packs. :func:`refused_outright` also
+    reads the lines from before the loop kept ``refused`` and ``outage``. One never answered (``unanswered``) can have a
+    cost all the same, its tries charged at their worst case: that is spend, though no attempt."""
+    if row.get("preflight") or row.get("box_refused") or not row.get("started", True):
+        return False  # our own doing
+    return row.get("unanswered") is True or refused_outright(row) or _no_attempt(row)
+
+
 def _history(out: Path) -> _History:
     got = _History()
     for f in sorted((out / REPORT_DIR).glob("*.jsonl")):

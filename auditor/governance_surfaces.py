@@ -1673,7 +1673,7 @@ def _fallback_collect_eval_proposals(out_dir: Path) -> list[dict[str, Any]]:
         return []
     cards: list[dict[str, Any]] = []
     for prop in proposals:
-        if not isinstance(prop, Mapping) or prop.get("status") == "rejected":
+        if not isinstance(prop, Mapping) or prop.get("status") in ("rejected", "superseded"):
             continue
         pid = str(prop.get("proposal_id") or "").strip()
         if not pid:
