@@ -372,6 +372,22 @@ def test_the_fix_for_dev_lands_though_it_was_batched_with_a_pr_that_breaks_the_s
     assert world.hub.dev == ("broken", "c1", "c3") and [n for n, _ in world.told] == [2]
 
 
+def test_a_pr_that_never_ran_the_check_dev_fails_isnt_taken_for_its_fix(world) -> None:
+    world.hub.land_by_hand("broken")
+    for n in (1, 2):
+        world.hub.pr(n)
+        world.hub.commits[f"head{n}"] = (("broken", f"c{n}"), ["base"])
+    dev_ci = world.hub.dev_ci
+    red = [("Lint", "ruff", "SUCCESS"), ("Tests", "pytest", "SUCCESS"), ("Web app", "browser", "FAILURE")]
+
+    def ci(slug: str, sha: str) -> dict:
+        world.hub.checks[sha] = red
+        return dev_ci(slug, sha)
+    world.hub.dev_ci = ci
+    world.run(10)
+    assert world.told == [] and world.why(1) == world.why(2) == "dev_red"
+
+
 def test_a_flaky_run_of_the_fix_for_dev_doesnt_park_it(world) -> None:
     _broken_dev(world, fix=1)
     world.run()

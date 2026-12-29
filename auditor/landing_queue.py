@@ -412,7 +412,7 @@ class _Pass:
         on_dev = server_merge.failing_on_dev(self.hub, self.slug, set(red))
         devs = set(red) <= on_dev.keys()
         if devs and len(members) > 1:
-            fixes = [m["pr"] for m in batch["members"] if self.fixes(m["head"], {on_dev[c] for c in red})]
+            fixes = [m["pr"] for m in batch["members"] if self.fixes(m["head"], {c: on_dev[c] for c in red})]
             self.discard("dev_red", again=False, checks=red, fixes=fixes)
             self.park(red, [m for m in batch["members"] if m["pr"] not in fixes])
             self.st["groups"][:0] = [[n] for n in fixes]
@@ -427,7 +427,7 @@ class _Pass:
         head = batch["members"][0]["head"]
         if head in self.st["retried"]:
             self.st["retried"].remove(head)
-            if devs and not self.fixes(head, {on_dev[c] for c in red}):
+            if devs and not self.fixes(head, {c: on_dev[c] for c in red}):
                 self.discard("dev_red", again=False, checks=red, fixes=[])
                 self.park(red, batch["members"])
                 return True
@@ -440,10 +440,12 @@ class _Pass:
             self.save()
         return True
 
-    def fixes(self, head: str, broken: set[str]) -> bool:
-        """Whether *head* holds the *broken* commits of ``dev``. A PR in a batch is green on its own, so it is their
-        fix, as the merge route tells one."""
-        return all(self.hub.contains(self.slug, at, head) for at in broken)
+    def fixes(self, head: str, broken: dict[str, str]) -> bool:
+        """Whether *head* is the fix for the *broken* checks of ``dev`` (check → the commit it fails on), as the merge
+        route tells one: it holds those commits and passed those checks. One it never ran proves nothing."""
+        rows = server_merge.commit_checks(self.hub.rollup(self.slug, head))
+        passed = {check_runs.label(c) for c in rows if check_runs.outcome(c) == "SUCCESS"}
+        return broken.keys() <= passed and all(self.hub.contains(self.slug, at, head) for at in set(broken.values()))
 
     def park(self, checks: list[str], members: list[dict[str, Any]]) -> None:
         """Let *members* wait until ``dev`` passes one of *checks* again, or they are approved again."""
