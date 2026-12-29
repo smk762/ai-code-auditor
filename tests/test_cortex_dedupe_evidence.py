@@ -76,6 +76,14 @@ def test_a_removed_copy_is_gone(patch, tmp_path: Path, catalogue: Path) -> None:
     assert verdict["gone"] is True, verdict
 
 
+def test_judge_reads_without_a_path_symlink_check(tmp_path: Path, catalogue: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected_symlink_check(self: Path) -> bool:
+        raise AssertionError("path symlink checks reintroduce a check/use race")
+
+    monkeypatch.setattr(Path, "is_symlink", unexpected_symlink_check)
+    assert _judge(tmp_path, {PATH: FIXED})["gone"] is True
+
+
 @pytest.mark.parametrize("patch,why", [
     ({"app/other.py": "x = 2\n"}, "doesn't change app/util.py"),
     ({PATH: "import os\n\n" + BASE[PATH]}, "still finds a copy: app/util.py:6"),

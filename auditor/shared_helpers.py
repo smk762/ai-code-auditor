@@ -24,6 +24,7 @@ what the report counts and what CI would find can't disagree. Mirrors are only r
 from __future__ import annotations
 
 import ast
+import errno
 import io
 import json
 import logging
@@ -360,7 +361,14 @@ def _content(p: Path | None) -> tuple[bool, bytes] | None:
     """``(is a link, its target or the file's bytes)``: links are never followed."""
     if p is None:
         return None
-    return (True, os.fsencode(os.readlink(p))) if p.is_symlink() else (False, p.read_bytes())
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            raise
+        return True, os.fsencode(os.readlink(p))
+    with os.fdopen(fd, "rb") as fh:
+        return False, fh.read()
 
 
 def _changed_sources(base: Path, patched: Path) -> tuple[dict[str, str], dict[str, str]]:
