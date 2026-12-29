@@ -530,3 +530,20 @@ def test_the_hubs_calls_are_githubs(monkeypatch) -> None:
     assert sent[0] == ("POST", "/repos/o/r/git/refs", {"ref": "refs/heads/landing/1", "sha": "abc"})
     assert sent[1] == ("DELETE", "/repos/o/r/git/refs/heads/landing/1", None)
     assert sent[-1] == ("POST", "/repos/o/r/merges", {"base": "landing-build/1", "head": "abc", "commit_message": "m"})
+
+
+def test_the_timer_asks_the_server_with_the_jobs_token_and_reads_the_status_with_none(monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_JOB_TOKEN", "job-" + "t" * 25)
+    asked = []
+
+    def urlopen(req, timeout: float = 0):
+        asked.append((req.get_method(), req.full_url, req.get_header("X-api-token")))
+        return io.BytesIO(b'{"stopped": "", "repos": {}}')
+
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
+    assert landing_queue.ask_server("http://127.0.0.1:8765/") == {"stopped": "", "repos": {}}
+    landing_queue.ask_server("http://127.0.0.1:8765", status=True)
+    assert asked == [("POST", "http://127.0.0.1:8765/audit/landing/run", "job-" + "t" * 25),
+                     ("GET", "http://127.0.0.1:8765/audit/landing.json", None)]
+    with pytest.raises(ValueError, match="http"):
+        landing_queue.ask_server("file:///etc")

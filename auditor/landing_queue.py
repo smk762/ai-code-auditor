@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import yaml
 
@@ -60,6 +60,7 @@ BRANCH, BUILD_BRANCH = "landing/", "landing-build/"  # CI runs on a push to the 
 PUSH_WORKFLOW = "Tests"  # runs on every push to a PR and on no label or edit, so its newest run dates the push
 MERGE_TRIES, MERGE_WAIT_S = 6, 3.0  # GitHub works out mergeability again after each merge
 STEPS = 3  # what one pass does at most for a repo: land a batch, build the next
+MAX_ANSWER_BYTES = 10 * 1024 * 1024
 ASK_TIMEOUT_S = 900  # a pass that lands ten PRs waits for GitHub between them
 _WAITS, _LEAVES = "waits", "leaves"
 # Why a PR may wait for a moment though nothing about it changed: a tested batch is kept until GitHub says.
@@ -593,13 +594,19 @@ def status(output_dir: str | Path | None = None) -> dict[str, Any]:
 def ask_server(base: str, *, status: bool = False) -> dict[str, Any]:
     """The audit API's answer to one pass, or to :func:`status`. The merge identity is the server's alone, so the host's
     timer asks it, with the host jobs' token."""
+    from argus_cortex.limits import read_response
+
     from auditor import action_log, agent_tokens, http_credential, http_open
 
+    url = base.rstrip("/") + ("/audit/landing.json" if status else "/audit/landing/run")
+    if urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError("the audit API base must be http(s)")
     if status:
-        req = urllib.request.Request(f"{base.rstrip('/')}/audit/landing.json")
+        req = urllib.request.Request(url)
     else:
-        req = http_credential.request(f"{base.rstrip('/')}/audit/landing/run", method="POST", data=b"{}",
-                                      credential=("X-API-Token", agent_tokens.job_token()), what="the audit API token",
+        req = http_credential.request(url, method="POST", data=b"{}", credential=("X-API-Token", agent_tokens.job_token()),
+                                      what="the audit API token",
                                       headers={"Content-Type": "application/json", **action_log.origin_headers("landing-queue")})
     with http_open.urlopen(req, timeout=ASK_TIMEOUT_S) as resp:
-        return dict(json.loads(resp.read().decode("utf-8", errors="replace")))
+        raw = read_response(resp, MAX_ANSWER_BYTES, deadline=ASK_TIMEOUT_S, what="audit API response")
+    return dict(json.loads(raw.decode("utf-8", errors="replace")))
