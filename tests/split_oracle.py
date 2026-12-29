@@ -330,6 +330,7 @@ class Pytest:
     same runs in another order, changes no other run."""
     trees: dict[str, Tree]
     seed: str
+    says: str = ""  # what every failing test's message adds
     now: float = 0.0
     runs: list[Run] = field(default_factory=list)
     printed: list[str] = field(default_factory=list)
@@ -378,7 +379,7 @@ class Pytest:
         did, took, died = self._processes(tree, chosen, workers, max_fail)
         if died:
             return 1, ".", took
-        lines = [f"{'ERROR' if what == 'error' else 'FAILED'} {tid} - {what}" for tid, what in did if what != "passed"] + lines
+        lines = [f"{'ERROR' if what == 'error' else 'FAILED'} {tid} - {what}{self.says}" for tid, what in did if what != "passed"] + lines
         n = [sum(what == "passed" for _, what in did), sum(what in ("failed", "crashed") for _, what in did),
              sum(what == "error" for _, what in did) + len(errors)]
         counts = ", ".join(f"{k} {w}" for k, w in zip((n[1], n[0], n[2]), ("failed", "passed", "error"), strict=True) if k)
@@ -561,9 +562,10 @@ def _check_measured(case: Case, runs: list[Run], split: int) -> None:
 
 
 def judge(case: Case, work: Path, *, seed: int = 0, workers: int = 2, listed: bool = True, kept: bool = False,
-          real: bool = False, limit_s: int = RUN_LIMIT_S) -> Verdict:
+          real: bool = False, limit_s: int = RUN_LIMIT_S, says: str = "") -> Verdict:
     """What validate_patch says of *case*, in a repo named in ``validate.split_repos`` or not. *kept*: another patch was
-    validated on this base commit before. Raises :class:`NotMeasured` if the suite ran split where it shouldn't, or
+    validated on this base commit before. *says* is added to every failing test's message in the
+    replay. Raises :class:`NotMeasured` if the suite ran split where it shouldn't, or
     didn't where it should."""
     from auditor import limits
     from auditor import validator as judging
@@ -580,7 +582,7 @@ def judge(case: Case, work: Path, *, seed: int = 0, workers: int = 2, listed: bo
         where[name] = work / name / shape
         if not where[name].exists():
             write(where[name], tree, flakes, work / f"count-{seed}")
-    pytest = Pytest({str(where[n]): t for n, t in trees.items()}, f"{case.id}/{seed}")
+    pytest = Pytest({str(where[n]): t for n, t in trees.items()}, f"{case.id}/{seed}", says)
     start = judging.proc_run
 
     def run_real(cmd: list[str], **how: Any) -> Any:
