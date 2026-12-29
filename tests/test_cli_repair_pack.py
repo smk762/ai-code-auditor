@@ -316,3 +316,28 @@ def test_a_pushed_pack_run_names_the_audit_api_its_pack_was_checked_against(monk
     with pytest.raises(SystemExit, match="--audit-api-base"):
         push()
     assert "payload" not in seen
+
+
+def test_repair_exits_nonzero_on_stream_error_or_git_error(monkeypatch) -> None:
+    import requests
+
+    class _ErrResp(_FakeResp):
+        def __init__(self, lines):
+            self._lines = lines
+
+        def iter_lines(self, decode_unicode: bool = True):
+            yield from self._lines
+
+    monkeypatch.setattr(requests, "post", lambda *a, **k: _ErrResp([
+        "event: error",
+        'data: {"message": "agent crashed"}',
+    ]))
+    with pytest.raises(SystemExit, match="agent crashed"):
+        cli._run_repair(repo_name="", repair_api_url="https://rag.test", pack_id="ext-1")
+
+    monkeypatch.setattr(requests, "post", lambda *a, **k: _ErrResp([
+        "event: complete",
+        'data: {"final_patch": "--- a\\n+++ b\\n", "applied": true, "git_error": "push rejected"}',
+    ]))
+    with pytest.raises(SystemExit, match="push rejected"):
+        cli._run_repair(repo_name="", repair_api_url="https://rag.test", pack_id="ext-1")

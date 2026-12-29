@@ -3735,6 +3735,9 @@ def _run_repair(
                 raise SystemExit(f"rag-chat rejected the repair request (422: {detail or 'invalid request'}).{hint}")
             resp.raise_for_status()
             event_name = ""
+            stream_errors: list[str] = []
+            git_error = ""
+            final_event: dict | None = None
             for line in resp.iter_lines(decode_unicode=True):
                 if not line:
                     event_name = ""  # a blank line ends the SSE event; its name doesn't carry over
@@ -3769,6 +3772,7 @@ def _run_repair(
                                     for e in data["test_validation_errors"][:10]:
                                         print(f"    {e}")
                         elif "final_patch" in data:
+                            final_event = data
                             print(f"  Applied:       {data.get('applied')}")
                             if data.get("branch"):
                                 print(f"  Branch:        {data['branch']}")
@@ -3777,14 +3781,28 @@ def _run_repair(
                             if data.get("push_url"):
                                 print(f"  Pushed to:     {data['push_url']}")
                             if data.get("git_error"):
+                                git_error = str(data["git_error"])
                                 print(f"  Git warning:   {data['git_error']}")
                             if data.get("final_patch"):
                                 print("\n--- Final patch ---")
                                 print(data["final_patch"][:4000])
                         elif "message" in data:
+                            if event_name == "error":
+                                stream_errors.append(str(data["message"]))
                             print(f"  Error: {data['message']}")
                     except json.JSONDecodeError:
                         print(line)
+            if stream_errors:
+                raise SystemExit(f"Repair failed: {stream_errors[-1]}")
+            if git_error:
+                raise SystemExit(f"Repair git step failed: {git_error}")
+            if final_event is not None:
+                if apply and not final_event.get("applied"):
+                    raise SystemExit("Repair did not apply the patch.")
+                if commit and not final_event.get("commit_sha"):
+                    raise SystemExit("Repair did not create a commit.")
+                if push and not final_event.get("push_url"):
+                    raise SystemExit("Repair did not push the branch.")
     except _req.exceptions.ConnectionError as exc:
         raise SystemExit(f"Could not connect to repair API at {base_url}. Is rag-chat running?") from exc
     except _req.exceptions.RequestException as exc:
