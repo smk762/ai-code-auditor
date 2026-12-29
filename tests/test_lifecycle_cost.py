@@ -149,12 +149,24 @@ def test_lifecycle_join_discards_non_finite_cost_amounts() -> None:
 
 def test_lifecycle_join_ignores_non_finite_turn_counts() -> None:
     pack_id = "pack-non-finite-turns"
-    loop_runs = [
-        # json.loads accepts `Infinity`, so a recorded turns count can be a float infinity.
-        {**_loop_row(pack_id, cost_usd=0.0, turns=float("inf")), "preflight": "already fixed on dev", "started": False},
-    ]
+    # json.loads accepts `Infinity`, so a recorded turns count can be a float infinity. The row is a plain session:
+    # nothing else in it says it was skipped, so reading its turns is what decides.
+    loop_runs = [_loop_row(pack_id, cost_usd=0.0, turns=float("inf"))]
+    ci_runs = [_ci_row(pack_id=pack_id, cost_usd=0.0, turns=float("inf"))]
 
-    assert lc.join_lifecycle_records(loop_runs, []) == []
+    records = lc.join_lifecycle_records(loop_runs, ci_runs)
+
+    assert [record.pack_id for record in records] == [pack_id]
+
+
+def test_lifecycle_join_survives_a_turn_count_past_what_a_number_holds() -> None:
+    # The refusal check reads the same turn count: a corrupt one must not cost the row its place in the ledger.
+    pack_id = "pack-huge-turns"
+    row = {**_loop_row(pack_id, cost_usd=0.0, turns=10**400), "is_error": True}
+
+    records = lc.join_lifecycle_records([row], [])
+
+    assert [record.pack_id for record in records] == [pack_id]
 
 
 def test_canonical_constants() -> None:

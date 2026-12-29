@@ -263,6 +263,18 @@ def _safe_turns(value: Any) -> int:
     return turns if turns > 0 else 0
 
 
+def _turned_away(row: Mapping[str, Any]) -> bool:
+    """Whether the row's provider turned its session away (:func:`auditor.pack_loop.turned_away`).
+
+    A turn count no number holds (:func:`_safe_turns`) is a corrupt figure: it says nothing of a refusal."""
+    from auditor.pack_loop import turned_away
+
+    try:
+        return turned_away(dict(row))
+    except (OverflowError, ValueError):
+        return False
+
+
 def _normalize_url(value: Any) -> str:
     return str(value or "").strip().rstrip("/")
 
@@ -286,10 +298,8 @@ def _resolve_agent(row: Mapping[str, Any]) -> str:
 
 
 def _is_skipped_loop_row(row: Mapping[str, Any]) -> bool:
-    from auditor.pack_loop import turned_away
-
     cost = _safe_usd(row.get("cost_usd"))
-    if turned_away(dict(row)):  # its provider's refusal, not the model's failure
+    if _turned_away(row):  # its provider's refusal, not the model's failure
         return cost == 0.0
     turns = _safe_turns(row.get("turns"))
     if row.get("preflight") and cost == 0.0 and turns == 0:
@@ -300,10 +310,8 @@ def _is_skipped_loop_row(row: Mapping[str, Any]) -> bool:
 
 
 def _is_skipped_ci_row(row: Mapping[str, Any]) -> bool:
-    from auditor.pack_loop import turned_away
-
     cost = _safe_usd(row.get("cost_usd"))
-    if turned_away(dict(row)):
+    if _turned_away(row):
         return cost == 0.0
     turns = _safe_turns(row.get("turns"))
     if (row.get("refused") or row.get("limited") or row.get("box_refused")) and cost == 0.0 and turns == 0:
@@ -434,8 +442,6 @@ def join_lifecycle_records(
     """Join initial ``pack_loop`` rows with downstream ``ci-*`` follow-up rows into lifecycle records.
 
     What a session its provider never answered was charged goes to a record of its own (``attempted`` False)."""
-    from auditor.pack_loop import turned_away
-
     since_dt = _parse_bound(since, end=False)
     until_dt = _parse_bound(until, end=True)
     idx_map = index or {}
@@ -485,7 +491,7 @@ def join_lifecycle_records(
         started_at = str(row.get("started_at") or "").strip()
 
         unit_id = pack_id or pr_url or str(row.get("session_id") or f"row:{order}")
-        attempted = not turned_away(dict(row))
+        attempted = not _turned_away(row)
         key = (unit_id, agent, model, attempted)
         rec = records_by_key.get(key)
         if rec is None:
@@ -569,7 +575,7 @@ def join_lifecycle_records(
         rec = _pick_ci_target(candidates, ci_pack_id=ci_pack_id, ci_agent=ci_agent, ci_model=ci_model)
         if rec is None:
             continue
-        attempted = not turned_away(dict(row))
+        attempted = not _turned_away(row)
         if not attempted:
             rec = charges.get(id(rec)) or charges.setdefault(id(rec), _charges_of(rec))
         elif ci_url and not rec.pr_url:
