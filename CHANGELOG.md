@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.
+- **The nightly trust refresh recovers when a repo leaves the mirror config:** a removed or renamed mirror refused every
+  refresh, so ranks, gates and tags stayed on an old report. A mirror that git can't read now refuses it, where it used
+  to count as one with no commits.
+- **The `classes.precision` gate counts a same-family answer as right again** (#651, #724; the bar stays 95%). #2008 had
+  switched it to exact matches on 2026-12-25. A harness change is judged on it only where its baseline and the later
+  reading count the same way.
 - **A parked PR whose blocker is gone no longer waits forever when its own checks are red:** `blocked-by-dev` and
   `waiting-for-pr` come off and the PR gets its CI fix session. `blocked-by-dev` also comes off when a person is asked.
 - **The merge route no longer merges onto a red `dev`:** it refuses (`dev_red`) while a check the PR passed fails in
