@@ -49,7 +49,7 @@ agents:
       spend_cap_usd: 0
   # The cleanup crew's three PR bots. Not chat sessions: each one's timer runs `ai-audit pr-scanner --bot NAME` every 5
   # minutes, which records its passes here itself (auditor/pr_scanner.py) and starts no session once its job is stopped,
-  # ended or expired, or its term spend is over its cap below (together the $140 the one PR scanner had). Opt-in:
+  # ended or expired, or its term spend is over its cap below ($295 together, to 31 January 2027). Opt-in:
   # `install_overnight_timers.sh --cleanup-crew`.
   conflict-resolution-bot:
     started: 2026-12-19
@@ -78,7 +78,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 20
+      spend_cap_usd: 65
   red-ci-bot:
     started: 2026-12-19
     responsibility: Every agent PR with red CI gets a fix session within minutes instead of the next night, as the agent that
@@ -107,7 +107,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 70
+      spend_cap_usd: 125
   review-bot:
     started: 2026-12-19
     responsibility: Every agent PR waiting only on its pre-merge review gets that review within minutes instead of the next
@@ -135,7 +135,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 50
+      spend_cap_usd: 105
   merge-bot:
     # Not a chat session either: `ai-audit merge-bot` every 20 minutes (auditor/merge_bot.py). It runs no model.
     started: 2026-12-19
