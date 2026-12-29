@@ -366,3 +366,23 @@ def test_the_report_names_the_dev_commit_it_scanned(suite: dict[str, Path], tmp_
                                                 capture_output=True, text=True, check=True).stdout.strip()
         assert sh.contains(mirror, row["dev_sha"], row["dev_sha"])
         assert not sh.contains(mirror, row["dev_sha"], "0" * 40) and not sh.contains(mirror, "", "")
+
+
+def test_a_dev_that_moves_during_the_scan_is_not_named_as_scanned(suite: dict[str, Path], tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """Else a fix merged after the files were read would look like one that left its copy on dev."""
+    repo = suite["copy-new"]
+    was = subprocess.run(["git", "-C", str(repo), "rev-parse", "origin/dev"], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    scan = sh._copies
+
+    def scan_then_sync(mirror: Path, *a):
+        found = scan(mirror, *a)
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "the fix")
+        _git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+        return found
+
+    monkeypatch.setattr(sh, "_copies", scan_then_sync)
+    rep = sh.report(["copy-new"], mirrors=suite, cdir=_catalogue(tmp_path, {}),
+                    registry={RULE: {"since": "1", "helpers": ["x"]}})
+    assert _rows(rep)["copy-new"]["dev_sha"] == was

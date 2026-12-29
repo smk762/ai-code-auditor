@@ -111,7 +111,11 @@ def contains(mirror: Path, dev_sha: str, commit: str) -> bool:
     """Whether *dev_sha* holds *commit* in *mirror*. False too when the mirror can't tell."""
     if not all(re.fullmatch(r"[0-9a-f]{40}", s) for s in (dev_sha, commit)):
         return False
-    return _git(mirror, "merge-base", "--is-ancestor", commit, dev_sha).returncode == 0
+    try:
+        return _git(mirror, "merge-base", "--is-ancestor", commit, dev_sha).returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("shared helpers: could not tell whether %s holds %s: %s", mirror.name, commit[:12], exc)
+        return False
 
 
 def suite_rules_pins(mirror: Path) -> list[str]:
@@ -293,9 +297,10 @@ def report(repos: list[str] | None = None, *, mirrors: dict[str, Path] | None = 
         if not any(f.endswith(".py") for f in tree.stdout.splitlines()):
             continue  # no Python on dev: a TypeScript repo needs another home (#771 task 3)
         pins = suite_rules_pins(mirror)
+        # before the scan: a sync during it may move dev, and a commit the scan never read must not look scanned
+        dev_sha = _git(mirror, "rev-parse", "--verify", "-q", DEV).stdout.strip()
         found = _copies(mirror, rules, cdir) if cdir else None
         exempt, bare = _exemptions(mirror, rules)
-        dev_sha = _git(mirror, "rev-parse", "--verify", "-q", DEV).stdout.strip()
         for rule in rules:
             per_rule[rule].append(RepoStatus(
                 # any job that runs the rule refuses the next copy

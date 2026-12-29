@@ -407,9 +407,11 @@ def _reopens(prev: Mapping[str, Any], prs: _KnownPrs, *, dev_sha: str, mirror: s
     Only a PR that ended after the resolution speaks for it: an earlier one is an earlier try's, and this
     try's own PR may be open."""
     pid, since = str(prev.get("work_item_id") or ""), prev.get("status_updated_at")
-    merged = [p for p in prs.merged.get(pid, []) if _after(p.get("merged_at"), since)]
-    # The loop never reads a PR again once a person has it, so its record can say "red" long after the merge.
-    landed_urls = {p.get("url") for p in merged}
+    landed = prs.merged.get(pid, [])
+    merged = [p for p in landed if _after(p.get("merged_at"), since)]
+    # The loop never reads a PR again once a person has it, so its record can say "red" long after the merge: an
+    # earlier try's merged PR isn't open either.
+    landed_urls = {p.get("url") for p in landed}
     loop = [p for p in prs.loop.get(pid, []) if p["url"] not in landed_urls]
     if live := next((p for p in loop if p.get("state") not in ("merged", "closed")), None):
         return False, f"its PR is still open: {live['url']}"
@@ -419,8 +421,8 @@ def _reopens(prev: Mapping[str, Any], prs: _KnownPrs, *, dev_sha: str, mirror: s
     if merged:
         return False, f"its PR merged, but the scanned dev isn't known to hold it: {merged[0].get('url')}"
     ended = [p for p in loop if _after(p.get("checked_at"), since)]
-    if landed := next((p for p in ended if p.get("state") == "merged"), None):
-        return False, f"its PR merged, but isn't in the merged-PR cache yet: {landed['url']}"
+    if uncached := next((p for p in ended if p.get("state") == "merged"), None):
+        return False, f"its PR merged, but isn't in the merged-PR cache yet: {uncached['url']}"
     if ended:
         return True, f"its PR was closed unmerged: {ended[0]['url']}"
     return False, "no record says what became of its PR, which may be open"

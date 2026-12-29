@@ -283,8 +283,20 @@ def test_a_fix_whose_pr_was_closed_unmerged_reopens_the_pack(tmp_path: Path, mir
 @pytest.mark.parametrize("state", ["", "red", "green", "conflict", "review"])
 def test_a_pack_whose_pr_is_open_stays_resolved_while_dev_moves(state: str, tmp_path: Path, mirror, caplog) -> None:
     pid = _closed(tmp_path, "resolved")
-    _prs(tmp_path, pid, loop=(state, LATER), merged=(mirror[1], EARLIER))
+    _prs(tmp_path, pid, loop=(state, LATER))
+    earlier = {"repo": "mono", "url": f"{URL}0", "merge_sha": mirror[1], "merged_at": EARLIER, "pack_ids": [pid]}
+    _write(tmp_path, {"trust_prs.json": json.dumps({"prs": [earlier]})})
     _stays(tmp_path, mirror, pid, f"still open: {URL}", caplog)
+
+
+def test_an_earlier_trys_merged_pr_is_not_open_though_the_loop_stopped_reading_it(tmp_path: Path, mirror) -> None:
+    """Its record still says red after a person merged it: that must not hide the merge of this try's PR."""
+    pid = _closed(tmp_path, "resolved")
+    _prs(tmp_path, pid, loop=("red", EARLIER))
+    _write(tmp_path, {"trust_prs.json": json.dumps({"prs": [
+        {"repo": "mono", "url": url, "merge_sha": sha, "merged_at": at, "pack_ids": [pid]}
+        for url, sha, at in ((URL, mirror[1], EARLIER), (f"{URL}0", mirror[2], LATER))]})})
+    assert f"holds it: {URL}0" in _reopened(tmp_path, mirror, pid)["status_note"]
 
 
 def test_a_pack_whose_pr_nothing_knows_stays_resolved_and_is_named(tmp_path: Path, mirror, caplog) -> None:
