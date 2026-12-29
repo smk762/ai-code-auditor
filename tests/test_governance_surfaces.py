@@ -1907,6 +1907,15 @@ def test_classify_task_type_snake_case_boundaries(
         "architecture|HIGH",
         "bug_security|HIGH",
     }
+    assert {
+        key: sum(model["n_total"] for model in group["ranked_models"])
+        for key, group in groups.items()
+    } == {
+        "module_cycle|HIGH": 2,
+        "cortex_dedupe|HIGH": 2,
+        "architecture|HIGH": 2,
+        "bug_security|HIGH": 1,
+    }
 
 
 @pytest.mark.parametrize("require_llm_budget", [False, True])
