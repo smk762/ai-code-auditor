@@ -1,6 +1,12 @@
 # Hash-split comparisons (#546 task 6, auditor/comparisons.py): which agent the nightly pack loop gives each pack of a
-# risk tier, so two or more agents can be compared on like work. Every split the pack loop makes is declared here,
-# and nowhere else: `ai-audit compare assign <pack>` says where a pack falls and why, `ai-audit compare report` (and
+# risk tier, so two or more agents can be compared on like work.
+#
+# With task routing on (AI_AUDIT_USE_TASK_ROUTING=1 in .env, as on the live host) the loop deals from
+# config/routing.yaml instead. Of the comparisons below only the fixed samples (`sample:`) that file also lists under
+# `trials` still run; the shares here deal nothing, so a share is changed there. The others stay for their report. With
+# task routing off this file deals every split, as described below.
+#
+# `ai-audit compare assign <pack>` says where a pack falls now and why, `ai-audit compare report` (and
 # GET /audit/trust/comparisons.json, /ui/trust/comparisons) what each arm has done with its packs.
 #
 # Every change is recorded with `ai-audit harness-change add` (CLAUDE.md): it decides which model works which pack.

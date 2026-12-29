@@ -21,13 +21,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.
+- **The nightly trust refresh recovers when a repo leaves the mirror config:** a removed or renamed mirror refused every
+  refresh, so ranks, gates and tags stayed on an old report. A mirror that git can't read now refuses it, where it used
+  to count as one with no commits.
+- **The `classes.precision` gate counts a same-family answer as right again** (#651, #724; the bar stays 95%). #2008 had
+  switched it to exact matches on 2026-12-25. A harness change is judged on it only where its baseline and the later
+  reading count the same way.
 - **A parked PR whose blocker is gone no longer waits forever when its own checks are red:** `blocked-by-dev` and
   `waiting-for-pr` come off and the PR gets its CI fix session. `blocked-by-dev` also comes off when a person is asked.
+- **Fix loop:** a request to an outside model that gets no answer (a read timeout, a connection lost after it was made)
+  is charged its worst case, in the session and the ledger, and is sent again only if both caps still have room. Until
+  now it was sent up to twice more with nothing charged. A connection that was never made is still retried free.
+  A session no turn of which was answered counts as money spent, but not as an attempt on its pack.
+- **Pack loop:** a review session that can't fix a finding now gets a fixed sentence on its PR, which says where the
+  session's record is on the audit host, as the fix loop's reviews already did. The session's own line stays in the
+  run log. CI-fix and conflict sessions still give their reason on the PR.
 - **The merge route no longer merges onto a red `dev`:** it refuses (`dev_red`) while a check the PR passed fails in
   its newest finished run on `dev`. The fix still merges, once `origin/dev` is merged into it. The merge bot reruns the
   failed run once, and the watchdog says so when a hold lasts an hour.
+- **Comparisons and trust policy with task routing on** show what the pack loop does: only fixed samples count as running,
+  the other comparisons read "not in use since task routing", the policy page's model rules come from
+  `config/routing.yaml`, and "where does a pack fall" answers with the loop's own route.
+- **Weekly hunt:** a finding an open pack already covers is counted as known, also when the pack carries the mirror's
+  absolute path. Until now all were counted new, so `new_per_usd` read too high.
+- **Google usage:** a failed Cloud Monitoring read always shows "Not up to date"; a stale Antigravity quota no longer
+  hides it.
+- **Findings over time:** "left to do" takes off the resolved and obsolete packs of every repo it counts, also after a
+  run that scanned only some of them.
+- **Night summary:** "every mission completed" shows only when every mission did. Partial missions and ones with no
+  result are counted, and scanners and decisions are mentioned only when the night left a record.
 - **A test that failed on a busy CI runner** (`test_solve_dense_k20_scc…`, a 0.5 s limit) now bounds the work, not the
   time.
+- **Routing proposals** no longer drop a cell's other models: the snippet is the cell's current shares with points moved
+  between the two models it compares. One made before this, or whose cell has changed since, is marked `superseded` and
+  leaves the digest until the next run makes it again.
+- **Model rankings** no longer count a session the provider turned away before any work (no credit, a rate limit, an
+  outage) as the model failing the pack. What a session its provider never answered was charged stays in the spend
+  totals, in no attempt count or price.
 - **Status events expire:** each one sent to mithrandir or an `AI_AUDIT_STATUS_WEBHOOKS` target carries an
   `expires_at` (48 hours; 7 days for a new error signature), so old watchdog notices no longer pile up in an inbox.
   An event that needs an acknowledgement and an autonomy suspension still stay open.

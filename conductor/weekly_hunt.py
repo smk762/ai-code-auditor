@@ -39,6 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from auditor.repo_paths import rel_path
 from auditor.textio import read_text_lenient
 from conductor import hunter_loop, rotation
 from conductor.missions import WorkerResult, WorkerTask, bughunt_task
@@ -81,7 +82,7 @@ def pick(repos: list[Any], changes: dict[str, int], state: dict[str, dict[str, s
 
 def known_or_new(finding: dict[str, Any], repo: str, index: list[dict[str, Any]]) -> str:
     """``known`` when an open pack of *repo* is on the same file within ``KNOWN_LINES`` lines, else ``new``."""
-    path = str(finding.get("file") or finding.get("file_path") or "").lstrip("./")
+    path = rel_path(repo, finding.get("file") or finding.get("file_path") or "")
     try:
         line = int(finding.get("line") or 0)
     except (TypeError, ValueError):
@@ -89,7 +90,7 @@ def known_or_new(finding: dict[str, Any], repo: str, index: list[dict[str, Any]]
     for e in index:
         if e.get("repo") != repo or str(e.get("status") or "open") not in ("open", "claimed", "in_progress"):
             continue
-        if str(e.get("file_path") or "").lstrip("./") != path or not path:
+        if not path or rel_path(repo, e.get("file_path") or "") != path:  # most of the index has absolute paths
             continue
         try:
             other = int(e.get("line") or 0)

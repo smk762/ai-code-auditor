@@ -64,7 +64,7 @@ def test_a_git_timeout_degrades_instead_of_raising(tmp_path: Path, monkeypatch: 
     assert m.ref == ""
     m.ref = "origin/dev"
     assert m.path_changes("2000-01-01") == []
-    assert m.commits("2000-01-01") == []
+    assert m.commits("2000-01-01") is None  # not read, which is not "no commits"
     assert m.merged_by({"parents": ["a", "b"]}) == []
 
 

@@ -3622,6 +3622,11 @@ export interface components {
             deal: string;
             /** Eligible In Tier */
             eligible_in_tier: number;
+            /**
+             * In Use
+             * @default true
+             */
+            in_use: boolean;
             /** Name */
             name: string;
             /** No Sessions Why */
@@ -3672,6 +3677,11 @@ export interface components {
             min_per_arm: number;
             /** Rule */
             rule: string;
+            /**
+             * Task Routing
+             * @default false
+             */
+            task_routing: boolean;
             /** Tier Model */
             tier_model: {
                 [key: string]: number;
@@ -6237,11 +6247,11 @@ export interface components {
         /** LoopRoute */
         LoopRoute: {
             /** Agent */
-            agent: string;
+            agent: string | null;
             /** Comparison */
             comparison: string | null;
             /** Model */
-            model: string;
+            model: string | null;
             /** Tier */
             tier: string;
             /** Why */
@@ -6562,6 +6572,8 @@ export interface components {
             rules: components["schemas"]["ModelRule"][];
             /** Security Title Pattern */
             security_title_pattern: string;
+            /** Task Routing */
+            task_routing: boolean;
         };
         /** ModulePair */
         ModulePair: {
@@ -7080,6 +7092,8 @@ export interface components {
             status: string | null;
             /** Steps */
             steps: components["schemas"]["AssignStep"][];
+            /** Task Routing */
+            task_routing: boolean;
             /** Tier */
             tier: string;
         };
@@ -12001,6 +12015,8 @@ export interface components {
             covers_pct: number;
             /** Deal */
             deal: string;
+            /** In Use */
+            in_use: boolean;
             /** Name */
             name: string;
             /** Note */
