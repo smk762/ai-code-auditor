@@ -129,6 +129,9 @@ _LINT_CODE_RE = re.compile(r"^([A-Z]{1,4})(\d{2,4})$")
 _DOTTED_RE = re.compile(r"^([A-Za-z_]\w*)\.([A-Za-z_]\w*)(?:\(\))?$")
 _IDENT_RE = re.compile(r"^[A-Za-z_]\w*_\w+(?:\(\))?$")
 _TEST_PATH_RE = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]+\.py$|_test\.py$|\.(test|spec)\.[cm]?[jt]sx?$")
+# A script path under a directory whose name also starts other things (/bin/sh, tools/list, ci/cd): relative, no glob,
+# and with a script's extension, or its absence says nothing.
+_SCRIPT_PATH_RE = re.compile(r"(?:\./)*(?:bin|tools|ci)/[\w./-]+\.(?:py|sh|mjs|js|ts)")
 _LINT_CONFIGS = ("pyproject.toml", "ruff.toml", ".ruff.toml", "setup.cfg", ".flake8", "tox.ini",
                  ".pre-commit-config.yaml", ".eslintrc", ".eslintrc.json", ".eslintrc.js", ".eslintrc.cjs",
                  "eslint.config.js", "eslint.config.mjs", "biome.json")
@@ -555,7 +558,8 @@ def _resolve_one(tok: str, idx: Index, add: Any, missing: list[str], last_file: 
                 add("script", p, p + (" (run in CI)" if ran else ""))
             elif code_counts:
                 add("code", p, p)
-        elif _TEST_PATH_RE.search(path) or path.startswith((".github/workflows/", "scripts/")):
+        elif _TEST_PATH_RE.search(path) or path.startswith(
+                (".github/workflows/", "scripts/")) or _SCRIPT_PATH_RE.fullmatch(clean):
             missing.append(tok)
         return
     if m := _LINT_CODE_RE.match(tok):
