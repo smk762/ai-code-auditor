@@ -56,13 +56,23 @@ def _thread(author: dict | None = PERSON, *, resolved: bool = False, outdated: b
     return {"isResolved": resolved, "isOutdated": outdated, "comments": {"nodes": [{"author": author}]}}
 
 
+def _contexts(cut: bool = False, **checks: str) -> dict:
+    """A rollup's checks: name -> conclusion, "" while it runs."""
+    return {"pageInfo": {"hasNextPage": cut}, "nodes": [
+        {"__typename": "CheckRun", "name": n, "status": "COMPLETED" if c else "IN_PROGRESS", "conclusion": c or None}
+        for n, c in checks.items()]}
+
+
 class FakeHub:
     """GitHub as the merge identity sees it. ``merges`` records every merge call."""
 
     def __init__(self) -> None:
         self.state = {"state": "open", "merged": False, "draft": False, "base": "dev", "head": HEAD,
                       "mergeable": True, "mergeable_state": "clean", "title": "Fix x"}
-        self.ci: object = {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}
+        self.ci: object = {"statusCheckRollup": {"state": "SUCCESS", "contexts": _contexts(pytest="SUCCESS")}}
+        self.dev_runs: dict[str, dict[str, str]] = {DEV: {"pytest": "SUCCESS"}}  # dev commit -> its checks, tip first
+        self.holds_commits: set[str] = set()  # the dev commits the PR's head has in its history
+        self.replaced: dict[str, list[dict]] = {}  # dev commit -> the finished runs a rerun replaced
         self.merges: list[dict] = []
         self.merge_error: Exception | None = None
         self.change: dict | None = None  # the change pinned to a head; None: the world's own diff
@@ -78,6 +88,20 @@ class FakeHub:
 
     def rollup(self, slug: str, sha: str) -> object:
         return self.ci
+
+    def dev_ci(self, slug: str, sha: str) -> object:
+        order = list(self.dev_runs)
+        older = order[order.index(sha) + 1:][:1]
+        runs = self.dev_runs[sha]
+        return {"parents": {"nodes": [{"oid": s} for s in older]},
+                "statusCheckRollup": {"state": "?", "contexts": _contexts(**runs)} if runs else None}
+
+    def finished_checks(self, slug: str, sha: str) -> list[dict]:
+        return self.replaced.get(sha, [])
+
+    def contains(self, slug: str, commit: str, head: str) -> bool:
+        assert head == HEAD
+        return commit in self.holds_commits
 
     def change_at(self, slug: str, base: str, sha: str) -> dict:
         self.pinned.append(f"{base}...{sha}")
@@ -472,6 +496,150 @@ def test_every_refusal_code_is_a_listed_condition() -> None:
     codes = set(re.findall(r'refuse\(\s*"([a-z_]+)"', src)) | set(re.findall(r'"([a-z_]+)" if m is False else', src))
     codes |= {"mergeable_unknown"}
     assert codes <= set(server_merge.CONDITIONS), codes - set(server_merge.CONDITIONS)
+
+
+# ── a red dev ────────────────────────────────────────────────────────────────
+
+D2, D3 = "2" * 40, "3" * 40
+
+
+@pytest.mark.parametrize("runs, red_at", [
+    ({DEV: {"pytest": "FAILURE"}}, DEV),
+    ({DEV: {"pytest": ""}, D2: {"pytest": "FAILURE"}}, D2),  # the tip still runs: the last finished run stands
+    ({DEV: {}, D2: {"pytest": "FAILURE"}}, D2),  # nothing started on the tip yet
+    ({DEV: {"pytest": "CANCELLED"}, D2: {"pytest": "FAILURE"}}, D2),  # a cancelled run tested nothing
+    ({DEV: {"pytest": "CANCELLED", "lint": "SUCCESS"}, D2: {"pytest": "FAILURE"}}, D2),  # nor when others finished
+    ({DEV: {"pytest": "", "lint": "SUCCESS"}, D2: {"pytest": "TIMED_OUT", "lint": "FAILURE"}}, D2),
+])
+def test_nothing_merges_onto_a_red_dev(world, runs: dict, red_at: str) -> None:
+    hub = world["hub"]
+    hub.dev_runs = {**runs, D3: {"pytest": "SUCCESS"}}
+    body = _refused(world, "dev_red")
+    assert body["red_on_dev"] == {"pytest": red_at}
+    assert "pytest" in body["error"] and "merge origin/dev" in body["error"]
+
+
+@pytest.mark.parametrize("runs", [
+    {DEV: {"pytest": "SUCCESS"}, D2: {"pytest": "FAILURE"}},  # fixed since
+    {DEV: {"pytest": ""}, D2: {"pytest": "SUCCESS"}, D3: {"pytest": "FAILURE"}},
+    {DEV: {"pytest": "SUCCESS", "deploy": "FAILURE"}},  # a check the PR didn't run can't be shown fixed by one
+    {DEV: {}},  # no CI on dev at all: the merge signal's question, not this one's
+])
+def test_a_dev_that_is_not_red_for_the_pr_holds_nothing(world, runs: dict) -> None:
+    world["hub"].dev_runs = runs
+    assert _merge(world)[0] == 200
+
+
+def _suite_run(name: str, conclusion: str, suite: int) -> dict:
+    return {"__typename": "CheckRun", "name": name, "status": "COMPLETED" if conclusion else "QUEUED",
+            "conclusion": conclusion or None, "checkSuite": {"databaseId": suite}}
+
+
+def _tip(world, monkeypatch, *nodes: dict) -> None:
+    """dev's tip has the checks *nodes*; the commit before it passed."""
+    hub = world["hub"]
+    hub.dev_runs = {DEV: {}, D2: {"pytest": "SUCCESS"}}
+    real = hub.dev_ci
+    monkeypatch.setattr(hub, "dev_ci", lambda slug, sha: real(slug, sha) if sha != DEV else {
+        "parents": {"nodes": [{"oid": D2}]},
+        "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": list(nodes)}}})
+
+
+def test_a_failure_on_dev_holds_while_it_is_rerun(world, monkeypatch) -> None:
+    """The rollup shows the queued rerun in place of the failure: the commit before it must not answer instead."""
+    hub = world["hub"]
+    _tip(world, monkeypatch, _suite_run("pytest", "", 5))
+    failed = {"id": 1, "name": "pytest", "status": "completed", "conclusion": "failure", "check_suite": {"id": 5}}
+    hub.replaced = {DEV: [failed]}
+    assert _refused(world, "dev_red")["red_on_dev"] == {"pytest": DEV}
+    hub.replaced = {DEV: [{**failed, "check_suite": {"id": 6}}]}  # another workflow's check of that name
+    assert _merge(world)[0] == 200
+
+
+@pytest.mark.parametrize("tip", [None, ""])  # the failed commit is dev's tip, or lies below one still running
+def test_a_failure_on_dev_holds_after_its_rerun_is_cancelled(world, monkeypatch, tip: str | None) -> None:
+    hub = world["hub"]
+    commits = [(D2, _suite_run("pytest", "CANCELLED", 5)), (D3, _suite_run("pytest", "SUCCESS", 4))]
+    if tip is not None:
+        commits.insert(0, (DEV, _suite_run("pytest", tip, 6)))
+    hub.dev = commits[0][0]
+    monkeypatch.setattr(hub, "changed_between", lambda slug, old, new: set())
+
+    def dev_ci(slug: str, sha: str) -> dict:
+        i = [s for s, _ in commits].index(sha)
+        return {"parents": {"nodes": [{"oid": s} for s, _ in commits[i + 1:i + 2]]}, "statusCheckRollup": {
+            "contexts": {"pageInfo": {"hasNextPage": False}, "nodes": [commits[i][1]]}}}
+    monkeypatch.setattr(hub, "dev_ci", dev_ci)
+    failed = {"id": 1, "name": "pytest", "status": "completed", "conclusion": "failure", "check_suite": {"id": 5}}
+    hub.replaced = {D2: [failed, {**failed, "id": 2, "conclusion": "cancelled"}]}
+    assert _refused(world, "dev_red")["red_on_dev"] == {"pytest": D2}
+    hub.replaced = {D2: [{**failed, "conclusion": "cancelled"}]}  # never failed, only cancelled: the pass before it stands
+    assert _merge(world)[0] == 200
+
+
+def test_the_hub_reads_every_page_of_the_finished_checks(monkeypatch) -> None:
+    hub = server_merge.GitHubMergeHub("t")
+    asked: list[str] = []
+
+    def call(method, path, **kw):
+        asked.append(path)
+        return {"total_count": 3, "check_runs": [{"id": 1}, {"id": 2}] if path.endswith("page=1") else [{"id": 3}]}
+    monkeypatch.setattr(hub, "_call", call)
+    assert [r["id"] for r in hub.finished_checks("o/r", DEV)] == [1, 2, 3] and len(asked) == 2
+    assert all("filter=all" in path for path in asked)
+
+
+def test_the_fix_merges_onto_a_red_dev_only_with_the_broken_commit_in_it(world) -> None:
+    hub = world["hub"]
+    hub.dev_runs = {DEV: {"pytest": "FAILURE"}}
+    _refused(world, "dev_red")  # green, but on a dev from before the break: it proves nothing
+    hub.holds_commits = {D2}
+    _refused(world, "dev_red")
+    hub.holds_commits = {DEV}
+    status, body = _merge(world)
+    assert status == 200 and body["red_on_dev"] == {}
+
+
+def test_a_pr_that_fixes_one_of_two_breaks_waits(world) -> None:
+    hub = world["hub"]
+    hub.ci = {"statusCheckRollup": {"state": "SUCCESS", "contexts": _contexts(pytest="SUCCESS", web="SUCCESS")}}
+    hub.dev_runs = {DEV: {"pytest": "FAILURE", "web": ""}, D2: {"web": "FAILURE"}}
+    hub.holds_commits = {D2}
+    assert _refused(world, "dev_red")["red_on_dev"] == {"pytest": DEV}
+
+
+def test_devs_ci_that_cant_be_read_whole_refuses(world, monkeypatch) -> None:
+    hub = world["hub"]
+    good = hub.dev_ci
+    cut = {"statusCheckRollup": {"contexts": _contexts(cut=True, pytest="SUCCESS")}}
+    for answer in (None, cut, {"statusCheckRollup": {"contexts": None}}):
+        monkeypatch.setattr(hub, "dev_ci", lambda slug, sha, a=answer: a)
+        _refused(world, "dev_ci_unreadable")
+    monkeypatch.setattr(hub, "dev_ci", good)
+
+    def boom(*a, **k):
+        raise RuntimeError("compare failed")
+    hub.dev_runs = {DEV: {"pytest": "FAILURE"}}
+    monkeypatch.setattr(hub, "contains", boom)
+    _refused(world, "dev_ci_unreadable")
+
+
+def test_dev_is_read_back_no_further_than_its_limit(world, monkeypatch) -> None:
+    hub = world["hub"]
+    hub.dev_runs = {DEV: {"pytest": ""}, **{f"{i:040d}": {"pytest": ""} for i in range(server_merge.DEV_COMMITS * 2)}}
+    read: list[str] = []
+    real = hub.dev_ci
+    monkeypatch.setattr(hub, "dev_ci", lambda slug, sha: read.append(sha) or real(slug, sha))
+    assert _merge(world)[0] == 200 and len(read) == server_merge.DEV_COMMITS
+
+
+def test_the_hub_says_whether_a_head_holds_a_commit(monkeypatch) -> None:
+    hub = server_merge.GitHubMergeHub("t")
+    for status, holds in (("ahead", True), ("identical", True), ("diverged", False), ("behind", False), (None, False)):
+        asked: list[str] = []
+        monkeypatch.setattr(hub, "_call", lambda method, path, s=status, a=asked, **kw: a.append(path) or {"status": s})
+        assert hub.contains("o/r", DEV, HEAD) is holds
+        assert asked == [f"/repos/o/r/compare/{DEV}...{HEAD}?per_page=1"]
 
 
 # ── the sha race ─────────────────────────────────────────────────────────────
@@ -945,6 +1113,70 @@ class ReadHub:
             if path.startswith(prefix):
                 return ans
         return 404, {}
+
+
+def test_requires_pr_is_unknown_not_false_when_the_rules_or_classic_protection_arent_read() -> None:
+    no_rules = ReadHub({"/repos/o/a/branches/dev/protection": (200, {"enforce_admins": {"enabled": False}}),
+                        "/repos/o/a/branches/dev": (200, {"protected": True}),
+                        "/repos/o/a/rules/branches/dev": (500, {})})
+    assert merge_enforcement.check_repo("a", "o/a", no_rules)["requires_pr"] is None
+    no_classic = ReadHub({"/repos/o/b/branches/dev/protection": (403, {}),
+                          "/repos/o/b/branches/dev": (200, {"protected": True}),
+                          "/repos/o/b/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("b", "o/b", no_classic)["requires_pr"] is None
+    classic_pr = ReadHub({"/repos/o/c/branches/dev/protection": (200, {"required_pull_request_reviews": {"required_approving_review_count": 1}}),
+                          "/repos/o/c/branches/dev": (200, {"protected": True}),
+                          "/repos/o/c/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("c", "o/c", classic_pr)["requires_pr"] is True
+    unprotected = ReadHub({"/repos/o/d/branches/dev": (200, {"protected": False}),
+                           "/repos/o/d/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("d", "o/d", unprotected)["requires_pr"] is False
+    ruleset_only = ReadHub({"/repos/o/e/branches/dev/protection": (404, {"message": "Branch not protected"}),
+                            "/repos/o/e/branches/dev": (200, {"protected": True}),
+                            "/repos/o/e/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("e", "o/e", ruleset_only)["requires_pr"] is False
+    assert merge_enforcement.check_repo("e", "o/e", ruleset_only)["status"] == merge_enforcement.OPEN
+    ruleset_pr = ReadHub({"/repos/o/f/branches/dev/protection": (404, {"message": "Branch not protected"}),
+                          "/repos/o/f/branches/dev": (200, {"protected": True}),
+                          "/repos/o/f/rules/branches/dev": (200, [{"type": "pull_request"}])})
+    assert merge_enforcement.check_repo("f", "o/f", ruleset_pr)["requires_pr"] is True
+    unexplained_404 = ReadHub({"/repos/o/g/branches/dev/protection": (404, {}),
+                               "/repos/o/g/branches/dev": (200, {"protected": True}),
+                               "/repos/o/g/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("g", "o/g", unexplained_404)["requires_pr"] is None
+
+
+def test_the_real_hub_keeps_github_s_error_body_so_a_ruleset_only_dev_reads_as_known() -> None:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.endswith("/branches/dev/protection"):
+                body, code = b'{"message": "Branch not protected"}', 404
+            elif "/rules/" in self.path:
+                body, code = b"[]", 200
+            else:
+                body, code = b'{"protected": true}', 200
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        hub = merge_enforcement.GitHubReadHub(token="t", api=f"http://127.0.0.1:{server.server_port}")
+        assert hub.get("/repos/o/e/branches/dev/protection") == (404, {"message": "Branch not protected"})
+        r = merge_enforcement.check_repo("e", "o/e", hub)
+        assert r["requires_pr"] is False and r["status"] == merge_enforcement.OPEN
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path: Path) -> None:

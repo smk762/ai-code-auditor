@@ -297,14 +297,6 @@ LLM_ALERT_NAME = "llm_health_alert.json"
 LLM_ALERT_EVERY_S = 24 * 3600
 
 
-def _alert_delivered(results: Any) -> bool:
-    """Whether a notify call got the alert out. ``notify_extra_targets`` never raises: it answers one result per
-    target, so a list with entries but none ``sent`` is a failed delivery. No targets at all is nothing to retry."""
-    if isinstance(results, list) and results:
-        return any(isinstance(r, dict) and r.get("sent") for r in results)
-    return True
-
-
 def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]], Any] | None = None) -> str:
     """Why the audit model can't be called, or ``""``. Free for Anthropic (a token count through the same base URL
     and key). A failure is sent to the status webhooks once per reason, and again after a day: from 2026-12-03 to
@@ -335,14 +327,14 @@ def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]]
         summary = (f"Merge audits are failing: the audit model can't be called ({reason}). Every merge stays "
                    "'not audited' until it is fixed; the next refresh of each repo then audits from its first failure.")
         try:
-            if notify is None:
-                from conductor.webhook import notify_extra_targets
+            from conductor.webhook import nothing_to_retry, notify_extra_targets
 
+            if notify is None:
                 def notify(status: dict[str, Any]) -> Any:
                     return notify_extra_targets(status=status)
             results = notify({"type": "llm_unhealthy", "source": "ai-code-auditor", "summary": summary,
                               "summary_one_liner": summary})
-            sent = _alert_delivered(results)
+            sent = nothing_to_retry(results)
             if not sent:
                 logger.error("llm health alert reached no target: %s", results)
         except Exception:  # alerting never stops the refresh

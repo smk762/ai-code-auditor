@@ -109,7 +109,7 @@ def test_checked_in_agents_yaml_loads_and_resolves_aliases() -> None:
     assert cfg.agents["review-bot"].runtime is not None
     assert cfg.agents["review-bot"].runtime.oversight == "external_allowed"
 
-    # Verify issues-audit-bot runtime fields migrated from cleanup_crew.yaml.
+    # Verify issues-audit-bot runtime fields.
     ia_rt = cfg.agents["issues-audit-bot"].runtime
     assert ia_rt is not None
     assert (ia_rt.model, ia_rt.comment, ia_rt.min_merged_prs, ia_rt.recheck_days) == (
@@ -365,14 +365,14 @@ def test_routing_config_rejects_invalid_entries(tmp_path: Path) -> None:
 def test_profile_isolation_and_pr_scanner_agents_yaml_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert "agents.yaml" in profile.REPO_SET_FILES
 
-    # A profile with neither agents.yaml nor standing_agents.yaml gets zero jobs and never leaks suite config/agents.yaml.
+    # A profile without agents.yaml gets zero jobs and never leaks suite config/agents.yaml.
     prof_dir = tmp_path / "profile-empty"
     prof_dir.mkdir()
     monkeypatch.setattr(profile, "active", lambda: SimpleNamespace(dir=prof_dir))
     assert agents_config.agents_config_file() == prof_dir / "agents.yaml"
     with pytest.raises(AgentsConfigError, match="file not found"):
         load_agents_config()
-    assert standing_agents.config_file() == prof_dir / "standing_agents.yaml"
+    assert standing_agents.config_file() == prof_dir / "agents.yaml"
     assert standing_agents.load() == {}
 
     # A profile with its own agents.yaml reads only its own jobs.
@@ -414,9 +414,7 @@ def test_profile_isolation_and_pr_scanner_agents_yaml_path(tmp_path: Path, monke
     assert datetime(2026, 12, 26, tzinfo=UTC) < load_agents_config().agents["red-ci-bot"].ends
 
 
-def test_issues_audit_settings_reads_agents_yaml_and_falls_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_issues_audit_settings_reads_agents_yaml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Default call reads config/agents.yaml.
     shipped = issues_audit.settings()
     assert (shipped.model, shipped.comment, shipped.min_merged_prs, shipped.recheck) == (
@@ -426,7 +424,7 @@ def test_issues_audit_settings_reads_agents_yaml_and_falls_back(
         timedelta(days=7),
     )
 
-    # Custom agents.yaml overrides issues_audit.settings() without touching cleanup_crew.yaml.
+    # Custom agents.yaml overrides issues_audit.settings().
     custom_agents = tmp_path / "agents.yaml"
     ia_entry = {
         **_minimal_agent("meta_agent"),
@@ -452,35 +450,22 @@ def test_issues_audit_settings_reads_agents_yaml_and_falls_back(
     monkeypatch.setattr(agents_config, "AGENTS_CONFIG_PATH", custom_agents)
     assert issues_audit.settings() == from_path
 
-    # Absent agents.yaml falls back to cleanup_crew.yaml; explicit legacy path also works.
+    # Without the file there are no settings: nothing else is read in its place.
     monkeypatch.setattr(agents_config, "AGENTS_CONFIG_PATH", tmp_path / "missing-agents.yaml")
-    fallback = issues_audit.settings()
-    assert (fallback.model, fallback.comment, fallback.min_merged_prs, fallback.recheck) == (
-        "claude-sonnet-5-5",
-        False,
-        10,
-        timedelta(days=7),
-    )
-    legacy = tmp_path / "legacy-crew.yaml"
-    legacy.write_text(
-        yaml.safe_dump(
-            {
-                "bots": {
-                    "issues_audit_bot": {
-                        "model": "claude-haiku-5-5",
-                        "comment": True,
-                        "min_merged_prs": 2,
-                        "recheck_days": 5,
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    from_legacy = issues_audit.settings(legacy)
-    assert (from_legacy.model, from_legacy.comment, from_legacy.min_merged_prs, from_legacy.recheck) == (
-        "claude-haiku-5-5",
-        True,
-        2,
-        timedelta(days=5),
-    )
+    with pytest.raises(ValueError, match="file not found"):
+        issues_audit.settings()
+    with pytest.raises(ValueError, match="file not found"):
+        pr_scanner.bot("red_ci_bot")
+
+
+def test_nothing_names_the_two_files_agents_yaml_replaced() -> None:
+    """``enabled: false`` in either did nothing once ``config/agents.yaml`` existed, while messages still sent people
+    there. CHANGELOG.md keeps its history."""
+    root, old = profile.REPO_ROOT, re.compile(r"cleanup_crew\.yaml|standing_agents\.yaml")
+    assert not [p.name for p in (root / "config").iterdir() if old.fullmatch(p.name)]
+    files = [root / "cli.py", root / "INVARIANTS.md", root / "README.md"]
+    for top in ("auditor", "conductor", "pipelines", "config", "docs", "contrib", "scripts", "web/src"):
+        files += [p for p in (root / top).rglob("*") if p.suffix in {".py", ".md", ".yaml", ".sh", ".service", ".timer",
+                                                                      ".ts", ".tsx"}]
+    assert len(files) > 100
+    assert [str(p.relative_to(root)) for p in files if old.search(p.read_text(encoding="utf-8"))] == []
