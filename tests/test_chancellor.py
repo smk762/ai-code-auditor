@@ -1,6 +1,7 @@
 """Unit tests for auditor.chancellor (5-feed prescreen, deferrals, ADR drift, dry-run pricing)."""
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 from dataclasses import dataclass, field
@@ -17,7 +18,7 @@ from auditor.chancellor import (
     DEFAULT_PRESCREEN_MODEL,
     AdrFile,
     DefaultChancellorSources,
-    GhForgeClient,
+    FeedUnread,
     PullRequestRecord,
     RawFeedItem,
     build_counsel_prompt,
@@ -910,46 +911,6 @@ def test_raw_feed_item_to_dict_and_prompt_helpers() -> None:
     assert untrusted.LABEL in build_counsel_prompt([item])
 
 
-def test_gh_forge_client_parses_cli_json_without_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
-        if "view" in cmd:
-            payload: Any = {
-                "number": 5,
-                "title": "Viewed PR",
-                "url": "https://github.com/smk762/demo/pull/5",
-                "state": "OPEN",
-                "isDraft": False,
-                "labels": [{"name": "needs-human"}],
-                "body": "Body",
-                "headRefOid": "abc",
-            }
-        else:
-            payload = [
-                {
-                    "number": 5,
-                    "title": "Listed PR",
-                    "url": "https://github.com/smk762/demo/pull/5",
-                    "state": "MERGED" if "merged" in cmd else "OPEN",
-                    "labels": [{"name": "needs-human"}],
-                    "body": "Body",
-                    "headRefOid": "abc",
-                    "mergedAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if "merged" in cmd else "",
-                    "files": [{"path": "config/models.yaml"}],
-                    "comments": [{"body": "comment"}],
-                }
-            ]
-        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
-
-    monkeypatch.setattr(chancellor.subprocess, "run", fake_run)
-    client = GhForgeClient(owner="smk762", repos=("demo",))
-    opened = client.list_open_prs("demo")
-    assert len(opened) == 1 and opened[0].number == 5
-    viewed = client.get_pr("smk762/demo", 5)
-    assert viewed is not None and viewed.title == "Viewed PR"
-    merged = client.list_merged_prs("demo", since_days=30)
-    assert len(merged) == 1 and merged[0].state == "merged"
-
-
 def test_scan_repo_adrs_skips_symlinks_in_working_tree(tmp_path: Path) -> None:
     secret = tmp_path / "outside.md"
     secret.write_text("# Secret\n\nStatus: proposed\n", encoding="utf-8")
@@ -1146,35 +1107,6 @@ def test_prompt_fences_hostile_adr_slug_and_deferral_note() -> None:
     assert "resurfaced_note" in prompt
 
 
-def test_parallel_gh_client_and_verify_preserve_deterministic_order(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Parallelized GhForgeClient list_open_prs / list_merged_prs preserve repo order deterministically."""
-    import time
-
-    repos = ("repo-a", "repo-b", "repo-c", "repo-d")
-    client = GhForgeClient(owner="smk762", repos=repos)
-
-    def _fake_gh(args: list[str]) -> list[dict[str, Any]]:
-        slug = args[args.index("-R") + 1]
-        # Reverse sleep so slower repos finish later unless repo order is preserved by pool.map
-        time.sleep(0.01 * (len(repos) - repos.index(slug.split("/", 1)[1])))
-        is_merged = "merged" in args
-        return [
-            {
-                "number": 1,
-                "title": slug,
-                "url": f"https://github.com/{slug}/pull/1",
-                "state": "MERGED" if is_merged else "OPEN",
-                "mergedAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if is_merged else "",
-            }
-        ]
-
-    monkeypatch.setattr(client, "_run_gh_json", _fake_gh)
-    open_prs = client.list_open_prs()
-    assert [p.repo for p in open_prs] == list(repos)
-    merged_prs = client.list_merged_prs()
-    assert [p.repo for p in merged_prs] == list(repos)
-
-
 def test_build_digest_limit_slices_before_stage2_pricing_and_keeps_full_counts(tmp_path: Path) -> None:
     """limit slices active items before Stage 2 pricing while preserving total_active_count and full feed_counts."""
     prs = [_pr(i, title=f"Sensitive PR #{i}", body="x" * 400) for i in range(1, 11)]
@@ -1194,95 +1126,123 @@ def test_build_digest_limit_slices_before_stage2_pricing_and_keeps_full_counts(t
     assert limited.to_dict()["returned_count"] == 3
 
 
-def test_list_merged_prs_queries_window_excludes_undated_and_parses_z_timestamps(
+# ── A feed that couldn't be read ─────────────────────────────────────────────
+
+
+@dataclass
+class UnreadSources(FakeSources):
+    """GitHub read in part (*open_prs* and *merged_prs* are what was), or not at all."""
+
+    nothing: bool = False
+    verify_fails: bool = False
+
+    def list_open_prs(self, repo: str | None = None) -> list[PullRequestRecord]:
+        if self.verify_fails:
+            return super().list_open_prs(repo)
+        raise FeedUnread({"smk762/gone": "GitHub answered HTTP 502"}, self.open_prs, nothing_read=self.nothing)
+
+    def list_merged_prs(self, repo: str | None = None, *, since_days: int = 30) -> list[PullRequestRecord]:
+        raise FeedUnread({"smk762/gone": "GitHub answered HTTP 502"}, self.merged_prs, nothing_read=self.nothing)
+
+    def verify_pr(self, slug: str, number: int) -> PullRequestRecord | None:
+        if self.verify_fails:
+            raise FeedUnread({slug: "GitHub answered HTTP 502"})
+        return super().verify_pr(slug, number)
+
+
+def test_a_feed_that_could_not_be_read_is_unread_not_empty(tmp_path: Path) -> None:
+    out = build_digest(tmp_path, sources=UnreadSources(nothing=True)).to_dict()
+    assert out["complete"] is False
+    assert out["feed_counts"] == {"needs_human_prs": None, "unapplied_harness_commands": None, "proposed_adrs": 0,
+                                  "pending_approvals": 0, "eval_proposals": 0}
+    assert out["unread_feeds"][0] == {"feed": "needs_human_prs", "reason": "GitHub answered HTTP 502",
+                                      "missed": ["smk762/gone"], "partial": False}
+    assert [u["feed"] for u in out["unread_feeds"]] == ["needs_human_prs", "unapplied_harness_commands"]
+
+
+def test_a_feed_read_in_part_shows_what_was_read_and_says_so(tmp_path: Path) -> None:
+    digest = build_digest(tmp_path, sources=UnreadSources(open_prs=[_pr(7)]))
+    assert [c.item_id for c in digest.cards] == ["pr:ai-code-auditor#7"]
+    assert digest.feed_counts["needs_human_prs"] == 1
+    assert digest.unread_feeds[0].partial and digest.to_dict()["complete"] is False
+
+
+def test_a_pr_that_could_not_be_verified_is_kept_not_dropped_as_stale(tmp_path: Path) -> None:
+    digest = build_digest(tmp_path, sources=UnreadSources(open_prs=[_pr(7)], verify_fails=True), feed="needs_human_prs")
+    assert [c.item_id for c in digest.cards] == ["pr:ai-code-auditor#7"]
+    assert digest.stale_dropped_count == 0
+    assert [u.missed for u in digest.unread_feeds] == [("smk762/ai-code-auditor",)]
+
+
+def test_an_unreadable_file_and_a_missing_mirror_are_unread_feeds(tmp_path: Path) -> None:
+    (tmp_path / "eval_proposals.json").write_text("{", encoding="utf-8")
+    (tmp_path / "pending_approvals.json").write_text("{", encoding="utf-8")
+    sources = DefaultChancellorSources(tmp_path, mirrors={"gone": tmp_path / "gone"}, forge=FakeForge())
+    digest = build_digest(tmp_path, sources=sources)
+    assert {u.feed: u.missed for u in digest.unread_feeds} == {
+        "proposed_adrs": ("gone",), "pending_approvals": ("pending_approvals.json",),
+        "eval_proposals": ("eval_proposals.json",)}
+
+
+class FakeForge(FakeSources):
+    def get_pr(self, slug: str, number: int) -> PullRequestRecord | None:
+        return self.verify_pr(slug, number)
+
+
+@pytest.mark.parametrize("feed", ["needs_human_prs", "unapplied_harness_commands", "proposed_adrs",
+                                  "pending_approvals", "eval_proposals"])
+def test_an_until_change_deferral_holds_until_the_item_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, feed: str
+) -> None:
+    """The fingerprint taken at the deferral is the one the next digest compares with, for every feed."""
+    from auditor import governance_surfaces
+
+    sources = FakeSources(
+        open_prs=[_pr(7)],
+        merged_prs=[_pr(8, state="merged", body="ai-audit harness-change add --component other --change x --metric m")],
+        adrs=[AdrFile(repo="demo", path="docs/adr/0001-a.md", slug="0001-a", content="# A\nStatus: proposed\n",
+                      landed_sha="s", drift_commits=({"sha": "a", "at": "", "subject": "x"},))],
+        pending_approvals=[{"id": "c1", "kind": "module_cycle"}],
+        eval_proposals=[{"id": "ep-1", "score": 1.5}],
+    )
+    monkeypatch.setattr(chancellor, "DefaultChancellorSources", lambda *_a, **_k: sources)
+    item = next(c.item_id for c in build_digest(tmp_path).cards if c.feed == feed)
+    governance_surfaces.apply_chancellor_deferral(tmp_path, item_id=item, duration="until-change")
+    assert item not in {c.item_id for c in build_digest(tmp_path).cards}
+
+
+def test_until_change_is_refused_when_the_item_could_not_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """list_merged_prs queries merged:>=YYYY-MM-DD (beyond 50 rows), drops empty mergedAt, and parses Z timestamps."""
-    fixed_now = datetime(2026, 6, 15, 12, 30, 45, 500000, tzinfo=UTC)
+    from auditor import governance_surfaces
 
-    class _FixedDatetime(datetime):
-        @classmethod
-        def now(cls, tz: Any = None) -> datetime:
-            return fixed_now if tz is not None else fixed_now.replace(tzinfo=None)
-
-    monkeypatch.setattr(chancellor, "datetime", _FixedDatetime)
-
-    seen_cmds: list[list[str]] = []
-
-    def fake_run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
-        if not cmd or cmd[0] != "gh":
-            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
-        seen_cmds.append(cmd)
-        if "open" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
-        limit = int(cmd[cmd.index("--limit") + 1]) if "--limit" in cmd else len(all_rows)
-        has_search = "--search" in cmd and any(tok.startswith("merged:>=") for tok in cmd)
-        # Without a merged:>= search query, gh pr list returns merged PRs sorted by createdAt descending:
-        # 50 newer-created old merges precede the long-lived PR merged inside the window.
-        rows = [r for r in all_rows if r.get("mergedAt", "") >= "2026-05-16"] if has_search else all_rows
-        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(rows[:limit]), stderr="")
-
-    old_rows = [
-        {
-            "number": 200 - i,
-            "title": f"Old merge #{200 - i}",
-            "url": f"https://github.com/smk762/ai-code-auditor/pull/{200 - i}",
-            "state": "MERGED",
-            "mergedAt": "2026-04-01T00:00:00Z",
-            "files": [],
-            "comments": [],
-        }
-        for i in range(55)
-    ]
-    all_rows = [
-        *old_rows,
-        # Equal-second Z timestamp vs cutoff 2026-05-16T12:30:45.500000+00:00:
-        # 12:30:45Z (.000000) is 0.5s BEFORE cutoff and must be excluded (lexicographically 'Z' > '.' would keep it).
-        {
-            "number": 10,
-            "title": "Sub-second before cutoff",
-            "url": "https://github.com/smk762/ai-code-auditor/pull/10",
-            "state": "MERGED",
-            "mergedAt": "2026-05-16T12:30:45Z",
-            "files": [{"path": "CLAUDE.md"}],
-            "comments": [],
-        },
-        # Undated row (missing mergedAt) must be excluded rather than treated as in-window.
-        {
-            "number": 11,
-            "title": "Undated closed row",
-            "url": "https://github.com/smk762/ai-code-auditor/pull/11",
-            "state": "CLOSED",
-            "mergedAt": "",
-            "files": [{"path": "CLAUDE.md"}],
-            "comments": [],
-        },
-        # Long-lived PR merged today (beyond 50th row without merged:>= search).
-        {
-            "number": 12,
-            "title": "Long-lived PR merged in window",
-            "url": "https://github.com/smk762/ai-code-auditor/pull/12",
-            "state": "MERGED",
-            "mergedAt": "2026-06-15T10:00:00Z",
-            "files": [{"path": "CLAUDE.md"}],
-            "comments": [],
-        },
-    ]
-
-    monkeypatch.setattr(chancellor.subprocess, "run", fake_run)
-    sources = DefaultChancellorSources(
-        tmp_path,
-        mirrors={"ai-code-auditor": tmp_path},
-        forge=GhForgeClient(owner="smk762", repos=("ai-code-auditor",)),
-    )
-    digest = build_digest(tmp_path, sources=sources, feed="unapplied_harness_commands", since_days=30, now=fixed_now)
-
-    merged_cmds = [c for c in seen_cmds if "merged" in c]
-    assert merged_cmds, "expected gh pr list --state merged invocation"
-    cmd = merged_cmds[0]
-    assert "--search" in cmd
-    assert cmd[cmd.index("--search") + 1] == "merged:>=2026-05-16"
-    assert int(cmd[cmd.index("--limit") + 1]) > 50
-    assert [c.item_id for c in digest.cards] == ["harness:ai-code-auditor#12"]
+    monkeypatch.setattr(chancellor, "DefaultChancellorSources", lambda *_a, **_k: UnreadSources(nothing=True))
+    with pytest.raises(ValueError, match="needs_human_prs was not fully read: GitHub answered HTTP 502"):
+        governance_surfaces.apply_chancellor_deferral(tmp_path, item_id="pr:demo#7", duration="until-change")
+    assert not (tmp_path / "chancellor_deferrals.json").exists()
+    timed = governance_surfaces.apply_chancellor_deferral(tmp_path, item_id="pr:demo#7", duration="7d")
+    assert timed["deferred"] is True and "only the timer wakes" in timed["warning"]
 
 
+def test_a_run_with_no_cards_and_an_unread_feed_is_not_recorded_as_quiet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from auditor import governance_surfaces
+
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(chancellor, "DefaultChancellorSources", lambda *_a, **_k: UnreadSources(nothing=True))
+    monkeypatch.setattr(governance_surfaces, "check_standing_agent_runnable", lambda *_a, **_k: (None, None))
+    monkeypatch.setattr(governance_surfaces, "record_standing_agent_run", lambda *_a, **kw: seen.append(kw) or {})
+    governance_surfaces.get_chancellor_digest(tmp_path, record_run=True)
+    assert seen[0]["outcome"] == "failed"
+    assert "unread: needs_human_prs (GitHub answered HTTP 502)" in seen[0]["note"]
+    governance_surfaces.run_cli(argparse.Namespace(command="chancellor", record_run=False), tmp_path)
+    assert "! needs_human_prs UNREAD: GitHub answered HTTP 502 [smk762/gone]" in capsys.readouterr().out
+
+
+def test_merges_listed_only_for_their_paths_do_not_hide_the_prs_waiting_on_a_person(tmp_path: Path) -> None:
+    merged = [_pr(n, state="merged", changed_files=("CLAUDE.md",)) for n in range(100, 140)]
+    command = _pr(99, state="merged", body="ai-audit harness-change add --component other --change x --metric m")
+    digest = build_digest(tmp_path, sources=FakeSources(open_prs=[_pr(7)], merged_prs=[*merged, command]), limit=2)
+    assert [c.item_id for c in digest.cards] == ["harness:ai-code-auditor#99", "pr:ai-code-auditor#7"]
+    assert digest.feed_counts["unapplied_harness_commands"] == 41

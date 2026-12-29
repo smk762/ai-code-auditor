@@ -60,7 +60,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `chancellor_digest(include_deferred, limit)`
 
-**Read-only.** Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. Read-only; never spends paid LLM tokens.
+**Read-only.** Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. `unread_feeds` names each feed that couldn't be read and why: those are unknown, not empty. Read-only; never spends paid LLM tokens.
 
 ### `cleanup_status()`
 
@@ -124,7 +124,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `chancellor_defer(item_id, duration, note, clear, fingerprint)`
 
-**Changes state (needs the token).** Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for until-change and smart auto-wake; omitted fingerprints snapshot the live card when present. Person-authenticated write.
+**Changes state (needs the token).** Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for until-change and smart auto-wake; omitted fingerprints snapshot the live card when present. until-change without a snapshot is refused. Person-authenticated write.
 
 ### `cleanup_run(bot)`
 
