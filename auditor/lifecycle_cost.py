@@ -250,7 +250,7 @@ def _parse_bound(value: str, *, end: bool = False) -> datetime | None:
 def _safe_usd(value: Any) -> float:
     try:
         amount = float(value or 0.0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: a JSON integer past what a float holds
         return 0.0
     return amount if math.isfinite(amount) and amount > 0.0 else 0.0
 
