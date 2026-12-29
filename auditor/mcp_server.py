@@ -281,13 +281,15 @@ async def pack_brief(ctx: Context, pack_id: str) -> str:
 
 @_tool("write")
 async def pack_set_status(ctx: Context, pack_id: str, status: Literal["claimed", "in_progress", "open", "wontfix"],
-                          note: str = "", force: bool = False) -> dict[str, Any]:
+                          note: str = "", force: bool = False, take_reserved: bool = False) -> dict[str, Any]:
     """Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it
     as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another.
-    force takes a claim over; use it only for your own earlier claim. A pack resolves only through
+    force takes a claim over; use it only for your own earlier claim. A claim also fails on a pack reserved for a
+    comparison between models; take_reserved takes it, only when a person named that pack to you. A pack resolves only through
     validate_patch, never here."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/status",
-                        body={"status": status, "note": note, "force": force})).json()
+                        body={"status": status, "note": note, "force": force,
+                              **({"take_reserved": True} if take_reserved else {})})).json()
 
 
 @_tool("write")

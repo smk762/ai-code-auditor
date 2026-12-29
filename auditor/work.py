@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from itertools import islice
 from pathlib import Path
@@ -299,7 +300,9 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
     auth = AUTH_HEADER
     return [
         f"Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
-        "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it: skip that pack.",
+        + ("-d '{\"status\":\"claimed\",\"take_reserved\":true}'. A 409 means another agent holds it: skip that pack."
+           if loop else "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it, or it is reserved for a "
+                        "comparison: skip that pack."),
         "Check it against the current code. If it is wrong or blocked, say why with "
         f"POST {base}/audit/packs/<id>/feedback with JSON {{\"category\": \"<{'|'.join(pack_feedback.STOP_CATEGORIES)}>\", "
         "\"message\": \"<what you saw and tried, 10+ characters>\", \"agent\": \"<tool>:<model>\"} (blocked_on_repo when the "
@@ -323,7 +326,11 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
     ]
 
 
-def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str, loop: bool = False) -> dict[str, Any]:
+Reserved = Callable[[list[str]], dict[str, str]]  # of some pack ids, those kept for one agent and why
+
+
+def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str, loop: bool = False,
+            reserved: Reserved | None = None) -> dict[str, Any]:
     """The agent instructions for working the packs *ids* in *repo*: the text the work page copies, and what
     an agent or an autonomous loop reads from ``GET /audit/work/handoff`` without the page.
 
@@ -332,8 +339,12 @@ def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str,
 
     *loop* is the unattended pack loop's variant (:mod:`auditor.pack_loop`): its last step stops at the open PR
     (:data:`trailers.LOOP_PR_STEP`), because the loop's CI pass, not the session, follows CI. Everything else
-    is the same text."""
-    return _handoff(_index_entries(Path(output_dir)), repo, ids, base_url=base_url, output_dir=output_dir, loop=loop)
+    is the same text, but for the claim, which may take a pack reserved for a comparison.
+
+    *reserved* (``clear_packs.reserved_reasons``) answers which ids are kept for one agent, and why; those are skipped,
+    except for the loop. The caller passes it: this module may not reach what it reads."""
+    return _handoff(_index_entries(Path(output_dir)), repo, ids, base_url=base_url, output_dir=output_dir, loop=loop,
+                    reserved=reserved)
 
 
 def _wanted(ids: list[str]) -> tuple[list[str], list[dict[str, str]]]:
@@ -344,9 +355,12 @@ def _wanted(ids: list[str]) -> tuple[list[str], list[dict[str, str]]]:
 
 
 def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_url: str,
-             output_dir: str | Path | None = None, loop: bool = False) -> dict[str, Any]:
+             output_dir: str | Path | None = None, loop: bool = False,
+             reserved: Reserved | None = None) -> dict[str, Any]:
     wanted, skipped = _wanted(ids)
     by_id = {e.get("id"): e for e in entries}
+    # the loop deals a sample's packs itself (pack_loop.route), so its own hand-off keeps them
+    held_for = reserved(wanted) if reserved and not loop else {}
     packs = []
     for pid in wanted:
         e = by_id.get(pid)
@@ -362,6 +376,8 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
             # an agent already said the fix lives elsewhere (#346): don't make the next one re-check it
             skipped.append({"id": pid, "why": f"blocked on another repo ({str(blocked.get('at') or '')[:10]}): "
                                               f"{str(blocked.get('message') or '')[:160]}"})
+        elif pid in held_for:
+            skipped.append({"id": pid, "why": held_for[pid]})
         else:
             packs.append(e)
     packs.sort(key=work_order)
@@ -418,7 +434,8 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                             f"curl -s \"{base}/audit/work/handoff?{query}&format=text\"") if packs else ""}
 
 
-def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> dict[str, Any]:
+def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str,
+                 reserved: Reserved | None = None) -> dict[str, Any]:
     """:func:`handoff` for ids from any number of repos (the findings page's batch can span several): one hand-off
     per repo, and one instruction that fetches each in turn. ``parts`` holds the per-repo hand-offs."""
     entries = _index_entries(Path(output_dir))
@@ -431,7 +448,7 @@ def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> di
             groups.setdefault(repo, []).append(pid)
         else:
             unknown.append({"id": pid, "why": "no such pack"})
-    parts = [_handoff(entries, repo, group, base_url=base_url, output_dir=output_dir) for repo, group in sorted(groups.items())]
+    parts = [_handoff(entries, repo, group, base_url=base_url, output_dir=output_dir, reserved=reserved) for repo, group in sorted(groups.items())]
     live = [p for p in parts if p["ids"]]
     if len(live) == 1:
         instruction = live[0]["instruction"]
