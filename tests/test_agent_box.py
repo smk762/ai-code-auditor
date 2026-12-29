@@ -632,7 +632,7 @@ def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api", session=None
     monkeypatch.setattr(pack_loop, "billing_for", lambda _pid: billing)
     monkeypatch.setattr(pack_loop, "make_box", lambda _p: box)
     monkeypatch.setattr(pack_loop, "make_worktree", worktree)
-    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a, **_k: "")
     monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a, **_k: None)
     monkeypatch.setattr(pack_loop, "run_session", session or default_session)
     monkeypatch.setattr(agent_box, "pr_for", lambda slug, branch, **_k: pr_url)

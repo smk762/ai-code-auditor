@@ -38,7 +38,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0021",
@@ -57,7 +58,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-forge-0105",
@@ -76,7 +78,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "forge",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   }
  ],
  "total": 15,
@@ -101,6 +104,7 @@
   "unbounded_retry"
  ],
  "open": 0,
+ "blocked": 0,
  "next_up": [],
  "next_up_repos": {},
  "handoff_max": 25

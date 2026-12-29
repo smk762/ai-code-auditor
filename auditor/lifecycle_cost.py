@@ -159,6 +159,8 @@ class WorkLifecycleRecord:
     outcome: str = "nothing"
     status_after: str = ""
     started_at: str = ""
+    # False: only the charges of sessions whose provider never answered. Spend, but no attempt of the model.
+    attempted: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -284,17 +286,25 @@ def _resolve_agent(row: Mapping[str, Any]) -> str:
 
 
 def _is_skipped_loop_row(row: Mapping[str, Any]) -> bool:
-    if row.get("preflight"):
-        return True
+    from auditor.pack_loop import turned_away
+
     cost = _safe_usd(row.get("cost_usd"))
+    if turned_away(dict(row)):  # its provider's refusal, not the model's failure
+        return cost == 0.0
     turns = _safe_turns(row.get("turns"))
+    if row.get("preflight") and cost == 0.0 and turns == 0:
+        return True
     if row.get("started") is False and cost == 0.0 and turns == 0:
         return True
     return bool(row.get("box_refused")) and cost == 0.0 and turns == 0
 
 
 def _is_skipped_ci_row(row: Mapping[str, Any]) -> bool:
+    from auditor.pack_loop import turned_away
+
     cost = _safe_usd(row.get("cost_usd"))
+    if turned_away(dict(row)):
+        return cost == 0.0
     turns = _safe_turns(row.get("turns"))
     if (row.get("refused") or row.get("limited") or row.get("box_refused")) and cost == 0.0 and turns == 0:
         return True
@@ -404,6 +414,14 @@ def _pick_ci_target(
     return max(candidates, key=rank)
 
 
+def _charges_of(rec: WorkLifecycleRecord) -> WorkLifecycleRecord:
+    """An empty record beside *rec* for what its unanswered follow-up sessions were charged."""
+    return WorkLifecycleRecord(
+        pack_id=rec.pack_id, pr_url=rec.pr_url, repo=rec.repo, task_type=rec.task_type, severity_tier=rec.severity_tier,
+        raw_severity=rec.raw_severity, agent=rec.agent, model=rec.model, pool=rec.pool, billing=rec.billing,
+        started_at=rec.started_at, attempted=False)
+
+
 def join_lifecycle_records(
     loop_runs: Iterable[Mapping[str, Any]],
     ci_runs: Iterable[Mapping[str, Any]],
@@ -413,7 +431,11 @@ def join_lifecycle_records(
     since: str = "",
     until: str = "",
 ) -> list[WorkLifecycleRecord]:
-    """Join initial ``pack_loop`` rows with downstream ``ci-*`` follow-up rows into lifecycle records."""
+    """Join initial ``pack_loop`` rows with downstream ``ci-*`` follow-up rows into lifecycle records.
+
+    What a session its provider never answered was charged goes to a record of its own (``attempted`` False)."""
+    from auditor.pack_loop import turned_away
+
     since_dt = _parse_bound(since, end=False)
     until_dt = _parse_bound(until, end=True)
     idx_map = index or {}
@@ -431,7 +453,7 @@ def join_lifecycle_records(
         filtered_loop.append((at or epoch, order, row))
     filtered_loop.sort(key=lambda item: (item[0], item[1]))
 
-    records_by_key: dict[tuple[str, str, str], WorkLifecycleRecord] = {}
+    records_by_key: dict[tuple[str, str, str, bool], WorkLifecycleRecord] = {}
     records: list[WorkLifecycleRecord] = []
     rec_started_ts: dict[int, datetime | None] = {}
 
@@ -463,7 +485,8 @@ def join_lifecycle_records(
         started_at = str(row.get("started_at") or "").strip()
 
         unit_id = pack_id or pr_url or str(row.get("session_id") or f"row:{order}")
-        key = (unit_id, agent, model)
+        attempted = not turned_away(dict(row))
+        key = (unit_id, agent, model, attempted)
         rec = records_by_key.get(key)
         if rec is None:
             rec = WorkLifecycleRecord(
@@ -479,6 +502,7 @@ def join_lifecycle_records(
                 billing=billing,
                 status_after=status_after,
                 started_at=started_at,
+                attempted=attempted,
             )
             records_by_key[key] = rec
             records.append(rec)
@@ -493,7 +517,7 @@ def join_lifecycle_records(
             elif billing == "plan":
                 rec.billing = "plan"
 
-        rec.initial_sessions += 1
+        rec.initial_sessions += attempted
         if billing == "api":
             rec.initial_cost_usd += cost
         elif billing == "plan":
@@ -502,6 +526,8 @@ def join_lifecycle_records(
     by_pr_url: dict[str, list[WorkLifecycleRecord]] = defaultdict(list)
     by_pack_id: dict[str, list[WorkLifecycleRecord]] = defaultdict(list)
     for rec in records:
+        if not rec.attempted:
+            continue
         if rec.pr_url:
             by_pr_url[rec.pr_url].append(rec)
         if rec.pack_id:
@@ -519,6 +545,7 @@ def join_lifecycle_records(
         filtered_ci.append((at or epoch, order, at, row))
     filtered_ci.sort(key=lambda item: (item[0], item[1]))
 
+    charges: dict[int, WorkLifecycleRecord] = {}  # by the record whose follow-up was never answered
     for _, _, ci_at, row in filtered_ci:
         ci_url = _normalize_url(row.get("url") or row.get("pr_url"))
         ci_pack_id = str(row.get("pack_id") or "").strip()
@@ -542,7 +569,10 @@ def join_lifecycle_records(
         rec = _pick_ci_target(candidates, ci_pack_id=ci_pack_id, ci_agent=ci_agent, ci_model=ci_model)
         if rec is None:
             continue
-        if ci_url and not rec.pr_url:
+        attempted = not turned_away(dict(row))
+        if not attempted:
+            rec = charges.get(id(rec)) or charges.setdefault(id(rec), _charges_of(rec))
+        elif ci_url and not rec.pr_url:
             rec.pr_url = ci_url
             by_pr_url[ci_url].append(rec)
 
@@ -551,7 +581,7 @@ def join_lifecycle_records(
         ci_cost = _safe_usd(row.get("cost_usd"))
 
         if ci_kind == "review":
-            rec.review_sessions += 1
+            rec.review_sessions += attempted
             if ci_billing == "api":
                 rec.review_cost_usd += ci_cost
                 if _is_external_review(rec, ci_agent, ci_model):
@@ -561,20 +591,21 @@ def join_lifecycle_records(
             elif ci_billing == "plan":
                 rec.plan_estimated_usd += ci_cost
         elif ci_kind == "conflict":
-            rec.conflict_sessions += 1
+            rec.conflict_sessions += attempted
             if ci_billing == "api":
                 rec.conflict_cost_usd += ci_cost
                 rec.in_family_followup_usd += ci_cost
             elif ci_billing == "plan":
                 rec.plan_estimated_usd += ci_cost
         else:
-            rec.ci_fix_sessions += 1
+            rec.ci_fix_sessions += attempted
             if ci_billing == "api":
                 rec.ci_fix_cost_usd += ci_cost
                 rec.in_family_followup_usd += ci_cost
             elif ci_billing == "plan":
                 rec.plan_estimated_usd += ci_cost
 
+    records += charges.values()
     for rec in records:
         rec.initial_cost_usd = round(rec.initial_cost_usd, 6)
         rec.ci_fix_cost_usd = round(rec.ci_fix_cost_usd, 6)
@@ -592,7 +623,9 @@ def join_lifecycle_records(
     return records
 
 
-def _aggregate_metrics(recs: list[WorkLifecycleRecord]) -> dict[str, Any]:
+def _aggregate_metrics(every: list[WorkLifecycleRecord]) -> dict[str, Any]:
+    """Counts, rates and prices of the attempts in *every*; the spend totals are of all of it."""
+    recs = [r for r in every if r.attempted]
     n_total = len(recs)
     n_resolved = sum(1 for r in recs if r.outcome == "resolved")
     n_correct_verdict = sum(1 for r in recs if r.outcome == "correct_verdict")
@@ -601,15 +634,15 @@ def _aggregate_metrics(recs: list[WorkLifecycleRecord]) -> dict[str, Any]:
     n_with_pr = sum(1 for r in recs if bool(r.pr_url))
     n_followup_prs = sum(1 for r in recs if r.pr_url and (r.ci_fix_sessions + r.conflict_sessions) > 0)
 
-    initial_usd = round(sum(r.initial_cost_usd for r in recs), 6)
-    in_family_followup_usd = round(sum(r.in_family_followup_usd for r in recs), 6)
-    external_review_usd = round(sum(r.external_review_usd for r in recs), 6)
+    initial_usd = round(sum(r.initial_cost_usd for r in every), 6)
+    in_family_followup_usd = round(sum(r.in_family_followup_usd for r in every), 6)
+    external_review_usd = round(sum(r.external_review_usd for r in every), 6)
     followup_usd = round(
-        sum(r.ci_fix_cost_usd + r.conflict_cost_usd + r.review_cost_usd for r in recs),
+        sum(r.ci_fix_cost_usd + r.conflict_cost_usd + r.review_cost_usd for r in every),
         6,
     )
-    total_usd = round(sum(r.total_cost_usd for r in recs), 6)
-    plan_estimated_usd = round(sum(r.plan_estimated_usd for r in recs), 6)
+    total_usd = round(sum(r.total_cost_usd for r in every), 6)
+    plan_estimated_usd = round(sum(r.plan_estimated_usd for r in every), 6)
 
     priced = [r for r in recs if r.billing == "api" and r.plan_estimated_usd == 0.0]
     priced_usd = sum(r.total_cost_usd for r in priced)
@@ -723,7 +756,7 @@ def build_lifecycle_report(output_dir: str | Path, *, since: str = "", until: st
             }
 
     overall = _aggregate_metrics(records)
-    by_pool = {pool: sum(1 for r in records if r.pool == pool) for pool in POOLS}
+    by_pool = {pool: sum(1 for r in records if r.attempted and r.pool == pool) for pool in POOLS}
 
     return {
         "since": since,

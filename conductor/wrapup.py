@@ -21,7 +21,11 @@ from conductor.schemas import (
     RestWindowInfo,
     TopFinding,
 )
-from conductor.webhook import notify_extra_targets, notify_mithrandir
+from conductor.webhook import (
+    default_expires_at,
+    notify_extra_targets,
+    notify_mithrandir,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +54,7 @@ def build_status(
     repeated = repeated_scanners(scanner_errors, previous_scanner_errors)
     one = summary_one_liner or _default_one_liner(ended_reason, findings, draft_prs, decisions_needed,
                                                   scanner_errors, repeated)
-    return MithrandirStatus(
+    status = MithrandirStatus(
         run_id=run_id,
         generated_at=datetime.now(timezone.utc).isoformat(),
         ended_reason=ended_reason,  # type: ignore[arg-type]
@@ -70,6 +74,10 @@ def build_status(
         scanner_errors=list(scanner_errors),
         scanner_repeated=repeated,
     )
+    # Set here, not only in the webhook payload, so LATEST.json says the same: mithrandir also polls that file, and a
+    # copy without the expiry would replace the pushed one.
+    status.expires_at = default_expires_at(requires_ack=bool(status.requires_ack))
+    return status
 
 
 def _default_one_liner(
