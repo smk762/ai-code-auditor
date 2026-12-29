@@ -32,14 +32,18 @@ interactive session taking packs in severity order, whatever their arm, thins ev
 """
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, get_args
 from urllib.parse import quote
 
 from auditor import untrusted, work
+
+logger = logging.getLogger(__name__)
 
 # A GitHub repo name pasted into a shell command and into prose an agent follows. Letters, digits,
 # `.`, `_` and `-`, at most 100 characters; a leading `.` or `_` is a real name (`.github`).
@@ -120,16 +124,45 @@ def _contained_checkout(repo: str, mirror: Path) -> Path | None:
 
 def awaiting_sample(output_dir: str | Path) -> dict[str, str]:
     """``{pack id: comparison}`` of the packs a fixed sample still waits to have its arm work."""
+    return {pid: name for pid, (name, _) in _sampled(output_dir).items()}
+
+
+def reserved(output_dir: str | Path, pack_ids: Iterable[str]) -> dict[str, tuple[str, str]]:
+    """``{pack id: (comparison, the arm's agent)}`` of *pack_ids* that a fixed sample still waits for. A pack another
+    session works is lost to the comparison, so the bundle and the hand-off leave these out and a claim on one is
+    refused. A comparisons config that can't be read reserves nothing (and is logged): a typo there must not stop
+    every claim; the loop and ``packs_next`` stop on it."""
+    from auditor import comparisons
+
+    ids = set(pack_ids)
+    try:
+        if not any(pid in ids for c in comparisons.load() for pid, _ in c.sample_ids):
+            return {}  # most calls: the run logs needn't be read
+        return {pid: got for pid, got in _sampled(output_dir).items() if pid in ids}
+    except comparisons.ComparisonsError:
+        logger.exception("config/comparisons.yaml can't be read: no pack is held for a comparison's sample")
+        return {}
+
+
+def reserved_reasons(output_dir: str | Path, pack_ids: Iterable[str]) -> dict[str, str]:
+    return {pid: reserved_why(*got) for pid, got in reserved(output_dir, pack_ids).items()}
+
+
+def reserved_why(name: str, agent: str) -> str:
+    return f"reserved for {agent} in the comparison {name}, until it has had its one try"
+
+
+def _sampled(output_dir: str | Path) -> dict[str, tuple[str, str]]:
     from auditor import comparison_sample, comparisons
 
-    out: dict[str, str] = {}
+    out: dict[str, tuple[str, str]] = {}
     for c in comparisons.load():
         if not c.sample:
             continue
         done = comparison_sample.attempted(output_dir, c.name)
         today = datetime.now(UTC).date()
         stopped = {a.agent for a in c.arms if a.stopped(today)}  # a stopped arm waits for nothing
-        out.update({pid: c.name for pid, agent in c.sample_ids if pid not in done and agent not in stopped})
+        out.update({pid: (c.name, agent) for pid, agent in c.sample_ids if pid not in done and agent not in stopped})
     return out
 
 

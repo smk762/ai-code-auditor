@@ -533,7 +533,8 @@ class AgentApi:
         return self._open("GET", f"/audit/packs/{urllib.parse.quote(pack_id)}/brief", None).decode("utf-8", "replace")
 
     def claim(self, pack_id: str) -> None:
-        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status", {"status": "claimed"})
+        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status",
+                   {"status": "claimed", "take_reserved": True})  # the loop, or a person, dealt it this pack
 
     def feedback(self, pack_id: str, category: str, message: str, agent: str) -> None:
         self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/feedback",

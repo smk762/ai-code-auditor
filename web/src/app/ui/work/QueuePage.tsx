@@ -144,7 +144,7 @@ export function QueuePage() {
     setSaid(null);
     try {
       const out = await send("post", "/audit/packs/{pack_id}/status", { path: { pack_id: p.id } },
-        { status: to, note: "set from the work list", force: false, override_reason: "" });
+        { status: to, note: "set from the work list", force: false, take_reserved: false, override_reason: "" });
       setSaid({ ok: true, text: `Moved ${out.id} to ${words(out.status)}` });
       if (!canHandOver(out.status, p.kind)) dropTick(p.id);
       setMoves((n) => n + 1);
