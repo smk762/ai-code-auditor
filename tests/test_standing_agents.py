@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import re
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -26,7 +27,7 @@ DAY2 = datetime(2026, 1, 2, 9, tzinfo=UTC)
 
 
 def _cfg(tmp_path: Path, job: dict | None = None) -> Path:
-    p = tmp_path / "standing_agents.yaml"
+    p = tmp_path / "agents.yaml"
     p.write_text(yaml.safe_dump({"agents": {"job": job or JOB}}))
     return p
 
@@ -40,7 +41,7 @@ def _record(cfg: Path, out: Path, outcome: str, now: datetime, **kw) -> standing
 
 
 def test_the_checked_in_jobs_load() -> None:
-    assert standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
+    assert standing_agents.load(profile.REPO_ROOT / "config/agents.yaml")
 
 
 def test_memory_audit_session_may_spend(tmp_path: Path) -> None:
@@ -50,7 +51,7 @@ def test_memory_audit_session_may_spend(tmp_path: Path) -> None:
     AskUserQuestion prompts. That call records spend. 0 forbids any paid call and stops the job.
     """
     now = datetime(2026, 12, 27, 2, tzinfo=UTC)  # started that midnight; still inside the term
-    path = profile.REPO_ROOT / "config/standing_agents.yaml"
+    path = profile.REPO_ROOT / "config/agents.yaml"
     agent = standing_agents.get("memory-audit", path)
     assert "AskUserQuestion" in agent.look_at, "memory-audit's operations changed; revisit the cap"
     # One weekly session, at the house pack-loop session cap. A zero cap stops on any of this.
@@ -82,7 +83,7 @@ def _names_a_zone(when: str) -> bool:
 
 def test_each_cadence_when_names_a_time_zone() -> None:
     """'the host's clock' is not a zone, so a missed run cannot be read from the config alone."""
-    jobs = standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
+    jobs = standing_agents.load(profile.REPO_ROOT / "config/agents.yaml")
     assert jobs
     missing = sorted(agent.id for agent in jobs.values() if "host's clock" in agent.when or not _names_a_zone(agent.when))
     assert missing == []
@@ -125,6 +126,17 @@ def test_a_term_or_cadence_that_never_ends_or_fires_is_refused(tmp_path: Path, p
     job[part][key] = val
     with pytest.raises(ValueError, match=match):
         standing_agents.load(_cfg(tmp_path, job))
+
+
+def test_a_job_with_duplicate_id_is_refused(tmp_path: Path) -> None:
+    """Duplicate job ids under ``agents`` must raise ValueError naming the job instead of silently keeping the last."""
+    first = yaml.safe_dump({"dup-job": {**JOB, "responsibility": "First."}}).rstrip()
+    second = yaml.safe_dump({"dup-job": {**JOB, "responsibility": "Second."}}).rstrip()
+    indented = "\n".join(f"  {line}" for line in f"{first}\n{second}".splitlines())
+    cfg = tmp_path / "agents.yaml"
+    cfg.write_text(f"agents:\n{indented}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"dup-job.*twice"):
+        standing_agents.load(cfg)
 
 
 def test_a_quiet_run_counts_and_a_missed_one_shows(tmp_path: Path) -> None:
@@ -204,7 +216,7 @@ def test_a_cap_of_zero_is_a_zero_cap_and_the_config_says_so(tmp_path: Path) -> N
     st = standing_agents.state(agent, tmp_path, now=DAY2)
     assert "no calls to a paid model" in standing_agents.prompt(agent, st, now=DAY2)
     assert _record(cfg, tmp_path, "quiet", DAY2, cost_usd=0.01).status == "stopped"
-    header = (profile.REPO_ROOT / "config/standing_agents.yaml").read_text(encoding="utf-8")
+    header = (profile.REPO_ROOT / "config/agents.yaml").read_text(encoding="utf-8")
     assert "0 is a cap" in header and "(0: none)" not in header
 
 
@@ -288,7 +300,7 @@ def test_a_profile_has_only_its_own_jobs(tmp_path: Path, monkeypatch: pytest.Mon
         "  - name: acme-app\n    url: https://github.com/example/acme-app.git\n    path: ~/mirrors/acme-app\n",
         encoding="utf-8",
     )
-    (profile_dir / "standing_agents.yaml").write_text(
+    (profile_dir / "agents.yaml").write_text(
         yaml.safe_dump({"agents": {"acme-job": JOB}}), encoding="utf-8"
     )
     monkeypatch.setenv(profile.PROFILE_ENV, str(profile_dir))
@@ -335,3 +347,154 @@ def test_the_cli_records_a_run(tmp_path: Path, monkeypatch, capsys) -> None:
         with pytest.raises(SystemExit) as exc:
             run(*bad)
         assert exc.value.code not in (0, None)
+
+
+# ── the two roles the nightly run records ────────────────────────────────────
+
+NIGHT = datetime(2027, 1, 2, 1, tzinfo=UTC)
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    """The checked-in jobs, looked at after they start (2027-01-01), and a night budget for the loop."""
+    set_limits({"spend.pack_loop_night_usd.anthropic": 10})
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NIGHT.astimezone(tz) if tz else NIGHT.replace(tzinfo=None)
+
+    monkeypatch.setattr(standing_agents, "datetime", Clock)
+
+
+def _runs(aid: str, out: Path) -> list[tuple[str, str, float]]:
+    return [(r["outcome"], r["note"], r["cost_usd"]) for r in standing_agents.runs(standing_agents.get(aid), out)]
+
+
+def _nightly(monkeypatch: pytest.MonkeyPatch, out: Path, *argv: str, preflight=lambda binary: "2.0") -> None:
+    import cli
+
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")
+    monkeypatch.setattr("auditor.pack_loop.preflight", preflight)
+    monkeypatch.setattr("auditor.agent_tokens.job_token", lambda: "t")
+    cli._run_pack_loop(cli._build_parser().parse_args(["pack-loop", *(argv or ("--nightly",))]), str(out))
+
+
+def test_the_nightly_pack_loop_records_its_run_and_nothing_else_does(tmp_path: Path, monkeypatch, started) -> None:
+    from auditor import pack_loop
+
+    rep = pack_loop.Report(started_at="", stopped="no packs left to try", ci=[pack_loop.CiResult("u", "p", "r", "red", cost_usd=1.25)])
+    monkeypatch.setattr(pack_loop, "run", lambda *a, **k: rep)
+    monkeypatch.setattr("auditor.usage_store.refresh_quietly", lambda out: "")
+    monkeypatch.setattr("auditor.comparison_report.refresh_quietly", lambda out: "")
+    _nightly(monkeypatch, tmp_path, "--budget-usd", "1")
+    _nightly(monkeypatch, tmp_path, "--nightly", "--dry-run")
+    assert _runs("pack-loop", tmp_path) == []
+    _nightly(monkeypatch, tmp_path)
+    [(outcome, note, cost)] = _runs("pack-loop", tmp_path)
+    assert (outcome, cost) == ("quiet", 0) and "$1.25" in note and "no packs left" not in note
+    ok = {c.name for c in watchdog.check_standing(output_dir=tmp_path, now=NIGHT + timedelta(hours=1))}
+    assert "standing:pack-loop" not in ok
+
+
+def test_a_night_that_raises_is_recorded_as_failed_and_still_raises(tmp_path: Path, monkeypatch, started) -> None:
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("auditor.pack_loop.run", boom)
+    with pytest.raises(OSError, match="disk full"):
+        _nightly(monkeypatch, tmp_path)
+    [(outcome, note, _)] = _runs("pack-loop", tmp_path)
+    assert (outcome, note) == ("failed", "OSError: see journalctl --user -u ai-audit-pack-loop.service")
+
+
+@pytest.mark.parametrize("broken", [RuntimeError("bug"), OSError("read-only"), ValueError("bad yaml")])
+def test_a_recording_that_fails_never_reaches_the_pack_loop(tmp_path: Path, monkeypatch, started, broken) -> None:
+    from auditor import pack_loop
+
+    def record(*a, **k):
+        raise broken
+
+    monkeypatch.setattr(standing_agents, "record", record)
+    monkeypatch.setattr(pack_loop, "run", lambda *a, **k: pack_loop.Report(started_at="", stopped="done"))
+    _nightly(monkeypatch, tmp_path)
+
+
+def _swept(*results: str, search_failed: int = 0, **rep) -> dict:
+    found = [{"number": n, "result": r} for n, r in enumerate(results, 1)]
+    found += [{"number": 0, "result": "error"}] * search_failed
+    return {"counts": dict(Counter(o["result"] for o in found)), "outcomes": found, **rep}
+
+
+@pytest.mark.parametrize("result,outcome,said", [
+    (_swept("proven", "proven", "weak"), "quiet", "2 proven, 1 weak"),
+    (_swept("proven", "env"), "quiet", "1 env, 1 proven"),
+    (_swept(), "quiet", "no PR"),
+    (_swept(search_failed=1), "quiet", "1 error"),  # one label's search, and nothing to validate
+    (_swept(search_failed=1, blind=True), "failed", "1 error"),  # no search answered
+    (_swept("error"), "failed", "1 error"),
+    (_swept("env", "env"), "failed", "2 env"),  # every validation timed out
+    ({"skipped": "/a/path can't be read", "counts": {}, "outcomes": []}, "failed", "skipped"),
+    (RuntimeError("private text"), "failed", "RuntimeError"),
+])
+def test_the_evidence_sweeper_records_each_pass(tmp_path: Path, monkeypatch, started, caplog, result, outcome,
+                                                said) -> None:
+    from auditor import awaiting_evidence
+
+    def run(*a, **k):
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(awaiting_evidence, "run", run)
+    awaiting_evidence.run_quietly(tmp_path)
+    [(got, note, _)] = _runs("evidence-sweeper", tmp_path)
+    assert got == outcome and said in note
+    assert "private" not in note and "/a/path" not in note  # the page that shows notes needs no login
+    assert (standing_agents.RECORD_ONLY["evidence-sweeper"] in note) == (outcome == "failed")
+    if isinstance(result, Exception):
+        assert "private text" in caplog.text  # the log keeps it
+
+
+def test_a_night_refused_at_its_checks_is_failed_and_one_with_no_budget_is_quiet(
+        tmp_path: Path, monkeypatch, started, set_limits) -> None:
+    monkeypatch.setattr("auditor.pack_loop.run", lambda *a, **k: pytest.fail("a session with nothing to run it"))
+    set_limits({"spend.pack_loop_night_usd.anthropic": None})
+    _nightly(monkeypatch, tmp_path)
+    set_limits({"spend.pack_loop_night_usd.anthropic": 10})
+
+    def missing(binary):
+        raise RuntimeError("claude not found")
+
+    with pytest.raises(SystemExit, match="claude not found"):
+        _nightly(monkeypatch, tmp_path, preflight=missing)
+    assert [(o, n.split(":")[0]) for o, n, _ in _runs("pack-loop", tmp_path)] == [
+        ("quiet", "skipped"), ("failed", "SystemExit")]
+
+
+@pytest.mark.parametrize("aid", ["pack-loop", "evidence-sweeper"])
+def test_a_job_nothing_stops_is_failing_not_stopped_until_a_good_run(tmp_path: Path, started, aid: str) -> None:
+    job = standing_agents.get(aid)
+
+    def night(n: int, outcome: str) -> str:
+        return standing_agents.record(aid, tmp_path, outcome=outcome, note="why", now=NIGHT + timedelta(days=n)).status
+
+    def told(n: int) -> watchdog.Check | None:
+        checks = watchdog.check_standing(output_dir=tmp_path, now=NIGHT + timedelta(days=n, hours=1))
+        return next((c for c in checks if c.name == f"standing:{aid}"), None)
+
+    assert [night(n, "failed") for n in range(4)] == ["ok", "ok", "failing", "failing"]
+    third, later = told(2), told(3)
+    assert later and "stopped" not in later.detail + later.step and "started" not in later.step
+    assert "still runs" in later.detail and third and third.alert_key == later.alert_key  # one notice a streak
+    missing = told(9)
+    assert missing and "no run recorded" in missing.detail and "copy its instruction" not in missing.step
+    assert night(4, "quiet") == "ok" and told(4) is None
+    assert len(standing_agents.runs(job, tmp_path)) == 5
+
+
+def test_the_pack_loops_grace_covers_a_short_night_before_a_long_one() -> None:
+    """A run is recorded when it ends: about 02:30 with nothing to do, and until 10:00 when the last session starts at
+    08:00 (``--until``) and its CI pass follows."""
+    job = standing_agents.get("pack-loop")
+    assert job.every_hours + job.grace_hours >= 24 + 7.5

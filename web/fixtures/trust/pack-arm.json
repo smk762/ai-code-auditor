@@ -24,5 +24,6 @@
   "tier": "LOW",
   "why": "tonight's budget for the other arm is spent",
   "comparison": null
- }
+ },
+ "task_routing": false
 }

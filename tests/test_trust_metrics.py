@@ -692,6 +692,84 @@ def test_lost_inputs_detects_a_missing_mirror_even_when_another_remains() -> Non
         "mirror other no longer showed a pack commit (the last report read 2)"]
 
 
+def _dev_with_a_pack_commit(path: Path) -> None:
+    path.mkdir()
+    for a in (("init", "-q", "-b", "dev"), ("commit", "-q", "--allow-empty", "-m", "fix: x\n\nPack: pack-x-0123456789")):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=path, check=True, capture_output=True)
+
+
+def _mirrors_yaml(path: Path, *names: str) -> Path:
+    path.write_text(json.dumps({"mirrors": [{"name": n, "path": str(path.parent / n)} for n in names]}))
+    return path
+
+
+def test_a_mirror_taken_out_of_the_config_no_longer_refuses_the_refresh(tmp_path: Path, memdb) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    for name in ("kept", "gone"):
+        _dev_with_a_pack_commit(tmp_path / name)
+    config = _mirrors_yaml(tmp_path / "mirrors.yaml", "kept", "gone")
+    assert tm.refresh(out, mirrors_path=config)["pack_commits"]["commits_by_mirror"] == {"kept": 1, "gone": 1}
+
+    (tmp_path / "gone").rename(tmp_path / "renamed")
+    with pytest.raises(tm.LostInputs, match="mirror gone"):  # still configured: a mount that is missing
+        tm.refresh(out, mirrors_path=config)
+    for broken in ("mirrors: [", "mirrors: []", json.dumps({"mirrors": [{"name": "kept", "path": str(tmp_path / "kept")},
+                                                                       {"path": str(tmp_path / "gone")}]})):
+        config.write_text(broken)  # a config that doesn't say what the set is removes nothing
+        with pytest.raises(tm.LostInputs, match="mirror gone"):
+            tm.refresh(out, mirrors_path=config)
+    config.unlink()
+    with pytest.raises(tm.LostInputs, match="mirror gone"):
+        tm.refresh(out, mirrors_path=config)
+
+    _mirrors_yaml(config, "kept", "renamed")
+    assert tm.refresh(out, mirrors_path=config)["pack_commits"]["commits_by_mirror"] == {"kept": 1, "renamed": 1}
+    _dev_with_a_pack_commit(tmp_path / "new")
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--amend", "--allow-empty",
+                    "-m", "no trailer"], cwd=tmp_path / "new", check=True, capture_output=True)
+    _mirrors_yaml(config, "new")  # every mirror that had pack commits is gone from the set
+    assert tm.refresh(out, mirrors_path=config)["pack_commits"]["commits_by_mirror"] == {"new": 0}
+
+
+@pytest.mark.parametrize("fault", ["no ref", "git fails", "timeout"])
+def test_a_mirror_git_cannot_read_refuses_the_refresh(tmp_path: Path, memdb, monkeypatch, fault) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    for name in ("a", "b"):
+        _dev_with_a_pack_commit(tmp_path / name)
+    config = _mirrors_yaml(tmp_path / "mirrors.yaml", "a", "b")
+    tm.refresh(out, mirrors_path=config)
+    good = (out / tm.REPORT_NAME).read_bytes()
+    real, step = subprocess.run, "rev-parse" if fault == "no ref" else "log"
+
+    def run(cmd, **kw):
+        if str(kw.get("cwd")) == str(tmp_path / "b") and step in cmd:
+            if fault == "timeout":
+                raise subprocess.TimeoutExpired(cmd, 60)
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal")
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(tm.subprocess, "run", run)
+    with pytest.raises(tm.LostInputs, match="mirror b"):
+        tm.refresh(out, mirrors_path=config)
+    assert (out / tm.REPORT_NAME).read_bytes() == good
+
+
+def test_a_timeout_on_dev_does_not_read_the_checked_out_branch_instead(tmp_path: Path, monkeypatch) -> None:
+    _dev_with_a_pack_commit(tmp_path / "x")
+    real = subprocess.run
+
+    def run(cmd, **kw):
+        if "origin/dev" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 60)
+        return real(cmd, **kw)
+
+    assert tm.MirrorCommits(tmp_path / "x").ref == "HEAD"  # no origin/dev: HEAD is its dev
+    monkeypatch.setattr(tm.subprocess, "run", run)
+    assert tm.MirrorCommits(tmp_path / "x").commits("2000-01-01") is None
+
+
 def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, memdb, monkeypatch) -> None:
     """A findings DB that still returns some scans, but under half the last report, is not a measurement.
 
