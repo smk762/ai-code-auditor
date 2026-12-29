@@ -810,6 +810,8 @@ def test_a_failed_label_removal_undoes_the_add_so_the_pr_stays_selectable(monkey
 
     def call(method, path, body=None, accept="application/vnd.github+json"):
         calls.append((method, path))
+        if method == "GET":
+            return [{"name": ae.LABEL}]
         if method == "DELETE" and path.endswith("/labels/needs-evidence"):
             raise urllib.error.HTTPError("u", 500, "down", {}, io.BytesIO(b""))
         return {}
@@ -842,24 +844,59 @@ def test_a_failed_label_removal_does_not_strip_a_label_already_on_the_pr(monkeyp
     assert ("DELETE", "/repos/o/r/issues/7/labels/needs-evidence") in calls
 
 
+def test_a_failed_label_removal_undoes_nothing_when_the_labels_could_not_be_read(monkeypatch) -> None:
+    """Which labels the PR had is then unknown, and one of them may be a person's hold."""
+    hub = ae.GitHubHub(token="t")
+    calls: list[tuple[str, str]] = []
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        calls.append((method, path))
+        if method == "GET" or path.endswith("/labels/needs-evidence"):
+            raise urllib.error.HTTPError("u", 502, "down", {}, io.BytesIO(b""))
+        return {}
+
+    monkeypatch.setattr(hub, "_call", call)
+    with pytest.raises(urllib.error.HTTPError):
+        hub.labels("o/r", 7, add=[ae.NEEDS_HUMAN, ae.SWEEP_FAILED], remove=[ae.LABEL])
+    assert [path for method, path in calls if method == "DELETE"] == ["/repos/o/r/issues/7/labels/needs-evidence"]
+
+
+def test_the_hub_sends_its_token_only_where_nobody_can_read_it(monkeypatch) -> None:
+    from auditor import http_credential, http_open
+
+    sent: list[str | None] = []
+
+    def urlopen(req, timeout=60):
+        sent.append(req.get_header("Authorization"))
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
+    with pytest.raises(http_credential.CredentialRefused):
+        ae.GitHubHub("t", api="http://github.example").pr_state("o/r", 1)
+    assert sent == []
+    ae.GitHubHub("t").pr_state("o/r", 1)
+    assert sent == ["Bearer t"]
+
+
+def test_the_hub_refuses_an_answer_over_its_cap(monkeypatch) -> None:
+    from argus_cortex.limits import TooLarge
+
+    from auditor import http_open
+
+    monkeypatch.setattr(ae, "MAX_GITHUB_RESPONSE_BYTES", 10)
+    monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=60: io.BytesIO(b'{"state": "open"}'))
+    with pytest.raises(TooLarge):
+        ae.GitHubHub("t").pr_state("o/r", 1)
+
+
 def test_removing_a_label_encodes_its_name(monkeypatch) -> None:
     from auditor import http_open
 
     seen: list[tuple[str, str]] = []
 
-    class _Resp:
-        def read(self) -> bytes:
-            return b""
-
-        def __enter__(self) -> _Resp:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
     def urlopen(req, timeout=60):
         seen.append((req.method, req.full_url))
-        return _Resp()
+        return io.BytesIO(b"")
 
     monkeypatch.setattr(http_open, "urlopen", urlopen)
     ae.GitHubHub("t").labels("o/r", 3, add=[], remove=["awaiting evidence", "a/b"])
