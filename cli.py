@@ -1716,13 +1716,13 @@ def _run_pack_loop(args, out: str) -> None:
     try:
         note = _work_packs(args, out)
     except BaseException as exc:  # a SystemExit too: a night refused at its checks worked no pack
-        standing_agents.record_quietly("pack-loop", out, failed=f"{type(exc).__name__}: {exc}")
+        standing_agents.record_quietly("pack-loop", out, failed=type(exc).__name__)
         raise
     standing_agents.record_quietly("pack-loop", out, note=note)
 
 
 def _work_packs(args, out: str) -> str:
-    """One run of the pack loop; what it did, in one line."""
+    """One run of the pack loop; what it did, in one line that holds no error text (it is the run's public note)."""
     from dataclasses import asdict
     from datetime import datetime, timedelta
     from datetime import time as dtime
@@ -1822,7 +1822,7 @@ def _work_packs(args, out: str) -> str:
         from auditor.comparison_report import refresh_quietly as refresh_comparisons
 
         print(f"comparisons: {refresh_comparisons(out)}", file=sys.stderr)
-    return f"{len(rep.outcomes)} pack session(s), ${rep.spent:.2f} with the CI passes: {rep.stopped}"
+    return f"{len(rep.outcomes)} pack session(s), ${rep.spent:.2f} with the CI passes"
 
 
 def _positive_int(value: str) -> int:

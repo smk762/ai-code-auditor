@@ -268,10 +268,13 @@ def record(aid: str, output_dir: str | Path, *, outcome: str, note: str = "", co
 
 
 def record_quietly(aid: str, output_dir: str | Path, *, failed: str = "", note: str = "") -> None:
-    """:func:`record` for a job whose work must not stop for its recording: never raises. *failed* is why the run
-    failed, else it is ``quiet``."""
+    """:func:`record` for a job whose work must not stop for its recording: never raises. *failed* is what kind of
+    failure it was in a word or a count, else the run is ``quiet``. The page that shows notes needs no login, so an
+    error's own text stays in the log, which the note names."""
     try:
-        record(aid, output_dir, outcome="failed" if failed else "quiet", note=failed or note)
+        if failed:
+            note = f"{failed}: see journalctl --user -u {RECORD_ONLY[aid]}"
+        record(aid, output_dir, outcome="failed" if failed else "quiet", note=note)
     except (KeyError, ValueError) as exc:  # not this profile's job, or not started yet
         logger.info("%s: run not recorded: %s", aid, exc)
     except Exception:

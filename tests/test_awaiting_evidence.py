@@ -844,3 +844,13 @@ def test_removing_a_label_encodes_its_name(monkeypatch) -> None:
     ae.GitHubHub("t").labels("o/r", 3, add=[], remove=["awaiting evidence", "a/b"])
     assert ("DELETE", "https://api.github.com/repos/o/r/issues/3/labels/awaiting%20evidence") in seen
     assert ("DELETE", "https://api.github.com/repos/o/r/issues/3/labels/a%2Fb") in seen
+
+
+@pytest.mark.parametrize("failing,blind", [({ae.LABEL}, False), ({ae.LABEL, ae.LEGACY}, True)])
+def test_a_sweep_is_blind_only_when_no_label_search_answered(tmp_path, monkeypatch, failing, blind):
+    def open_prs(self, owner, label, **kw):
+        return [{"url": "repo:x", "repo": "", "error": "search failed"}] if label in failing else []
+
+    monkeypatch.setattr(ae.GitHubHub, "open_prs", open_prs)
+    rep = ae.run(tmp_path, hub=ae.GitHubHub(token="t"), post=lambda body: {}, repos={"x"})
+    assert (rep["blind"], rep["counts"]) == (blind, {"error": 1})

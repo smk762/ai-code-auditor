@@ -541,12 +541,14 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
         post = api_poster(timeout_s=request_timeout_s(timeout_s), origin="awaiting-evidence")
     found: dict[str, dict[str, Any]] = {}
     search_errors: dict[tuple[str, str], Outcome] = {}
+    blind = True  # no label's search answered
     for name in (LABEL, LEGACY):
         batch = (
             hub.open_prs(owner, name, repos=repos, tolerate_errors=True)
             if isinstance(hub, GitHubHub)
             else hub.open_prs(owner, name)
         )
+        blind = blind and bool(batch) and all(p.get("error") for p in batch)
         for p in batch:
             if p.get("error"):
                 url = str(p.get("url") or "")
@@ -573,7 +575,7 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
             _remember(saved, outcomes[-1])
             _write_report(out, saved, outcomes)
     outcomes.extend(search_errors.values())
-    return _write_report(out, saved, outcomes, dry_run=dry_run)
+    return {**_write_report(out, saved, outcomes, dry_run=dry_run), "blind": blind}
 
 
 def _remember(saved: dict[str, Any], o: Outcome) -> None:
@@ -628,7 +630,8 @@ def enabled() -> bool:
 def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = None) -> dict[str, Any]:
     """Pipeline tail: at most ``nightly.awaiting_evidence_prs`` PRs a night (config/limits.yaml; each validation can
     take up to three test runs of ``validate.test_timeout_s``). Never raises. Recorded as a run of the
-    ``evidence-sweeper`` standing agent, failed when it validated nothing it set out to."""
+    ``evidence-sweeper`` standing agent, failed when no search answered, or every validation it set
+    out on errored or timed out."""
     out = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
     if not enabled():
         off = "AI_AUDIT_AWAITING_EVIDENCE=0"
@@ -638,11 +641,13 @@ def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = Non
         r = run(out, limit=limits.count("nightly.awaiting_evidence_prs"), held=held)
         got = {"skipped": r["skipped"]} if r.get("skipped") else dict(r["counts"])
         said = ", ".join(f"{n} {what}" for what, n in sorted(got.items())) or "no PR to re-validate"
-        failed = str(r.get("skipped") or "") or (said if set(got) == {"error"} else "")
+        tried = [o["result"] for o in r["outcomes"] if o["number"]]  # 0: a search or a PR that couldn't be read
+        failed = ("skipped" if r.get("skipped") else
+                  said if r.get("blind") or (tried and set(tried) <= {"env", "error"}) else "")
     except Exception as exc:  # pipeline tail: never raises, the error is in the result
         logger.warning("awaiting-evidence pass failed: %s", exc, exc_info=True)
         got = {"error": str(exc)[:300]}
-        said, failed = "", f"{type(exc).__name__}: {exc}"
+        said, failed = "", type(exc).__name__
     standing_agents.record_quietly(AGENT_ID, out, failed=failed, note=said)
     return got
 

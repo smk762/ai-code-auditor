@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import re
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -391,7 +392,7 @@ def test_the_nightly_pack_loop_records_its_run_and_nothing_else_does(tmp_path: P
     assert _runs("pack-loop", tmp_path) == []
     _nightly(monkeypatch, tmp_path)
     [(outcome, note, cost)] = _runs("pack-loop", tmp_path)
-    assert (outcome, cost) == ("quiet", 0) and "$1.25" in note and "no packs left to try" in note
+    assert (outcome, cost) == ("quiet", 0) and "$1.25" in note and "no packs left" not in note
     ok = {c.name for c in watchdog.check_standing(output_dir=tmp_path, now=NIGHT + timedelta(hours=1))}
     assert "standing:pack-loop" not in ok
 
@@ -404,7 +405,7 @@ def test_a_night_that_raises_is_recorded_as_failed_and_still_raises(tmp_path: Pa
     with pytest.raises(OSError, match="disk full"):
         _nightly(monkeypatch, tmp_path)
     [(outcome, note, _)] = _runs("pack-loop", tmp_path)
-    assert outcome == "failed" and "disk full" in note
+    assert (outcome, note) == ("failed", "OSError: see journalctl --user -u ai-audit-pack-loop.service")
 
 
 @pytest.mark.parametrize("broken", [RuntimeError("bug"), OSError("read-only"), ValueError("bad yaml")])
@@ -419,14 +420,25 @@ def test_a_recording_that_fails_never_reaches_the_pack_loop(tmp_path: Path, monk
     _nightly(monkeypatch, tmp_path)
 
 
+def _swept(*results: str, search_failed: int = 0, **rep) -> dict:
+    found = [{"number": n, "result": r} for n, r in enumerate(results, 1)]
+    found += [{"number": 0, "result": "error"}] * search_failed
+    return {"counts": dict(Counter(o["result"] for o in found)), "outcomes": found, **rep}
+
+
 @pytest.mark.parametrize("result,outcome,said", [
-    ({"counts": {"proven": 2, "weak": 1}}, "quiet", "2 proven, 1 weak"),
-    ({"counts": {}}, "quiet", "no PR"),
-    ({"counts": {"error": 1}}, "failed", "1 error"),
-    ({"skipped": "no mirrors"}, "failed", "no mirrors"),
-    (RuntimeError("no token"), "failed", "no token"),
+    (_swept("proven", "proven", "weak"), "quiet", "2 proven, 1 weak"),
+    (_swept("proven", "env"), "quiet", "1 env, 1 proven"),
+    (_swept(), "quiet", "no PR"),
+    (_swept(search_failed=1), "quiet", "1 error"),  # one label's search, and nothing to validate
+    (_swept(search_failed=1, blind=True), "failed", "1 error"),  # no search answered
+    (_swept("error"), "failed", "1 error"),
+    (_swept("env", "env"), "failed", "2 env"),  # every validation timed out
+    ({"skipped": "/a/path can't be read", "counts": {}, "outcomes": []}, "failed", "skipped"),
+    (RuntimeError("private text"), "failed", "RuntimeError"),
 ])
-def test_the_evidence_sweeper_records_each_pass(tmp_path: Path, monkeypatch, started, result, outcome, said) -> None:
+def test_the_evidence_sweeper_records_each_pass(tmp_path: Path, monkeypatch, started, caplog, result, outcome,
+                                                said) -> None:
     from auditor import awaiting_evidence
 
     def run(*a, **k):
@@ -438,6 +450,10 @@ def test_the_evidence_sweeper_records_each_pass(tmp_path: Path, monkeypatch, sta
     awaiting_evidence.run_quietly(tmp_path)
     [(got, note, _)] = _runs("evidence-sweeper", tmp_path)
     assert got == outcome and said in note
+    assert "private" not in note and "/a/path" not in note  # the page that shows notes needs no login
+    assert (standing_agents.RECORD_ONLY["evidence-sweeper"] in note) == (outcome == "failed")
+    if isinstance(result, Exception):
+        assert "private text" in caplog.text  # the log keeps it
 
 
 def test_a_night_refused_at_its_checks_is_failed_and_one_with_no_budget_is_quiet(
