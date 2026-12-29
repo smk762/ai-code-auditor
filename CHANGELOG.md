@@ -16,12 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Standing agents:** the nightly pack loop and the evidence sweeper record their runs, so the watchdog doesn't report
-  both as missing from January. Their `term`, spend cap and failure stop in `config/agents.yaml` still stop nothing:
-  after failed runs in a row they show as `failing`, not `stopped`, until a run goes well.
-- **Watchdog:** an alert, notice or "cleared" line that no status webhook took is sent again by the next hourly run
-  instead of counting as sent for a day. One that some target took isn't repeated to it, and with no target configured
-  nothing is retried.
+- **validate_patch:** a failing test's message was read as a run timeout when it said "timed out". A run is now timed
+  out only when it was killed at its limit. The timeout circuit and the fix loop still go by the text.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.
@@ -35,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Status events expire:** each one sent to mithrandir or an `AI_AUDIT_STATUS_WEBHOOKS` target carries an
   `expires_at` (48 hours; 7 days for a new error signature), so old watchdog notices no longer pile up in an inbox.
   An event that needs an acknowledgement and an autonomy suspension still stay open.
+- **Standing agents:** the nightly pack loop and the evidence sweeper record their runs, so the watchdog doesn't report
+  both as missing from January. Their `term`, spend cap and failure stop in `config/agents.yaml` still stop nothing:
+  after failed runs in a row they show as `failing`, not `stopped`, until a run goes well.
+- **Watchdog:** an alert, notice or "cleared" line that no status webhook took is sent again by the next hourly run
+  instead of counting as sent for a day. One that some target took isn't repeated to it, and with no target configured
+  nothing is retried.
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
 - **Shared-helper copy packs resolve only when the copy is gone:** `validate_patch` runs the rule that reported the
