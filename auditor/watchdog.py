@@ -48,7 +48,8 @@ each only logged a warning. So these checks look for a signal that should be the
   archive, search, the embedder, the outside models' APIs, the status webhooks) that doesn't answer, with the jobs that
   need it (``auditor/service_checks.py``). A failure, or a warning for one the jobs can go on without.
 - ``dev_red`` (#1895): a check broken on a repo's ``dev`` that :data:`auditor.dev_blocked.NOTICE_AT` or more of its PRs
-  are parked for. A notice, once per repo and check: no fix session runs on them until somebody fixes ``dev``.
+  are parked for. A notice, once per repo and check: no fix session runs on them until somebody fixes ``dev``. Also a
+  red ``dev`` that has held a repo's every merge for :data:`DEV_HELD` (the merge route's ``dev_red``).
 - ``interactive`` (#1611): interactive Claude Code usage (``auditor/session_usage.py``) not collected in full for
   ``session_usage.STALE_DAYS`` days, long before the transcripts it reads are deleted. A failure, also when none was
   ever made; a warning, sent once, while the last collection left something out.
@@ -98,6 +99,7 @@ logger = logging.getLogger(__name__)
 
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
+DEV_HELD = timedelta(hours=1)  # a red dev holding every merge this long is told; a rerun or a fix is quicker
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
           "merges", "night", "keys", "standing", "suspensions", "services", "jobs",
           "refusals", "dev_red", "interactive", "box", "bombadil")
@@ -1157,6 +1159,34 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     return out
 
 
+def _held_by_red_dev(output_dir: str | Path | None) -> list[tuple[str, float, str]]:
+    """``(repo, hours, checks)`` where the merge route has refused merges for a red ``dev`` for an hour or more, is still
+    refusing them, and has merged nothing there since. The merge bot asks about a PR every 15 to 20 minutes, so a repo
+    with no refusal in the last hour isn't held any more."""
+    from auditor import server_merge
+
+    now = datetime.now(timezone.utc)
+    first: dict[str, datetime] = {}
+    last: dict[str, tuple[datetime, str]] = {}
+    for row in server_merge.read_log(output_dir):
+        try:
+            at = datetime.fromisoformat(str(row.get("at")))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            continue
+        repo = str(row.get("repo") or "")
+        if row.get("outcome") == "merged":
+            first.pop(repo, None)
+        elif "dev_red" in (row.get("codes") or []):
+            if repo in last and at - last[repo][0] > DEV_HELD:  # an earlier hold, over since
+                first.pop(repo, None)
+            first.setdefault(repo, at)
+            last[repo] = (at, ", ".join(sorted(row.get("red_on_dev") or {})) or "a check")
+    return [(repo, (now - since).total_seconds() / 3600, last[repo][1]) for repo, since in sorted(first.items())
+            if now - since >= DEV_HELD and now - last[repo][0] <= DEV_HELD]
+
+
 def check_dev_red(*, output_dir: str | Path | None = None) -> list[Check]:
     """One notice per repo and check once enough PRs are parked for it (:func:`auditor.dev_blocked.waiting`). A person
     is told of each PR only after ``dev_blocked.WAIT``, and nothing else says that ``dev`` is broken before that."""
@@ -1169,6 +1199,10 @@ def check_dev_red(*, output_dir: str | Path | None = None) -> list[Check]:
                  "Fix it in a PR into dev. Once it passes there, the parked PRs come back by themselves",
                  alert_key="dev_red")
            for (repo, name), urls in sorted(dev_blocked.waiting(prs).items()) if len(urls) >= dev_blocked.NOTICE_AT]
+    out += [Check(f"dev_red:{repo}:merges", "warn",
+                  f"nothing has merged into {repo}'s dev for {hours:.0f}h because {names} fails on it",
+                  "Fix it in a PR into dev, with origin/dev merged in: the merge route lets that one through",
+                  alert_key="dev_red") for repo, hours, names in _held_by_red_dev(output_dir)]
     return out or [Check("dev_red", "ok", f"no check broken on a dev holds {dev_blocked.NOTICE_AT} or more PRs")]
 
 

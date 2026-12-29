@@ -166,6 +166,9 @@ Otherwise, or when the route refuses, leave the PR open (ready for review unless
 and comment one line on it saying why it waits (`route.reasons`, or the refusal's reasons). You're done. A refusal is the answer, not an
 obstacle: ask again only where its reason says to (CI still running, GitHub still working out whether it merges).
 
+The route merges nothing while `dev` is red (`dev_red`), except the fix. Ask again once `dev` passes. If your PR is
+the fix, merge `origin/dev` into it first: green CI with the broken commit in the branch is what proves it.
+
 The route also refuses while a person holds the PR: the `needs-human` label, a review requesting changes, or an
 unresolved review thread a person started. If `human-only` is on the PR (§8), stop and touch nothing (do not fix,
 rerun, comment or push). Otherwise do the work the hold asks for, push it and say so on the PR, but leave

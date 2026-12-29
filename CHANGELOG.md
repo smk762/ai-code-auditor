@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The merge route no longer merges onto a red `dev`:** it refuses (`dev_red`) while a check the PR passed fails in
+  its newest finished run on `dev`. The fix still merges, once `origin/dev` is merged into it. The merge bot reruns the
+  failed run once, and the watchdog says so when a hold lasts an hour.
+- **A test that failed on a busy CI runner** (`test_solve_dense_k20_scc…`, a 0.5 s limit) now bounds the work, not the
+  time.
 - **Status events expire:** each one sent to mithrandir or an `AI_AUDIT_STATUS_WEBHOOKS` target carries an
   `expires_at` (48 hours; 7 days for a new error signature), so old watchdog notices no longer pile up in an inbox.
   An event that needs an acknowledgement and an autonomy suspension still stay open.

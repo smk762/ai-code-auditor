@@ -265,3 +265,26 @@ def test_the_conflict_bot_letting_one_go_takes_it_off_the_count(loop, monkeypatc
                     per_session_usd=3, view=forge.view, ci=lambda *_a, **_k: [], spent=lambda _n: 0.0,
                     month=lambda: 100.0, preflight=lambda _b: "ok", now=NOW)
     assert forge.labels[1] == [] and dev_blocked.waiting(loop.prs()) == {}
+
+
+def _route_log(out: Path, *rows: tuple[int, str, list[str]]) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(UTC)
+    (out / "server_merges.jsonl").write_text("".join(json.dumps({
+        "at": (now - timedelta(minutes=ago)).isoformat(), "repo": "demo", "outcome": outcome, "codes": codes,
+        "red_on_dev": {"pytest": "d1"} if "dev_red" in codes else {}}) + "\n" for ago, outcome, codes in rows))
+
+
+@pytest.mark.parametrize("rows, told", [
+    ([(90, "refused", ["dev_red"]), (50, "refused", ["dev_red"]), (10, "refused", ["dev_red"])], True),
+    ([(30, "refused", ["dev_red"]), (10, "refused", ["dev_red"])], False),  # not an hour yet
+    ([(90, "refused", ["dev_red"]), (50, "merged", []), (10, "refused", ["dev_red"])], False),  # merged since
+    ([(200, "refused", ["dev_red"]), (150, "refused", ["dev_red"])], False),  # over
+    ([(300, "refused", ["dev_red"]), (10, "refused", ["dev_red"])], False),  # an earlier hold, and a new one
+    ([(90, "refused", ["draft"]), (10, "refused", ["draft"])], False),
+])
+def test_a_red_dev_that_holds_every_merge_for_an_hour_is_told(tmp_path: Path, rows: list, told: bool) -> None:
+    _route_log(tmp_path, *rows)
+    got = [c for c in watchdog.check_dev_red(output_dir=tmp_path) if c.status == "warn"]
+    assert [c.name for c in got] == (["dev_red:demo:merges"] if told else [])
+    assert not told or "pytest" in got[0].detail
