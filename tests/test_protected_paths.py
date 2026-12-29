@@ -49,7 +49,7 @@ def test_the_list_protects_itself() -> None:
 
 def test_every_protected_module_exists() -> None:
     """A renamed module would leave a glob that holds nothing."""
-    named = {g for group in GROUPS for g in group if g.startswith(("auditor/", "config/", "ecosystem/", "scripts/")) and "*" not in g}
+    named = {g for group in GROUPS for g in group if g.startswith(("auditor/", "conductor/", "config/", "ecosystem/", "scripts/")) and "*" not in g}
     # optional or made on the host, so not in the repo
     missing = {g for g in named if not (ROOT / g).is_file()} - {"config/prompts.yaml"}
     assert not missing
@@ -77,18 +77,18 @@ NOT_A_DECIDER = {
     "auditor/db.py": "the findings tables",
     "auditor/github_schema.py": "reads a PR body's status card, for the PR report",
     "auditor/linchpin.py": "the PR report's cross-repo blockers",
-    "auditor/merge_poll.py": "a repo's GitHub slug from the mirror config, and the read token",
     "auditor/pr_model.py": "the PR report's records",
+    "auditor/merge_state.py": "what the merge poll has queued for a refresh",
     "auditor/repo_paths.py": "where a repo's mirror is, and paths relative to it",
+    "auditor/repo_resolver.py": "hands git the read token for a fetch, and masks it in git's output",
     "auditor/repo_tree.py": "reads files out of a mirror's commit",
     "auditor/run_views.py": "the statuses of a finished scan",
-    "auditor/validate_base.py": "fetches dev; trust_recompute refuses a base that wasn't fetched",
-    "conductor/mirrors.py": "loads the mirror config",
     # general helpers and config loaders
+    "auditor/cli_usd.py": "parses the USD flags of the CLI",
     "auditor/env_loader.py": "loads .env",
     "auditor/merge_hook.py": "the name of the dev branch",
     "auditor/persistence.py": "writes the log line of an auth check",
-    "auditor/profile.py": "which profile is active; autonomy checks the policy file it reads itself",
+    "auditor/diff_auditor.py": "refuses a git ref that reads as an option",
     "auditor/safe_paths.py": "joins and normalises paths",
     "auditor/secret_screen.py": "redacts text before it is posted",
     "auditor/spend_ledger.py": "the priced model names the token form offers",
@@ -213,3 +213,11 @@ def test_the_pre_merge_review_check_is_protected() -> None:
 def test_the_config_that_says_which_auth_code_is_a_person_is_protected() -> None:
     """No import shows it: ``auditor/config.py`` reads ``auth_mode`` and ``auth_code_env`` from it."""
     assert autonomy.policy_reason(["config/ecosystem.yaml"])
+
+
+def test_what_picks_the_repo_the_policy_file_and_devs_tip_is_protected() -> None:
+    """The mirror config (no import shows it) names the GitHub repo a grant's repo is; ``profile`` picks the policy file
+    autonomy opens; ``validate_base`` says whether dev was fetched, and ``trust_recompute`` can't tell otherwise."""
+    for path in ("config/repo_mirrors.yaml", "conductor/mirrors.py", "auditor/merge_poll.py", "auditor/profile.py",
+                 "auditor/validate_base.py"):
+        assert autonomy.policy_reason([path]), path

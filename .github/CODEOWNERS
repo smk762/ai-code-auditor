@@ -46,6 +46,11 @@ guard_seeds.yaml @smk762
 /auditor/settings.py @smk762
 /auditor/config.py @smk762
 /config/ecosystem.yaml @smk762
+/auditor/merge_poll.py @smk762
+/conductor/mirrors.py @smk762
+/config/repo_mirrors.yaml @smk762
+/auditor/profile.py @smk762
+/auditor/validate_base.py @smk762
 /auditor/providers.py @smk762
 /auditor/change_kinds.py @smk762
 /auditor/finding_match.py @smk762

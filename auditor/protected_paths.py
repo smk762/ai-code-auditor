@@ -54,6 +54,12 @@ MERGE_POLICY: tuple[str, ...] = (
     # who is a person on the routes that record a grant: the JWT check and the secret it accepts, and whether an auth
     # code counts and which env var holds it (auth_mode, auth_code_env)
     "auditor/auth.py", "auditor/settings.py", "auditor/config.py", "config/ecosystem.yaml",
+    # which GitHub repo a merge or a tag acts on, from the name its grant covers (merge_trust.github_slug)
+    "auditor/merge_poll.py", "conductor/mirrors.py", "config/repo_mirrors.yaml",
+    # which file the policy, the agents and the auth settings are read from, and that nothing tags inside a profile
+    "auditor/profile.py",
+    # says itself whether dev was fetched just now, which trust_recompute takes its word for
+    "auditor/validate_base.py",
     # which model an agent id names (trailers.canonical_model), and so whose rank and grants a PR is judged by
     "auditor/providers.py",
     # what evidence.py and trust_metrics.py judge by: which changed files are code, and whether a finding came back

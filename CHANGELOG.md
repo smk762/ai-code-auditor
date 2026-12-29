@@ -45,7 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **More files wait for a person's merge:** the list was missing modules the merge decision reads (whether CI is green,
   the pre-merge review check, the merge credential's host and what a patch's tests can read, who is a person, which
-  model an agent is, what counts as code or as a finding that came back). A test now fails when a gate imports a module
+  GitHub repo a merge or tag acts on, which file the policy is read from, whether `dev` was just fetched, which model an
+  agent is, what counts as code or as a finding that came back). A test now fails when a gate imports a module
   that is neither protected nor reviewed.
 - **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
   one validation per PR.
