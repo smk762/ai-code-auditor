@@ -556,6 +556,27 @@ def test_a_failure_on_dev_holds_while_it_is_rerun(world, monkeypatch) -> None:
     assert _merge(world)[0] == 200
 
 
+@pytest.mark.parametrize("tip", [None, ""])  # the failed commit is dev's tip, or lies below one still running
+def test_a_failure_on_dev_holds_after_its_rerun_is_cancelled(world, monkeypatch, tip: str | None) -> None:
+    hub = world["hub"]
+    commits = [(D2, _suite_run("pytest", "CANCELLED", 5)), (D3, _suite_run("pytest", "SUCCESS", 4))]
+    if tip is not None:
+        commits.insert(0, (DEV, _suite_run("pytest", tip, 6)))
+    hub.dev = commits[0][0]
+    monkeypatch.setattr(hub, "changed_between", lambda slug, old, new: set())
+
+    def dev_ci(slug: str, sha: str) -> dict:
+        i = [s for s, _ in commits].index(sha)
+        return {"parents": {"nodes": [{"oid": s} for s, _ in commits[i + 1:i + 2]]}, "statusCheckRollup": {
+            "contexts": {"pageInfo": {"hasNextPage": False}, "nodes": [commits[i][1]]}}}
+    monkeypatch.setattr(hub, "dev_ci", dev_ci)
+    failed = {"id": 1, "name": "pytest", "status": "completed", "conclusion": "failure", "check_suite": {"id": 5}}
+    hub.replaced = {D2: [failed, {**failed, "id": 2, "conclusion": "cancelled"}]}
+    assert _refused(world, "dev_red")["red_on_dev"] == {"pytest": D2}
+    hub.replaced = {D2: [{**failed, "conclusion": "cancelled"}]}  # never failed, only cancelled: the pass before it stands
+    assert _merge(world)[0] == 200
+
+
 def test_the_hub_reads_every_page_of_the_finished_checks(monkeypatch) -> None:
     hub = server_merge.GitHubMergeHub("t")
     asked: list[str] = []

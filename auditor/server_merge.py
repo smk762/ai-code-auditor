@@ -34,7 +34,7 @@ of these holds, all checked at call time on the PR's current head:
    And ``dev`` isn't red (:func:`_dev_ci`): of the checks that passed on the PR, none fails in its newest finished run
    on ``dev``. A PR that holds the commit it fails on and passes it has the fix, and merges. ``dev``'s tip is often
    still running, so its older commits are read until one is finished. A failed run being rerun is still a failure
-   until the rerun ends. A check the PR didn't run holds nothing.
+   until the rerun ends, and after one that was cancelled. A check the PR didn't run holds nothing.
 7. **The repo's CI counts as a merge signal** (``repo_readiness.ci_merge_signal``): CI runs the tests and is green
    on dev in a fresh readiness report.
 8. **No person holds it** (#1156): the PR carries no ``needs-human`` label (whoever put it there), no person's latest
@@ -553,10 +553,10 @@ def _suite(check: dict[str, Any]) -> dict[str, Any]:
     return got if isinstance(got, dict) else {}
 
 
-def _before_rerun(hub: MergeHub, slug: str, sha: str, running: list[dict[str, Any]]) -> list[tuple[str, bool]]:
-    """``(check, red)`` for each of the *running* checks that is a rerun: how the run it replaced ended. A rerun keeps
-    its check suite, so that is where the replaced run is found."""
-    wanted = {(_suite(c).get("databaseId"), check_runs.label(c)) for c in running if _suite(c).get("databaseId")}
+def _before_rerun(hub: MergeHub, slug: str, sha: str, unanswered: list[dict[str, Any]]) -> list[tuple[str, bool]]:
+    """``(check, red)`` for each of the *unanswered* checks (still running, or cut short) that is a rerun: how the run it
+    replaced ended. A rerun keeps its check suite, so that is where the replaced run is found."""
+    wanted = {(_suite(c).get("databaseId"), check_runs.label(c)) for c in unanswered if _suite(c).get("databaseId")}
     if not wanted:
         return []
     last: dict[tuple[Any, str], dict[str, Any]] = {}
@@ -571,7 +571,7 @@ def _red_on_dev(hub: MergeHub, slug: str, names: set[str]) -> dict[str, str]:
     """``{check: dev commit}`` for each check of *names* whose newest finished run on ``dev`` failed. Read back from the
     tip, along first parents, to the first commit with every check finished and none of *names* still without an answer
     for being cancelled (:data:`DEV_COMMITS` at most): a cancelled run tested nothing, so the one before it stands. A
-    run being rerun counts as it ended until the rerun ends."""
+    run being rerun counts as it ended until a rerun ends with an answer: a cancelled one gives none."""
     newest: dict[str, tuple[str, bool]] = {}
     sha = hub.tip(slug, BASE_BRANCH)
     if not sha:
@@ -582,7 +582,8 @@ def _red_on_dev(hub: MergeHub, slug: str, names: set[str]) -> dict[str, str]:
         running = [c for c in rows if check_runs.pending(c)]
         ended = [(check_runs.label(c), check_runs.is_red(c)) for c in rows
                  if not check_runs.pending(c) and check_runs.outcome(c) not in _TESTED_NOTHING]
-        ended += _before_rerun(hub, slug, sha, [c for c in running if check_runs.label(c) in names - newest.keys()])
+        unanswered = [*running, *(c for c in rows if check_runs.outcome(c) in _CUT_SHORT)]
+        ended += _before_rerun(hub, slug, sha, [c for c in unanswered if check_runs.label(c) in names - newest.keys()])
         here: dict[str, bool] = {}
         for name, red in ended:
             here[name] = here.get(name, False) or red
