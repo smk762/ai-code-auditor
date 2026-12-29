@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The conflict, red-CI and review bots run until 31 January 2027** (was 31 December). Their spend caps are unchanged,
+  so a bot stops earlier if it reaches its cap.
 - **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
   one validation per PR.
 
