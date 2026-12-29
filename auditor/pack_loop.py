@@ -1861,9 +1861,16 @@ def worktree_left(checkout: str | Path, pack_id: str) -> str:
             "(`ai-audit stranded` lists it)")
 
 
+def _attempt_closed(output_dir: Path, pack_id: str) -> bool:
+    """Whether an attempt at the pack ended in a closed PR: it was raised, or the loop's record of one of its PRs says
+    closed. The second alone is a tier-up whose close GitHub didn't confirm in time, or a person who closed the PR."""
+    return pre_escalation.is_pack_escalated(output_dir, pack_id) or any(
+        p.get("pack_id") == pack_id and p.get("state") == "closed" for p in _load_prs(output_dir).values())
+
+
 def clear_closed_attempt(checkout: str | Path, pack_id: str, *, boxed: bool = False) -> str:
     """Remove what a pack's closed attempt left under the branch name its next attempt uses, or say why it stays
-    (then the pack gets no session). A pack raised one tier is worked again from ``origin/dev`` on that same name, so
+    (then the pack gets no session). A pack whose PR was closed is worked again from ``origin/dev`` on that same name, so
     an old worktree or local branch stops the start, and an old remote branch would refuse the push.
 
     Nothing that is only here is removed: a dirty worktree and a commit that is in neither a closed PR nor
@@ -4655,7 +4662,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 return _No("plan_limited", "the plan refused a session tonight")
             boxed = harness_for(on) != OUTSIDE_TOOL and agent_box.wanted()
             # as select() picks: an unverified pack is free too, and a stale claim is released only once its session starts
-            if (pick.status in FREE or pick.stale_claim) and pre_escalation.is_pack_escalated(out, pick.id) and (
+            if (pick.status in FREE or pick.stale_claim) and _attempt_closed(out, pick.id) and (
                     why := clear_closed_attempt(pick.checkout, pick.id, boxed=boxed)):
                 skip_preflight(out, rep, pick, why, feedback=False)
                 return _SKIP  # nothing spent: not a session, not a miss

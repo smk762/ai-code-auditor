@@ -2839,6 +2839,22 @@ def test_a_raised_pack_unverified_or_under_a_stale_claim_has_its_closed_attempt_
     assert asked == ["p0"]
 
 
+@pytest.mark.parametrize("state, cleared", [("closed", ["p0"]), ("red", [])])
+def test_a_pack_whose_pr_closed_without_raising_it_has_its_closed_attempt_cleared_too(tmp_path, monkeypatch, state, cleared):
+    """GitHub couldn't be read right after a tier-up's close, so the pack was never raised; a later CI pass records the
+    PR as closed, and the claim goes stale."""
+    out, asked = tmp_path / "out", []
+    _index(out, [_e("p0", status="in_progress", status_updated_at="2026-01-01T00:00:00+00:00")])
+    _follow(out, {"u/1": {"pack_id": "p0", "state": state}, "u/2": {"pack_id": "p9", "state": "closed"}})
+    monkeypatch.setattr(pack_loop.agent_box, "wanted", lambda: False)
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
+    monkeypatch.setattr(pack_loop, "clear_closed_attempt", lambda _c, pid, **_k: asked.append(pid) or "")
+    rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=1, budget_usd=100,
+                        per_pack_usd=5, worker=_worker({}, {"p0"}), sync=lambda _repo: "", holds=lambda *_a: "",
+                        ci=lambda *_a, **_k: [])
+    assert asked == cleared and [o.pick.id for o in rep.outcomes] == ["p0"]
+
+
 def test_only_an_open_raised_pack_has_its_closed_attempt_cleared_before_its_session(tmp_path, monkeypatch):
     from auditor import pre_escalation
 
