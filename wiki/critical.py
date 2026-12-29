@@ -68,14 +68,13 @@ def _lang(path: str) -> str:
     return ext if stem else ""
 
 
-def _slash_code(line: str, in_block: bool) -> tuple[str, bool]:
-    """Code on *line*, and whether a block comment stays open. ``/*`` inside a string (a backtick template
-    literal included) or after ``//`` is not a comment, and neither is one that isn't at the start of the line or
-    after whitespace (``dist/*`` is a glob)."""
+def _slash_scan(line: str, in_block: bool, quotes: bool) -> tuple[str, bool, str]:
+    """(code, a block comment still open, the quote still open at the end). *quotes* False reads the line
+    without string literals: a stray apostrophe then can't hide what follows it."""
     if in_block:
         end = line.find("*/")
         if end == -1:
-            return "", True
+            return "", True, ""
         line = line[end + 2:]
     out: list[str] = []
     i, n, quote = 0, len(line), ""
@@ -91,7 +90,7 @@ def _slash_code(line: str, in_block: bool) -> tuple[str, bool]:
                 quote = ""
             i += 1
             continue
-        if c in "\"'`":
+        if quotes and c in "\"'`":
             quote, i = c, i + 1
             out.append(c)
             continue
@@ -100,12 +99,24 @@ def _slash_code(line: str, in_block: bool) -> tuple[str, bool]:
         if line.startswith("/*", i) and (i == 0 or line[i - 1].isspace()):
             end = line.find("*/", i + 2)
             if end == -1:
-                return "".join(out), True
+                return "".join(out), True, quote
             i = end + 2
             continue
         out.append(c)
         i += 1
-    return "".join(out), False
+    return "".join(out), False, quote
+
+
+def _slash_code(line: str, in_block: bool) -> tuple[str, bool]:
+    """Code on *line*, and whether a block comment stays open. ``/*`` inside a string (a backtick template
+    literal included) or after ``//`` is not a comment, and neither is one that isn't at the start of the line or
+    after whitespace (``dist/*`` is a glob). A ``'`` or ``"`` still open at the line's end is not a string (those
+    don't span lines), so the line is read again without string literals: an apostrophe in a regex or in prose
+    can't hide a ``/*`` after it."""
+    code, block, quote = _slash_scan(line, in_block, quotes=True)
+    if quote in ("'", '"'):
+        code, block, _ = _slash_scan(line, in_block, quotes=False)
+    return code, block
 
 
 def normalize_line(line: str, lang: str, in_block: bool = False) -> tuple[str, bool]:
