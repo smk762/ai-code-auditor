@@ -25,15 +25,16 @@ def test_every_ruff_check_of_the_lint_workflow_runs_and_every_listed_test_exists
     assert [t for t in pre_push.STATIC_TESTS if not (pre_push.ROOT / t).is_file()] == []
 
 
-@pytest.mark.parametrize("lines, checked", [
-    ([f"refs/heads/x {HEAD} refs/heads/x {OTHER}"], True),
-    ([f"refs/heads/y {OTHER} refs/heads/y {ZERO}", f"HEAD {HEAD} refs/heads/x {ZERO}"], True),
-    ([f"refs/heads/y {OTHER} refs/heads/y {ZERO}"], False),  # a branch that isn't checked out here
-    ([f"(delete) {ZERO} refs/heads/x {HEAD}"], False),
-    ([], False),
+@pytest.mark.parametrize("lines, shas", [
+    ([f"refs/heads/x {HEAD} refs/heads/x {OTHER}"], [HEAD]),
+    ([f"refs/heads/y {OTHER} refs/heads/y {ZERO}", f"HEAD {HEAD} refs/heads/x {ZERO}",
+      f"HEAD {HEAD} refs/heads/z {ZERO}"], [OTHER, HEAD]),  # each commit once
+    ([f"(delete) {ZERO} refs/heads/x {HEAD}"], []),
+    ([f"refs/tags/v1 {HEAD} refs/tags/v1 {ZERO}"], []),
+    ([], []),
 ])
-def test_only_a_push_of_the_checked_out_commit_is_checked(lines: list[str], checked: bool) -> None:
-    assert pre_push.pushes_head(lines, HEAD) is checked
+def test_every_pushed_commit_is_checked_once(lines: list[str], shas: list[str]) -> None:
+    assert pre_push.pushed(lines) == shas
 
 
 def test_a_failure_stops_the_push_and_a_check_that_cant_run_does_not(monkeypatch, capsys) -> None:
@@ -50,8 +51,13 @@ def test_a_failure_stops_the_push_and_a_check_that_cant_run_does_not(monkeypatch
     for cannot in (_done(2), _done(1, err="No module named ruff"), OSError("gone"), subprocess.TimeoutExpired("x", 1)):
         assert run(cannot) == []
         assert "CI will" in capsys.readouterr().err
-    monkeypatch.setattr(pre_push, "check", lambda root: [("ruff", "x.py:1: F401")])
+    monkeypatch.setattr(pre_push, "check_commit", lambda root, sha: [("ruff", "x.py:1: F401")])
     assert pre_push.main(["--check"]) == 1 and "not pushed" in capsys.readouterr().err
+
+    def broken(root, sha):
+        raise FileNotFoundError("lint.yml")
+    monkeypatch.setattr(pre_push, "check_commit", broken)
+    assert pre_push.main(["--check"]) == 0 and "CI will" in capsys.readouterr().err
 
 
 def test_the_checks_never_see_gits_own_variables(monkeypatch) -> None:
@@ -67,6 +73,31 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
     return subprocess.run(["git", *who, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=60, check=False)
+
+
+def test_the_commit_is_checked_as_a_fresh_checkout_has_it(tmp_path: Path, monkeypatch) -> None:
+    """An ignored virtualenv holds import cycles and an untracked scratch file unused imports: CI sees neither."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "dev", str(repo)], check=True, timeout=60)
+    (repo / ".gitignore").write_text("venv/\n", encoding="utf-8")
+    (repo / "a.py").write_text("committed\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "one")
+    first = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "two")
+    (repo / "venv").mkdir()
+    (repo / "venv" / "cyclic.py").write_text("", encoding="utf-8")
+    (repo / "scratch.py").write_text("", encoding="utf-8")
+    (repo / "a.py").write_text("edited since\n", encoding="utf-8")
+    seen: list[tuple[set[str], str, str]] = []
+
+    def look(tree: Path) -> list[tuple[str, str]]:
+        files = {p.name for p in tree.rglob("*") if p.is_file() and ".git" not in p.relative_to(tree).parts}
+        seen.append((files, (tree / "a.py").read_text(encoding="utf-8"), _git(tree, "rev-parse", "HEAD").stdout.strip()))
+        return []
+    monkeypatch.setattr(pre_push, "check", look)
+    assert pre_push.check_commit(repo, first) == []
+    assert seen == [({".gitignore", "a.py"}, "committed\n", first)]
 
 
 def test_the_installed_hook_guards_every_worktree_and_replaces_no_other_hook(tmp_path: Path) -> None:
@@ -88,6 +119,11 @@ def test_the_installed_hook_guards_every_worktree_and_replaces_no_other_hook(tmp
     refused = _git(linked, "push", "-q", "origin", "fix")
     assert refused.returncode != 0 and "refused by the check" in refused.stderr
 
-    hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    theirs = '#!/bin/sh\ngit lfs pre-push "$@"\npython scripts/pre_push.py\n'  # it calls us, and is still somebody else's
+    hook.write_text(theirs, encoding="utf-8")
     with pytest.raises(SystemExit, match="isn't ours"):
+        pre_push.install(repo)
+    assert hook.read_text(encoding="utf-8") == theirs
+    _git(repo, "config", "core.hooksPath", "elsewhere")
+    with pytest.raises(SystemExit, match="core.hooksPath"):
         pre_push.install(repo)
