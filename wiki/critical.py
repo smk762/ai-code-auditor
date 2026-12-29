@@ -260,8 +260,13 @@ def reanchor(md: str, moves: dict[str, dict[tuple[int, int], tuple[int, int]]]) 
     """*md* with each citation of a moved range renumbered to where that code is now."""
     def sub(m: re.Match) -> str:
         a = int(m.group(2))
+        has_end = m.group(3) is not None
         new = moves.get(m.group(1), {}).get((a, int(m.group(3) or a)))
-        return m.group(0) if new is None else f"[{m.group(1)}:L{new[0]}-L{new[1]}]"
+        if new is None:
+            return m.group(0)
+        if not has_end and new[0] == new[1]:
+            return f"[{m.group(1)}:L{new[0]}]"
+        return f"[{m.group(1)}:L{new[0]}-L{new[1]}]"
     return CITE.sub(sub, md)
 
 
