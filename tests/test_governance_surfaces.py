@@ -1757,6 +1757,63 @@ def test_check_standing_agent_runnable_fails_closed_when_llm_budget_required(tmp
     ) == (None, None)
 
 
+def test_chancellor_injected_completion_preserves_other_bucket_spend_against_cap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=UTC)
+    cfg_cap = _write_standing_agents_cfg(tmp_path / "agents_cap.yaml", chancellor_cap=0.005)
+
+    seeded_costs: dict[str, float] = {
+        "prescreen_usd": 0.0,
+        "counsel_usd": 0.0,
+        "other_usd": 0.004,
+        "total_usd": 0.004,
+    }
+    monkeypatch.setattr(
+        governance_surfaces,
+        "build_chancellor_llm_callbacks",
+        lambda **kwargs: (lambda _m, _p: "", lambda _m, _p: "", seeded_costs),
+    )
+
+    counsel_calls: list[str] = []
+
+    def prescreen(model: str, prompt_text: str) -> tuple[str, float]:
+        return "ok", 0.002
+
+    def counsel(model: str, prompt_text: str) -> tuple[str, float]:
+        counsel_calls.append(model)
+        return "should not run", 0.001
+
+    fake_chancellor = types.ModuleType("auditor.chancellor")
+
+    def fake_build_digest(output_dir: Any, **kwargs: Any) -> dict[str, Any]:
+        kwargs["prescreen_complete"](kwargs["prescreen_model"], "prescreen prompt")
+        kwargs["llm_complete"](kwargs["counsel_model"], "counsel prompt")
+        return {"cards": [], "deferred_count": 0}
+
+    setattr(fake_chancellor, "build_digest", fake_build_digest)
+    monkeypatch.setitem(sys.modules, "auditor.chancellor", fake_chancellor)
+
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="counsel refused"):
+        governance_surfaces.get_chancellor_digest(
+            tmp_path / "out",
+            llm=True,
+            dry_run=False,
+            record_run=True,
+            now=now,
+            standing_config_path=cfg_cap,
+            prescreen_complete=prescreen,
+            llm_complete=counsel,
+        )
+
+    assert counsel_calls == []
+    assert seeded_costs["prescreen_usd"] == pytest.approx(0.002, abs=1e-6)
+    assert seeded_costs["total_usd"] == pytest.approx(0.006, abs=1e-6)
+
+
 def test_classify_task_type_snake_case_boundaries(
     open_client: TestClient,
     tmp_path: Path,
