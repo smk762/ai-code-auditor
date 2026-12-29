@@ -315,6 +315,7 @@ OUTSIDE_RETRY_SEVERITIES = LOW_SEVERITIES
 BELOW_HIGH = ("MEDIUM", "LOW")  # what spend.pack_loop_below_high_night_usd may pay for
 # What a pack of a split tier goes to when no comparison deals it an arm.
 TIER_MODEL = {"HIGH": MODEL, "MEDIUM": SONNET, "LOW": HAIKU}
+_TIER_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 # The least an outside session's dollar cap may be: under it the cap wouldn't cover a few turns (a turn's worst
 # case is a full reply), so what a provider has left below it is left unspent tonight.
 OUTSIDE_MIN_SESSION_USD = 0.25
@@ -778,8 +779,10 @@ def route_with_task_policy(
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}", deal=pinned_deal)
 
     esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
-    if esc is not None and esc.min_severity in TIER_MODEL:
-        tier = esc.min_severity
+    if esc is not None:
+        min_sev = esc.min_severity.upper()
+        if min_sev in TIER_MODEL and _TIER_RANK[min_sev] > _TIER_RANK[tier]:
+            tier = min_sev
 
     from auditor import model_scope
 
@@ -870,8 +873,21 @@ def route(
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
     esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
-    if esc is not None and esc.min_severity in TIER_MODEL:
-        tier = esc.min_severity
+    if esc is not None:
+        min_sev = esc.min_severity.upper()
+        if min_sev in OPUS_SEVERITIES:
+            return Route(
+                MODEL,
+                "opus",
+                f"{pick.severity}, escalated to {min_sev}",
+                deal={
+                    "escalated_from_agent": esc.escalated_from_agent,
+                    "escalated_from_model": esc.escalated_from_model,
+                    "escalated_min_severity": esc.min_severity,
+                },
+            )
+        if min_sev in TIER_MODEL and _TIER_RANK[min_sev] > _TIER_RANK[tier]:
+            tier = min_sev
     seen: dict[str, tuple[str, str]] = {}  # each arm's model asked once: the hold and every arm's code agree
 
     def held(arm: comparisons.Arm) -> tuple[str, str]:

@@ -1218,3 +1218,41 @@ def test_task_routing_gives_a_low_pack_one_outside_model_failed_to_another_but_n
     for kw in ({"outside_agents": ("fix-loop:gemini-4-neon", "fix-loop:grok-4.7")}, {}):
         assert all(m.startswith("claude-") for m in models("LOW", outside_failed=2, **kw))
     assert all(m.startswith("claude-") for m in models("MEDIUM", outside_failed=1, outside_agents=("fix-loop:grok-4.7",)))
+
+
+def test_pack_escalation_never_lowers_a_higher_severity_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor import pre_escalation
+
+    cfg = _routing_cfg()
+    # Record a MEDIUM floor escalation (e.g. from an earlier LOW session on haiku) for a pack that is now HIGH.
+    pre_escalation.record_pack_escalation(
+        tmp_path,
+        pre_escalation.PackEscalation(
+            pack_id="pack-promoted-high",
+            escalated_from_agent="claude-code:claude-haiku-5.5",
+            escalated_from_model="claude-haiku-5-5",
+            closed_pr_url=_url(99),
+            reason="exhausted CI fix retries at LOW",
+            min_severity="MEDIUM",
+            escalated_at="2026-12-20T00:00:00+00:00",
+        ),
+    )
+
+    p_high = _pick("pack-promoted-high", severity="HIGH", kind="nightly", finding_class="null_deref")
+    r_tr = pack_loop.route_with_task_policy(
+        p_high,
+        routing_cfg=cfg,
+        output_dir=tmp_path,
+        public_repo=True,
+        allow_outside_models=True,
+        today=date(2026, 12, 20),
+    )
+    assert r_tr.deal["tier"] == "HIGH"
+    assert r_tr.model in {"claude-opus-5-6", "gemini/gemini-4-carbon", "claude-opus-5-5"}
+
+    # Comparisons route() must also preserve HIGH instead of downgrading to MEDIUM (SONNET).
+    monkeypatch.delenv(pack_loop.USE_TASK_ROUTING_ENV, raising=False)
+    monkeypatch.delenv(pack_loop.ROUTING_MODE_ENV, raising=False)
+    r_comp = pack_loop.route(p_high, output_dir=tmp_path)
+    assert r_comp.deal["tier"] == "HIGH"
+    assert r_comp.model != pack_loop.SONNET
