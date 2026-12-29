@@ -8,8 +8,9 @@ Design notes
 ------------
 * **Clean ``validate_patch`` evidence.** Packs carry ``kind="cortex_dedupe"``,
   ``narrative.finding_type="cortex_copy"``, and ``governance.finding_class={"id": "cortex_copy", ...}`` so
-  :func:`auditor.evidence.needs_repro` is ``False`` (a deduplication refactor resolves cleanly when tests run
-  and pass without demanding a failing-on-dev bug repro) and :func:`auditor.lifecycle_cost.classify_task_type`
+  :func:`auditor.evidence.needs_repro` is ``False`` (a deduplication refactor has no failing-on-dev bug to show).
+  One resolves when the tests pass and the rule that reported the copy no longer finds it with the patch
+  (:func:`auditor.shared_helpers.judge`), and :func:`auditor.lifecycle_cost.classify_task_type`
   / :func:`auditor.task_routing.classify_task_type` / :func:`auditor.rankings.classify_task_type` all route
   them to ``"cortex_dedupe"`` (``LOW`` tier).
 * **No collision with human-approved extraction packs.** Keeping ``kind="cortex_dedupe"`` separate from
@@ -18,7 +19,9 @@ Design notes
 * **Lifecycle preservation & safety.** Existing ``claimed``, ``in_progress``, ``unverified``, ``resolved``,
   ``wontfix`` statuses, ``status_history``, ``attempts``, ``evidence``, and ``draft_pr_url`` survive re-emits.
   When a repo is scanned (``scanned=True``) and a previously reported file's copies are gone on ``dev``, open
-  packs become ``obsolete`` while active/closed history is preserved. Unscanned repos (``scanned=False``)
+  packs become ``obsolete`` while active/closed history is preserved. A ``resolved`` pack whose copy is still
+  reported reopens once the scan read a ``dev`` committed after the resolution (before that the fix can't have been
+  there to see); one a person resolved by override stays. Unscanned repos (``scanned=False``)
   never mark existing packs obsolete. All repo-derived text in briefs is fenced via :mod:`auditor.untrusted`
   (through :meth:`auditor.agent_pack.AgentCodingPack.to_brief_md`).
 """
@@ -29,6 +32,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -204,7 +208,8 @@ def build_pack(
         f"Exemption policy: prefer replacing the local copy with the canonical `argus_cortex` import. "
         f"Add `# nosemgrep: {rule} <reason>` on the definition line ONLY when this module is intentionally "
         f"standalone without an `argus_cortex` dependency (or intentionally diverges in semantics); "
-        f"a bare `# nosemgrep: {rule}` without a reason still counts as a copy."
+        f"a bare `# nosemgrep: {rule}` without a reason still counts as a copy. An exemption keeps the copy, so it "
+        f"doesn't resolve this pack: close it as `wontfix` with the same reason."
     )
 
     description = "\n".join([
@@ -228,7 +233,8 @@ def build_pack(
 
     acceptance_criteria = [
         f"Replace local copy at {', '.join(copy_locs)} with canonical `argus_cortex` import(s) ({since_clause})",
-        f"Or, only when intentionally standalone without `argus_cortex`, add `# nosemgrep: {rule} <reason>`",
+        f"Or, only when intentionally standalone without `argus_cortex`, add `# nosemgrep: {rule} <reason>` "
+        "and close the pack as `wontfix` with that reason",
         "Preserve existing behavior and ensure unit tests pass",
     ]
     if not reaches:
@@ -367,6 +373,14 @@ def _existing_packs(output_dir: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
+def _scanned_since_resolved(prev: Mapping[str, Any], dev_at: str) -> bool:
+    """Whether the scan read a ``dev`` committed after *prev* was resolved. Unknown is no."""
+    try:
+        return datetime.fromisoformat(dev_at) > datetime.fromisoformat(str(prev.get("status_updated_at") or ""))
+    except (TypeError, ValueError):  # TypeError: one of them names no timezone
+        return False
+
+
 def _validate_pack_paths(output_dir: Path, pid: str) -> None:
     root = agent_pack.packs_dir(output_dir)
     root.mkdir(parents=True, exist_ok=True)
@@ -439,6 +453,7 @@ def _group_copies(
                         "pin": pin,
                         "reaches": reaches,
                         "exempt_count": exempt_count,
+                        "dev_at": str(row.get("dev_at") or ""),
                     }
                     grouped[key] = bucket
                 bucket["lines"].append(line)
@@ -497,6 +512,13 @@ def emit_packs(
                 written += 1
             elif str(prev.get("status") or "open") == "obsolete":
                 agent_pack.write_pack(pack, out, preserve_status=True)
+                reopened += 1
+            elif (prev.get("status") == "resolved" and _scanned_since_resolved(prev, item["dev_at"])
+                  and not str(prev.get("status_note") or "").startswith(agent_pack.OVERRIDE_PREFIX)):
+                agent_pack.write_pack(pack, out, preserve_status=True)
+                pack.apply_status("open", f"shared_helpers scan still reports {rule} copies in {file_path} on dev "
+                                          f"({item['dev_at']}), after this pack was resolved")
+                agent_pack.write_pack(pack, out, preserve_status=False)
                 reopened += 1
             elif _material(prev) != _material(pack.to_dict()):
                 agent_pack.write_pack(pack, out, preserve_status=True)

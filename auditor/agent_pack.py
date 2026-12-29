@@ -356,6 +356,12 @@ class AgentCodingPack:
             return ("The structure scan must find the violation on `dev` and not with your patch, the patch must not "
                     "add or move one, and the project's tests must run and pass; otherwise the pack becomes "
                     "`unverified`. `evidence_waiver` can stand in for the tests, never for the structure.")
+        if self.kind == "cortex_dedupe":
+            if short:
+                return "the copy is gone, none added, moved, renamed or exempted, tests pass"
+            return ("The shared-helper rule must find the copy on `dev` and not with your patch, the patch must not add, "
+                    "move, rename or exempt one, and the project's tests must run and pass; otherwise the pack becomes "
+                    "`unverified`. `evidence_waiver` can stand in for the tests, never for the copy.")
         repro = needs_repro({"kind": self.kind, "narrative": self.narrative})
         if short:
             return "a test failing on dev, passing with the fix" if repro else "tests pass (lint alone: unverified)"

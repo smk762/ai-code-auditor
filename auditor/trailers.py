@@ -84,8 +84,8 @@ EVIDENCE_NEEDS = {
     "test_only": "The patch changes only tests, and they ran and passed. Not for a bug or security pack that cites "
                  "code.",
     "non_code": "The patch changes only docs or config.",
-    "structure": "Structural packs (module cycles, private imports): the violation is on dev and gone with the patch, "
-                 "and the tests ran.",
+    "structure": "Structural packs (module cycles, private imports) and shared-helper copies: the violation is on dev "
+                 "and gone with the patch, and the tests ran.",
     "waiver": "A reason of 20+ characters why it can't be proven here (hardware, a live service). Recorded and "
               "counted: it never earns a promotion.",
 }

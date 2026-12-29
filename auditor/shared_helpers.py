@@ -17,17 +17,23 @@ A rule is **done** in a repo when both hold:
 
 The scan runs argus-ci's own ``check.py`` (``auditor.suite_rules``) on an export of each mirror's ``origin/dev``, so
 what the report counts and what CI would find can't disagree. Mirrors are only read.
+
+``judge`` is the evidence check for a pack made from a reported copy (``auditor.shared_helper_packs``):
+``validate_patch`` runs the same rule on the files its patch changes, on dev and patched.
 """
 from __future__ import annotations
 
+import ast
 import io
 import json
 import logging
+import os
 import re
 import subprocess
 import tarfile
 import tempfile
 import tokenize
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -63,6 +69,7 @@ class RepoStatus:
     copies: list[str] = field(default_factory=list)  # "path:line" the rule finds on dev
     exempt: list[str] = field(default_factory=list)  # "path:line" kept on purpose: a nosemgrep comment naming the rule and a reason
     scanned: bool = True  # False when the scan couldn't run: nothing is known about copies
+    dev_at: str = ""  # when the commit scanned was made, so a reader can tell a fix it couldn't have seen yet
 
     @property
     def done(self) -> bool:
@@ -186,6 +193,25 @@ def _comments_from(text: str, start: int) -> list[tuple[int, str]]:
     return out
 
 
+def _exempt_lines(text: str, rules: list[str]) -> tuple[dict[str, list[int]], dict[str, list[int]]]:
+    """``({rule: [line]}, {rule: [line]})`` for *text*'s ``nosemgrep`` comments: see :func:`_exemptions`."""
+    reasoned: dict[str, list[int]] = {r: [] for r in rules}
+    bare: dict[str, list[int]] = {r: [] for r in rules}
+    for lineno, comment in _comment_lines(text):
+        m = _NOSEM.search(comment)
+        if not m:
+            continue
+        if m.group("rules") is None:
+            for rule in rules:
+                bare[rule].append(lineno)
+            continue
+        into = reasoned if m.group("reason").strip(" -—:#") else bare
+        for rule in re.split(r"\s*,\s*", m.group("rules")):
+            if rule in into:
+                into[rule].append(lineno)
+    return reasoned, bare
+
+
 def _exemptions(mirror: Path, rules: list[str]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     """``nosemgrep`` comment lines the scan reads on ``dev`` as ``({rule: ["path:line"]}, {rule: ["path:line"]})``:
     those that name the rule and give a reason, and those that don't (a ``nosemgrep`` naming no rule counts for every
@@ -201,19 +227,9 @@ def _exemptions(mirror: Path, rules: list[str]) -> tuple[dict[str, list[str]], d
         if blob.returncode != 0:
             logger.warning("shared helpers: could not read %s:%s for exemptions", mirror.name, rel)
             continue
-        for lineno, comment in _comment_lines(blob.stdout):
-            m = _NOSEM.search(comment)
-            if not m:
-                continue
-            where = f"{rel}:{lineno}"
-            if m.group("rules") is None:
-                for rule in rules:
-                    bare[rule].append(where)
-                continue
-            into = reasoned if m.group("reason").strip(" -—:#") else bare
-            for rule in re.split(r"\s*,\s*", m.group("rules")):
-                if rule in into:
-                    into[rule].append(where)
+        for into, found in zip((reasoned, bare), _exempt_lines(blob.stdout, rules), strict=True):
+            for rule, lines in found.items():
+                into[rule] += [f"{rel}:{n}" for n in lines]
     return reasoned, bare
 
 
@@ -272,11 +288,13 @@ def report(repos: list[str] | None = None, *, mirrors: dict[str, Path] | None = 
         pins = suite_rules_pins(mirror)
         found = _copies(mirror, rules, cdir) if cdir else None
         exempt, bare = _exemptions(mirror, rules)
+        dev_at = _git(mirror, "log", "-1", "--format=%cI", DEV).stdout.strip()
         for rule in rules:
             per_rule[rule].append(RepoStatus(
                 # any job that runs the rule refuses the next copy
                 repo=name, pin=", ".join(pins) or None, reaches=bool(ci and any(rule_at(ci, p, rule) for p in pins)),
-                copies=(found or {}).get(rule, []) + bare[rule], exempt=exempt[rule], scanned=found is not None))
+                copies=(found or {}).get(rule, []) + bare[rule], exempt=exempt[rule], scanned=found is not None,
+                dev_at=dev_at))
     out: dict[str, Any] = {"rules": {}}
     for rule, rows in per_rule.items():
         out["rules"][rule] = {
@@ -299,3 +317,144 @@ def write_report(data: dict[str, Any], output_dir: str | Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, json.dumps(data, indent=1, sort_keys=True))
     return path
+
+
+# ── did a patch replace the copy? ────────────────────────────────────────────
+
+_Def = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Assign | ast.AnnAssign
+
+
+class _Unknown(Exception):
+    """Something the verdict needs couldn't be read or scanned."""
+
+
+@dataclass
+class _Side:
+    """One tree's changed files as the rule sees them, by path."""
+    sources: dict[str, str]
+    copies: dict[str, list[int]]  # what the report counts: hits with no reasoned exemption, and bare nosemgreps
+    exempt: dict[str, list[int]]  # hits kept on purpose
+    hits: dict[str, list[int]]  # the copies that are hits
+
+
+def _python_files(tree: Path) -> dict[str, Path]:
+    """The Python files under *tree* that the scan reads."""
+    def unlistable(exc: OSError) -> None:
+        raise exc
+
+    out: dict[str, Path] = {}
+    for d, dirs, files in os.walk(tree, onerror=unlistable):
+        dirs[:] = [x for x in dirs if x not in SCAN_EXCLUDE]
+        out |= {(p := Path(d) / f).relative_to(tree).as_posix(): p for f in files if f.endswith(".py")}
+    return out
+
+
+def _content(p: Path | None) -> tuple[bool, bytes] | None:
+    """``(is a link, its target or the file's bytes)``: links are never followed."""
+    if p is None:
+        return None
+    return (True, os.fsencode(os.readlink(p))) if p.is_symlink() else (False, p.read_bytes())
+
+
+def _changed_sources(base: Path, patched: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """The files the scan reads that differ between the two trees, as each has them."""
+    trees = (_python_files(base), _python_files(patched))
+    out: tuple[dict[str, str], dict[str, str]] = ({}, {})
+    for rel in sorted(trees[0].keys() | trees[1].keys()):
+        was, now = (_content(t.get(rel)) for t in trees)
+        if was == now:
+            continue
+        for into, content in zip(out, (was, now), strict=True):
+            if content is None:
+                continue
+            if content[0]:
+                raise _Unknown(f"{rel} is a symlink")
+            into[rel] = content[1].decode("utf-8")
+    return out
+
+
+def _side(name: str, sources: dict[str, str], rule: str) -> _Side:
+    found = suite_rules.sources_hits(sources, [rule]) if sources else {}
+    if found is None:
+        raise _Unknown(f"{rule} could not check every changed file on the {name} tree")
+    side = _Side(sources, {}, {}, {})
+    for rel, text in sources.items():
+        reasoned, bare = _exempt_lines(text, [rule])
+        kept = {n + d for n in reasoned[rule] for d in (0, 1)}  # semgrep reads the comment on the line above too
+        lines = {n for _, n in found[rel]}
+        side.hits[rel] = sorted(lines - kept)
+        side.exempt[rel] = sorted(lines & kept)
+        side.copies[rel] = sorted((lines - kept) | set(bare[rule]))
+    return side
+
+
+def _body(node: _Def) -> str:
+    """What *node* defines, whatever it is called and wherever it stands: no name, decorator, docstring or line."""
+    if isinstance(node, ast.Assign | ast.AnnAssign):
+        return "value " + (ast.dump(node.value) if node.value else "")
+    body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
+    head = [ast.dump(b) for b in node.bases] if isinstance(node, ast.ClassDef) else [ast.dump(node.args)]
+    return " ".join([*head, *map(ast.dump, body)])
+
+
+def _definitions(text: str) -> list[_Def]:
+    return [n for n in ast.walk(ast.parse(text.removeprefix("\ufeff"))) if isinstance(n, _Def)]
+
+
+def _body_at(text: str, line: int) -> str:
+    """The body of the smallest definition holding *line*, its decorators included."""
+    def start(n: _Def) -> int:
+        return min([n.lineno, *(d.lineno for d in getattr(n, "decorator_list", []))])
+
+    holding = [n for n in _definitions(text) if start(n) <= line <= (n.end_lineno or n.lineno)]
+    if not holding:
+        raise _Unknown(f"no definition at line {line}")
+    return _body(min(holding, key=lambda n: (n.end_lineno or n.lineno) - start(n)))
+
+
+def judge(pack: dict[str, Any], base: Path, patched: Path) -> dict[str, Any]:
+    """``{"gone", "reason"}``: whether the copies a ``cortex_dedupe`` pack cites are gone from the *patched* tree.
+
+    Gone means: the pack's rule finds a copy in the cited file on *base* and none on *patched*, no other file gained
+    one, none was exempted instead, and no definition with a removed copy's body stands under another name (the rules
+    go by name as well as body, so a rename silences them). Only files that differ can change the answer, so only
+    those are scanned. Whatever couldn't be read or scanned means unknown, and unknown is not gone."""
+    def no(reason: str) -> dict[str, Any]:
+        return {"gone": False, "reason": reason}
+
+    want = (pack.get("governance") or {}).get("shared_helper") or {}
+    rule, path = str(want.get("rule") or ""), str(want.get("file_path") or "")
+    if not rule or not path:
+        return no("the pack names no rule and file")
+    try:
+        before, after = _changed_sources(base, patched)
+        if path not in before:
+            return no(f"the patch doesn't change {path}, where the {rule} copy is" if path in _python_files(base)
+                      else f"dev has no {path}, so the patch can't be what fixed it")
+        was, now = _side("dev", before, rule), _side("patched", after, rule)
+        if not was.copies[path]:
+            return no(f"{rule} finds no copy in {path} on dev, so the patch can't be what fixed it")
+        for rel in now.copies:
+            if len(now.exempt[rel]) > len(was.exempt.get(rel, [])):
+                return no(f"the patch exempts a {rule} copy ({rel}:{now.exempt[rel][-1]}) instead of replacing it; if "
+                          "the copy has to stay, close the pack as wontfix with the reason")
+        if left := now.copies.get(path):
+            return no(f"{rule} still finds a copy: {', '.join(f'{path}:{n}' for n in left[:5])}")
+        for rel, lines in now.copies.items():
+            if len(lines) > len(was.copies.get(rel, [])):
+                return no(f"the patch adds or moves a {rule} copy: {rel}:{lines[-1]}")
+        removed = Counter(_body_at(before[path], n) for n in was.hits[path])
+        had = Counter(_body(n) for text in before.values() for n in _definitions(text))
+        for rel, text in after.items():
+            for n in _definitions(text):
+                body = _body(n)
+                had[body] -= 1
+                if body in removed and had[body] < removed[body]:
+                    return no(f"the copy is only renamed or moved: {rel}:{n.lineno} has the same body")
+    except _Unknown as exc:
+        return no(f"couldn't check for the copy: {exc}")
+    except (OSError, ValueError, SyntaxError, RecursionError, MemoryError) as exc:
+        logger.warning("shared helpers: could not judge %s: %s", pack.get("work_item_id"), exc)
+        return no(f"couldn't check for the copy: {type(exc).__name__}")
+    return {"gone": True, "reason": f"{rule} finds the copy in {path} on dev and not with the patch, and none was "
+                                    "added, moved or renamed"}
