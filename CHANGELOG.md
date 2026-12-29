@@ -81,6 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The conflict, red-CI and review bots run until 31 January 2027** (was 31 December). Their spend caps are unchanged,
+  so a bot stops earlier if it reaches its cap.
 - **More files wait for a person's merge:** the list was missing modules the merge decision reads (whether CI is green,
   the pre-merge review check, the merge credential's host and what a patch's tests can read, who is a person, which
   GitHub repo a merge or tag acts on, which file the policy is read from, whether `dev` was just fetched, which
