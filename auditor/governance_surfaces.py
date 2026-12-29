@@ -688,7 +688,7 @@ def _read_tripped_circuits(out_dir: Path) -> list[dict[str, Any]]:
                 "key": key or model,
                 "model": model,
                 "agent": str(entry.get("agent") or "").strip(),
-                "task_type": str(entry.get("task_type") or "").strip(),
+                "task_type": str(entry.get("task_type") or "").strip().lower(),
                 "severity": str(entry.get("severity") or "").strip().upper(),
                 "reason": str(entry.get("reason") or entry.get("error") or "circuit breaker tripped"),
             }
@@ -872,14 +872,16 @@ def _fallback_compute_rankings(
 
             circuit_tripped = False
             circuit_reason = ""
+            trip_task = g_task or want_task or None
+            trip_sev = g_sev or want_sev or None
             targets = {model, agent, _canonical_model_id(model)}
             for entry in tripped_entries:
                 ids = {entry["model"], _canonical_model_id(entry["model"]), entry["agent"], entry["key"]}
                 if not (ids & targets):
                     continue
-                if entry["task_type"] and g_task and entry["task_type"] != g_task:
+                if entry["task_type"] and entry["task_type"] != trip_task:
                     continue
-                if entry["severity"] and g_sev and entry["severity"] != g_sev:
+                if entry["severity"] and entry["severity"] != trip_sev:
                     continue
                 circuit_tripped = True
                 circuit_reason = entry["reason"]
