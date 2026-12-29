@@ -137,7 +137,7 @@ def test_a_refused_pr_keeps_its_reason_and_is_asked_about_again_only_after_the_w
 def test_off_suspended_or_dry_it_merges_nothing(out: Path, monkeypatch) -> None:
     _follow(out, (1, "a"))
     off = pr_scanner.Bot("merge_bot", "green", enabled=False)
-    assert "is off" in _run(out, _never, who=off).stopped
+    assert "is off (runtime.enabled in config/agents.yaml)" in _run(out, _never, who=off).stopped
     server = Server({1: YES})
     assert _run(out, server, dry_run=True).todo == [_url(1, "a")] and server.asked == []
     monkeypatch.setattr("auditor.suspension.covering", lambda *a, **k: {"id": "s1", "reason": "kill switch"})

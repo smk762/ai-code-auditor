@@ -111,6 +111,7 @@ NOT_A_DECIDER = {
     "auditor/api_models/trust.py": "response shapes",
     "auditor/pr_labels.py": "label names and texts; in AGENT_TEXT, so a PR on it is labelled needs-human",
     "auditor/pre_escalation.py": "the evidence sweep's diagnosis before it asks a person",
+    "auditor/standing_agents.py": "the evidence sweep records that it ran; no merge or tag reads that record",
     "auditor/routes/__init__.py": "the tag the UI routes carry",
     "conductor/publish.py": "where the audit API is, for the sweep's calls; the merge route reads its own record",
     "conductor/webhook.py": "posts a suspension to the status webhooks",

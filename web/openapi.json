@@ -24194,6 +24194,7 @@
               "waiting",
               "ok",
               "overdue",
+              "failing",
               "expired",
               "stopped",
               "ended"
@@ -24266,6 +24267,7 @@
               "waiting",
               "ok",
               "overdue",
+              "failing",
               "expired",
               "stopped",
               "ended"

@@ -73,7 +73,7 @@ No check catches these. Rely on review here, and close a gap with a check rather
 - Agents authenticate with their own work-scoped token (`AI_AUDIT_AGENT_TOKEN`); `AI_AUDIT_API_TOKEN` is for people
   and the CLI. This repo's own launchers are checked, but an interactive agent's env and MCP header come from the
   user's own config.
-- A recurring agent job scheduled with a hand-written prompt instead of an entry in `config/standing_agents.yaml`: no
+- A recurring agent job scheduled with a hand-written prompt instead of an entry in `config/agents.yaml`: no
   check sees it. An entry's `ask_first` and spend cap are told to the agent, not enforced on its session.
 
 ## Branches
