@@ -221,6 +221,13 @@ def test_every_file_compose_reads_by_itself_is_protected() -> None:
             assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
 
 
+def test_the_dockerfile_is_protected() -> None:
+    """Its ``ENV`` lines and files are part of what the API runs with."""
+    assert (ROOT / "Dockerfile").is_file()
+    assert autonomy.policy_reason(["Dockerfile"])
+    assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive(["Dockerfile"], "tidy up")
+
+
 def test_what_picks_the_repo_the_policy_file_and_devs_tip_is_protected() -> None:
     """The mirror config (no import shows it) names the GitHub repo a grant's repo is; ``profile`` picks the policy file
     autonomy opens; ``validate_base`` says whether dev was fetched, and ``trust_recompute`` can't tell otherwise."""
