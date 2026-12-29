@@ -240,6 +240,7 @@ def _exec(
             duration_ms=elapsed,
             errors=[f"Validation timed out after {timeout_s}s"],
             raw_output="",
+            timed_out=True,
         )
     except OSError as exc:
         return ValidationResult(
@@ -1738,7 +1739,7 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
             proc = suite(in_one, max(1.0, timeout_s - (time.monotonic() - t0)))
     except subprocess.TimeoutExpired:
         return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=int((time.monotonic() - t0) * 1000),
-                                       errors=[f"tests timed out after {timeout_s}s"], raw_output="")
+                                       errors=[f"tests timed out after {timeout_s}s"], raw_output="", timed_out=True)
     except OSError as exc:  # the env's interpreter is gone or broken: an env problem, not the patch's
         return "env_gap", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[str(exc)],
                                            raw_output=f"ImportError: cannot run tests: {exc}")
@@ -2128,6 +2129,7 @@ def validate_patch_tree(
             errors=[e for _, r in failed for e in r.errors],
             raw_output="\n".join(f"== {lbl}\n{r.raw_output}" for lbl, r in failed)[-_OUTPUT_LIMIT:], tests=tests,
             base_failures=base_failures, stopped_first=any(r.stopped_first for _, r in failed),
+            timed_out=any(r.timed_out for _, r in failed),
         )
     parts = []
     if py_labels := [lbl for lbl, r in ran if r.tool == "pytest"]:
@@ -2476,18 +2478,20 @@ def _against_base(
     def run(where: Path, **how: Any) -> tuple[str, ValidationResult]:
         return _run_project_tests(where, python, time_left(), **how)
 
+    def says_timed_out(ran: ValidationResult) -> bool:
+        """Whether the words are in *ran*'s error, a test's own message included. No sign of a timeout
+        (``ran.timed_out`` is), so only ever a reason to excuse less: such a run is not kept and clears nothing."""
+        return any("timed out" in e for e in ran.errors)
+
     def keep(key: str, ran: ValidationResult) -> dict[str, list[str]]:
         """What a whole base run failed and errored, kept under *key* when the run is complete."""
         failed = _failed_ids(ran.raw_output)
         errored = failed & set(_ERRORED_ID_RE.findall(ran.raw_output))
-        if kept is not None and key and _complete_run(ran) and not tripwire.tripped():
+        if kept is not None and key and _complete_run(ran) and not says_timed_out(ran) and not tripwire.tripped():
             kept.put(key, failed=failed - errored, errored=errored, duration_ms=ran.duration_ms)
         return {"failed": sorted(failed - errored), "errored": sorted(errored)}
 
     cut_short = False  # the base tree's failures could not be run again in one process in the time there is
-
-    def timed_out(ran: ValidationResult) -> bool:
-        return any("timed out" in e for e in ran.errors)
 
     def passed_there(ids: set[str], failed: set[str]) -> set[str]:
         """Those of *ids* a complete run cleared: it neither failed them nor, after a split run, failed the same test
@@ -2521,7 +2525,7 @@ def _against_base(
             outcome, base_res = run(base_root, only=alone(base_root, suspects))
             if outcome not in settled:
                 return res
-        cut_short = split and timed_out(base_res)
+        cut_short = split and base_res.timed_out
         already = set(suspects) if cut_short else _failed_ids(base_res.raw_output) & set(suspects)
         notes.append(f"{label}: compared with a kept complete run of the base commit in this test env; "
                      f"{len(suspects)} of the patch's failure(s) it listed were re-run on the base tree, "
@@ -2541,7 +2545,7 @@ def _against_base(
             if outcome not in settled:
                 return res
             base_res.duration_ms += spent
-            cut_short = timed_out(base_res)
+            cut_short = base_res.timed_out
             already = shared if cut_short else _failed_ids(base_res.raw_output) & shared
             if cut_short:
                 notes.append(f"{label}: {len(shared)} failure(s) on both trees didn't finish in one process on the base "
@@ -2559,8 +2563,7 @@ def _against_base(
             if outcome not in settled:
                 return res
             whole = keep(whole_key, base_whole) if _complete_run(base_whole) else None
-            # a run that finished has output, and a test's own "timed out" in it is no timeout of the run
-            if kept is not None and timed_out(base_whole) and not base_whole.raw_output and not tripwire.tripped():
+            if kept is not None and base_whole.timed_out and not tripwire.tripped():
                 kept.timed_out(whole_key, limit, took_s=time.monotonic() - began)
         if whole is not None:
             already &= {*whole["failed"], *whole["errored"]}
@@ -2595,7 +2598,7 @@ def _against_base(
                 break
             outcome, again = run(root, **how)
             duration += again.duration_ms
-            if outcome == "ran" and _complete_run(again):
+            if outcome == "ran" and _complete_run(again) and not says_timed_out(again):
                 cleared = passed_there(leaning, _failed_ids(again.raw_output))
                 leaning -= cleared
                 flaky, new = sorted({*flaky, *cleared}), sorted(set(new) - cleared)
@@ -2628,7 +2631,7 @@ def _complete_run(res: ValidationResult) -> bool:
     last = next((ln for ln in reversed(out.splitlines()) if re.search(r"\bin [\d.]+s\b", ln)), "")
     if not last or not _SUMMARY_TOTALS_RE.search(last):
         return False
-    if any("timed out" in e for e in res.errors):
+    if res.timed_out:
         return False
     return _reported_failures(out) <= len(_failure_lines(out))
 

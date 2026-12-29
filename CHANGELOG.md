@@ -16,6 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **validate_patch:** a failing test's message was read as a run timeout when it said "timed out". A run is now timed
+  out only when it was killed at its limit. The timeout circuit and the fix loop still go by the text.
+- **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
+  branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
+  that has merged, or closes a PR an interactive agent opened.
+- **A parked PR whose blocker is gone no longer waits forever when its own checks are red:** `blocked-by-dev` and
+  `waiting-for-pr` come off and the PR gets its CI fix session. `blocked-by-dev` also comes off when a person is asked.
+- **The merge route no longer merges onto a red `dev`:** it refuses (`dev_red`) while a check the PR passed fails in
+  its newest finished run on `dev`. The fix still merges, once `origin/dev` is merged into it. The merge bot reruns the
+  failed run once, and the watchdog says so when a hold lasts an hour.
 - **Comparisons and trust policy with task routing on** show what the pack loop does: only fixed samples count as running,
   the other comparisons read "not in use since task routing", the policy page's model rules come from
   `config/routing.yaml`, and "where does a pack fall" answers with the loop's own route.
@@ -27,14 +37,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run that scanned only some of them.
 - **Night summary:** "every mission completed" shows only when every mission did. Partial missions and ones with no
   result are counted, and scanners and decisions are mentioned only when the night left a record.
-- **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
-  branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
-  that has merged, or closes a PR an interactive agent opened.
-- **A parked PR whose blocker is gone no longer waits forever when its own checks are red:** `blocked-by-dev` and
-  `waiting-for-pr` come off and the PR gets its CI fix session. `blocked-by-dev` also comes off when a person is asked.
-- **The merge route no longer merges onto a red `dev`:** it refuses (`dev_red`) while a check the PR passed fails in
-  its newest finished run on `dev`. The fix still merges, once `origin/dev` is merged into it. The merge bot reruns the
-  failed run once, and the watchdog says so when a hold lasts an hour.
 - **A test that failed on a busy CI runner** (`test_solve_dense_k20_scc…`, a 0.5 s limit) now bounds the work, not the
   time.
 - **Status events expire:** each one sent to mithrandir or an `AI_AUDIT_STATUS_WEBHOOKS` target carries an
