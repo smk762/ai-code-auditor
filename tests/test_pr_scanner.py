@@ -11,8 +11,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 
-from auditor import opened_prs, pack_loop, pr_fixes, pr_lease, pr_scanner, standing_agents
+from auditor import agents_config, opened_prs, pack_loop, pr_fixes, pr_lease, pr_scanner, standing_agents
 
 SLUG = "acme/demo"
 HAIKU = "claude-code:claude-haiku-5.5"
@@ -501,16 +502,19 @@ def test_a_bot_switched_off_reads_nothing_and_a_bad_switch_is_refused(out: Path,
     _follow(out, {1: "claude-haiku-5-5"})
     forge = Forge({1: RED})
     off = pr_scanner.Bot("red_ci_bot", "red", enabled=False)
-    assert "is off" in _scan(out, forge, off, ci=_never).stopped and forge.asked == []
+    assert "is off (runtime.enabled in config/agents.yaml)" in _scan(out, forge, off, ci=_never).stopped and forge.asked == []
     for name in pr_scanner.SESSION_BOTS:
         assert standing_agents.get(pr_scanner.bot(name).agent_id)  # the shipped settings are whole
-    bad = tmp_path / "crew.yaml"
-    for text in ("bots: {}", "bots: {red_ci_bot: {enabled: 'no', retry_minutes: 30, max_sessions: 2}}",
-                 "bots: {red_ci_bot: {enabled: true, retry_minutes: 0, max_sessions: 2}}",
-                 "bots: {red_ci_bot: {enabled: true, retry_minutes: 30, max_sessions: 9}}"):
-        bad.write_text(text)
-        with pytest.raises(ValueError):
-            pr_scanner.bot("red_ci_bot", bad)
+    live = yaml.safe_load(agents_config.agents_config_file().read_text(encoding="utf-8"))["agents"]["red-ci-bot"]
+    cfg = tmp_path / "agents.yaml"
+    for runtime, why in (({"enabled": "no"}, "enabled"), ({"retry_minutes": 0}, "retry_minutes"),
+                         ({"max_sessions": 9}, "max_sessions")):
+        cfg.write_text(yaml.safe_dump({"agents": {"red-ci-bot": {**live, "runtime": {**live["runtime"], **runtime}}}}))
+        with pytest.raises(ValueError, match=why):
+            pr_scanner.bot("red_ci_bot", cfg)
+    cfg.write_text(yaml.safe_dump({"agents": {"other": {k: v for k, v in live.items() if k != "aliases"}}}))
+    with pytest.raises(ValueError, match="missing from"):
+        pr_scanner.bot("red_ci_bot", cfg)
 
 
 def test_an_asked_for_pass_skips_the_retry_wait_once_and_nothing_else(out: Path) -> None:
@@ -618,7 +622,7 @@ def test_a_provider_turning_sessions_away_never_stops_the_bot(grok: Path, why, r
         restarted = text.replace("  red-ci-bot:\n    started: 2026-12-19\n",
                                  "  red-ci-bot:\n    started: 2026-12-20T12:05:00+00:00\n", 1)
         assert restarted != text
-        cfg = grok / "standing_agents.yaml"
+        cfg = grok / "agents.yaml"
         cfg.write_text(restarted, encoding="utf-8")
         monkeypatch.setattr(standing_agents, "CONFIG_PATH", cfg)
         later = NOW + timedelta(minutes=11)

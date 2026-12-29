@@ -114,9 +114,10 @@ class Server:
     token: str = ""
 
     def chat(self, model: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, prompt_tokens: int,
-             max_tokens: int, post: Callable[..., Any] | None = None) -> dict[str, Any]:
+             max_tokens: int, think: bool = True, post: Callable[..., Any] | None = None) -> dict[str, Any]:
         """One turn, given and answered in the OpenAI shape the fix loop keeps its conversation in. *prompt_tokens* is
-        the caller's count of the request: past the context less :data:`MIN_REPLY_TOKENS`, :class:`ContextFull`."""
+        the caller's count of the request: past the context less :data:`MIN_REPLY_TOKENS`, :class:`ContextFull`.
+        *think* False asks for no thinking; True sends nothing, so a model that can't think is never told to."""
         room = self.context - prompt_tokens
         if room < MIN_REPLY_TOKENS:
             raise ContextFull(f"about {prompt_tokens} tokens of conversation leave no room for a reply in the "
@@ -124,7 +125,8 @@ class Server:
         url = f"{self.origin}/api/chat"
         body = {"model": model.split("/", 1)[-1], "messages": _to_ollama(messages), "tools": tools, "stream": False,
                 "truncate": False, "shift": False,
-                "options": {"num_ctx": self.context, "num_predict": min(max_tokens, room)}}
+                "options": {"num_ctx": self.context, "num_predict": min(max_tokens, room)},
+                **({} if think else {"think": False})}
         headers = http_credential.with_bearer(url, self.token, {"Content-Type": "application/json"})
         try:
             resp = (post or requests.post)(url, json=body, headers=headers, timeout=TIMEOUT_S, allow_redirects=False,
@@ -193,7 +195,7 @@ def _from_ollama(data: Any) -> dict[str, Any]:
                                    "arguments": args if isinstance(args, str) else json.dumps(args or {})}})
     if calls:
         message["tool_calls"] = calls
-    return {"model": data.get("model") or "",
+    return {"model": data.get("model") or "", "thought": bool(said.get("thinking")),
             "choices": [{"finish_reason": data.get("done_reason") or "", "message": message}],
             "usage": {"prompt_tokens": data.get("prompt_eval_count") or 0,
                       "completion_tokens": data.get("eval_count") or 0}}

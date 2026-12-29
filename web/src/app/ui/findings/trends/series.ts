@@ -35,7 +35,7 @@ export function series(history: Trends["history"], repo: string): Point[] {
  *  appearing. */
 export const change = (p: Point, q: Point) => p.total - q.total - p.added;
 
-/** Pack work on the last run's findings, for one repo or all. */
+/** Pack work on the last point's findings (each repo's latest audit, as `series` counts them), for one repo or all. */
 export function packWork(matrix: Trends["pack_matrix"], repo: string) {
   const status: Record<string, number> = {}, resolved: Record<string, number> = {};
   for (const [r, c] of Object.entries(matrix)) if (!repo || r === repo) {
@@ -45,7 +45,7 @@ export function packWork(matrix: Trends["pack_matrix"], repo: string) {
   return { status, resolved };
 }
 
-/** How many of the last run's `total` findings (`series`' total, so none is wontfix) are left to do: a pack an agent
+/** How many of the last point's `total` findings (`series`' total, so none is wontfix) are left to do: a pack an agent
  *  resolved, or one closed as obsolete, is reported again until the next scan, but is no work. A finding with no pack
  *  is left. */
 export function leftToDo(status: Record<string, number>, total: number) {
