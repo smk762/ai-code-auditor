@@ -6,6 +6,8 @@ export const WORK = {
   duplicate_pack: "Closed because another pack covers the same issue. The dedupe step made the closure, so it is bookkeeping and not a person's decision.",
   world_model: "Reference packs that compress a repo's layout and memory for agents to read first. They are context every bundle opens with, never work to hand over.",
   work_handoff: "How packs reach an agent: the page copies one line, and that line fetches the full instructions from the server. The app never writes the instructions itself.",
+  // auditor/pack_feedback.py (blocked_on_repo)
+  blocked_on_repo: "An agent reported that the fix belongs in another repo. The pack stays open, but no hand-off takes it until an agent reports on it again with a different reason.",
   // auditor/triage.py, auditor/person_packs.py
   task_urgent: "One critical or high pack: worth a session now, before the next night.",
   task_file: "A file with many open packs, which one pull request could clear together. Packs whose feedback stops the nightly loop are not counted.",
@@ -18,7 +20,7 @@ export const WORK = {
   evidence_tests: "The evidence a code change that is not a bug fix needs: the project's tests ran and passed. Lint alone is not enough, and neither is a run where every test was skipped.",
   evidence_test_only: "The patch changes only tests, so the fix is the test, and those tests ran. It does not resolve a bug or security pack that cites code.",
   evidence_non_code: "The patch changes only docs or config, with no code and no tests. It does not resolve a bug or security pack.",
-  evidence_structure: "For a module cycle or a private import: the scan finds the violation on the dev tree and not on the patched one, and the tests ran.",
+  evidence_structure: "For a module cycle, a private import or a shared-helper copy: the scan finds the violation on the dev tree and not on the patched one, and the tests ran.",
   direct_resolve: "Marking a pack resolved by a person's override instead of through the server's patch check. It needs a reason, and a trust gate counts how often it happens.",
   // auditor/area_recurrence.py, auditor/finding_embeddings.py
   cosine_distance: "How far apart two texts are in meaning, such as two findings or two packs, measured between their embeddings. Smaller is closer.",

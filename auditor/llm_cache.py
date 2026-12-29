@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor.contracts import CodeUnit
+from auditor.repo_paths import rel_path
 
 DEFAULT_PATH = "index/llm_review_cache.db"
 
@@ -92,6 +93,41 @@ def review_key(*, provider: str, model: str, effort: str, instructions: str, uni
                  normalise_code(unit.raw_text, unit.language) if code is None else code])
 
 
+def _strip_relative_root(fp: Path, rt: Path) -> str | None:
+    """Path of absolute *fp* after relative *rt*, or None. The first match is the checkout root.
+
+    A relative root is not resolved against the process cwd: that would put the cwd into the key.
+    """
+    needle = rt.parts
+    if not needle or needle == (".",):
+        return None
+    parts = fp.parts
+    dirs = parts[:-1]
+    width = len(needle)
+    for i in range(len(dirs) - width + 1):
+        if dirs[i:i + width] == needle:
+            rest = parts[i + width:]
+            return Path(*rest).as_posix() if rest else "."
+    return None
+
+
+def _absolute_counted_from(fp: Path, rt: Path, repo: str) -> str:
+    """*fp* counted from *rt*, independent of where the repo is checked out.
+
+    Strip the root when a normalised comparison shows *fp* is under it. Otherwise
+    ``os.path.relpath`` would return a ``../`` chain of this host's checkout (or of the
+    cwd, when *rt* is relative). Fall back to the repo-relative path instead.
+    """
+    fp_n, rt_n = Path(os.path.normpath(fp)), Path(os.path.normpath(rt))
+    if fp_n.is_absolute() and rt_n.is_absolute() and fp_n.is_relative_to(rt_n):
+        return fp_n.relative_to(rt_n).as_posix()
+    if not rt_n.is_absolute():
+        stripped = _strip_relative_root(fp_n, rt_n)
+        if stripped is not None:
+            return stripped
+    return rel_path(repo, fp_n.as_posix())
+
+
 def unit_key(unit: CodeUnit, root: str | Path) -> str:
     """The unit alone, whichever model and prompt review it and wherever the repo is checked out: what a mix deals on
     (``auditor/job_models.py``). *root* is the repo's scan root; the path counts from there. Changing what goes in here
@@ -104,7 +140,9 @@ def unit_key(unit: CodeUnit, root: str | Path) -> str:
             rt_n, fp_n = Path(os.path.normpath(rt)), Path(os.path.normpath(fp))
             rel = fp_n.relative_to(rt_n) if fp_n.is_relative_to(rt_n) else fp_n
             return _key(["unit", unit.repo, rel.as_posix(), unit.symbol, normalise_code(unit.raw_text, unit.language)])
-    path = Path(os.path.relpath(fp, rt)).as_posix()
+        path = Path(os.path.relpath(fp, rt)).as_posix()
+    else:
+        path = _absolute_counted_from(fp, rt, unit.repo)
     return _key(["unit", unit.repo, path, unit.symbol, normalise_code(unit.raw_text, unit.language)])
 
 

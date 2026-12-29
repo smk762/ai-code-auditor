@@ -187,11 +187,9 @@ def in_window(g: Mapping[str, Any], now: datetime) -> bool:
     return not (at > now + _AT_SKEW or at > exp or exp - now > timedelta(days=MAX_DAYS))
 
 
-def whole_grant(row: Mapping[str, Any], now: datetime) -> bool:
-    """Whether *row* reads as a whole grant at *now*: readable dates inside the window, at least one repo (and never
-    ``*``), and a tier ceiling naming a known tier when it names one. A row that isn't whole grants nothing, and must
-    not take an id from a row that is (tag grants ask the same of theirs)."""
-    if not in_window(row, now):
+def well_formed_grant(row: Mapping[str, Any]) -> bool:
+    """Whether *row* has a grant's readable dates and valid scope, without checking whether it is live now."""
+    if _when(row.get("expires")) is None or _when(row.get("at")) is None:
         return False
     repos = row.get("repos")
     if not isinstance(repos, list) or not repos or ANY in repos:
@@ -200,15 +198,24 @@ def whole_grant(row: Mapping[str, Any], now: datetime) -> bool:
     return tier is None or risk.is_tier(tier)
 
 
+def whole_grant(row: Mapping[str, Any], now: datetime) -> bool:
+    """Whether *row* reads as a whole grant at *now*: valid scope and dates inside the window. A malformed row grants
+    nothing, while a well-formed row that has expired is still a later definition of its id."""
+    return well_formed_grant(row) and in_window(row, now)
+
+
 def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -> list[dict[str, Any]]:
-    """Grants not revoked and not expired, oldest first. A line that doesn't read as a whole grant (no id, no
-    readable expiry, no repos) grants nothing: it neither stands nor cancels an earlier grant with its id."""
+    """Grants not revoked and not expired, oldest first. A malformed line grants nothing; a well-formed expired
+    re-grant is a later definition and cancels the earlier grant with its id."""
     now = now or datetime.now(UTC)
     grants: dict[str, dict[str, Any]] = {}
     for row in _read(output_dir):
         if row.get("action") == "grant" and row.get("id"):
-            if whole_grant(row, now):  # only a whole grant takes the id; a malformed row leaves the earlier one be
-                grants[str(row["id"])] = row
+            grant_id = str(row["id"])
+            if whole_grant(row, now):
+                grants[grant_id] = row
+            elif well_formed_grant(row) and (_when(row.get("expires")) or datetime.max.replace(tzinfo=UTC)) <= now:
+                grants.pop(grant_id, None)
         elif row.get("action") == "revoke":
             grants.pop(str(row.get("grant")), None)
     # whole_grant already dropped a grant that isn't in the window, has no repos or names an unknown tier, so what is

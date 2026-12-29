@@ -165,10 +165,14 @@ def refresh(output_dir: str | Path, *, hub: Any = None, now: datetime | None = N
         except Refused as exc:  # no token, the hour's reads spent, or no GitHub: stop rather than fail every PR left
             stopped = str(exc)
             break
-        except (LookupError, KeyError, TypeError, ValueError) as exc:
+        except Exception as exc:  # one PR's failure is counted and the rest go on; sizes so far stay cached
             failed += 1
             in_a_row += 1
-            logger.info("pr sizes: %s not sized: %s", url, exc)
+            # A payload or transport error is not the LookupError GitHub's status becomes: keep its traceback.
+            if isinstance(exc, (LookupError, KeyError, TypeError, ValueError)):
+                logger.info("pr sizes: %s not sized: %s", url, exc)
+            else:
+                logger.warning("pr sizes: %s not sized: %s", url, exc, exc_info=True)
             if not isinstance((cache.get(url) or {}).get("added"), int):  # an open PR keeps its last size
                 cache[url] = {"state": "unsized", "error": str(exc)[:200],
                               "sized_at": now.isoformat(timespec="seconds")}

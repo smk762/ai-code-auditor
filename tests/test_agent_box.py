@@ -556,6 +556,18 @@ def test_a_quoted_false_does_not_enable_the_box(tmp_path):
     assert agent_box.load_config(path).enabled is True
 
 
+def test_load_config_requires_egress_hosts_to_be_a_nonblank_sequence(tmp_path):
+    path = tmp_path / "agent_box.yaml"
+    path.write_text("egress: pypi.org\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="egress must be a list or tuple"):
+        agent_box.load_config(path)
+    path.write_text("egress: [\" pypi.org \", \"  \"]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="egress must not contain empty or blank hosts"):
+        agent_box.load_config(path)
+    path.write_text("egress: [\" PyPI.org \"]\n", encoding="utf-8")
+    assert agent_box.load_config(path).egress == ("pypi.org",)
+
+
 # ── the pack loop's boxed session ────────────────────────────────────────────
 
 def test_a_boxed_session_never_makes_a_worktree_or_runs_git_in_the_clone(tmp_path, monkeypatch):
@@ -620,7 +632,7 @@ def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api", session=None
     monkeypatch.setattr(pack_loop, "billing_for", lambda _pid: billing)
     monkeypatch.setattr(pack_loop, "make_box", lambda _p: box)
     monkeypatch.setattr(pack_loop, "make_worktree", worktree)
-    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a, **_k: "")
     monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a, **_k: None)
     monkeypatch.setattr(pack_loop, "run_session", session or default_session)
     monkeypatch.setattr(agent_box, "pr_for", lambda slug, branch, **_k: pr_url)

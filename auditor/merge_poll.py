@@ -92,6 +92,9 @@ class PollResult:
     # Merges a refresh couldn't audit (#288): retried this poll, and every one still pending.
     retried: list[dict[str, Any]] = field(default_factory=list)
     unaudited: list[dict[str, Any]] = field(default_factory=list)
+    # Dispatches not sent because the API's address would carry the token in the clear (also in errors): no later
+    # poll sends them until a setting changes, so ``ai-audit merge-poll`` fails when nothing else got through.
+    refused: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -308,7 +311,7 @@ def poll_dev_tips(
                         queued = send(event)
                     except Exception as exc:  # keeps the old sha, so the merge is retried next poll
                         logger.warning("dispatch failed for %s: %s", name, exc, exc_info=True)
-                        result.errors.append({"repo": name, "error": str(exc)[:400]})
+                        _dispatch_failed(result, name, exc)
                         recorded_sha = prev_sha
                     else:
                         # A custom dispatch may return None or a bool: anything but an accepting
@@ -347,6 +350,12 @@ def poll_dev_tips(
         len(result.queued),
     )
     return result
+
+
+def _dispatch_failed(result: PollResult, name: str, exc: Exception, *, prefix: str = "") -> None:
+    result.errors.append({"repo": name, "error": f"{prefix}{str(exc)[:400]}"})
+    if isinstance(exc, http_credential.CredentialRefused):
+        result.refused.append({"repo": name, "error": str(exc)[:400]})
 
 
 def _set_aside(path: Path) -> Path:
@@ -411,7 +420,7 @@ def _retry_pending(
         queued = send(event)
     except Exception as exc:  # the entry stays pending, so the next poll retries it
         logger.warning("retry dispatch failed for %s: %s", name, exc, exc_info=True)
-        result.errors.append({"repo": name, "error": f"retry: {str(exc)[:400]}"})
+        _dispatch_failed(result, name, exc, prefix="retry: ")
         return
     entry["accepted"] = isinstance(queued, dict) and bool(queued.get("accepted"))
     result.retried.append(entry)
