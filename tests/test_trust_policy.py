@@ -504,7 +504,7 @@ def test_scope_without_permits_entry_fails_loudly(tmp_path: Path, monkeypatch: p
         trust_policy.build(tmp_path)
 
 
-def test_with_task_routing_on_the_model_rules_are_routing_yamls(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_with_task_routing_on_the_model_rules_are_routing_yamls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The live host deals from config/routing.yaml: a row for a share of config/comparisons.yaml there names a split
     nothing makes. Every running arm of routing.yaml is in a row of its tier, and the comparisons say which still run."""
     from datetime import UTC, datetime
@@ -512,7 +512,7 @@ def test_with_task_routing_on_the_model_rules_are_routing_yamls(monkeypatch: pyt
     from auditor import comparisons
 
     monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "task_routing")
-    tiers, cfg, today = trust_policy._model_tiers(), pack_loop.routing_config(), datetime.now(UTC).date()
+    tiers, cfg, today = trust_policy.build(tmp_path)["model_tiers"], pack_loop.routing_config(), datetime.now(UTC).date()
     assert tiers["task_routing"] and "config/routing.yaml deals" in tiers["note"]
     rules = tiers["rules"]
     assert not [r for r in rules if r["tier"] == "compare" or "comparisons.yaml" in r["source"]]
@@ -527,6 +527,6 @@ def test_with_task_routing_on_the_model_rules_are_routing_yamls(monkeypatch: pyt
     assert {c["name"] for c in tiers["comparisons"] if c["in_use"]} == {
         c.name for c in comparisons.load() if c.sample and c.name in trials}
     monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "comparisons")
-    off = trust_policy._model_tiers()
+    off = trust_policy.build(tmp_path)["model_tiers"]
     assert not off["task_routing"] and all(c["in_use"] for c in off["comparisons"])
     assert [r["comparison"] for r in off["rules"] if r["tier"] == "compare"] == [c.name for c in comparisons.load()]
