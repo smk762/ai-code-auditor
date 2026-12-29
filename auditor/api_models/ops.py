@@ -277,7 +277,7 @@ class Alerts(Shape):
 
 # ── standing agents ──────────────────────────────────────────────────────────
 
-StandingStatus = Literal["waiting", "ok", "overdue", "expired", "stopped", "ended"]
+StandingStatus = Literal["waiting", "ok", "overdue", "failing", "expired", "stopped", "ended"]
 
 
 class StandingRun(Shape):

@@ -83,6 +83,14 @@ def test_the_judge_gets_wrong_exactly_the_projects_it_is_known_to(tmp_path: Path
     assert got == KNOWN_FULL, "to name the projects, compare tests/split_oracle.py --out on this code and the code before"
 
 
+def test_a_failing_tests_message_is_not_read_as_a_run_timeout(tmp_path: Path) -> None:
+    """No project of the slice passes because its failing tests say "timed out": the same draw passes without the words."""
+    for case in _cases(scored=True, full=False):
+        for seed in range(2):
+            if oracle.judge(case, tmp_path, seed=seed, says=": request timed out after 30s").said == "pass":
+                assert oracle.judge(case, tmp_path, seed=seed).said == "pass", (case.id, seed)
+
+
 def test_a_repo_not_listed_is_judged_as_one_process_was_before_the_list(tmp_path: Path) -> None:
     assert one_process(tmp_path) == ONE_PROCESS["full" if FULL else "slice"]
 

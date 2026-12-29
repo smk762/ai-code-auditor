@@ -523,7 +523,7 @@ def test_schedule_sends_the_api_the_credentials_the_cli_accepted(monkeypatch, tm
     monkeypatch.setattr(audit_api, "merge_scheduler", lambda: SimpleNamespace(
         enqueue=lambda event: queued.append(event.repo) or {"accepted": True}))
     monkeypatch.setattr(auditor.merge_poll, "poll_dev_tips", lambda **kw: SimpleNamespace(
-        queued=[], retried=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
+        queued=[], retried=[], refused=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
     api = TestClient(audit_api.app)
     sent: list = []
 
@@ -580,7 +580,7 @@ def test_schedule_keeps_the_api_token_off_a_redirect(monkeypatch, tmp_path: Path
     monkeypatch.setattr(audit_api, "merge_scheduler", lambda: SimpleNamespace(
         enqueue=lambda event: queued.append(event.repo) or {"accepted": True}))
     monkeypatch.setattr(auditor.merge_poll, "poll_dev_tips", lambda **kw: SimpleNamespace(
-        queued=[], retried=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
+        queued=[], retried=[], refused=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
     api = TestClient(audit_api.app)
     sent: list = []
 

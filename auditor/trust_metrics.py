@@ -99,7 +99,7 @@ from auditor import yamlio
 from auditor.evidence import tests_from
 from auditor.finding_match import came_back_score, is_rule_id, reworded_score
 from auditor.fsutil import atomic_write_text
-from auditor.repo_paths import anchored, mirror_paths, rel_path, suite_repos
+from auditor.repo_paths import anchored, configured_mirrors, mirror_paths, rel_path, suite_repos
 from auditor.trailers import PACK_ID_RE
 
 logger = logging.getLogger(__name__)
@@ -1204,8 +1204,10 @@ class MirrorCommits:
         self.path = path
         self.ref = ""
         for ref in ("origin/dev", "HEAD"):
-            if self._git("rev-parse", "--verify", "-q", ref).returncode == 0:
+            code = self._git("rev-parse", "--verify", "-q", ref).returncode
+            if code == 0:
                 self.ref = ref
+            if code != 1:  # 1: no such ref. Any other failure says nothing about dev, so HEAD can't stand in for it
                 break
 
     def _git(self, *args: str) -> subprocess.CompletedProcess[str]:
@@ -1216,12 +1218,15 @@ class MirrorCommits:
             logger.warning("git %s timed out in %s", args[0] if args else "", self.path)
             return subprocess.CompletedProcess(["git", *args], 124, "", "timeout")
 
-    def commits(self, since: str) -> list[dict[str, Any]]:
+    def commits(self, since: str) -> list[dict[str, Any]] | None:
+        """The ref's commits since *since*, or None when they couldn't be read (no ref, git failed or timed out)."""
         if not self.ref:
-            return []
+            return None
         r = self._git("log", self.ref, f"--since={since}", "--format=%H%x1f%P%x1f%cI%x1f%B%x1e")
+        if r.returncode != 0:
+            return None
         out = []
-        for rec in r.stdout.split("\x1e") if r.returncode == 0 else []:
+        for rec in r.stdout.split("\x1e"):
             parts = rec.strip("\n").split("\x1f", 3)  # the message may itself hold 0x1f
             if len(parts) == 4:
                 out.append({"sha": parts[0], "parents": parts[1].split(), "date": parts[2], "message": parts[3]})
@@ -1303,8 +1308,10 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
 
 
 def mirror_pack_commits(mirror_paths: dict[str, Path], *, since: str) -> tuple[dict[str, list[dict]], Callable]:
+    """Each mirror's commits since *since*, and what a merge brought in. A mirror that couldn't be read has no key, which
+    :func:`lost_inputs` tells from one read with no commit."""
     mirrors = {r: MirrorCommits(p) for r, p in mirror_paths.items() if (p / ".git").exists()}
-    commits = {r: m.commits(since) for r, m in mirrors.items()}
+    commits = {r: got for r, m in mirrors.items() if (got := m.commits(since)) is not None}
     return commits, lambda repo, c: mirrors[repo].merged_by(c) if repo in mirrors else []
 
 
@@ -2128,12 +2135,16 @@ class LostInputs(RuntimeError):
     read no mirror history the last one had."""
 
 
-def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str]:
+def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any], *,
+                configured: set[str] | None = None) -> list[str]:
     """What *report* was built without that the *last* one had: the findings DB's scans (a DB that is
     unreachable, empty, truncated or the wrong one) or the mirrors' history (a mount that is missing). Such a
     build is not a measurement: with no scans, or under half the last count, every resolved pack whose scans
     went missing reads as the whole record (95% "regressed" on 2026-12-05, mid-way through moving the DB), and
-    gates and autonomy would be judged on it."""
+    gates and autonomy would be judged on it.
+
+    *configured* are the mirrors in the config now (:func:`auditor.repo_paths.configured_mirrors`): one the last report
+    had and the config no longer names was removed or renamed, not lost. None (the config doesn't say) excuses none."""
     if not last:
         return []
     out = []
@@ -2152,10 +2163,12 @@ def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str
             out.append(f"the findings DB returned {has} {noun}, down from {had} (under half the last report)")
     old_commits = last.get("pack_commits") or {}
     new_commits = report.get("pack_commits") or {}
-    had = old_commits.get("commits") or 0
+    old_by_mirror = {m: n for m, n in (old_commits.get("commits_by_mirror") or {}).items()
+                     if configured is None or m in configured}
+    # a report from before the counts by mirror has only the total
+    had = sum(old_by_mirror.values()) if old_commits.get("commits_by_mirror") else old_commits.get("commits") or 0
     if had and not new_commits.get("commits"):
         out.append(f"no mirror showed a pack commit (the last report read {had})")
-    old_by_mirror = old_commits.get("commits_by_mirror") or {}
     new_by_mirror = new_commits.get("commits_by_mirror") or {}
     for mirror in sorted(old_by_mirror):
         # A present mirror can legitimately have no matching commit in the rolling
@@ -2184,7 +2197,8 @@ def scanned_before(output_dir: str | Path, packs: Iterable[PackView]) -> str:
     return ""
 
 
-def scan_drop_way_out(last: dict[str, Any] | None, report: dict[str, Any]) -> str:
+def scan_drop_way_out(last: dict[str, Any] | None, report: dict[str, Any], *,
+                      configured: set[str] | None = None) -> str:
     """How a refresh refused for its scan count alone works again. The person's step is named only when the build
     read some scans and passed every other check: with no scans, or no mirror history, there is nothing to accept,
     and a refresh with no last report compares the new one with nothing."""
@@ -2192,7 +2206,7 @@ def scan_drop_way_out(last: dict[str, Any] | None, report: dict[str, Any]) -> st
     if not has * 2 < had:
         return ""
     way = f". It works again by itself once a refresh reads at least {(had + 1) // 2} scans"
-    if not has or len(lost_inputs(last, report)) > 1:
+    if not has or len(lost_inputs(last, report, configured=configured)) > 1:
         return way
     from auditor import profile
 
@@ -2268,9 +2282,10 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     report = build(out, outcome_items=items, fidelity_items=fidelity, packs_out=packs, attribution_out=attribution,
                    **kw)
     last = load_report(out)
-    if lost := lost_inputs(last, report):
+    configured = configured_mirrors(kw.get("mirrors_path"))
+    if lost := lost_inputs(last, report, configured=configured):
         raise LostInputs(f"trust refresh refused, the last report is kept: {'; '.join(lost)}"
-                         f"{scan_drop_way_out(last, report)}")
+                         f"{scan_drop_way_out(last, report, configured=configured)}")
     if not _scan_count(report) and (seen := scanned_before(out, packs)):
         raise LostInputs(f"trust refresh refused, nothing is written: the findings DB returned no scans, and {seen}, so "
                          "this is not a new install. It works again by itself once a refresh reads a scan")
