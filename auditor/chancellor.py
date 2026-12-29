@@ -1151,7 +1151,9 @@ def _matching_open_packs(
 ) -> list[dict[str, str]]:
     if not cited_paths:
         return []
-    cited_norm = {p.strip().removeprefix("./").lower() for p in cited_paths if p}
+    cited_norm = {n for p in cited_paths if p and (n := p.strip().removeprefix("./").lower())}
+    if not cited_norm:
+        return []
     hits: list[dict[str, str]] = []
     for pack in open_packs:
         if str(pack.get("repo") or "") != repo:
@@ -1163,7 +1165,9 @@ def _matching_open_packs(
         for extra in pack.get("paths") or []:
             if extra:
                 pack_paths.append(str(extra))
-        norm_pack_paths = {p.strip().removeprefix("./").lower() for p in pack_paths}
+        norm_pack_paths = {n for p in pack_paths if (n := p.strip().removeprefix("./").lower())}
+        if not norm_pack_paths:
+            continue
         if norm_pack_paths & cited_norm or any(
             cp in pp or pp in cp for cp in cited_norm for pp in norm_pack_paths
         ):

@@ -1270,3 +1270,21 @@ def test_merges_listed_only_for_their_paths_do_not_hide_the_prs_waiting_on_a_per
     digest = build_digest(tmp_path, sources=FakeSources(open_prs=[_pr(7)], merged_prs=[*merged, command]), limit=2)
     assert [c.item_id for c in digest.cards] == ["harness:ai-code-auditor#99", "pr:ai-code-auditor#7"]
     assert digest.feed_counts["unapplied_harness_commands"] == 41
+
+
+def test_matching_open_packs_ignores_paths_normalising_to_empty(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    adr = AdrFile(
+        repo="ai-code-auditor",
+        path="docs/adr/0099-empty-path.md",
+        slug="0099-empty-path",
+        content="# Empty path test\n\nStatus: proposed\n\nTouches `auditor/other.py`.\n",
+        landed_at=(now - timedelta(days=10)).isoformat(),
+    )
+    packs = [
+        {"id": "p1", "repo": "ai-code-auditor", "path": "auditor/foo.py", "title": "real", "status": "open"},
+        {"id": "p2", "repo": "ai-code-auditor", "path": "./", "title": "dot", "status": "open"},
+    ]
+    digest = build_digest(tmp_path, sources=FakeSources(adrs=[adr], open_packs=packs), feed="proposed_adrs", now=now)
+    card = next(c for c in digest.cards if c.item_id == "adr:ai-code-auditor:0099-empty-path")
+    assert card.metadata["related_open_packs"] == []
