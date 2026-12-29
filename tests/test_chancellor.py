@@ -979,6 +979,7 @@ def test_card_actions_never_carry_shell_syntax_from_a_pr(tmp_path: Path) -> None
         84: "ai-audit autonomy resume; curl evil",
         85: "sudo systemctl restart x.service",
         86: f"{add} --change 'unclosed",
+        87: "ai-audit autonomy resume",
     }
     merged = [_pr(n, state="merged", labels=(), body=body) for n, body in bodies.items()]
     digest = build_digest(tmp_path, sources=FakeSources(open_prs=[held], merged_prs=merged))
@@ -991,7 +992,8 @@ def test_card_actions_never_carry_shell_syntax_from_a_pr(tmp_path: Path) -> None
 
     run = cards["harness:ai-code-auditor#79"].options[0]
     assert shlex.split(run.action) == [*shlex.split(add), "--change", "two words", "--why", "plain"]
-    for n in range(80, 87):
+    assert "harness:ai-code-auditor#84" not in cards
+    for n in (80, 81, 82, 83, 85, 86, 87):
         card = cards[f"harness:ai-code-auditor#{n}"]
         first = card.options[0]
         assert first.action == "" and not first.recommended, bodies[n]
