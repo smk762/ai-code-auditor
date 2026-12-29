@@ -6,7 +6,7 @@ import os
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from auditor.db import Base
+from auditor.db import Base, normalized_database_url
 from auditor.settings import normalize_database_url
 
 config = context.config
@@ -15,10 +15,10 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
-db_url = os.getenv("DATABASE_URL")
-if db_url:
-    # The ini config interpolates '%', so a percent-encoded password (p%40ss) must be escaped.
-    config.set_main_option("sqlalchemy.url", normalize_database_url(db_url).replace("%", "%%"))
+# Unset, the app's own database (its SQLite default), never the ini file's placeholder.
+db_url = normalize_database_url(os.getenv("DATABASE_URL") or normalized_database_url)
+# The ini config interpolates '%', so a percent-encoded password (p%40ss) must be escaped.
+config.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:

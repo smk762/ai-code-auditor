@@ -10,6 +10,9 @@ source, come from ``AI_AUDIT_STATUS_WEBHOOKS``: a JSON list of objects
 ``token_env`` names the variable holding the bearer token (the token itself never sits in the list). A target
 whose ``token_env`` is set but empty is skipped rather than sent without its credentials. Every target gets the
 same envelope, and a failing target never stops the others or the wrap-up.
+
+An inbox keeps an event open until somebody acknowledges it or its ``expires_at`` passes, so every event nobody has to
+answer is sent with one (:func:`default_expires_at`).
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -29,6 +33,17 @@ from conductor.publish import latest_urls, public_base_url
 logger = logging.getLogger(__name__)
 
 STATUS_WEBHOOKS_ENV = "AI_AUDIT_STATUS_WEBHOOKS"
+
+
+# How long an event stays open in an inbox. A failure that still holds is told again before this: a watchdog check and
+# an audit model that can't be called every 24 hours, a failed mirror fetch nightly. A watchdog notice isn't: the
+# watchdog's report still lists it.
+EXPIRES_AFTER = timedelta(hours=48)
+# The exceptions by ``type``; None never expires.
+EXPIRES_AFTER_BY_TYPE: dict[str, timedelta | None] = {
+    "pack_loop_error_signature": timedelta(days=7),  # told once, not repeated while it lasts
+    "autonomy_suspended": None,  # told once, and it holds until it is lifted
+}
 
 
 MITHRANDIR_WEBHOOK_ENV = "AI_AUDIT_MITHRANDIR_WEBHOOK_URL"
@@ -83,13 +98,25 @@ def extra_webhook_targets(raw: str | None = None) -> tuple[list[WebhookTarget], 
     return targets, errors
 
 
+def default_expires_at(event_type: str = "", *, requires_ack: bool = False, now: datetime | None = None) -> str | None:
+    """When an event of *event_type* sent *now* stops being news, as ISO 8601 UTC. None (it never expires) for one a
+    person must acknowledge and for a type :data:`EXPIRES_AFTER_BY_TYPE` says holds until it is lifted."""
+    after = EXPIRES_AFTER_BY_TYPE.get(event_type, EXPIRES_AFTER)
+    if requires_ack or after is None:
+        return None
+    return ((now or datetime.now(UTC)) + after).isoformat(timespec="seconds")
+
+
 def build_payload(status: dict[str, Any] | None, artifact_url: str | None = None) -> dict[str, Any]:
     """The body every target receives.
 
     The full LATEST envelope when there is one, plus ``summary`` and ``link`` so a consumer of the argus status
-    envelope (argus-scout's webhook source) reads it without a mapping. Mithrandir ignores both.
+    envelope (argus-scout's webhook source) reads it without a mapping. Mithrandir ignores both. An event without an
+    ``expires_at`` gets the default one, unless it shouldn't expire.
     """
     json_url, md_url = latest_urls()
+    expires_at = default_expires_at(str((status or {}).get("type") or ""),
+                                    requires_ack=bool((status or {}).get("requires_ack")))
     if status:
         payload = dict(status)
         payload.setdefault("artifact_url", artifact_url or json_url)
@@ -97,6 +124,8 @@ def build_payload(status: dict[str, Any] | None, artifact_url: str | None = None
             payload.setdefault("summary", payload["summary_one_liner"])
         if payload.get("latest_md_url"):
             payload.setdefault("link", payload["latest_md_url"])
+        if expires_at and not payload.get("expires_at"):
+            payload["expires_at"] = expires_at
         return payload
     return {
         "type": "auditor_rest",
@@ -105,6 +134,7 @@ def build_payload(status: dict[str, Any] | None, artifact_url: str | None = None
         "public_base_url": public_base_url(),
         "summary": "Auditor rest",
         "link": md_url,
+        "expires_at": expires_at,
     }
 
 
@@ -233,3 +263,18 @@ def notify_extra_targets(
         result = _post(target.url, payload, headers=headers, timeout_s=timeout_s)
         results.append({"name": target.name, **result})
     return results
+
+
+def reached(results: Any) -> bool:
+    """Whether a target took the event: some result of :func:`notify_extra_targets` (it never raises) is ``sent``. One
+    taker is enough, so a retry doesn't send it twice to a target that has it. A notifier that answers no list counts
+    as sent unless it says False."""
+    if isinstance(results, list):
+        return any(isinstance(r, dict) and r.get("sent") for r in results)
+    return results is not False
+
+
+def nothing_to_retry(results: Any) -> bool:
+    """:func:`reached`, or no target is configured (an empty list): nobody asked to be told, so sending again later
+    changes nothing. A configured target that is malformed or lacks its token has a result, and so is a failure."""
+    return results == [] or reached(results)

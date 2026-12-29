@@ -394,7 +394,7 @@ def test_the_house_rules_and_the_pr_step_tell_an_agent_to_register() -> None:
 def test_decide_and_merge_do_not_read_the_record() -> None:
     """The record is information only. These modules are what decide, merge, grants and the trust metrics run."""
     root = Path(opened_prs.__file__).parent
-    banned = ("opened_prs", "prs_opened")
+    banned = ("opened_prs", "prs_opened", "opened_pr_log")
     for name in ("merge_trust.py", "server_merge.py", "autonomy.py", "trust_metrics.py", "merge_grants.py",
                  "tag_grants.py"):
         text = (root / name).read_text(encoding="utf-8")

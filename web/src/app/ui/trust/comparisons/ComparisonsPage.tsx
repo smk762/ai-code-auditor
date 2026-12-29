@@ -35,9 +35,10 @@ function Lookup() {
         {a && (
           <>
             <a className="mono" href={packUrl(a.pack_id)}>{a.pack_id}</a> ({a.repo}, {a.severity}, {a.status}), tier <Code>{a.tier}</Code>:{" "}
-            {a.excluded ? <>never split: {a.excluded}.</> : <><Code>{a.agent}</Code>{a.comparison ? <> by <Code>{a.comparison}</Code></> : ", the tier's model"}.</>}
+            {a.task_routing ? <>{a.agent ? <Code>{a.agent}</Code> : "no model"} ({a.loop_route.why}).{a.excluded && <> Never split: {a.excluded}.</>}</>
+              : a.excluded ? <>never split: {a.excluded}.</> : <><Code>{a.agent}</Code>{a.comparison ? <> by <Code>{a.comparison}</Code></> : ", the tier's model"}.</>}
             <ul>{a.steps.map((s, i) => <li key={i}>{s.comparison || "-"}: {s.outcome}{s.why && ` (${s.why})`}</li>)}</ul>
-            <p>The pack loop now: <Code>{a.loop_route.agent}</Code> ({a.loop_route.why}). {a.deterministic}.</p>
+            <p>{!a.task_routing && <>The pack loop now: <Code>{a.loop_route.agent}</Code> ({a.loop_route.why}). </>}{a.deterministic}.</p>
           </>
         )}
       </div>
@@ -184,7 +185,7 @@ function Comparison({ of: c }: { of: Report }) {
     return pair ? (pair.a === agent ? pair.n_a : pair.n_b) : fallback;
   };
   return (
-    <Card title={<>{c.name} <Tag>{c.tier}</Tag>{!c.started && <>{" "}<Tag>starts {c.start}</Tag></>}</>} term="comparison"
+    <Card title={<>{c.name} <Tag>{c.tier}</Tag>{c.in_use === false ? <>{" "}<Tag>not in use since task routing</Tag></> : !c.started && <>{" "}<Tag>starts {c.start}</Tag></>}</>} term="comparison"
       hint={<>{c.rule}{c.start && `, from ${c.start}`}. {int(c.eligible_in_tier)} eligible {c.tier} packs in all. <Source>{c.source}</Source></>}>
       {c.note && <p className="hint">{c.note}</p>}
       {c.no_sessions_why && <p className="hint">{c.no_sessions_why}</p>}
@@ -227,6 +228,12 @@ export function ComparisonsPage() {
       <PageHead title="Comparisons" sub={d && (
         <>Built {ago(d.generated_at)} from <Code>{d.config}</Code> · <a href="/audit/trust/comparisons.json">JSON</a> · eligible now: {Object.entries(d.eligible).map(([t, n]) => `${t} ${int(n)}`).join(", ") || "none"} · epic <Issue n={546}>#546</Issue></>
       )} />
+      {d?.task_routing && (
+        <p className="hint">
+          Task routing is on: the pack loop deals from <Code>config/routing.yaml</Code>, and only the fixed samples here still run. The
+          other comparisons deal no pack now; they show what their sessions came to while they did.
+        </p>
+      )}
       <p className="hint">
         The pack loop deals each pack of a split tier to one agent by a hash of its id<InfoTip term="deal" />, so agents get comparable work. Per arm<InfoTip term="arm" />: the
         share of its packs resolved under its own token, with its interval. Per pair: the gap, and the smallest gap the sample could
@@ -238,7 +245,7 @@ export function ComparisonsPage() {
           <>
             {error && <div className="span-12"><StaleNote error={error} /></div>}
             {d.comparisons.map((c) => <Comparison key={c.name} of={c} />)}
-            {!d.comparisons.length && <Card><p className="muted">No comparison is declared: every LOW and MEDIUM pack goes to its tier&apos;s model.</p></Card>}
+            {!d.comparisons.length && <Card><p className="muted">No comparison is declared{d.task_routing ? "" : <>: every LOW and MEDIUM pack goes to its tier&apos;s model</>}.</p></Card>}
           </>
         )}
         <Lookup />

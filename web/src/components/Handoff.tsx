@@ -12,10 +12,10 @@ type Handoff = Json<"/audit/work/handoff">;
 type State = { open: boolean; busy: boolean; error: string; copied: boolean; got: Handoff | null; link: string; repo: string };
 const CLOSED: State = { open: false, busy: false, error: "", copied: false, got: null, link: "", repo: "" };
 
-/** "3 left out (status is claimed; no such pack)", or "". */
+/** "3 left out (status is claimed; no such pack)", or "". A reason's date is dropped, so one reason is said once. */
 export function skippedNote(skipped: Handoff["skipped"]): string {
   if (!skipped.length) return "";
-  const whys = [...new Set(skipped.map((s) => s.why.split(":")[0]))];
+  const whys = [...new Set(skipped.map((s) => (s.why.split(":")[0] ?? "").replace(/ \(\d{4}-\d\d-\d\d\)$/, "")))];
   return `${int(skipped.length)} left out (${whys.join("; ")})`;
 }
 

@@ -42,6 +42,16 @@ def test_a_finding_near_an_open_pack_on_the_same_file_is_known():
     assert weekly_hunt.known_or_new({"file": "src/z.py", "line": 5}, "a", index) == "new"  # another repo's
 
 
+def test_a_finding_is_known_by_an_open_pack_that_carries_the_mirrors_absolute_path():
+    index = [{"repo": "a", "file_path": "/home/x/mirrors/a/src/x.py", "line": 40, "status": "open"},
+             {"repo": "a", "file_path": "/home/x/mirrors/a/.github/ci.yml", "line": 3, "status": "open"}]
+    assert weekly_hunt.known_or_new({"file": "src/x.py", "line": 47}, "a", index) == "known"
+    assert weekly_hunt.known_or_new({"file": "/home/y/mirrors/a/src/x.py", "line": 47}, "a", index) == "known"
+    assert weekly_hunt.known_or_new({"file": ".github/ci.yml", "line": 3}, "a", index) == "known"
+    assert weekly_hunt.known_or_new({"file": "src/x.py", "line": 70}, "a", index) == "new"
+    assert weekly_hunt.known_or_new({"file": "x.py", "line": 40}, "a", index) == "new"  # another file of that name
+
+
 def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, repos: list[SimpleNamespace]) -> Path:
     import auditor.config as ac
     import conductor.publish as pub

@@ -163,6 +163,17 @@ def _no_real_merge_app(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_chancellor_forge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Chancellor's digest reads GitHub: in a test it finds no credential, from the shell or a ``gh`` login, and
+    nothing another test's read kept. Tests of the reads give it a token and a fake GitHub."""
+    from auditor import chancellor_forge
+
+    monkeypatch.setattr(chancellor_forge, "github_token", lambda: "")
+    monkeypatch.setattr(chancellor_forge, "_gh_login_token", lambda: "")
+    chancellor_forge.forget()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_mirror_sync(monkeypatch: pytest.MonkeyPatch) -> None:
     """The pack loop fetches a repo's mirror before its first session (``pack_loop.MirrorSync``): in a test that
     would reach the network, or clone into the test home. Every test's fetch succeeds without git; tests of the fetch

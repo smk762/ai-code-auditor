@@ -36,6 +36,8 @@ Evidence kind      Resolves when
 ``structure``      Structural packs (``module_cycle``, ``private_import``, #154): the scan finds the
                    violation on the dev tree and not on the patched one (``structure.judge``), **and**
                    the tests ran. A waiver stands in for the tests, never for the structure.
+                   A shared-helper copy (``cortex_dedupe``) is judged the same way: the rule that reported it
+                   finds it on dev and not on the patched tree (``shared_helpers.judge``).
 ``waiver``         The caller gave ``evidence_waiver`` with a reason (≥ 20 characters), e.g.
                    the behaviour needs hardware or a live service, **and nothing above holds**: the
                    run is judged without the waiver first, and evidence it shows is what is recorded
@@ -80,7 +82,9 @@ logger = logging.getLogger(__name__)
 
 REPRO_KINDS = frozenset({"bug", "security", ""})  # "" = a finding pack from before finding_type was stored
 STRUCTURE_KINDS = frozenset({"module_cycle", "private_import"})  # judged by structure.judge (#154)
-FINDING_PACK_EXCLUDE = frozenset({"world_model", "architecture", "extraction", "invariants", "cortex_dedupe"}) | STRUCTURE_KINDS
+# Resolved only on a scan's verdict that what the pack cites is gone with the patch.
+SCAN_JUDGED_KINDS = STRUCTURE_KINDS | {"cortex_dedupe"}  # cortex_dedupe: shared_helpers.judge
+FINDING_PACK_EXCLUDE = frozenset({"world_model", "architecture", "extraction", "invariants"}) | SCAN_JUDGED_KINDS
 MIN_WAIVER_CHARS = 20
 _OUTPUT_LIMIT = 6000
 # What a repro decision keeps of the tests it rested on (#261), so a reader later judges the test the bar ran.
@@ -1728,7 +1732,8 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
            relands_check: str = "", reland_reviewed: str = "",
            lint_only_why: list[str] | None = None, sources: frozenset[str] = frozenset()) -> Decision:
     """Resolved or unverified, for a validate_patch run that passed. *structure* is
-    ``structure.judge``'s verdict; a structural pack without one is never resolved.
+    ``structure.judge``'s verdict (``shared_helpers.judge``'s for a shared-helper copy); a pack of
+    ``SCAN_JUDGED_KINDS`` without one is never resolved.
     *tests* (``validator.pytest_counts``) is recorded, skips included; a run where nothing passed counts as no run.
     *relands* (``reland.check``) are recent reverts the patch puts back: the patch stays unverified, whatever
     the waiver, unless a person passes *reland_reviewed* (``reland.MIN_REVIEW_CHARS``+). *relands_check* is
@@ -1756,9 +1761,9 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         if hold := reland_hold(relands, reland_reviewed):
             return done("unverified", "none", hold)
         ev["reland_reviewed"] = reland_reviewed.strip()[:1000]
-    if pack.get("kind") in STRUCTURE_KINDS:
+    if pack.get("kind") in SCAN_JUDGED_KINDS:
         # Before the waiver and the docs/test-only shortcuts: none of them says the structure changed.
-        verdict = structure or {"gone": False, "reason": "the structure scan didn't run"}
+        verdict = structure or {"gone": False, "reason": "the scan for what the pack cites didn't run"}
         ev["structure"] = verdict
         if verdict.get("gone") is not True:
             return done("unverified", "none", str(verdict.get("reason") or "the violation is still there"))
