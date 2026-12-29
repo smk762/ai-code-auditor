@@ -231,6 +231,8 @@ def test_infer_pool_explicit_and_historical_fallbacks(tmp_path: Path) -> None:
     repo_samples = lc.load_sample_comparisons()
     assert {"low-cheap-4way-1", "low-flash-1", "low-openrouter-1"} <= repo_samples
     assert lc.infer_pool({"comparison": "low-openrouter-1"}) == "trial"
+    # an explicit empty list means no fixed samples at all, not the config's
+    assert lc.infer_pool({"comparison": "low-openrouter-1"}, sample_comparisons=frozenset()) == "regular_share"
     assert lc.infer_pool({"comparison": "low-flash-1"}) == "trial"
     assert lc.infer_pool({"comparison": "low-luna-1"}) == "regular_share"
     assert lc.infer_pool({"comparison": "outside-medium"}) == "regular_share"
