@@ -278,7 +278,7 @@ def test_recover_cleans_up_after_a_dead_run(tmp_path, monkeypatch):
         def release(self, pack_id, current, note):
             released.append((pack_id, current))
 
-    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a, **_k: "")
     monkeypatch.setattr("auditor.agent_pack.load_pack", lambda _o, pid: {"status": "claimed"})
     done = pack_loop.recover(tmp_path / "out", FakeApi("http://x", "t"), {"r": co})
     assert done == ["r: fix/pack-loop-r-dead"] and released == [("pack-r-dead", "claimed")]
@@ -1149,7 +1149,7 @@ def _work_one(tmp_path, monkeypatch, pick, res=None, **kw):
     monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
     monkeypatch.setattr(pack_loop, "run_session", session)
     monkeypatch.setattr(pack_loop, "session_metrics", lambda _p: ({}, []))
-    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b: "")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b, **_k: "")
     monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
     import auditor.agent_pack as ap
     monkeypatch.setattr(ap, "load_pack", lambda _o, _pid: {"status": "open"})
@@ -1445,7 +1445,7 @@ def _crashing_work_one(tmp_path, monkeypatch, *, release_fails=False):
 
     monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
     monkeypatch.setattr(pack_loop, "run_session", session)
-    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b: "")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b, **_k: "")
     monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *a: removed.append(a) or True)
     import auditor.agent_pack as ap
     monkeypatch.setattr(ap, "load_pack", lambda _o, _pid: {"status": "claimed"})
@@ -1492,7 +1492,7 @@ def test_recover_keeps_the_worktree_until_its_claim_is_released(tmp_path, monkey
             raise ValueError("bad pack json")
         return {"status": "claimed"}
 
-    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a, **_k: "")
     monkeypatch.setattr("auditor.agent_pack.load_pack", load)
     done = pack_loop.recover(tmp_path / "out", FakeApi("http://x", "t"), {"r": co})
     assert done == ["r: fix/pack-loop-r-ok"] and released == ["pack-r-ok"]
@@ -2735,3 +2735,148 @@ def test_ci_pass_never_reverts_a_pr_marked_merged_by_another_pass(tmp_path):
     assert "merged" in by_url["u/2"].error
     prs = json.loads((out / "pack_loop" / "prs.json").read_text())
     assert prs["u/2"]["state"] == "merged" and prs["u/2"]["fixes"] == 0
+
+
+# ── a second attempt at a pack whose first PR was closed ─────────────────────
+
+RETRY = "pack-r-again"
+RETRY_BRANCH = "fix/pack-loop-r-again"
+
+
+def _closed_attempt(tmp_path, monkeypatch, *, state="CLOSED"):
+    """A pack's first attempt: its worktree, its pushed branch and its PR, now *state*. Returns the checkout, git,
+    the worktree and the PR rows GitHub answers with (by ``head`` or ``base``)."""
+    co, git = _origin_checkout(tmp_path)
+    wt, branch = pack_loop.make_worktree(co, RETRY)
+    assert branch == RETRY_BRANCH
+    (wt / "fix.py").write_text("x = 1\n")
+    git(wt, "add", "fix.py")
+    git(wt, "commit", "-q", "-m", "first try")
+    git(wt, "push", "-q", "-u", "origin", branch)
+    head = git(wt, "rev-parse", "HEAD").strip()
+    git(tmp_path / "origin.git", "update-ref", "refs/pull/7/head", head)
+    rows = {"head": [{"url": "https://github.com/o/r/pull/7", "number": 7, "state": state, "headRefOid": head,
+                      "createdAt": "2026-12-20T10:00:00Z", "isCrossRepository": False}], "base": []}
+    monkeypatch.setattr(pack_loop.agent_box, "branch_prs", lambda _b, *, of="head", **_k: rows[of])
+    return co, git, wt, rows
+
+
+def _remote_head(co, git) -> str:
+    return git(co, "ls-remote", "origin", f"refs/heads/{RETRY_BRANCH}").split("\t")[0].strip()
+
+
+@pytest.mark.parametrize("state", ["CLOSED", "MERGED"])
+def test_a_closed_attempts_leftovers_go_so_the_next_attempt_starts_and_pushes(tmp_path, monkeypatch, state):
+    co, git, wt, _ = _closed_attempt(tmp_path, monkeypatch, state=state)
+    assert pack_loop.worktree_left(co, RETRY)
+    assert pack_loop.clear_closed_attempt(co, RETRY) == "" and not wt.exists() and not _remote_head(co, git)
+    assert pack_loop.worktree_left(co, RETRY) == ""
+    again, branch = pack_loop.make_worktree(co, RETRY)
+    git(again, "commit", "-q", "--allow-empty", "-m", "second try")
+    git(again, "push", "-q", "-u", "origin", branch)  # no force
+    assert _remote_head(co, git) == git(again, "rev-parse", "HEAD").strip()
+
+
+@pytest.mark.parametrize("case, says", [
+    ("dirty", "uncommitted"), ("unpushed", "commits that no closed PR has"), ("pushed later", "origin's"),
+    ("open", "still open"), ("unknown", "couldn't list"), ("stacked", "based on")])
+def test_a_closed_attempts_leftovers_stay_while_anything_could_be_lost(tmp_path, monkeypatch, case, says):
+    co, git, wt, rows = _closed_attempt(tmp_path, monkeypatch)
+    if case == "dirty":
+        (wt / "wip.py").write_text("y = 2\n")
+    elif case in ("unpushed", "pushed later"):
+        git(wt, "commit", "-q", "--allow-empty", "-m", "more")
+        if case == "pushed later":
+            git(wt, "push", "-q")
+    elif case == "open":
+        rows["head"][0]["state"] = "OPEN"
+    elif case == "unknown":
+        rows["head"] = None
+    else:
+        rows["base"] = [{"url": "https://github.com/o/r/pull/8"}]
+    before = (_remote_head(co, git), git(wt, "rev-parse", "HEAD"))
+    why = pack_loop.clear_closed_attempt(co, RETRY)
+    assert why.startswith("worktree_left:") and says in why
+    assert wt.exists() and (_remote_head(co, git), git(wt, "rev-parse", "HEAD")) == before
+
+
+def test_a_boxed_attempt_needs_only_the_remote_branch_gone(tmp_path, monkeypatch):
+    co, git, wt, _ = _closed_attempt(tmp_path, monkeypatch)
+    (wt / "wip.py").write_text("y = 2\n")
+    assert pack_loop.clear_closed_attempt(co, RETRY, boxed=True) == ""
+    assert not _remote_head(co, git) and (wt / "wip.py").exists()
+
+
+def test_a_worktree_whose_directory_is_gone_and_a_head_never_fetched_are_cleared(tmp_path, monkeypatch):
+    import shutil
+
+    co, git, wt, rows = _closed_attempt(tmp_path, monkeypatch)
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+    git(other, "checkout", "-q", RETRY_BRANCH)
+    git(other, "commit", "-q", "--allow-empty", "-m", "a CI fix from elsewhere")
+    git(other, "push", "-q")
+    rows["head"][0]["headRefOid"] = head = git(other, "rev-parse", "HEAD").strip()
+    git(tmp_path / "origin.git", "update-ref", "refs/pull/7/head", head)
+    shutil.rmtree(wt)
+    assert pack_loop.clear_closed_attempt(co, RETRY) == "" and not _remote_head(co, git)
+    assert pack_loop.make_worktree(co, RETRY)[0] == wt
+
+
+def test_only_an_open_raised_pack_has_its_closed_attempt_cleared_before_its_session(tmp_path, monkeypatch):
+    from auditor import pre_escalation
+
+    asked = []
+    monkeypatch.setattr(pack_loop.agent_box, "wanted", lambda: False)
+    monkeypatch.setattr(pack_loop, "clear_closed_attempt",
+                        lambda _c, pid, **_k: asked.append(pid) or "worktree_left: the closed attempt's work")
+    monkeypatch.setattr(pre_escalation, "is_pack_escalated", lambda _o, pid: pid == "p0")
+    rep = _run(tmp_path, 2, worker=_worker({}, {"p0", "p1"}), sync=lambda _repo: "", holds=lambda *_a: "")
+    assert asked == ["p0"] and [o.pick.id for o in rep.outcomes] == ["p1"]
+    assert rep.preflight[0].preflight.startswith("worktree_left:")
+
+
+@pytest.mark.parametrize("opened, claimed, freed", [
+    ("before", "now", True),  # an earlier attempt's PR doesn't keep a dead session's claim
+    ("after", "now", False),  # the dead session's own PR does
+    ("before", "later", False),  # the worktree is older than the claim: someone else holds that
+])
+def test_recover_tells_a_dead_sessions_pr_from_an_earlier_attempts(tmp_path, monkeypatch, opened, claimed, freed):
+    from datetime import UTC, datetime, timedelta
+
+    co, _git_ = _origin_checkout(tmp_path)
+    wt, _ = pack_loop.make_worktree(co, RETRY)
+    now = datetime.now(UTC)
+    at = now if claimed == "now" else now + timedelta(hours=2)
+    created = now - timedelta(days=2) if opened == "before" else at + timedelta(minutes=1)
+    row = {"url": "https://github.com/o/r/pull/7", "createdAt": created.isoformat(), "isCrossRepository": False,
+           "state": "MERGED", "number": 7}
+    monkeypatch.setattr(pack_loop.agent_box, "branch_prs", lambda *_a, **_k: [row])
+    pack = {"status": "in_progress", "status_history": [
+        {"status": "claimed", "at": (now - timedelta(days=3)).isoformat()},
+        {"status": "open", "at": (now - timedelta(days=1)).isoformat()},
+        {"status": "claimed", "at": at.isoformat()},
+        {"status": "in_progress", "at": (at + timedelta(minutes=9)).isoformat()}]}
+    monkeypatch.setattr("auditor.agent_pack.load_pack", lambda _o, _pid: pack)
+    released = []
+
+    class FakeApi(pack_loop.Api):
+        def release(self, pack_id, current, note):
+            released.append(pack_id)
+
+    pack_loop.recover(tmp_path / "out", FakeApi("http://x", "t"), {"r": co})
+    assert released == ([RETRY] if freed else []) and wt.exists() is not freed
+
+
+def test_a_host_session_is_not_credited_with_an_earlier_attempts_or_a_forks_pr(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    rows = [{"url": "https://github.com/o/r/pull/9", "createdAt": "2026-12-27T10:00:00Z", "isCrossRepository": True},
+            {"url": "https://github.com/o/r/pull/7", "createdAt": "2026-12-20T10:00:00Z", "isCrossRepository": False}]
+    seen = []
+    monkeypatch.setattr(pack_loop.agent_box.subprocess, "run",
+                        lambda cmd, **kw: seen.append((cmd, kw["cwd"])) or subprocess.CompletedProcess(cmd, 0, json.dumps(rows), ""))
+    start = datetime(2026, 12, 27, 9, 0, tzinfo=UTC)
+    assert pack_loop.pr_for(tmp_path, RETRY_BRANCH, since=start) == ""
+    assert pack_loop.pr_for(tmp_path, RETRY_BRANCH) == "https://github.com/o/r/pull/7"
+    assert seen[0][1] == tmp_path and "--repo" not in seen[0][0]

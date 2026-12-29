@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -45,6 +46,9 @@ HOSTED_AGENT_PREFIXES: tuple[str, ...] = ("claude-code:", "fix-loop:")
 TIER_UP_STATES: frozenset[str] = frozenset({"red", "conflict", "test_missing", "review", "failed", "no_patch"})
 IN_FAMILY_RETRYABLE_STATES: frozenset[str] = frozenset({"red", "conflict", "test_missing", "failed"})
 
+STATE_READS = 3  # of a PR just closed, until GitHub says it is
+STATE_WAIT_S = 2.0
+
 MAX_DIFF_CHARS = 8_000
 MAX_DETAIL_CHARS = 4_000
 SENIOR_MAX_TOKENS = 1536
@@ -61,7 +65,7 @@ _PROVIDER_PREFIX_RE = re.compile(
 )
 
 SeniorVerdict = Literal["retry_in_family", "escalate_human"]
-PreEscalationAction = Literal["tier_up", "retry_in_family", "escalate_human"]
+PreEscalationAction = Literal["tier_up", "retry_in_family", "escalate_human", "none"]
 SeniorLlmFn = Callable[[str, str], str | tuple[str, float] | Mapping[str, Any] | None]
 
 
@@ -103,6 +107,7 @@ class PreEscalationDecision:
     fix_hint: str = ""
     consult: SeniorConsult | None = None
     escalations: tuple[PackEscalation, ...] = ()
+    not_requeued: tuple[str, ...] = ()  # packs of a tier-up that are still not ``open``
 
 
 # ── Frontier vs lower-tier classification ────────────────────────────────────
@@ -413,9 +418,24 @@ def has_retry_grant(output_dir: str | Path | None, pr_url: str) -> bool:
 
 # ── Option A: Abandon & Re-Queue One Tier Up ─────────────────────────────────
 
+def _opened_outside_the_loop(output_dir: str | Path, pr_url: str) -> bool:
+    """Whether an interactive agent opened *pr_url*: the scanner adopted it (``source: registered``), or it is
+    registered (``prs_opened.jsonl``) and the loop has no record of its own. The loop's PRs may be registered too."""
+    if tracked := read_tracked_pr(output_dir, pr_url):
+        return tracked.get("source") == "registered"
+    from auditor import merge_trust, opened_prs
+
+    m = re.fullmatch(r"https://github\.com/([^/]+/([^/]+))/pull/(\d+)", pr_url)
+    if not m:
+        return False
+    return any(str(r.get("pr")) == m[3] and (str(r.get("repo")) == m[2] or merge_trust.github_slug(str(r.get("repo"))) == m[1])
+               for r in opened_prs.records(output_dir))
+
+
 def can_tier_up(
     output_dir: str | Path,
     *,
+    pr_url: str,
     author: str,
     model: str,
     pack_ids: Sequence[str],
@@ -425,11 +445,17 @@ def can_tier_up(
     routing_cfg: Any = None,
 ) -> tuple[bool, str]:
     """Whether this PR is eligible for Option A (close PR + re-queue pack(s) at ``HIGH`` tier)."""
+    from auditor import agent_pack
+
     cleaned_packs = [str(pid).strip() for pid in pack_ids if str(pid).strip()]
     if not cleaned_packs:
         return False, "PR names no packs to re-queue"
     if not is_hosted_agent(author):
         return False, f"author {author or 'unknown'!r} is not a hosted agent"
+    if _opened_outside_the_loop(output_dir, pr_url):
+        return False, "an interactive agent opened the PR, so it is not the loop's to close"
+    if missing := [pid for pid in cleaned_packs if agent_pack.load_pack(output_dir, pid) is None]:
+        return False, f"no such pack(s) to re-queue: {', '.join(missing)}"
     if is_frontier_agent(author, routing_cfg) or is_frontier_agent(model, routing_cfg):
         return False, f"{author or model} is already a frontier model"
     if relands:
@@ -459,14 +485,14 @@ def tier_up_comment(
     body = (
         f"**Pre-escalation tier-up** (closing PR without `needs-human`): `{who}` exhausted retries "
         f"({reason}).\n\n"
-        f"Re-queuing {packs_md} as `open` with minimum routing tier `HIGH` so a frontier model starts fresh "
-        "on the next pass. Sunk spend on this closed PR remains attributed to the original agent."
+        f"Once it is closed, the loop sets {packs_md} back to `open` with minimum routing tier `HIGH`, so a frontier "
+        "model starts fresh on a later pass. Sunk spend on this closed PR remains attributed to the original agent."
     )
     return secret_screen.redact(body, where=f"pre-escalation tier-up comment {pr_url}")
 
 
 def _reset_pack_open(output_dir: str | Path, pack_id: str, note: str) -> None:
-    """Reset *pack_id* back to ``open`` locally, tolerating absent pack files in test/minimal environments."""
+    """Reset *pack_id* back to ``open`` locally. A failure is logged; the caller checks the status (``not_requeued``)."""
     from auditor import agent_pack
 
     try:
@@ -478,7 +504,7 @@ def _reset_pack_open(output_dir: str | Path, pack_id: str, note: str) -> None:
             repair_updates={"draft_pr_url": ""},
         )
     except (OSError, ValueError, agent_pack.PackStatusConflict) as exc:
-        logger.info("pre-escalation: could not reset local pack %s to open: %s", pack_id, exc)
+        logger.warning("pre-escalation: could not reset local pack %s to open: %s", pack_id, exc)
 
 
 def execute_tier_up(
@@ -847,6 +873,16 @@ def consult_senior(
 
 # ── Unified Option A + Option B gate ─────────────────────────────────────────
 
+def _read_state(pr_state_fn: Callable[[], str]) -> str:
+    """``open``, ``merged`` or ``closed`` as the forge says now; "" when it can't be read."""
+    try:
+        state = str(pr_state_fn() or "").lower()
+    except Exception as exc:
+        logger.warning("pre-escalation: could not read the PR's state: %s", exc, exc_info=True)
+        return ""
+    return state if state in ("open", "merged", "closed") else ""
+
+
 def evaluate_pre_escalation(
     output_dir: str | Path,
     *,
@@ -863,14 +899,20 @@ def evaluate_pre_escalation(
     diff_excerpt: str = "",
     failure_detail: str = "",
     close_pr_fn: Callable[[str], bool] | None = None,
+    pr_state_fn: Callable[[], str] | None = None,
     routing_cfg: Any = None,
     senior_llm_fn: SeniorLlmFn | None = None,
 ) -> PreEscalationDecision:
-    """Evaluate Option A (tier-up) then Option B (senior counsel) before stamping ``needs-human``."""
+    """Evaluate Option A (tier-up) then Option B (senior counsel) before stamping ``needs-human``.
+
+    Option A needs *pr_state_fn*, the PR's state on the forge: it acts only on a PR that is open just before, and
+    touches no pack unless it is closed, not merged, just after. Closing a merged PR is no error on GitHub. A PR no
+    longer open, or whose state can't be read, gets ``none``: the caller does nothing to it."""
     # Option A: Abandon & re-queue one tier up for eligible non-frontier hosted PRs.
-    if state in TIER_UP_STATES and close_pr_fn is not None:
+    if state in TIER_UP_STATES and close_pr_fn is not None and pr_state_fn is not None:
         eligible, _why = can_tier_up(
             output_dir,
+            pr_url=pr_url,
             author=author,
             model=model,
             pack_ids=pack_ids,
@@ -880,6 +922,28 @@ def evaluate_pre_escalation(
             routing_cfg=routing_cfg,
         )
         if eligible:
+            after = before = _read_state(pr_state_fn)
+            if before != "open":
+                return PreEscalationDecision(
+                    action="none", reason=f"no tier-up: the PR is {before or 'in a state GitHub did not tell'}")
+
+            def close_and_check(body: str) -> bool:
+                nonlocal after
+                try:
+                    said = close_pr_fn(body)
+                except Exception as exc:
+                    logger.warning("pre-escalation: closing %s raised: %s", pr_url, exc, exc_info=True)
+                    said = False
+                for n in range(STATE_READS):
+                    if n:
+                        time.sleep(STATE_WAIT_S)
+                    after = _read_state(pr_state_fn)
+                    if after in ("closed", "merged") or (after == "open" and not said):
+                        break
+                else:
+                    after = ""  # the close went through and GitHub doesn't show it: nobody knows
+                return after == "closed"
+
             escalations = execute_tier_up(
                 output_dir,
                 pr_url=pr_url,
@@ -887,8 +951,11 @@ def evaluate_pre_escalation(
                 model=model,
                 pack_ids=pack_ids,
                 reason=reason,
-                close_pr_fn=close_pr_fn,
+                close_pr_fn=close_and_check,
             )
+            if escalations is None and after != "open":
+                return PreEscalationDecision(
+                    action="none", reason=f"no tier-up: after the close the PR is {after or 'in a state GitHub did not tell'}")
             # None means the PR was not closed (close failed, or nothing to re-queue).
             # A list — even an empty one — means close_pr_fn already abandoned the PR.
             # Do not fall through to Option B: a retry comment would target that closed PR.
@@ -899,10 +966,17 @@ def evaluate_pre_escalation(
                     if recorded
                     else "closed PR for tier-up; no escalation records were written"
                 )
+                from auditor import agent_pack
+
+                stuck = tuple(e.pack_id for e in recorded
+                              if (agent_pack.load_pack(output_dir, e.pack_id) or {}).get("status") != "open")
+                if stuck:
+                    detail += f"; NOT set back to open: {', '.join(stuck)}"
                 return PreEscalationDecision(
                     action="tier_up",
                     reason=detail,
                     escalations=recorded,
+                    not_requeued=stuck,
                 )
 
     # Option B cap: at most 1 senior consult per pr_url.

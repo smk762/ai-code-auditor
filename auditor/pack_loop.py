@@ -1861,6 +1861,96 @@ def worktree_left(checkout: str | Path, pack_id: str) -> str:
             "(`ai-audit stranded` lists it)")
 
 
+def clear_closed_attempt(checkout: str | Path, pack_id: str, *, boxed: bool = False) -> str:
+    """Remove what a pack's closed attempt left under the branch name its next attempt uses, or say why it stays
+    (then the pack gets no session). A pack raised one tier is worked again from ``origin/dev`` on that same name, so
+    an old worktree or local branch stops the start, and an old remote branch would refuse the push.
+
+    Nothing that is only here is removed: a dirty worktree and a commit that is in neither a closed PR nor
+    ``origin/dev`` stay. The remote branch goes only while it still points at the head of a closed or merged PR,
+    whose commits GitHub keeps, and only when no open PR is based on it. A *boxed* attempt works in a clone of its
+    own, so for it only the remote branch matters."""
+    checkout = Path(checkout)
+    path, branch = _worktree_names(checkout, pack_id)
+    ref = f"refs/heads/{branch}"
+
+    def kept(why: str) -> str:
+        return f"{WORKTREE_LEFT}: the closed attempt's leftovers were kept: {why}"
+
+    try:
+        remote = _git(checkout, "ls-remote", "origin", ref).split("\t")[0].strip()
+        here = os.path.lexists(path) or bool(_git(checkout, "for-each-ref", ref).strip())
+        if not remote and not here:
+            return ""
+        prs = agent_box.branch_prs(branch, cwd=checkout)
+        if prs is None:
+            return kept(f"GitHub couldn't list the PRs of {branch}")
+        if live := [str(p.get("url")) for p in prs if p.get("state") not in ("CLOSED", "MERGED")]:
+            return kept(f"{live[0]} is still open")
+        heads = {str(p.get("headRefOid") or ""): int(p.get("number") or 0) for p in prs}
+        if remote and remote not in heads:
+            return kept(f"origin's {branch} has commits that no closed PR has")
+        if remote:
+            stacked = agent_box.branch_prs(branch, cwd=checkout, of="base", state="open")
+            if stacked is None or stacked:
+                return kept(f"an open PR is, or may be, based on {branch}")
+        with repo_git_lock(checkout):
+            if here and (why := _clear_local_attempt(checkout, path, branch, heads)) and not boxed:
+                return kept(why)
+            if remote:  # the lease: gone only while it still points at the PR's head
+                _git(checkout, "push", "-q", f"--force-with-lease={ref}:{remote}", "origin", f":{ref}")
+        return ""
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        logger.warning("pack-loop: couldn't clear %s's closed attempt: %s", pack_id, exc)
+        return kept(f"{type(exc).__name__}: {exc}"[:300])
+
+
+def _clear_local_attempt(checkout: Path, path: Path, branch: str, heads: Mapping[str, int]) -> str:
+    """Remove the worktree at *path* and the local *branch*, or say why not. *heads*: closed PRs' heads, with their
+    numbers."""
+    ref = f"refs/heads/{branch}"
+    trees = {}  # every worktree git knows, one whose directory is gone included: that one blocks the path too
+    for block in _git(checkout, "worktree", "list", "--porcelain").split("\n\n"):
+        row = dict(line.partition(" ")[::2] for line in block.splitlines())
+        if row.get("worktree"):
+            trees[Path(row["worktree"]).resolve()] = row.get("branch", "")
+    mine = trees.pop(path.resolve(), None)
+    exists = os.path.lexists(path)
+    if (exists or mine is not None) and mine != ref:
+        return f"{path.name} is not a worktree of {branch}"
+    if ref in trees.values():
+        return f"another worktree has {branch} checked out"
+    if exists and _git(path, "status", "--porcelain").strip():
+        return f"{path.name} has uncommitted changes"
+    sha = _git(checkout, "for-each-ref", "--format=%(objectname)", ref).strip()
+    if sha and not _in_closed_pr(checkout, sha, heads):
+        return f"{branch} has commits that no closed PR has"
+    if mine is not None:
+        _git(checkout, "worktree", "remove", str(path))  # git itself refuses a tree that got dirty since
+    if sha:
+        _delete_branch_at(checkout, branch, sha)
+    return ""
+
+
+def _in_closed_pr(checkout: Path, sha: str, heads: Mapping[str, int]) -> bool:
+    """Whether commit *sha* is in ``origin/dev`` or in one of the PR heads *heads*."""
+    def has(tip: str) -> bool:
+        try:
+            _git(checkout, "merge-base", "--is-ancestor", sha, tip)
+            return True
+        except subprocess.CalledProcessError:
+            return False
+
+    if sha in heads or has("origin/dev"):
+        return True
+    for head, number in heads.items():
+        with suppress(subprocess.CalledProcessError):  # a head this checkout never fetched: GitHub keeps it here
+            _git(checkout, "fetch", "-q", "origin", f"refs/pull/{number}/head")
+        if head and has(head):
+            return True
+    return False
+
+
 def _make_worktree(checkout: Path, pack_id: str) -> tuple[Path, str]:
     path, branch = _worktree_names(checkout, pack_id)
     try:
@@ -2204,9 +2294,28 @@ def remove_if_empty(checkout: str | Path, worktree: Path, branch: str) -> bool:
         return False
 
 
+def _claim_began(pack: Mapping[str, Any], worktree: Path) -> datetime | None:
+    """When the claim *pack* is under now was made, if *worktree* was made for that claim; else None. A worktree
+    older than the claim is an earlier attempt's, and the claim someone else's: maybe a live interactive agent's."""
+    began = None
+    for entry in reversed(pack.get("status_history") or []):
+        if not isinstance(entry, Mapping) or entry.get("status") not in CLAIMED:
+            break
+        began = work._ts(entry.get("at"))
+    if began is None:
+        return None
+    try:  # git writes `commondir` once, when it makes the worktree
+        git_dir = Path(_git(worktree, "rev-parse", "--absolute-git-dir").strip())
+        made = datetime.fromtimestamp((git_dir / "commondir").stat().st_mtime, UTC)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return began if made >= began - agent_box.PR_CLOCK_SKEW else None
+
+
 def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[str]:
     """Clean up after a run that died mid-session. Called under the run lock, so no session of ours is live: each
-    loop worktree with nothing in it and no PR is removed, and its pack, if still claimed, is released."""
+    loop worktree with nothing in it and no PR is removed, and its pack, if still claimed, is released. A PR from
+    before that claim is an earlier attempt's (:func:`_claim_began`), so it doesn't keep the dead session's claim."""
     from auditor import stranded
     from auditor.agent_pack import load_pack
 
@@ -2218,11 +2327,16 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
             continue
         for wt in trees:
             branch = str(getattr(wt, "branch", "") or "").removeprefix("refs/heads/")
-            if not branch.startswith(BRANCH_PREFIX) or pr_for(Path(wt.path), branch):
-                continue
-            pack_id = "pack-" + branch.removeprefix(BRANCH_PREFIX)
-            if not _is_empty(Path(wt.path)):
+            if not branch.startswith(BRANCH_PREFIX) or not _is_empty(Path(wt.path)):
                 continue  # work in it: the stranded sweep reports it, a person decides
+            pack_id = "pack-" + branch.removeprefix(BRANCH_PREFIX)
+            try:
+                since = _claim_began(load_pack(output_dir, pack_id) or {}, Path(wt.path))
+            except Exception as exc:  # one bad pack must not stop the others' recovery
+                logger.warning("pack-loop: couldn't read %s, keeping its worktree: %s", pack_id, exc, exc_info=True)
+                continue
+            if pr_for(Path(wt.path), branch, since=since):
+                continue
             # release first, remove after: the worktree is what brings this pack back to the next pass, so it
             # goes only once the claim is freed (a failed release keeps it for a retry)
             try:
@@ -2242,14 +2356,9 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
     return done
 
 
-def pr_for(worktree: Path, branch: str) -> str:
-    try:
-        out = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "--limit", "1"],
-                             cwd=worktree, capture_output=True, **LENIENT_TEXT, timeout=60, check=False).stdout
-        rows = json.loads(out or "[]")
-        return str(rows[0]["url"]) if rows else ""
-    except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError):
-        return ""
+def pr_for(worktree: Path, branch: str, *, since: datetime | None = None) -> str:
+    """The PR a host session opened from *branch* since *since*: :func:`agent_box.pr_for`, in *worktree*'s repo."""
+    return agent_box.pr_for("", branch, since=since, cwd=worktree)
 
 
 # ── what a session ran: read from its transcript ─────────────────────────────
@@ -2427,8 +2536,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 box_ran = False
             o.box_refused = bool(res.get("box_fault"))
             o.started = not (res.get("box_refused") or o.box_refused)
-        o.pr_url = (agent_box.pr_for(box.slug, branch, since=datetime.fromisoformat(o.started_at))
-                    if box is not None else pr_for(wt, branch))
+        since = datetime.fromisoformat(o.started_at)
+        o.pr_url = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
         o.limited = o.billing == "plan" and usage_limited(res)
         o.refused = provider_refused(res)
         o.outage = "" if o.box_refused else session_outage(res, o.billing)
@@ -3183,6 +3292,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 def _do_close(body: str) -> bool:
                     return close_fn(url, co_path, body)
 
+                def _forge_state() -> str:
+                    return str(view(url).get("state") or "")
+
                 pr_head = str(pr_view.get("headRefOid") or "")
                 pr_branch = str(p.get("branch") or pr_view.get("headRefName") or "")
                 diag_parts: list[str] = []
@@ -3217,12 +3329,19 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     diff_excerpt=diag_diff,
                     failure_detail=diag_detail,
                     close_pr_fn=_do_close,
+                    pr_state_fn=_forge_state,
                     routing_cfg=routing_cfg,
                     senior_llm_fn=senior_llm_fn,
                 )
                 if decision.action == "tier_up":
                     r.action = "tier_up"
                     p["state"] = "closed"
+                    if decision.not_requeued:
+                        r.error = decision.reason[:500]
+                    handled_exhausted = True
+                elif decision.action == "none":  # not open any more, or nobody can say: told below, or the next pass's
+                    r.action, r.error = "left", decision.reason[:500]
+                    now = reread(out, url, state, view)
                     handled_exhausted = True
                 elif decision.action == "retry_in_family":
                     comment_fn(url, co_path, decision.comment)
@@ -4531,6 +4650,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 # the rest of the plan's would be refused too (not a miss)
                 return _No("plan_limited", "the plan refused a session tonight")
             boxed = harness_for(on) != OUTSIDE_TOOL and agent_box.wanted()
+            if pick.status == "open" and pre_escalation.is_pack_escalated(out, pick.id) and (
+                    why := clear_closed_attempt(pick.checkout, pick.id, boxed=boxed)):
+                skip_preflight(out, rep, pick, why, feedback=False)
+                return _SKIP  # nothing spent: not a session, not a miss
             if not boxed and (why := worktree_left(pick.checkout, pick.id)):  # a box has a clone of its own
                 skip_preflight(out, rep, pick, why, feedback=False)
                 return _SKIP  # nothing spent: not a session, not a miss

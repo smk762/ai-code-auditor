@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
+  branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
+  that has merged, or closes a PR an interactive agent opened.
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
 
