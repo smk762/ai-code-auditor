@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   An event that needs an acknowledgement and an autonomy suspension still stay open.
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
+- **Shared-helper copy packs resolve only when the copy is gone:** `validate_patch` runs the rule that reported the
+  copy on dev and on the patched tree, and a renamed, moved or exempted copy stays `unverified`. A resolved pack
+  reopens when its PR merged and `dev` still holds the copy, or its PR was closed unmerged; while that isn't known it
+  stays resolved and the emit names it.
 - **Chancellor:** the API reads GitHub itself instead of through `gh`, which its image doesn't have, so PRs that need
   the owner show there. A feed that couldn't be read is named in `unread_feeds` with the reason and its count is null,
   not 0. "Defer until it changes" now holds until the item changes, and is refused when its state couldn't be read;
