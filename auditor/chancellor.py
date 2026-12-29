@@ -1862,7 +1862,7 @@ def _merge_llm_counsel(
                         id=opt_id,
                         label=str(ro["label"]),
                         tradeoffs=str(ro.get("tradeoffs") or ""),
-                        recommended=bool(ro.get("recommended", False)),
+                        recommended=ro.get("recommended") is True,  # bool("false") is True: only a real true counts
                         # Never accept model-supplied action strings: map known option ids to the card's deterministic actions.
                         action=allowed_actions[opt_id],
                     )

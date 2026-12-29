@@ -244,6 +244,22 @@ def test_a_post_merge_command_with_shell_syntax_never_becomes_a_card(tmp_path: P
     assert build_digest(tmp_path, sources=sources).cards == ()
 
 
+def test_a_recommended_flag_the_model_sent_as_text_is_not_taken_as_true(tmp_path: Path) -> None:
+    sources = FakeSources(open_prs=[_pr(10, title="Multi-blocker")])
+    item_id = "pr:ai-code-auditor#10"
+
+    def counsel(_model: str, _prompt: str) -> str:
+        # "false" is text: a model that sends it means not recommended
+        options = [{"id": "approve_and_unblock", "label": "Approve now", "recommended": "false",
+                    "action": "gh pr review 10 --approve"}]
+        return json.dumps({"cards": {item_id: {"counsel": "Approve", "options": options}}})
+
+    digest = build_digest(tmp_path, sources=sources, llm_complete=counsel)
+    card = next(c for c in digest.cards if c.item_id == item_id)
+    approve = next(o for o in card.options if o.id == "approve_and_unblock")
+    assert approve.label == "Approve now" and approve.recommended is False
+
+
 def test_shell_in_a_harness_change_value_is_refused_and_a_plain_value_is_quoted(tmp_path: Path) -> None:
     def first(change: str):
         body = f'ai-audit harness-change add --component guard --change "{change}" --metric=manual:review --better up'
