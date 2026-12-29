@@ -293,13 +293,13 @@ class Verdict:
 
 def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
     """``(add, remove)`` to bring labels *current* to verdict *v*. Changes nothing when the PR couldn't be read.
-    Respects ``hold-lifted`` by not re-adding ``needs-human`` or ``touches-*``. Removes only evidence labels, and
+    Respects ``hold-lifted`` and ``approved-to-land`` by not re-adding ``needs-human`` or ``touches-*``: a person answered. Removes only evidence labels, and
     only when the evidence was read whole; the old ``awaiting-evidence`` goes once its replacement is on (on a draft,
     once proven). Whether a proven draft is marked ready is ``may_ready``'s call, not this one's."""
     if not v.readable:
         return [], []
     have = {c.lower() for c in current}
-    lifted = HOLD_LIFTED in have
+    lifted = HOLD_LIFTED in have or APPROVED_TO_LAND in have
     add = [
         n for n in v.want
         if n.lower() not in have and not (lifted and (n == NEEDS_HUMAN or n in TOUCHES))

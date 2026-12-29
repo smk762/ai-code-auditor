@@ -52,7 +52,7 @@ class FakeGitHub:
         self.commits[head] = ((f"c{number}",), ["base"])
         self.prs[number] = {"number": number, "head": head, "state": "open", "draft": False, "mergeable": True, "ci": "SUCCESS",
                             "labels": [landing_queue.LABEL], "reviews": [], "fork": False, "pushed": pushed,
-                            "events": events or [_label(at=-30 + number)], "files": {f"src/f{number}.py", *files}, **kw}
+                            "events": events or [_label(at=-30 + number)], "retargeted": [], "files": {f"src/f{number}.py", *files}, **kw}
         return self.prs[number]
 
     def land_by_hand(self, change: str) -> None:
@@ -70,7 +70,8 @@ class FakeGitHub:
 
         return {"nodes": [{
             "number": n, "title": f"Change {n}", "isCrossRepository": p["fork"], "headRefOid": p["head"], "headRefName": f"b{n}",
-            "timelineItems": {"nodes": p["events"]},
+            "timelineItems": {"nodes": p["events"]}, "retargets": {"nodes": [{"createdAt": _at(t)} for t in p["retargeted"]]},
+            "labels": {"nodes": [{"name": x} for x in p["labels"]]},
             "commits": {"nodes": [{"commit": {"oid": p["head"], "checkSuites": {"nodes": [
                 suite("Tests", "pull_request", p["pushed"], f"b{n}"), suite("PR schema", "pull_request", 5, f"b{n}"),
                 suite("Tests", "pull_request", 5, "another-branch"), {"createdAt": _at(5), "branch": None, "workflowRun": None},
@@ -296,7 +297,30 @@ def test_a_failure_dev_has_too_blames_nobody_and_the_fix_still_lands(world) -> N
     dev_ci = world.hub.dev_ci
     world.hub.dev_ci = lambda slug, sha: (_green if "c2" in world.hub.commits[sha][0] else dict)(dev_ci(slug, sha))
     world.run(2)
-    assert world.hub.dev == ("broken", "c1", "c2") and world.told == []
+    assert world.hub.dev == ("broken", "c2"), "the fix doesn't wait with the others"
+    world.run(3)
+    assert world.hub.dev == ("broken", "c2", "c1") and world.told == []
+
+
+@pytest.mark.parametrize("others", [4, 6])
+def test_the_fix_for_a_red_dev_lands_past_a_full_or_split_batch(world, others: int) -> None:
+    world.hub.land_by_hand("broken")
+    world.hub.bad = {"broken", "c2"}
+    dev_ci = world.hub.dev_ci
+    for n in range(1, others + 1):
+        world.hub.pr(n)
+    world.hub.conflicts = {frozenset({"c3", "c4"})}
+    world.run(4)
+    ran = len(world.hub.ci_runs)
+    world.run(3)
+    assert len(world.hub.ci_runs) == ran and world.told == [], "it waits, whatever its batch looked like"
+    world.hub.pr(9)
+    world.hub.bad = {"c2"}
+    world.hub.checks[world.hub.branches["dev"]] = [("Tests", "pytest", "FAILURE")]
+    world.hub.dev_ci = dev_ci
+    world.run(20)
+    assert set(world.hub.dev) >= {"broken", "c9", "c1", "c3"} and world.hub.dev[1] == "c9"
+    assert sorted(n for n, _ in world.told) == [2, 4], "2 fails CI, and 4 conflicts with 3 once that is on dev"
 
 
 def _green(commit: dict) -> dict:
@@ -318,6 +342,61 @@ def test_a_pr_that_conflicts_with_dev_leaves_and_one_that_conflicts_with_the_bat
     assert world.hub.dev == ("x", "c2", "c3")
 
 
+def test_ci_that_never_ends_for_one_pr_doesnt_hold_up_the_others(world) -> None:
+    for n in (1, 2):
+        world.hub.pr(n)
+    dev_ci = world.hub.dev_ci
+
+    def hangs(slug: str, sha: str) -> dict:
+        world.hub.running = "c1" in world.hub.commits[sha][0]
+        return dev_ci(slug, sha)
+    world.hub.dev_ci = hangs
+    world.run(200)
+    assert world.hub.dev == ("c2",) and [n for n, _ in world.told] == [1]
+
+
+@pytest.mark.parametrize("where", ["merge", "merge_into"])
+def test_a_pr_github_keeps_refusing_leaves_and_the_others_land(world, where: str) -> None:
+    for n in (1, 2):
+        world.hub.pr(n)
+    if where == "merge":
+        world.hub.merge_errors = [(1, 422)] * 9
+    else:
+        real = world.hub.merge_into
+
+        def refuse(slug: str, branch: str, sha: str, message: str) -> str:
+            if sha == "head1":
+                raise urllib.error.HTTPError("u", 422, "no", Message(), None)
+            return real(slug, branch, sha, message)
+        world.hub.merge_into = refuse
+    world.run(12)
+    assert world.hub.dev == ("c2",) and [n for n, _ in world.told] == [1]
+
+
+def test_a_dev_that_moves_while_the_prs_are_read_gets_nothing_untested(world) -> None:
+    world.hub.pr(1)
+    world.run()
+    approved = world.hub.approved
+    world.hub.approved = lambda slug: (world.hub.land_by_hand("x") if world.hub.dev == () else None, approved(slug))[1]
+    world.run()
+    assert world.hub.dev == ("x",)
+    world.run()
+    assert world.hub.dev == ("x", "c1")
+
+
+def test_a_pr_whose_commits_another_one_holds_keeps_its_place(world) -> None:
+    world.hub.pr(1)
+    world.hub.pr(2)
+    world.hub.commits["head1"] = (("c1", "c2"), ["base"])
+    merge_into = world.hub.merge_into
+    world.hub.merge_into = lambda slug, branch, sha, message: (
+        "" if set(world.hub.commits[sha][0]) <= set(world.hub.commits[world.hub.branches[branch]][0])
+        else merge_into(slug, branch, sha, message))
+    world.hub.bad = {"c1"}
+    world.run(8)
+    assert world.hub.dev == ("c2",) and [n for n, _ in world.told] == [1]
+
+
 def test_a_batch_ci_never_answers_is_built_again(world) -> None:
     world.hub.pr(1)
     world.hub.running = True
@@ -337,6 +416,7 @@ def test_a_batch_ci_never_answers_is_built_again(world) -> None:
     ({"pushed": -5}, "pushed_since"),
     ({"pushed": -29}, "pushed_since"),
     ({"fork": True}, "fork"),
+    ({"retargeted": [-5]}, "retargeted"),
     ({"mergeable": False}, "conflict"),
     ({"files": ("auditor/server_merge.py",)}, "code_owned"),
     ({"files": (".github/workflows/tests.yml",)}, "code_owned"),
@@ -354,8 +434,8 @@ def test_what_isnt_a_persons_approval_of_this_commit_leaves_and_never_lands(worl
     ({"ci": "PENDING"}, "ci_not_green"),
     ({"mergeable": None}, "mergeable_unknown"),
     ({"reviews": ["CHANGES_REQUESTED"]}, "changes_requested"),
-    ({"events": [_label(at=-20), _label("needs-human", at=-10)]}, "held"),
-    ({"events": [_label(at=-20), _label("human-only", at=-10)]}, "held"),
+    ({"events": [_label(at=-20), _label("needs-human", at=-10)], "labels": [landing_queue.LABEL, "needs-human"]}, "held"),
+    ({"events": [_label(at=-20), _label("human-only", at=-10)], "labels": [landing_queue.LABEL, "human-only"]}, "held"),
 ], ids=lambda v: v if isinstance(v, str) else None)
 def test_a_pr_that_isnt_ready_waits_with_its_label_on(world, kw: dict, code: str) -> None:
     world.hub.pr(1, **kw)
@@ -365,6 +445,12 @@ def test_a_pr_that_isnt_ready_waits_with_its_label_on(world, kw: dict, code: str
 
 def test_a_hold_the_approval_answered_doesnt_stop_it(world) -> None:
     world.hub.pr(1, events=[_label("needs-human", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "needs-human"])
+    world.run(2)
+    assert world.hub.dev == ("c1",)
+
+
+def test_a_hold_lifted_again_and_a_change_of_base_before_the_approval_dont_stop_it(world) -> None:
+    world.hub.pr(1, events=[_label(at=-20), _label("needs-human", at=-10)], retargeted=[-25])
     world.run(2)
     assert world.hub.dev == ("c1",)
 
@@ -425,7 +511,7 @@ def test_off_suspended_without_an_identity_or_in_a_profile_it_does_nothing(world
         m.setattr(suspension, "covering", lambda repo="", **kw: {"id": "sus-1", "reason": "a test"} if repo == "demo" else None)
         assert "suspended" in world.run()["repos"]["demo"]["stopped"]
     monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
-    assert "merge identity" in world.run()["repos"]["demo"]["stopped"]
+    assert "merge identity" in world.run()["repos"]["demo"]["failed"]
     assert world.hub.ci_runs == []
 
     def refused(what: str) -> None:
@@ -473,6 +559,9 @@ def test_the_summary_answers_the_trials_bar(world) -> None:
         world.hub.pr(n, events=[_label(at=-n)])
     world.run(2)
     got = landing_queue.summary(landing_queue.read_log(world.out), now=T0)
+    with (world.out / landing_queue.LOG_NAME).open("a") as f:
+        f.write('{"at": "2026')  # a line a crash cut short
+    assert landing_queue.status(world.out)["repos"]["demo"]["queue"] == []
     assert (got["landed_prs"], got["median_minutes"], got["batches"]["batch_landed"], got["not_as_tested"]) == (2, 4.5, 1, [])
     assert landing_queue.summary(landing_queue.read_log(world.out), now=T0 + timedelta(days=30))["landed_prs"] == 0
 
@@ -505,8 +594,8 @@ def test_a_pr_is_told_why_with_the_labels_token_never_the_merge_identity(world, 
     monkeypatch.setattr(awaiting_evidence, "GitHubHub", Hub)
     world.hub.pr(7, mergeable=False)
     landing_queue.run(world.out, cfg=CFG, hub=world.hub, now=T0)
-    assert calls[0] == ("DELETE", "/repos/owner/demo/issues/7/labels/approved-to-land")
-    assert "it conflicts with dev" in calls[1][1]
+    assert "it conflicts with dev" in calls[0][1]
+    assert calls[1] == ("DELETE", "/repos/owner/demo/issues/7/labels/approved-to-land")
 
 
 def test_the_hubs_calls_are_githubs(monkeypatch) -> None:

@@ -1867,8 +1867,8 @@ def _run_landing_queue(args) -> None:
         raise SystemExit("landing-queue: AI_AUDIT_PUBLIC_BASE_URL is unset; it asks the audit API")
     got = landing_queue.ask_server(base, status=args.status)
     print(json.dumps(got, indent=2))
-    if failed := [r for r, a in got["repos"].items() if a.get("failed")]:
-        raise SystemExit(f"landing-queue: the pass failed for {', '.join(failed)}; the API's log says why")
+    if failed := [f"{r}: {a['failed']}" for r, a in got["repos"].items() if a.get("failed")]:
+        raise SystemExit(f"landing-queue: the pass failed for {'; '.join(failed)} (the API's log says more)")
 
 
 def _run_issues_audit(args, out: str) -> None:

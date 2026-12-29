@@ -11,13 +11,14 @@ of pressing merge, and the server does the rest, one :func:`run` at a time (``ai
    GitHub's own merge call, in the tested order, pinned to its approved head. ``dev`` then holds the tested tree, which is
    compared. The merge stops at the first PR that fails or lands on anything but the PR before it.
 4. **Red**: the batch is halved and each half built again, until one PR is left. It is tried once more, for a flaky
-   test, and then leaves the queue with the reason. A failure ``dev`` has as well blames nobody: the batch waits for it.
-   ``dev`` moved: the batch is built again.
+   test, and then leaves the queue with the reason. CI that doesn't finish twice counts as red. A failure ``dev`` has
+   as well blames nobody: those PRs wait until ``dev`` passes, and the others, the fix among them, go on. ``dev`` moved:
+   the batch is built again. A PR GitHub won't merge :data:`REFUSALS` times leaves.
 
 **What an approval is.** The newest :data:`LABEL` event is by a login in ``approvers`` that GitHub calls a user, and it
-came after the PR's newest push. The push is dated by GitHub: when the ``Tests`` run it started was made, never a
-commit's own date. A later push takes the approval away, whoever made it. ``needs-human`` doesn't hold an approved PR,
-as the approval is the person's answer to it, unless it (or ``human-only``) was put on after the approval.
+came after the PR's newest push and its newest change of base branch. The push is dated by GitHub: when the ``Tests`` run
+it started was made, never a commit's own date. A later push takes the approval away, whoever made it. ``needs-human`` doesn't hold an approved PR,
+as the approval is the person's answer to it, unless it (or ``human-only``) was put on after the approval and is still there.
 
 **What it never lands.** A change to a file with a code owner, workflows among them: the owner merges those on GitHub.
 The merge App can't bypass that rule, and must not be able to: anyone holding the owner's login can set a label, so a
@@ -59,6 +60,8 @@ STATE_NAME, LOG_NAME, LOCK_NAME = "landing_queue.json", "landing_queue.jsonl", "
 BRANCH, BUILD_BRANCH = "landing/", "landing-build/"  # CI runs on a push to the first; the second is work in progress
 PUSH_WORKFLOW = "Tests"  # runs on every push to a PR and on no label or edit, so its newest run dates the push
 MERGE_TRIES, MERGE_WAIT_S = 6, 3.0  # GitHub works out mergeability again after each merge
+REFUSALS = 3  # merges GitHub may refuse one commit before its PR leaves, so it can't hold up the others for good
+UNFINISHED = "CI that never finished"
 STEPS = 3  # what one pass does at most for a repo: land a batch, build the next
 MAX_ANSWER_BYTES = 10 * 1024 * 1024
 ASK_TIMEOUT_S = 900  # a pass that lands ten PRs waits for GitHub between them
@@ -73,8 +76,12 @@ query($owner: String!, $name: String!, $label: String!) {
       pageInfo { hasNextPage }
       nodes {
         number title isCrossRepository headRefOid headRefName
+        labels(first: 100) { nodes { name } }
         timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
           nodes { ... on LabeledEvent { createdAt actor { __typename login } label { name } } }
+        }
+        retargets: timelineItems(last: 1, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) {
+          nodes { ... on BaseRefChangedEvent { createdAt } ... on AutomaticBaseChangeSucceededEvent { createdAt } }
         }
         commits(last: 1) { nodes { commit { oid checkSuites(last: 100) {
           nodes { createdAt branch { name } workflowRun { event workflow { name } } }
@@ -204,6 +211,10 @@ def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
     if node.get("isCrossRepository") is not False:
         p.verdict, p.code, p.why = _LEAVES, "fork", "it comes from a fork"
         return p
+    if any(_when(e["createdAt"]) >= at for e in node["retargets"]["nodes"]):
+        p.verdict, p.code, p.why = _LEAVES, "retargeted", "its base branch changed after it was approved"
+        return p
+    on_now = {str(x["name"]).lower() for x in node["labels"]["nodes"]}
     commit = node["commits"]["nodes"][0]["commit"]
     runs = [_when(s["createdAt"]) for s in commit["checkSuites"]["nodes"]
             if (s.get("branch") or {}).get("name") == node["headRefName"]
@@ -214,7 +225,7 @@ def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
         p.verdict, p.code, p.why = _WAITS, "no_ci", "CI hasn't started on its newest commit"
     elif max(runs) >= at:
         p.verdict, p.code, p.why = _LEAVES, "pushed_since", "it changed after it was approved"
-    elif any((e.get("label") or {}).get("name", "").lower() in HOLDS and _when(e["createdAt"]) > at for e in events):
+    elif any((e.get("label") or {}).get("name", "").lower() in HOLDS & on_now and _when(e["createdAt"]) > at for e in events):
         p.verdict, p.code, p.why = _WAITS, "held", "it was marked for a person after it was approved"
     return p
 
@@ -272,19 +283,27 @@ def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
         lines = read_text_lenient(_out(output_dir) / LOG_NAME).splitlines()
     except FileNotFoundError:
         return []
-    return [json.loads(x) for x in lines if x.strip()]
+    rows = []
+    for line in filter(str.strip, lines):
+        try:
+            rows.append(dict(json.loads(line)))
+        except (TypeError, ValueError):  # a line a crash cut short: the numbers do without it
+            logger.warning("landing queue: a line of %s can't be read", LOG_NAME)
+    return rows
 
 
 class _Pass:
     """One pass over one repo. *st* is its state: ``batch`` (being tested), ``groups`` (halves still to test, each a
     list of PR numbers), ``retried`` (heads that failed alone once), ``landed`` (heads merged lately, which GitHub may
-    still list as open), ``left`` (PR → the approval that was turned down) and ``waiting`` (a batch that failed on what ``dev`` fails on too)."""
+    still list as open), ``left`` (PR → the approval that was turned down), ``refused`` (head → merges GitHub refused), ``timed_out`` (heads of the last batch CI didn't finish) and
+    ``waiting`` (each the ``checks`` ``dev`` fails too and the ``heads`` that wait for them)."""
 
     def __init__(self, repo: str, slug: str, st: dict[str, Any], *, cfg: Config, hub: Any, notify: Callable[..., None],
                  save: Callable[[], None], out: Path, now: datetime, sleep: Callable[[float], None]) -> None:
         self.repo, self.slug, self.st, self.cfg, self.hub = repo, slug, st, cfg, hub
         self.notify, self.save, self.out, self.now, self.sleep = notify, save, out, now, sleep
         self.did: list[str] = []
+        self.was_read = False
         self.prs: dict[int, _Pr] = {}
 
     def log(self, event: str, **facts: Any) -> None:
@@ -306,6 +325,8 @@ class _Pass:
     def read(self) -> None:
         """The approved PRs, oldest approval first. Those of the batch and the next ones are judged, no more: each
         costs several reads."""
+        self.was_read = True
+        waiting = {h for w in self.st["waiting"] for h in w["heads"]}
         nodes = [n for n in self.hub.approved(self.slug)["nodes"] if n["headRefOid"] not in self.st["landed"]]
         found = sorted((_approval(n, self.cfg) for n in nodes), key=lambda p: (p.approved_at, p.number))
         open_now = {str(p.number) for p in found}
@@ -315,7 +336,9 @@ class _Pass:
         first = {m["pr"] for m in (self.st["batch"] or {}).get("members", [])} | {n for g in self.st["groups"] for n in g}
         ready = 0
         for p in sorted(self.prs.values(), key=lambda p: p.number not in first):
-            if not p.verdict and (p.number in first or ready < self.cfg.max_batch):
+            if not p.verdict and p.head in waiting:
+                p.verdict, p.code, p.why = _WAITS, "dev_red", "it fails a check that dev fails too"
+            elif not p.verdict and (p.number in first or ready < self.cfg.max_batch):
                 _judge(p, self.repo, self.slug, self.hub, owners)
                 ready += not p.verdict
             elif not p.verdict:
@@ -355,29 +378,34 @@ class _Pass:
             return True
         verdict, red = _ci(self.hub, self.slug, batch["sha"], self.cfg)
         late = self.now - _when(batch["at"]) > self.cfg.ci_timeout
-        if verdict != "pending":
-            self.read()
-            gone = [m["pr"] for m in batch["members"] if (p := self.prs.get(m["pr"])) is None or p.head != m["head"]
-                    or p.verdict and p.code not in _PASSING]
-            if gone:
-                self.discard("changed", again=True, gone=gone)
-                return True
-            if verdict == "red":
-                return self.blame(batch, red)
-            if not any(self.prs[m["pr"]].verdict for m in batch["members"]):
-                self.land(batch)
-                return True
-        if late:
-            self.discard("ci_timeout", again=True)
-        return late
+        if verdict == "pending" and not late:
+            return False
+        self.read()
+        gone = [m["pr"] for m in batch["members"] if (p := self.prs.get(m["pr"])) is None or p.head != m["head"]
+                or p.verdict and p.code not in _PASSING]
+        if gone:
+            self.discard("changed", again=True, gone=gone)
+            return True
+        if verdict == "red":
+            return self.blame(batch, red)
+        if verdict == "green" and not any(self.prs[m["pr"]].verdict for m in batch["members"]):
+            return self.land(batch)
+        if not late:
+            return False
+        heads = [m["head"] for m in batch["members"]]
+        if verdict == "pending" and set(heads) <= set(self.st["timed_out"]):
+            return self.blame(batch, [UNFINISHED])
+        self.st["timed_out"] = heads if verdict == "pending" else []
+        self.discard("ci_timeout", again=True)
+        return True
 
     def blame(self, batch: dict[str, Any], red: list[str]) -> bool:
         members = [m["pr"] for m in batch["members"]]
         on_dev = server_merge.failing_on_dev(self.hub, self.slug, set(red))
         if set(red) <= on_dev.keys():
-            self.st["waiting"] = {"checks": red, "heads": sorted(m["head"] for m in batch["members"])}
-            self.discard("dev_red", again=True, checks=red)
-            return False
+            self.st["waiting"].append({"checks": red, "heads": sorted(m["head"] for m in batch["members"])})
+            self.discard("dev_red", again=False, checks=red)
+            return True
         if len(members) > 1:
             half = (len(members) + 1) // 2
             self.discard("red", again=False, checks=red)
@@ -404,18 +432,22 @@ class _Pass:
                 return got, True
         return list(ready.values())[:self.cfg.max_batch], False
 
+    def refused(self, p: _Pr, why: str) -> None:
+        """GitHub wouldn't merge *p*: once more is noted, and after :data:`REFUSALS` it leaves."""
+        times = self.st["refused"].pop(p.head, 0) + 1
+        self.st["refused"] = dict([*self.st["refused"].items(), (p.head, times)][-100:])
+        self.save()
+        self.log("refused", pr=p.number, times=times, why=why)
+        if times >= REFUSALS:
+            self.leave(p, "github_refuses", f"GitHub refused to merge it {times} times ({why})")
+
     def build(self, tip: str) -> bool:
+        self.st["waiting"] = [w for w in self.st["waiting"]
+                              if server_merge.failing_on_dev(self.hub, self.slug, set(w["checks"]))]
         self.read()
-        groups = [list(g) for g in self.st["groups"]]
         prs, part = self.group()
         if not prs:
             return False
-        if waiting := self.st["waiting"]:
-            if waiting["heads"] == sorted(p.head for p in prs) \
-                    and set(waiting["checks"]) <= server_merge.failing_on_dev(self.hub, self.slug, set(waiting["checks"])).keys():
-                self.st["groups"] = groups
-                return False
-            self.st["waiting"] = None
         bid = f"{self.now:%Y%m%d-%H%M%S}-{prs[0].number}"
         work, sha = BUILD_BRANCH + bid, tip
         members: list[dict[str, Any]] = []
@@ -428,10 +460,15 @@ class _Pass:
                     if not members:
                         self.leave(p, "conflict", "it conflicts with dev")
                     continue  # it conflicts with a PR before it: it stays approved, for a later batch
+                except urllib.error.HTTPError as exc:
+                    if exc.code >= 500 or exc.code in (401, 403, 429):  # GitHub or the token, not this PR
+                        raise
+                    self.refused(p, f"it answered {exc.code}")
+                    continue
                 if merged:
                     sha = merged
                     members.append(p.row())
-                else:
+                elif not members:  # else a PR before it holds it: once that one lands, GitHub closes this one
                     self.leave(p, "empty", "dev already has everything in it")
             if members:
                 self.hub.create_branch(self.slug, BRANCH + bid, sha)
@@ -465,11 +502,16 @@ class _Pass:
             self.sleep(MERGE_WAIT_S)
         raise AssertionError("unreachable: the last try returns")
 
-    def land(self, batch: dict[str, Any]) -> None:
+    def land(self, batch: dict[str, Any]) -> bool:
         """Merge the batch's PRs in the tested order. After a pass killed half way ``dev`` has moved, so the next one
-        builds a batch of what is still open."""
+        builds a batch of what is still open. ``dev`` is read once more just before the first merge: GitHub's call can't
+        pin it, so a push in the second after isn't seen until that merge is checked."""
         expect, problem, tree, landed = batch["base"], "", "", []
         tested = self.hub.commit(self.slug, batch["sha"])[0]
+        if self.hub.tip(self.slug, server_merge.BASE_BRANCH) != batch["base"]:
+            self.discard("dev_moved", again=True)
+            return True
+        self.st["timed_out"] = []
         for m in batch["members"]:
             outcome, sha, problem = self.merge_one(m)
             o = server_merge.Outcome(repo=self.repo, pr=m["pr"], head=m["head"], unit="landing-queue",
@@ -478,6 +520,7 @@ class _Pass:
                 o.refuse("merge_error" if outcome == "error" else "merge_refused", f"the landing queue: {problem}")
             server_merge.record_call(o, self.out, self.now)
             if not sha:
+                self.refused(self.prs[m["pr"]], problem)
                 break
             self.st["landed"] = [*self.st["landed"], m["head"]][-100:]
             self.save()
@@ -492,6 +535,7 @@ class _Pass:
         whole = len(landed) == len(batch["members"]) and not problem
         self.discard("batch_landed" if whole else "batch_stopped", again=True, landed=landed, problem=problem,
                      as_tested=whole and tree == tested)
+        return True
 
 
 def _tell(slug: str, number: int, why: str) -> None:
@@ -499,13 +543,16 @@ def _tell(slug: str, number: int, why: str) -> None:
     from auditor.awaiting_evidence import GitHubHub
 
     hub = GitHubHub()
-    pr_labels.apply(hub, slug, number, add=[], remove=[LABEL])
-    hub.comment(slug, number, f"This PR left the landing queue: {why}. To queue it again, put `{LABEL}` back on once "
-                              "that is settled.")
+    try:
+        hub.comment(slug, number, f"This PR left the landing queue: {why}. To queue it again, take `{LABEL}` off if it is "
+                                  "still there and put it back on once that is settled.")
+    finally:
+        pr_labels.apply(hub, slug, number, add=[], remove=[LABEL])
 
 
 def _new() -> dict[str, Any]:
-    return {"batch": None, "groups": [], "retried": [], "landed": [], "left": {}, "waiting": None, "queue": []}
+    return {"batch": None, "groups": [], "retried": [], "landed": [], "left": {}, "refused": {}, "timed_out": [],
+            "waiting": [], "queue": []}
 
 
 def _repo(repo: str, state: dict[str, Any], *, cfg: Config, hub: Any, notify: Callable[..., None], save: Callable[[], None],
@@ -516,20 +563,20 @@ def _repo(repo: str, state: dict[str, Any], *, cfg: Config, hub: Any, notify: Ca
         return {"stopped": f"autonomy is suspended: {held['reason']}"}
     o = server_merge.Outcome(repo=repo, pr=0)
     if (got := server_merge.repo_credential(o, repo)) is None:
-        return {"stopped": "; ".join(o.reasons)}
+        return {"failed": "; ".join(o.reasons)}
     cred, slug = got
     if hub is None:
         if (token := server_merge.token_source(o, cred, slug)) is None:
-            return {"stopped": "; ".join(o.reasons)}
+            return {"failed": "; ".join(o.reasons)}
         hub = GitHubQueueHub(token)
     st = state.setdefault(repo, _new())
     step = _Pass(repo, slug, st, cfg=cfg, hub=hub, notify=notify, save=save, out=out, now=now, sleep=sleep)
     for _ in range(STEPS):
         if not step.step():
             break
-    if step.prs:  # a pass that only waits for CI doesn't read them
+    if step.was_read:  # a pass that only waits for CI doesn't read them
         st["queue"] = [{**p.row(), "state": p.verdict or "ready", "code": p.code, "why": p.why}
-                       for p in step.prs.values() if p.verdict != _LEAVES]
+                       for p in step.prs.values() if p.verdict != _LEAVES and p.head not in st["landed"]]
         save()
     return {"did": step.did, "batch": st["batch"]}
 
@@ -573,7 +620,7 @@ def summary(rows: Iterable[dict[str, Any]], *, now: datetime | None = None, days
     since = (now or datetime.now(UTC)) - timedelta(days=days)
     rows = [r for r in rows if _when(r["at"]) >= since]
     count = {e: sum(r["event"] == e for r in rows) for e in
-             ("built", "batch_landed", "batch_stopped", "red", "dev_red", "dev_moved", "changed", "ci_timeout")}
+             ("built", "batch_landed", "batch_stopped", "refused", "red", "dev_red", "dev_moved", "changed", "ci_timeout")}
     landed = [r for r in rows if r["event"] == "landed"]
     left: dict[str, int] = {}
     for r in rows:
