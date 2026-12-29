@@ -159,16 +159,18 @@ def test_a_spent_claude_budget_leaves_outside_providers_their_own_caps(monkeypat
     led.check("eval", "gemini/gemini-3.8-flash")                          # Gemini: its own $10 cap
     assert led.spent_toward_total() == pytest.approx(2.0)
 
-    led.record("eval", "gemini-3.8-flash", 0, 3_000_000)                 # $11.25 of Gemini
+    gemini = cost_usd("gemini-3.8-flash", 0, 3_000_000)                  # its price doubles on 2027-01-01
+    assert gemini > 10
+    led.record("eval", "gemini-3.8-flash", 0, 3_000_000)
     with pytest.raises(BudgetExceeded):
         led.check("eval", "gemini/gemini-3.8-flash")
     led.check("eval", "xai/grok-4.7")                                     # xAI untouched
     assert led.spent_toward_total() == pytest.approx(2.0)                 # outside spend isn't total
-    assert led.spent_by_provider()["gemini"] == pytest.approx(11.25)
+    assert led.spent_by_provider()["gemini"] == pytest.approx(gemini)
 
     set_limits({"spend.providers.xai_usd": None})                     # null = no provider cap
     set_limits({"spend.lanes.classes_usd": 1})
-    led.record("classes", "gemini-3.8-flash", 0, 300_000)                # $1.125 in the classes lane
+    led.record("classes", "gemini-3.8-flash", 0, 300_000)                # over $1 in the classes lane
     with pytest.raises(BudgetExceeded):                                   # a lane cap counts every provider
         led.check("classes", "xai/grok-4.7")
 
