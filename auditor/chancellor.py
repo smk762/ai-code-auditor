@@ -110,13 +110,13 @@ _POST_MERGE_SYSTEMCTL_VERBS = frozenset({
     "enable", "restart", "start", "daemon-reload",
 })
 _POST_MERGE_INSTALL_RE = re.compile(r"scripts/install_[A-Za-z0-9_.-]+\.sh", re.IGNORECASE)
+# Capture stops at the first character outside _SAFE_POST_MERGE_ARG, so a shell-meta tail
+# (`; curl …`, `$(…)`, a redirect) is not part of the match and cannot be stored or run.
 _POST_MERGE_CMD_RE = re.compile(
     r"(?:^|\n)[ \t]*(?:\$\s*)?((?:ai-audit\s+(?:merge-poll|merge-refresh|packs|eval|autonomy)|"
     r"(?:sudo\s+)?systemctl\s+(?:enable|restart|start|daemon-reload)|"
     r"bash\s+scripts/install_[A-Za-z0-9_.-]+\.sh)"
-    rf"(?:[ \t]+{_SAFE_POST_MERGE_ARG})*)"
-    # Same metacharacters as _SHELL_META_RE, minus newline (already the line boundary).
-    r"(?![^\n]*[;&|`$<>\r])",
+    rf"(?:[ \t]+{_SAFE_POST_MERGE_ARG})*)",
     re.IGNORECASE,
 )
 _REVERT_RE = re.compile(r"\brevert\b", re.IGNORECASE)
@@ -906,8 +906,9 @@ def _normalize_shell_cmd(raw: str) -> str:
 def extract_harness_commands(text: str) -> list[str]:
     """Extract post-merge ``ai-audit harness-change add`` and related commands from PR prose.
 
-    Post-merge matches containing shell metacharacters, or trailing arguments outside a safe
-    set, are dropped before they can be stored or run.
+    A post-merge match keeps only the allowlisted prefix and safe arguments. A shell-meta tail
+    is not captured, and anything ``_safe_post_merge_command`` still rejects is dropped before
+    it can be stored or run.
     """
     cleaned = _CODE_FENCE_STRIP_RE.sub("", str(text or "").replace("\r\n", "\n"))
     joined = re.sub(r"\\[ \t]*\n[ \t]*", " ", cleaned)
@@ -1674,7 +1675,8 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         )
     elif item.feed == "unapplied_harness_commands":
         primary_cmd = str(item.metadata.get("primary_command") or "")
-        safe_cmd = _safe_harness_action(primary_cmd)
+        # harness-change add is quoted flag-by-flag; other post-merge commands are an allowlisted argv.
+        safe_cmd = _safe_harness_action(primary_cmd) or _safe_post_merge_command(primary_cmd)
         pr_num = item.metadata.get("pr_number")
         why = (
             f"Merged PR {item.repo}#{pr_num} changed harness/policy or specified a post-merge command "
