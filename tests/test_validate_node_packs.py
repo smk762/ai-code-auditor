@@ -146,7 +146,7 @@ def test_drain_after_kill_is_bounded(tmp_path: Path, monkeypatch) -> None:  # 9f
     monkeypatch.setattr(validate_node.subprocess, "Popen", lambda *a, **k: Proc())
     monkeypatch.setattr(validate_node.os, "killpg", lambda *a: None)
     r = validate_node._run(["npm", "test"], tmp_path, 1)
-    assert not r.passed and "timed out" in r.errors[0]
+    assert not r.passed and r.timed_out and "timed out" in r.errors[0]
 
 
 def test_error_ids_do_not_depend_on_hash_seed(tmp_path: Path) -> None:  # b8b8e513ac

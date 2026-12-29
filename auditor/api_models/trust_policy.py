@@ -143,11 +143,13 @@ class Split(Sourced):
     note: str
     sample: str | None
     sample_per_arm: dict[str, int] | None
+    in_use: bool  # False: task routing deals its packs now (config/routing.yaml)
     arms: list[SplitArm]
 
 
 class ModelTiers(Shape):
     rules: list[ModelRule]
+    task_routing: bool  # on: the rules are config/routing.yaml's
     comparisons: list[Split]
     comparisons_source: str
     comparisons_page: str

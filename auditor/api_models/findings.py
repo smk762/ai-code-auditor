@@ -131,7 +131,7 @@ class WontfixFindings(Shape):
 class FindingsTrends(Shape):
     run: RunRef | None
     history: list[HistoryPoint]
-    pack_matrix: dict[str, PackWork]
+    pack_matrix: dict[str, PackWork]  # over the findings the last point counts: each repo's latest audit
 
 
 class SeenFinding(Shape):

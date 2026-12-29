@@ -83,9 +83,9 @@ test.describe("google", () => {
     await expect(row(page, "Sources", "Antigravity")).toContainText("failed");
   });
 
-  test("reports the monitoring source as failed when Gemini quotas were forbidden", async ({ page }) => {
+  test("names forbidden Gemini quotas beside a monitoring source that was read", async ({ page }) => {
     await page.goto("/ui/usage/google");
-    await expect(row(page, "Sources", "Live API usage (Cloud Monitoring)")).toContainText("failed");
+    await expect(row(page, "Sources", "Live API usage (Cloud Monitoring)").locator(".status")).toHaveText("read");
     await expect(row(page, "Sources", "Live API usage (Cloud Monitoring)")).toContainText("PermissionDenied: 403");
   });
 
@@ -102,6 +102,14 @@ test.describe("google", () => {
     await expect(page.getByRole("group", { name: "Google this budget month" })).toContainText("$60.00");
     await expect(item(page, "Antigravity quotas", "All Models")).toContainText("40%");
     await expect(item(page, "Antigravity quotas", "All Models")).not.toContainText("not started");
+  });
+
+  test("says live figures are old whatever Antigravity's quotas are", async ({ page, api }) => {
+    const g = fixture<{ sources: { id: string }[]; quotas: { stale: boolean }[] }>("spend/google.json");
+    expect(g.quotas.some((q) => q.stale)).toBe(true);
+    api.answer("/audit/usage/google.json", { json: { ...g, sources: g.sources.map((s) => (s.id === "monitoring" ? { ...s, status: "error" } : s)) } });
+    await page.goto("/ui/usage/google");
+    for (const title of ["Requests, last 24 hours", "Gemini tokens and limits"]) await expect(card(page, title)).toContainText("Not up to date");
   });
 
   test("says nothing was read rather than $0 when no source is set up", async ({ page, api }) => {

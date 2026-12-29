@@ -48,7 +48,8 @@ each only logged a warning. So these checks look for a signal that should be the
   archive, search, the embedder, the outside models' APIs, the status webhooks) that doesn't answer, with the jobs that
   need it (``auditor/service_checks.py``). A failure, or a warning for one the jobs can go on without.
 - ``dev_red`` (#1895): a check broken on a repo's ``dev`` that :data:`auditor.dev_blocked.NOTICE_AT` or more of its PRs
-  are parked for. A notice, once per repo and check: no fix session runs on them until somebody fixes ``dev``.
+  are parked for. A notice, once per repo and check: no fix session runs on them until somebody fixes ``dev``. Also a
+  red ``dev`` that has held a repo's every merge for :data:`DEV_HELD` (the merge route's ``dev_red``).
 - ``interactive`` (#1611): interactive Claude Code usage (``auditor/session_usage.py``) not collected in full for
   ``session_usage.STALE_DAYS`` days, long before the transcripts it reads are deleted. A failure, also when none was
   ever made; a warning, sent once, while the last collection left something out.
@@ -73,6 +74,7 @@ Every threshold is in config/limits.yaml under ``watchdog`` (``tokens`` for the 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -97,6 +99,7 @@ logger = logging.getLogger(__name__)
 
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
+DEV_HELD = timedelta(hours=1)  # a red dev holding every merge this long is told; a rerun or a fix is quicker
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
           "merges", "night", "keys", "standing", "suspensions", "services", "jobs",
           "refusals", "dev_red", "interactive", "box", "bombadil")
@@ -705,9 +708,16 @@ def check_tokens(*, rows: list[dict[str, Any]] | None = None, actions: list[dict
 
 def _merge_key(u: dict[str, Any]) -> str:
     """A flagged merge's alert key: its merge sha, or repo#pr when there is none (a null merge commit is written as
-    "None"), so two unidentified merges don't share a key and hide each other's alert."""
+    "None"), or a content hash when both repo and pr are missing, so two unidentified merges don't share a key and
+    hide each other's alert."""
     sha = str(u.get("merge_sha") or "").strip()
-    return sha[:12] if sha and sha != "None" else f"{u.get('repo')}#{u.get('pr')}"
+    if sha and sha != "None":
+        return sha[:12]
+    repo = u.get("repo")
+    pr = u.get("pr")
+    if repo or pr:
+        return f"{repo}#{pr}"
+    return hashlib.sha256(json.dumps(u, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
 
 
 def check_merges(*, report: dict[str, Any] | None = None, now: float | None = None) -> list[Check]:
@@ -992,18 +1002,29 @@ def check_keys() -> list[Check]:
 
 def check_standing(*, output_dir: str | Path | None = None, now: datetime | None = None,
                    path: str | Path | None = None) -> list[Check]:
-    """Each standing agent job that missed a run, outlived its term without a verdict, or stopped."""
+    """Each standing agent job that missed a run, outlived its term without a verdict, stopped or keeps failing."""
     from auditor import standing_agents
 
     rows = standing_agents.overview(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", now=now, path=path)
     steps = {"overdue": "Its schedule may be gone (a Claude Code cron job fires only while a session is open): check "
                         "it, then copy its instruction again from /ui/timers",
-             "expired": "Run it once more for its verdict, or move term.until in config/standing_agents.yaml and "
+             "expired": "Run it once more for its verdict, or move term.until in config/agents.yaml and "
                         "rebuild the API",
-             "stopped": f"Fix the cause, then {standing_agents.RESTART}"}
-    out = [Check(f"standing:{r['id']}", "warn", f"standing agent {r['id']}: {r['why']}", steps[r["status"]],
-                 alert_key=f"{r['status']}:{r['last_run']}") for r in rows if r["status"] in steps]
-    return out or [Check("standing", "ok", f"{len(rows)} standing agent job(s), none missed or stopped")]
+             "stopped": f"Fix the cause, then {standing_agents.RESTART}",
+             "failing": "Fix the cause; its next good run clears this"}
+
+    def step(r: dict[str, Any]) -> str:
+        unit = standing_agents.RECORD_ONLY.get(r["id"])
+        if unit and r["status"] in ("overdue", "failing"):  # a systemd unit, not a chat session's schedule
+            return f"Read journalctl --user -u {unit}. " + (steps["failing"] if r["status"] == "failing" else
+                                                             "Check that its timer still starts it")
+        return steps[r["status"]]
+
+    # a failing job records a new run each time: one notice for the streak, not one a run
+    out = [Check(f"standing:{r['id']}", "warn", f"standing agent {r['id']}: {r['why']}", step(r),
+                 alert_key="failing" if r["status"] == "failing" else f"{r['status']}:{r['last_run']}")
+           for r in rows if r["status"] in steps]
+    return out or [Check("standing", "ok", f"{len(rows)} standing agent job(s), none missed, failing or stopped")]
 
 
 def check_suspensions(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:
@@ -1070,7 +1091,7 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     The same for the agent box (``refusals:box``), whichever provider's sessions it refused to start. A repo's
     refusals are cleared by a boxed session that ran on that repo: what refuses one repo's (no App token for it) may
     let every other's through."""
-    from auditor.model_outage import SPENDING_CAP, SPENDING_CAP_WHY
+    from auditor.model_outage import SPENDING_CAP, SPENDING_CAP_WHY, worked_usd
     from auditor.pack_loop import MODEL, REPORT_DIR
     from auditor.provider_credit import account_of
     from auditor.providers import BY_ID, LOCAL, provider_of
@@ -1105,7 +1126,7 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
         tokens = row["tokens"] if isinstance(row.get("tokens"), dict) else {}
         if _ended_night(row) or row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
             run.append(row)
-        elif row.get("cost_usd") or local and any(tokens.values()):  # it answered: that clears the provider, and of a model that failed only itself
+        elif worked_usd(row) or local and any(tokens.values()):  # it answered: that clears the provider, and of a model that failed only itself
             run[:] = [r for r in run if r.get("ended_night") == _MODEL_ENDED and r.get("model") != row.get("model")]
     out = []
     for pid, run in sorted(runs.items()):
@@ -1149,6 +1170,34 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     return out
 
 
+def _held_by_red_dev(output_dir: str | Path | None) -> list[tuple[str, float, str]]:
+    """``(repo, hours, checks)`` where the merge route has refused merges for a red ``dev`` for an hour or more, is still
+    refusing them, and has merged nothing there since. The merge bot asks about a PR every 15 to 20 minutes, so a repo
+    with no refusal in the last hour isn't held any more."""
+    from auditor import server_merge
+
+    now = datetime.now(timezone.utc)
+    first: dict[str, datetime] = {}
+    last: dict[str, tuple[datetime, str]] = {}
+    for row in server_merge.read_log(output_dir):
+        try:
+            at = datetime.fromisoformat(str(row.get("at")))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            continue
+        repo = str(row.get("repo") or "")
+        if row.get("outcome") == "merged":
+            first.pop(repo, None)
+        elif "dev_red" in (row.get("codes") or []):
+            if repo in last and at - last[repo][0] > DEV_HELD:  # an earlier hold, over since
+                first.pop(repo, None)
+            first.setdefault(repo, at)
+            last[repo] = (at, ", ".join(sorted(row.get("red_on_dev") or {})) or "a check")
+    return [(repo, (now - since).total_seconds() / 3600, last[repo][1]) for repo, since in sorted(first.items())
+            if now - since >= DEV_HELD and now - last[repo][0] <= DEV_HELD]
+
+
 def check_dev_red(*, output_dir: str | Path | None = None) -> list[Check]:
     """One notice per repo and check once enough PRs are parked for it (:func:`auditor.dev_blocked.waiting`). A person
     is told of each PR only after ``dev_blocked.WAIT``, and nothing else says that ``dev`` is broken before that."""
@@ -1161,6 +1210,10 @@ def check_dev_red(*, output_dir: str | Path | None = None) -> list[Check]:
                  "Fix it in a PR into dev. Once it passes there, the parked PRs come back by themselves",
                  alert_key="dev_red")
            for (repo, name), urls in sorted(dev_blocked.waiting(prs).items()) if len(urls) >= dev_blocked.NOTICE_AT]
+    out += [Check(f"dev_red:{repo}:merges", "warn",
+                  f"nothing has merged into {repo}'s dev for {hours:.0f}h because {names} fails on it",
+                  "Fix it in a PR into dev, with origin/dev merged in: the merge route lets that one through",
+                  alert_key="dev_red") for repo, hours, names in _held_by_red_dev(output_dir)]
     return out or [Check("dev_red", "ok", f"no check broken on a dev holds {dev_blocked.NOTICE_AT} or more PRs")]
 
 
@@ -1278,7 +1331,8 @@ def _reason(c: Check) -> str:
 
 def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict[str, Any]], Any] | None = None,
           now: float | None = None) -> dict[str, list[str]]:
-    """Send each failure once per reason and again after a day, and each recovery once. Returns what was sent."""
+    """Send each failure once per reason and again after a day, and each recovery once. Returns what was sent. What no
+    status webhook took is sent again by the next run; with none configured there is nothing to send again."""
     now = time.time() if now is None else now
     path = Path(output_dir) / ALERT_STATE_NAME
     try:
@@ -1306,15 +1360,20 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
         summary = f"Watchdog: {len(new)} failing, {len(recovered)} cleared" + (f", {len(notes)} notice(s)"
                                                                                if notes else "")
         try:
-            if notify is None:
-                from conductor.webhook import notify_extra_targets
+            from conductor.webhook import nothing_to_retry, notify_extra_targets
 
+            if notify is None:
                 def notify(status: dict[str, Any]) -> Any:
                     return notify_extra_targets(status=status)
-            notify({"type": "watchdog", "source": "ai-code-auditor", "summary": "\n".join([summary, *lines]),
-                    "summary_one_liner": summary})
-        except Exception:  # the report is still written; the next run sends it again
+            results = notify({"type": "watchdog", "source": "ai-code-auditor",
+                              "summary": "\n".join([summary, *lines]), "summary_one_liner": summary})
+            delivered = nothing_to_retry(results)
+            if not delivered:
+                logger.error("watchdog alert reached no target: %s", results)
+        except Exception:
             logger.exception("watchdog alert failed")
+            delivered = False
+        if not delivered:  # the report is still written; the next run sends it again
             return {"sent": [], "recovered": [], "notices": []}
     for c in new:
         seen[c.name] = {"reason": _reason(c), "at": now}
