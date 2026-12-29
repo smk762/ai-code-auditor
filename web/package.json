@@ -20,19 +20,19 @@
   "dependencies": {
     "chart.js": "4.6.3",
     "d3": "7.9.2",
-    "lucide-react": "1.92.0",
-    "next": "16.5.1",
+    "lucide-react": "1.94.0",
+    "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@types/d3": "7.4.3",
     "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "eslint": "10.17.0",
-    "eslint-config-next": "16.5.1",
+    "eslint-config-next": "16.5.3",
     "openapi-typescript": "7.13.0",
     "typescript": "5.9.3",
     "vitest": "5.1.2"

@@ -393,6 +393,30 @@ def test_a_webhook_that_fails_leaves_the_alert_to_be_sent_next_run(tmp_path: Pat
     assert watchdog.alert([fail], tmp_path, notify=lambda s: None, now=T0 + 60)["sent"] == ["poll"]
 
 
+def test_an_alert_no_target_took_is_sent_again_and_one_some_took_is_not(tmp_path: Path) -> None:
+    """``notify_extra_targets`` never raises: it answers one result per target, and none without a target."""
+    down, took = {"sent": False, "status_code": 503}, {"sent": True, "status_code": 200}
+    fail, ok = watchdog.Check("poll", "fail", "dragonhound-site 404"), watchdog.Check("poll", "ok", "fine")
+    note = watchdog.Check("keys:gemini", "warn", "shared key", alert_key="shared")
+    nothing = {"sent": [], "recovered": [], "notices": []}
+
+    def alert(checks: list[watchdog.Check], at: float, *results: dict) -> dict[str, list[str]]:
+        return watchdog.alert(checks, tmp_path, notify=lambda s: list(results), now=T0 + at)
+
+    assert alert([fail, note], 0, down, down) == nothing
+    assert alert([fail, note], 60, took, down) == {"sent": ["poll"], "recovered": [], "notices": ["keys:gemini"]}
+    assert alert([fail, note], 120, took, took) == nothing  # one target has it: not sent to that one again
+    assert alert([ok, note], 180, down) == nothing
+    assert alert([ok, note], 240, took)["recovered"] == ["poll"]
+
+
+def test_an_alert_with_no_target_configured_is_not_retried(tmp_path: Path) -> None:
+    fail, asked = watchdog.Check("poll", "fail", "dragonhound-site 404"), []
+    for at in (0, 60):
+        watchdog.alert([fail], tmp_path, notify=lambda s: asked.append(s) or [], now=T0 + at)
+    assert len(asked) == 1
+
+
 def test_a_crashing_check_is_reported_and_the_rest_still_run(monkeypatch) -> None:
     def boom() -> list:
         raise ValueError("bad state")
@@ -773,3 +797,11 @@ def test_a_provider_refusing_its_sessions_is_an_alert_until_it_answers_one(tmp_p
     with ci.open("a") as fh:
         fh.write(row("20T11:00", cost_usd=0.1))
     assert failing() == {}
+
+
+def test_merges_unidentified_no_repo_pr_distinct_alert_keys() -> None:
+    [check_a] = _merges(T0, flagged=[{"category": "identity_unlogged", "merge_sha": None, "merged_by": "alice"}])
+    [check_b] = _merges(T0, flagged=[{"category": "identity_unlogged", "merge_sha": None, "merged_by": "bob"}])
+    assert check_a.alert_key != check_b.alert_key
+    assert "None#None" not in (check_a.alert_key or "")
+    assert "None#None" not in (check_b.alert_key or "")

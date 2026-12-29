@@ -166,3 +166,24 @@ def test_the_agent_mix_never_changes_because_a_day_went_by() -> None:
     far, past = (gen.agent_mix(_with_cell(cfg, "bug_security", regular_share=(replace(first, stop=day), *rest)))
                  for day in (date(2099, 1, 1), date(2020, 1, 1)))
     assert far == past != gen.agent_mix(cfg)
+
+
+def test_tier_shares_refuses_zero_weight_pool() -> None:
+    cfg = gen.routing()
+    cell = cfg.tasks["bug_security"]["HIGH"]
+    zero_regular = _with_cell(
+        cfg,
+        "bug_security",
+        regular_share=tuple(replace(a, share_pct=0.0) for a in cell.regular_share),
+    )
+    with pytest.raises(SystemExit, match="bug_security/HIGH: pool shares sum to zero"):
+        gen.tier_shares(zero_regular, "bug_security", "HIGH")
+
+    zero_standby = _with_cell(
+        cfg,
+        "bug_security",
+        standby_pct=20.0,
+        standby=tuple(replace(a, share_pct=None) for a in cell.standby),
+    )
+    with pytest.raises(SystemExit, match="bug_security/HIGH: pool shares sum to zero"):
+        gen.tier_shares(zero_standby, "bug_security", "HIGH")

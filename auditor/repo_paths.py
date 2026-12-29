@@ -95,6 +95,24 @@ def suite_repos(mirrors_path: str | Path | None = None) -> set[str]:
     return repos
 
 
+def configured_mirrors(mirrors_path: str | Path | None = None) -> set[str] | None:
+    """The names in the mirror set, or None when the config doesn't say for certain what they are: it is missing, can't
+    be read or lists none, or an entry lacks its name or path. For a caller to whom a name not in the set is a mirror
+    someone removed, not one that failed to load."""
+    import yaml
+
+    from conductor.mirrors import load_mirrors_config
+
+    try:
+        entries = load_mirrors_config(mirrors_path).get("mirrors") or []
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        logger.warning("the configured mirrors aren't known: %s", exc)
+        return None
+    if not entries or not all(m.get("name") and m.get("path") for m in entries):
+        return None
+    return {str(m["name"]) for m in entries}
+
+
 def mirror_paths(mirrors_path: str | Path | None = None) -> dict[str, Path]:
     """Mirror name -> path; ``{}`` when there are none or the config can't be read (said in the log). Fine for a pass
     that walks the mirrors; a pass that scopes a query to the suite's repos reads :func:`suite_repos` instead."""
