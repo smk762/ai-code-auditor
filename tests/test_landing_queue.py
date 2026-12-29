@@ -657,7 +657,8 @@ def test_a_second_pass_at_the_same_time_does_nothing(world) -> None:
 
 def test_the_configs_workflows_are_those_that_run_on_a_batch() -> None:
     on_batches = set()
-    for f in (ROOT / ".github/workflows").glob("*.yml"):
+    flows = (ROOT / ".github/workflows").glob("*.yml"), (ROOT / ".github/workflows").glob("*.yaml")  # GitHub reads both
+    for f in (f for batch in flows for f in batch):
         flow = yaml.safe_load(f.read_text(encoding="utf-8"))
         push = (flow.get("on") or flow.get(True) or {}).get("push") or {}
         branches = push.get("branches") or []
