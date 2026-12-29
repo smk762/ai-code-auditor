@@ -9853,7 +9853,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "waiting" | "ok" | "overdue" | "expired" | "stopped" | "ended";
+            status: "waiting" | "ok" | "overdue" | "failing" | "expired" | "stopped" | "ended";
             /** Until */
             until: string;
             /** When */
@@ -9878,7 +9878,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "waiting" | "ok" | "overdue" | "expired" | "stopped" | "ended";
+            status: "waiting" | "ok" | "overdue" | "failing" | "expired" | "stopped" | "ended";
             /** Url */
             url: string;
             /** Why */

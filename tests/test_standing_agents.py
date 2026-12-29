@@ -456,6 +456,27 @@ def test_a_night_refused_at_its_checks_is_failed_and_one_with_no_budget_is_quiet
         ("quiet", "skipped"), ("failed", "SystemExit")]
 
 
+@pytest.mark.parametrize("aid", ["pack-loop", "evidence-sweeper"])
+def test_a_job_nothing_stops_is_failing_not_stopped_until_a_good_run(tmp_path: Path, started, aid: str) -> None:
+    job = standing_agents.get(aid)
+
+    def night(n: int, outcome: str) -> str:
+        return standing_agents.record(aid, tmp_path, outcome=outcome, note="why", now=NIGHT + timedelta(days=n)).status
+
+    def told(n: int) -> watchdog.Check | None:
+        checks = watchdog.check_standing(output_dir=tmp_path, now=NIGHT + timedelta(days=n, hours=1))
+        return next((c for c in checks if c.name == f"standing:{aid}"), None)
+
+    assert [night(n, "failed") for n in range(4)] == ["ok", "ok", "failing", "failing"]
+    third, later = told(2), told(3)
+    assert later and "stopped" not in later.detail + later.step and "started" not in later.step
+    assert "still runs" in later.detail and third and third.alert_key == later.alert_key  # one notice a streak
+    missing = told(9)
+    assert missing and "no run recorded" in missing.detail and "copy its instruction" not in missing.step
+    assert night(4, "quiet") == "ok" and told(4) is None
+    assert len(standing_agents.runs(job, tmp_path)) == 5
+
+
 def test_the_pack_loops_grace_covers_a_short_night_before_a_long_one() -> None:
     """A run is recorded when it ends: about 02:30 with nothing to do, and until 10:00 when the last session starts at
     08:00 (``--until``) and its CI pass follows."""

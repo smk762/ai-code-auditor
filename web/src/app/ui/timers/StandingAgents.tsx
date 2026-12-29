@@ -13,7 +13,7 @@ import { ago, money } from "@/lib/format";
 type Agent = Json<"/audit/standing-agents.json">["agents"][number];
 type Handed = { id: string; busy: boolean; text: string; copied: boolean; error: string };
 
-const TONE: Record<Agent["status"], string> = { ok: "ok", waiting: "", ended: "", overdue: "warn", expired: "warn", stopped: "critical" };
+const TONE: Record<Agent["status"], string> = { ok: "ok", waiting: "", ended: "", overdue: "warn", failing: "warn", expired: "warn", stopped: "critical" };
 
 const lastOf = (a: Agent) => a.runs.at(-1);
 const BAD = ["", "warn", "critical"];
@@ -73,7 +73,7 @@ export function StandingAgents() {
             {tools}
             <div className="table-wrap"><table>
               <thead><tr>
-                <Th sort={head(STATUS)} info="Ok, waiting (its term has not started), overdue (a run was missed), expired (its term is over with no verdict), ended (with a verdict), or stopped: failed runs in a row, or spend over its cap.">Status</Th>
+                <Th sort={head(STATUS)} info="Ok, waiting (its term has not started), overdue (a run was missed), expired (its term is over with no verdict), ended (with a verdict), stopped (failed runs in a row, or spend over its cap), or failing: failed runs in a row of a job that runs on regardless.">Status</Th>
                 <Th sort={head(JOB)}>Job</Th><Th sort={head(SCHEDULE)}>Schedule</Th><Th sort={head(LAST)}>Last run</Th>
                 <Th sort={head(SPEND)} info="What the agent recorded spending over the job's term, against the job's cap. It is the agent's own record, not the spend ledger's. A job with no cap may call no paid model.">Spend</Th>
                 <th aria-label="Hand over" />

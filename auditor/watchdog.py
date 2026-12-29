@@ -1002,7 +1002,7 @@ def check_keys() -> list[Check]:
 
 def check_standing(*, output_dir: str | Path | None = None, now: datetime | None = None,
                    path: str | Path | None = None) -> list[Check]:
-    """Each standing agent job that missed a run, outlived its term without a verdict, or stopped."""
+    """Each standing agent job that missed a run, outlived its term without a verdict, stopped or keeps failing."""
     from auditor import standing_agents
 
     rows = standing_agents.overview(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", now=now, path=path)
@@ -1010,10 +1010,21 @@ def check_standing(*, output_dir: str | Path | None = None, now: datetime | None
                         "it, then copy its instruction again from /ui/timers",
              "expired": "Run it once more for its verdict, or move term.until in config/agents.yaml and "
                         "rebuild the API",
-             "stopped": f"Fix the cause, then {standing_agents.RESTART}"}
-    out = [Check(f"standing:{r['id']}", "warn", f"standing agent {r['id']}: {r['why']}", steps[r["status"]],
-                 alert_key=f"{r['status']}:{r['last_run']}") for r in rows if r["status"] in steps]
-    return out or [Check("standing", "ok", f"{len(rows)} standing agent job(s), none missed or stopped")]
+             "stopped": f"Fix the cause, then {standing_agents.RESTART}",
+             "failing": "Fix the cause; its next good run clears this"}
+
+    def step(r: dict[str, Any]) -> str:
+        unit = standing_agents.RECORD_ONLY.get(r["id"])
+        if unit and r["status"] in ("overdue", "failing"):  # a systemd unit, not a chat session's schedule
+            return f"Read journalctl --user -u {unit}. " + (steps["failing"] if r["status"] == "failing" else
+                                                             "Check that its timer still starts it")
+        return steps[r["status"]]
+
+    # a failing job records a new run each time: one notice for the streak, not one a run
+    out = [Check(f"standing:{r['id']}", "warn", f"standing agent {r['id']}: {r['why']}", step(r),
+                 alert_key="failing" if r["status"] == "failing" else f"{r['status']}:{r['last_run']}")
+           for r in rows if r["status"] in steps]
+    return out or [Check("standing", "ok", f"{len(rows)} standing agent job(s), none missed, failing or stopped")]
 
 
 def check_suspensions(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:

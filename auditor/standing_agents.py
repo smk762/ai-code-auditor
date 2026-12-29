@@ -11,7 +11,8 @@ same as one that stopped running (a Claude Code cron job fires only while a sess
   prompt <id>``, and the copy button on ``/ui/timers``. The schedule holds only the line that fetches it;
 - **records** its runs (:func:`record`) in ``<output_dir>/standing_agents/<id>.jsonl``, quiet ones too;
 - says where it **stands** (:func:`state`): a run missed, its term over with no verdict, or stopped (failed runs in
-  a row, or spend over its cap). The watchdog sends those once each; a stopped or ended job's prompt says not to run.
+  a row, or spend over its cap). The watchdog sends those once each; a stopped or ended job's prompt says not to run. A job
+  nothing stops (:data:`RECORD_ONLY`) is ``failing`` instead, and its later runs are still recorded.
 
 Nothing here starts an agent, calls a model or enforces ``ask_first``: that line is an instruction, and what a
 session can do is set by its permissions. The spend is what the agent recorded, not the ledger's.
@@ -40,6 +41,9 @@ RUNS_DIR = "standing_agents"
 GRACE_HOURS = 6.0  # past its cadence before a run counts as missed, unless the job sets grace_hours
 OUTCOMES = ("quiet", "messaged", "failed", "done")
 NOTE_MAX = 500
+# Jobs that only record their runs, each with the systemd unit it runs in: nothing reads their state before a run, so
+# no failure, spend or term stops them, and they are never ``stopped``: ``failing`` until a run goes well.
+RECORD_ONLY = {"pack-loop": "ai-audit-pack-loop.service", "evidence-sweeper": "ai-audit-batch-review.service"}
 # A date is its midnight (UTC), so one that covers the runs that stopped a job leaves it stopped; and the API serves
 # the config baked into its image.
 RESTART = ("move `started` in config/agents.yaml to a time after its last run, then rebuild the API "
@@ -86,7 +90,7 @@ class Agent:
 
 @dataclass(frozen=True, slots=True)
 class State:
-    status: str  # waiting | ok | overdue | expired | stopped | ended
+    status: str  # waiting | ok | overdue | failing (RECORD_ONLY) | expired | stopped | ended
     why: str
     last_run: str = ""
     spent_usd: float = 0.0
@@ -222,9 +226,13 @@ def state(agent: Agent, output_dir: str | Path, *, now: datetime | None = None) 
     if verdict := next((r for r in rows if r["outcome"] == "done"), None):
         return at("ended", f"ended with a verdict: {verdict['note']}")
     tail = rows[-agent.stop_after_failures:] if agent.stop_after_failures > 0 else []
+    failing = ""
     if tail and len(tail) == agent.stop_after_failures and all(r["outcome"] == "failed" for r in tail):
-        return at("stopped", f"{len(tail)} failed run(s) in a row, the last: {tail[-1]['note']}")
-    if spent > agent.spend_cap_usd:
+        failing = f"{len(tail)} failed run(s) in a row, the last: {tail[-1]['note']}"
+    stops = agent.id not in RECORD_ONLY
+    if failing and stops:
+        return at("stopped", failing)
+    if stops and spent > agent.spend_cap_usd:
         return at("stopped", f"spent ${spent:.2f}, over its ${agent.spend_cap_usd:.2f} cap")
     if now >= agent.ends:
         return at("expired", f"its term ended on {agent.until} with no verdict recorded")
@@ -233,6 +241,8 @@ def state(agent: Agent, output_dir: str | Path, *, now: datetime | None = None) 
     if now - (last or agent.started) > timedelta(hours=agent.every_hours + agent.grace_hours):
         return at("overdue", f"no run recorded since {last.isoformat(timespec='minutes')}" if last
                   else f"no run recorded since it started on {agent.started.date()}")
+    if failing:  # after overdue: one that went missing no longer runs
+        return at("failing", f"{failing}. It still runs")
     return at("ok", "")
 
 
@@ -262,7 +272,7 @@ def record_quietly(aid: str, output_dir: str | Path, *, failed: str = "", note: 
     failed, else it is ``quiet``."""
     try:
         record(aid, output_dir, outcome="failed" if failed else "quiet", note=failed or note)
-    except (KeyError, ValueError) as exc:  # not this profile's job, not started yet, or stopped
+    except (KeyError, ValueError) as exc:  # not this profile's job, or not started yet
         logger.info("%s: run not recorded: %s", aid, exc)
     except Exception:
         logger.exception("%s: run not recorded", aid)
