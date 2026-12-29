@@ -307,7 +307,8 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         "Check it against the current code. If it is wrong or blocked, say why with "
         f"POST {base}/audit/packs/<id>/feedback with JSON {{\"category\": \"<{'|'.join(pack_feedback.STOP_CATEGORIES)}>\", "
         "\"message\": \"<what you saw and tried, 10+ characters>\", \"agent\": \"<tool>:<model>\"} (blocked_on_repo when the "
-        "fix lives in another repo: name it), then set status \"wontfix\" (wrong) or back to \"open\" "
+        "fix lives in another repo: name it, and add \"blocked_on\": \"<URL>\" of the PR or issue there that "
+        "unblocks this pack, when there is one), then set status \"wontfix\" (wrong) or back to \"open\" "
         "(blocked) with a note, and move on. If it is already fixed on dev, prove it: validate_patch with the fixing "
         "commit's diff as the patch and \"base_ref\" set to that commit's parent. Never set \"resolved\" yourself: "
         "the API refuses it, because a pack resolves only with evidence.",
@@ -485,7 +486,7 @@ def _repos(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _item(e: dict[str, Any]) -> dict[str, Any]:
-    """One index entry as a row of the work page."""
+    """One index entry as a row of the work page, without ``blocked``: that is read from the pack's feedback."""
     kind, status = str(e.get("kind") or ""), str(e.get("status") or "open")
     # A wontfix the dedupe made (``duplicate_of``) is bookkeeping, not a decision: its own group.
     group = "duplicate" if status == "wontfix" and e.get("duplicate_of") else GROUP.get(status, "todo")
@@ -556,7 +557,7 @@ def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str =
     ``counts`` (per group) covers the repo, or every repo, whatever the other filters; ``kinds`` and ``classes`` the
     groups shown, so a filter's own choices don't vanish as it is used. ``next_up`` is the matching packs a hand-off
     would take: the most severe that are open or unverified and not blocked on another repo, at most
-    :data:`MAX_HANDOFF`, of the ``open`` there are; ``next_up_repos`` names each one's repo, which its id may not (a
+    :data:`MAX_HANDOFF`, of the ``open`` there are, ``blocked`` of them blocked (each such row's ``blocked`` says why); ``next_up_repos`` names each one's repo, which its id may not (a
     page ticking them off-page can't read it from its rows). A hand-off without a repo takes them per repo."""
     out = Path(output_dir)
     entries = work_entries(out)
@@ -575,16 +576,18 @@ def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str =
             and (not text or any(text in str(i[k] or "").lower() for k in ("id", "title", "path", "repo")))]
     ready = [i for i in rows if i["status"] in HANDED_OVER and is_work(i["kind"])]
     # blocked ones are dropped before the cap, or they would fill the same places every time
-    up = list(islice((i for i in ready if not pack_feedback.blocked_on_repo(output_dir, i["id"])), MAX_HANDOFF))
+    blocked = pack_feedback.blocked_packs(output_dir, [i["id"] for i in ready])
+    up = list(islice((i for i in ready if i["id"] not in blocked), MAX_HANDOFF))
     if sort in ("updated", "found"):
         never = datetime.min.replace(tzinfo=UTC)
         key = "status_updated_at" if sort == "updated" else "detected_at"
         rows.sort(key=lambda i: _ts(i[key]) or never, reverse=True)  # stable: ties keep their severity order
-    return {"repos": _repos(entries), "repo": repo, "rows": rows[offset:offset + limit], "total": len(rows),
+    page = [{**i, "blocked": pack_feedback.blocked_view(blocked.get(i["id"]))} for i in rows[offset:offset + limit]]
+    return {"repos": _repos(entries), "repo": repo, "rows": page, "total": len(rows),
             "limit": limit, "offset": offset, "counts": dict(Counter(i["group"] for i in items)),
             "kinds": dict(sorted(Counter(i["kind_label"] for i in in_groups).items())),
             "classes": sorted({i["finding_class"] for i in in_groups} - {""}),
-            "open": len(ready), "next_up": [i["id"] for i in up],
+            "open": len(ready), "blocked": len(blocked), "next_up": [i["id"] for i in up],
             "next_up_repos": {i["id"]: i["repo"] for i in up}, "handoff_max": MAX_HANDOFF}
 
 
@@ -601,5 +604,12 @@ def pack_row(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
     """One pack's row and its repo, whatever page of the list it is on; None when no work pack has that id."""
     for e in work_entries(Path(output_dir)):
         if e.get("id") == pack_id:
-            return _item(e)
+            return {**_item(e), "blocked": blocked_now(output_dir, pack_id, str(e.get("status") or "open"))}
     return None
+
+
+def blocked_now(output_dir: str | Path, pack_id: str, status: str) -> dict[str, Any] | None:
+    """Why a hand-off would leave this pack out as blocked on another repo, for a page; None when it wouldn't."""
+    if status not in HANDED_OVER:
+        return None
+    return pack_feedback.blocked_view(pack_feedback.blocked_on_repo(output_dir, pack_id))

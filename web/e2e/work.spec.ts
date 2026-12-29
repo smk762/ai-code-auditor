@@ -177,7 +177,7 @@ test("one click hands over the next set: the most severe open packs nobody holds
   await page.goto("/ui/work?repo=forge");
   await expect(page.getByRole("button", { name: /^Select the|^Select all/ })).toHaveCount(0); // no separate select step
   const go = page.getByRole("button", { name: "Hand over the next 25" });
-  await expect(page.getByText(`The 25 most severe of ${FORGE.open} open that nobody holds`)).toBeVisible();
+  await expect(page.getByText(`${FORGE.open} ready. The button copies the 25 most severe`)).toBeVisible();
   await expect(page.getByRole("button", { name: "Clear" })).toHaveCount(0);
   await go.click();
   const line = fixture<{ instruction: string }>("work/handoff.json").instruction;
@@ -619,4 +619,27 @@ test("triage draws only the repos with the most tasks, and keeps every repo in t
   await expect(page.getByText("The 6 repos with the most tasks; the rest are added up.")).toBeVisible();
   await page.getByRole("button", { name: "View data" }).click();
   await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(30);
+});
+
+test("a blocked pack says why, can't be ticked, and links what unblocks it", async ({ page, api }) => {
+  const [a, b] = FORGE.rows;
+  const blocked = {
+    agent: "claude-code:claude-opus-5.6", at: "2026-01-09T03:00:00+00:00", message: "The check lives in harbour's API. Our half merged in example/forge#5.",
+    unblocked_by: { url: "https://github.com/example/harbour/pull/9", label: "example/harbour#9", kind: "PR" },
+    mentioned: [{ url: "https://github.com/example/forge/issues/5", label: "example/forge#5", kind: "" }],
+  };
+  api.answer("/audit/work/queue.json", { json: { ...FORGE, rows: [{ ...a, blocked }, b], total: 2, open: 2, blocked: 1, next_up: [b?.id] } });
+  api.answer(`/audit/packs/${a?.id}/detail.json`, { json: { ...fixture<object>("packs/detail-0.json"), blocked } });
+  await page.goto("/ui/work?repo=forge");
+  await expect(page.getByText("1 ready, 1 blocked on another repo")).toBeVisible();
+  await expect(page.getByLabel(`Select ${a?.id}`)).toBeDisabled();
+  await page.getByLabel("Select every open pack on this page").check();
+  await expect(page.getByRole("button", { name: "Hand over 1 selected" })).toBeVisible();
+  await page.getByRole("button", { name: `Why ${a?.id} is blocked` }).hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: "The check lives in harbour's API" })).toBeVisible();
+  await rows(page).first().getByRole("link").first().click();
+  const note = panelOf(page).getByRole("note", { name: "Blocked on another repo" });
+  await expect(note.getByRole("link", { name: "PR example/harbour#9" })).toHaveAttribute("href", blocked.unblocked_by.url);
+  await expect(note).toContainText("Mentioned in the report: example/forge#5");
+  await expect(panelOf(page).getByRole("button", { name: "Copy agent instruction" })).toHaveCount(0);
 });

@@ -3113,6 +3113,21 @@ export interface components {
             /** Service */
             service: string;
         };
+        /**
+         * Blocked
+         * @description Why a pack is left out of hand-offs: an agent reported that its fix lives in another repo.
+         */
+        Blocked: {
+            /** Agent */
+            agent: string;
+            /** At */
+            at: string;
+            /** Mentioned */
+            mentioned: components["schemas"]["ForgeRef"][];
+            /** Message */
+            message: string;
+            unblocked_by: components["schemas"]["ForgeRef"] | null;
+        };
         /** BlockedStretches */
         BlockedStretches: {
             /** Cleared */
@@ -4503,6 +4518,8 @@ export interface components {
             agent: string;
             /** At */
             at: string;
+            /** Blocked On */
+            blocked_on: string;
             /** Category */
             category: string;
             /** Copied From */
@@ -5152,6 +5169,21 @@ export interface components {
             runs: number;
             /** Stage */
             stage: string;
+        };
+        /**
+         * ForgeRef
+         * @description A pull request or an issue on GitHub. ``kind`` is "" when the reference didn't say which.
+         */
+        ForgeRef: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "PR" | "issue" | "";
+            /** Label */
+            label: string;
+            /** Url */
+            url: string;
         };
         /** GateRow */
         GateRow: {
@@ -7110,6 +7142,7 @@ export interface components {
         };
         /** PackDetail */
         PackDetail: {
+            blocked: components["schemas"]["Blocked"] | null;
             /** Brief Html */
             brief_html: string;
             /** Class Exception */
@@ -11492,6 +11525,8 @@ export interface components {
         };
         /** WorkQueue */
         WorkQueue: {
+            /** Blocked */
+            blocked: number;
             /** Classes */
             classes: string[];
             /** Counts */
@@ -11536,6 +11571,7 @@ export interface components {
         };
         /** WorkRow */
         WorkRow: {
+            blocked: components["schemas"]["Blocked"] | null;
             /** Class Exception */
             class_exception: boolean;
             /** Class Parent */
