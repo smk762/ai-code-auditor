@@ -423,13 +423,17 @@ def _opened_outside_the_loop(output_dir: str | Path, pr_url: str) -> bool:
     registered (``prs_opened.jsonl``) and the loop has no record of its own. The loop's PRs may be registered too."""
     if tracked := read_tracked_pr(output_dir, pr_url):
         return tracked.get("source") == "registered"
-    from auditor import merge_trust, opened_prs
+    from auditor import merge_poll, opened_pr_log
 
     m = re.fullmatch(r"https://github\.com/([^/]+/([^/]+))/pull/(\d+)", pr_url)
     if not m:
         return False
-    return any(str(r.get("pr")) == m[3] and (str(r.get("repo")) == m[2] or merge_trust.github_slug(str(r.get("repo"))) == m[1])
-               for r in opened_prs.records(output_dir))
+    try:
+        repos = {m[2], *(name for name, slug in merge_poll.list_poll_targets() if slug == m[1])}
+    except (OSError, ValueError, yaml.YAMLError) as exc:  # nobody can say whose it is, so it isn't closed
+        logger.warning("pre-escalation: the mirrors config can't be read, so %s is not closed: %s", pr_url, exc)
+        return True
+    return any(r["pr"] == int(m[3]) and r["repo"] in repos for r in opened_pr_log.records(output_dir))
 
 
 def can_tier_up(

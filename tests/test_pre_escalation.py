@@ -1839,7 +1839,7 @@ def test_the_hub_tells_a_merged_pr_from_a_closed_one(monkeypatch) -> None:
 
 @pytest.mark.parametrize("how", ["adopted", "registered", "no such pack"])
 def test_a_tier_up_never_closes_a_pr_an_interactive_agent_opened_or_one_with_no_real_pack(tmp_path, how) -> None:
-    from auditor import opened_prs
+    from auditor import opened_pr_log
 
     _seed_pack(tmp_path, PACK_LOW)
     pack = PACK_LOW
@@ -1847,7 +1847,7 @@ def test_a_tier_up_never_closes_a_pr_an_interactive_agent_opened_or_one_with_no_
         (tmp_path / "pack_loop").mkdir()
         (tmp_path / "pack_loop" / "prs.json").write_text(json.dumps({_url(90): {"source": "registered"}}))
     elif how == "registered":
-        opened_prs.path(tmp_path).write_text(json.dumps(
+        opened_pr_log.path(tmp_path).write_text(json.dumps(
             {"kind": "record", "agent": "claude-code:claude-haiku-5.5", "repo": "demo", "pr": 90, "head": HEAD_SHA,
              "at": "2026-12-27T00:00:00+00:00", "pack_backed": True}) + "\n", encoding="utf-8")
     else:
