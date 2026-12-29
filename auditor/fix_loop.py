@@ -46,6 +46,7 @@ Each session's trace (turns, tool calls, sizes, usage: facts, no file text) is w
 from __future__ import annotations
 
 import contextlib
+import errno
 import fnmatch
 import io
 import json
@@ -360,6 +361,39 @@ class Worktree(RepoReader):
             self._shown[rel] = (blob, [*ranges, (lo, hi)])
         return out.text
 
+    def _check_resolved_path(self, rel: str, target: Path) -> None:
+        real_parent = target.parent.resolve()
+        # resolve() follows every symlink on the way: a parent that leads out of the worktree is refused here
+        if not real_parent.is_relative_to(self.real):
+            raise ToolError(f"{rel}: its directory leads outside the repository")
+        resolved_rel = (real_parent / target.name).relative_to(self.real).as_posix()
+        if resolved_rel.split("/", 1)[0] in REFUSED_DIRS:
+            raise ToolError(f"{rel}: writes under {' and '.join(REFUSED_DIRS)} are refused")
+        if any(
+            fnmatch.fnmatch(resolved_rel, pat) or fnmatch.fnmatch("/" + resolved_rel, pat)
+            for pat in self.harness_paths
+        ):
+            raise ToolError(f"{rel}: a change to this file needs a person, not this session")
+        cur = self.root
+        for part in rel.split("/")[:-1]:
+            cur = cur / part
+            if cur.is_symlink():
+                raise ToolError(f"{rel}: its directory traverses a symlink: refused")
+
+    def _write_bytes_nofollow(self, rel: str, target: Path, data: bytes) -> None:
+        self._check_resolved_path(rel, target)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(target, flags, 0o666)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ToolError(f"{rel} is a symlink: refused") from exc
+            if exc.errno == errno.EISDIR:
+                raise ToolError(f"{rel} is not a file") from exc
+            raise
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+
     def _target(self, path: str) -> tuple[str, Path]:
         rel = confine(path)
         if rel.split("/", 1)[0] in REFUSED_DIRS:
@@ -367,9 +401,7 @@ class Worktree(RepoReader):
         if any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch("/" + rel, pat) for pat in self.harness_paths):
             raise ToolError(f"{rel}: a change to this file needs a person, not this session")
         target = self.root / rel
-        # resolve() follows every symlink on the way: a parent that leads out of the worktree is refused here
-        if not target.parent.resolve().is_relative_to(self.real):
-            raise ToolError(f"{rel}: its directory leads outside the repository")
+        self._check_resolved_path(rel, target)
         if target.is_symlink():
             raise ToolError(f"{rel} is a symlink: refused")
         if target.exists() and not target.is_file():
@@ -388,9 +420,7 @@ class Worktree(RepoReader):
             raise ToolError(f"{rel}: the write holds a <secret:...> placeholder, which stands for a credential you "
                             "weren't shown; leave those lines out of the edit (replace_in_file on the other lines)")
         target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.parent.resolve().is_relative_to(self.real):  # mkdir can't have left the tree, but be sure
-            raise ToolError(f"{rel}: its directory leads outside the repository")
-        target.write_bytes(data)
+        self._write_bytes_nofollow(rel, target, data)
         self.refresh()
         return f"wrote {rel} ({len(data)} bytes)"
 
@@ -426,7 +456,7 @@ class Worktree(RepoReader):
         if data is None:
             raise ToolError(f"{rel} was not there before, so there is nothing to restore")
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        self._write_bytes_nofollow(rel, target, data)
         self.refresh()
         return f"restored {rel} ({len(data)} bytes)"
 
@@ -479,7 +509,7 @@ class Worktree(RepoReader):
                             and self._was_clean(rel, clean, base)):
                         data = got[1]
                 if data != first and len(data) <= MAX_WRITE_BYTES:
-                    target.write_bytes(data)
+                    self._write_bytes_nofollow(rel, target, data)
                     done.append(rel)
             except (ToolError, OSError, ValueError, subprocess.SubprocessError) as exc:
                 logger.info("fix loop: %s not tidied: %s", path, exc)
