@@ -553,7 +553,7 @@ def _resolve_one(tok: str, idx: Index, add: Any, missing: list[str], last_file: 
                 add("script", p, p + (" (run in CI)" if ran else ""))
             elif code_counts:
                 add("code", p, p)
-        elif _TEST_PATH_RE.search(path) or path.startswith((".github/workflows/", "scripts/")):
+        elif _TEST_PATH_RE.search(path) or path.startswith((".github/workflows/", "scripts/", "bin/", "tools/", "ci/")):
             missing.append(tok)
         return
     if m := _LINT_CODE_RE.match(tok):

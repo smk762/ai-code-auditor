@@ -787,3 +787,13 @@ def test_a_bare_path_matching_several_files_picks_the_same_one_every_time() -> N
     r = {x["text"]: x for x in pr.assess("demo", DictTree(files), Ctx("demo", Mirrors({}, {}, {}), None))["rules"]}
     for i in range(8):
         assert [c["where"] for c in r[f"A schema {i} drifts"]["checks"]] == [f"engine/alpha/ci{i}.yaml"], r
+
+
+def test_missing_bin_tools_ci_script_is_recorded_in_missing() -> None:
+    files = {
+        "CLAUDE.md": "| Must never happen | Enforced by |\n|---|---|\n"
+                     "| Broken build | `bin/check.sh`, `tools/lint.py`, `ci/verify.sh` |\n",
+    }
+    r = pr.assess("demo", DictTree(files), Ctx("demo", Mirrors({}, {}, {}), None))["rules"][0]
+    assert set(r["missing"]) >= {"bin/check.sh", "tools/lint.py", "ci/verify.sh"}
+
