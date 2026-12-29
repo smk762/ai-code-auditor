@@ -944,7 +944,7 @@ def _superseded(proposal: Mapping[str, Any], cell_arms: Mapping[tuple[str, str],
     if proposal.get("kind") not in SHARE_KINDS or not proposal.get("proposed_yaml_snippet"):
         return ""
     made_from = proposal.get("replaces")
-    if not made_from:
+    if made_from is None:
         return "its snippet leaves out the cell's other models; the next run makes it again with them"
     if made_from != cell_arms.get((str(proposal.get("task_type")), str(proposal.get("severity")))):
         return f"the cell's shares in {TARGET_ROUTING_FILE} changed after it was made; the next run looks at them again"
