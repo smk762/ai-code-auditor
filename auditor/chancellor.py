@@ -110,13 +110,15 @@ _POST_MERGE_SYSTEMCTL_VERBS = frozenset({
     "enable", "restart", "start", "daemon-reload",
 })
 _POST_MERGE_INSTALL_RE = re.compile(r"scripts/install_[A-Za-z0-9_.-]+\.sh", re.IGNORECASE)
-# Capture stops at the first character outside _SAFE_POST_MERGE_ARG, so a shell-meta tail
-# (`; curl …`, `$(…)`, a redirect) is not part of the match and cannot be stored or run.
+# The match must consume the whole line. A shell-meta tail (`; curl …`, `$(…)`, `&&`, a
+# redirect) is not reduced to an allowlisted prefix: the line is not a match, so it cannot
+# be stored or run.
 _POST_MERGE_CMD_RE = re.compile(
     r"(?:^|\n)[ \t]*(?:\$\s*)?((?:ai-audit\s+(?:merge-poll|merge-refresh|packs|eval|autonomy)|"
     r"(?:sudo\s+)?systemctl\s+(?:enable|restart|start|daemon-reload)|"
     r"bash\s+scripts/install_[A-Za-z0-9_.-]+\.sh)"
-    rf"(?:[ \t]+{_SAFE_POST_MERGE_ARG})*)",
+    rf"(?:[ \t]+{_SAFE_POST_MERGE_ARG})*)"
+    r"(?=[ \t]*(?:\n|$))",
     re.IGNORECASE,
 )
 _REVERT_RE = re.compile(r"\brevert\b", re.IGNORECASE)
@@ -906,20 +908,30 @@ def _normalize_shell_cmd(raw: str) -> str:
     return " ".join(joined.strip().split())
 
 
+def _post_merge_line_is_clean(text: str, match: re.Match[str]) -> bool:
+    """True when a post-merge match is the whole line, not a prefix of an injected command."""
+    line_end = text.find("\n", match.end())
+    if line_end < 0:
+        line_end = len(text)
+    return text[match.end():line_end].strip() == ""
+
+
 def extract_harness_commands(text: str) -> list[str]:
     """Extract post-merge ``ai-audit harness-change add`` and related commands from PR prose.
 
-    A post-merge match keeps only the allowlisted prefix and safe arguments. A shell-meta tail
-    is not captured, and anything ``_safe_post_merge_command`` still rejects is dropped before
-    it can be stored or run.
+    A post-merge line carrying anything after the allowlisted command — a shell-meta tail
+    (``; curl …``, ``$(…)``, ``&&``, a redirect) — is dropped entirely at extraction time.
+    A kept command is re-quoted so a later shell cannot reinterpret the tokens.
     """
     cleaned = _CODE_FENCE_STRIP_RE.sub("", str(text or "").replace("\r\n", "\n"))
     joined = re.sub(r"\\[ \t]*\n[ \t]*", " ", cleaned)
     found: list[str] = []
     for pattern in (_HARNESS_CMD_RE, _POST_MERGE_CMD_RE):
-        for match in pattern.findall(joined):
-            cmd = _normalize_shell_cmd(match)
+        for match in pattern.finditer(joined):
+            cmd = _normalize_shell_cmd(match.group(1))
             if pattern is _POST_MERGE_CMD_RE:
+                if not _post_merge_line_is_clean(joined, match):
+                    continue
                 cmd = _safe_post_merge_command(cmd)
             if cmd and cmd not in found:
                 found.append(cmd)
