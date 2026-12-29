@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The nightly trust refresh recovers when a repo leaves the mirror config:** a removed or renamed mirror refused every
+  refresh, so ranks, gates and tags stayed on an old report. A mirror that git can't read now refuses it, where it used
+  to count as one with no commits.
 - **The `classes.precision` gate counts a same-family answer as right again** (#651, #724; the bar stays 95%). #2008 had
   switched it to exact matches on 2026-12-25. A harness change is judged on it only where its baseline and the later
   reading count the same way.
