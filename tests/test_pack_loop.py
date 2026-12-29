@@ -2575,6 +2575,32 @@ def test_a_suspension_of_everything_starts_no_session_not_even_a_ci_fix(tmp_path
     assert latest["stopped"] == rep.stopped
 
 
+def test_global_halt_blocks_admit_even_when_scoped_covering_does_not_match(tmp_path, monkeypatch):
+    """Once pack_loop.run detects a global kill switch (halted), admit must never start a session even if the
+    later scoped suspension.covering lookup returns None (e.g. cleared mid-run)."""
+    from auditor import suspension
+
+    calls = 0
+
+    def global_only(repo="", finding_class="", agent="", *, output_dir=None):
+        nonlocal calls
+        calls += 1
+        if not repo and not finding_class and not agent:
+            return {"id": "sus-global-halt", "reason": "global kill switch active"}
+        return None
+
+    monkeypatch.setattr(suspension, "covering", global_only)
+    ran, ci_runs = [], []
+    rep = _run(
+        tmp_path,
+        2,
+        worker=lambda pick, **_k: ran.append(pick.id),
+        ci=lambda *_a, **_k: ci_runs.append(1) or [],
+    )
+    assert ran == [] and ci_runs == []
+    assert rep.stopped == "autonomy suspended (sus-global-halt): global kill switch active"
+
+
 def test_a_scoped_suspension_passes_over_only_the_packs_it_covers(tmp_path):
     from auditor import suspension
 

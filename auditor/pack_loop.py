@@ -315,6 +315,7 @@ OUTSIDE_RETRY_SEVERITIES = LOW_SEVERITIES
 BELOW_HIGH = ("MEDIUM", "LOW")  # what spend.pack_loop_below_high_night_usd may pay for
 # What a pack of a split tier goes to when no comparison deals it an arm.
 TIER_MODEL = {"HIGH": MODEL, "MEDIUM": SONNET, "LOW": HAIKU}
+_TIER_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 # The least an outside session's dollar cap may be: under it the cap wouldn't cover a few turns (a turn's worst
 # case is a full reply), so what a provider has left below it is left unspent tonight.
 OUTSIDE_MIN_SESSION_USD = 0.25
@@ -778,8 +779,10 @@ def route_with_task_policy(
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}", deal=pinned_deal)
 
     esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
-    if esc is not None and esc.min_severity in TIER_MODEL:
-        tier = esc.min_severity
+    if esc is not None:
+        min_sev = esc.min_severity.upper()
+        if min_sev in TIER_MODEL and _TIER_RANK[min_sev] > _TIER_RANK[tier]:
+            tier = min_sev
 
     from auditor import model_scope
 
@@ -870,8 +873,21 @@ def route(
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
     esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
-    if esc is not None and esc.min_severity in TIER_MODEL:
-        tier = esc.min_severity
+    if esc is not None:
+        min_sev = esc.min_severity.upper()
+        if min_sev in OPUS_SEVERITIES:
+            return Route(
+                MODEL,
+                "opus",
+                f"{pick.severity}, escalated to {min_sev}",
+                deal={
+                    "escalated_from_agent": esc.escalated_from_agent,
+                    "escalated_from_model": esc.escalated_from_model,
+                    "escalated_min_severity": esc.min_severity,
+                },
+            )
+        if min_sev in TIER_MODEL and _TIER_RANK[min_sev] > _TIER_RANK[tier]:
+            tier = min_sev
     seen: dict[str, tuple[str, str]] = {}  # each arm's model asked once: the hold and every arm's code agree
 
     def held(arm: comparisons.Arm) -> tuple[str, str]:
@@ -1004,26 +1020,28 @@ def _task_routing_cell_models(
     day = today or datetime.now(UTC).date()
     task_type = task_routing.classify_task_type(kind=pick.kind, finding_class=pick.finding_class)
     tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
-    if not tier:
-        return [MODEL]
     escalation = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
-    if escalation is not None and tier != "CRITICAL":
+    pinned_to_top = not tier
+    if escalation is not None and tier and tier != "CRITICAL":
         min_sev = escalation.min_severity.upper()
-        tier_rank = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-        if min_sev in TIER_MODEL and tier_rank.get(min_sev, 0) > tier_rank.get(tier, 0):
+        if min_sev in OPUS_SEVERITIES:
+            pinned_to_top = True
+        elif min_sev in TIER_MODEL and _TIER_RANK.get(min_sev, 0) > _TIER_RANK.get(tier, 0):
             tier = min_sev
-    cell = (loaded.tasks.get(task_type) or {}).get(tier)
-    if cell is None:
-        return [MODEL]
+    cell = None if pinned_to_top else (loaded.tasks.get(task_type) or {}).get(tier)
+    check_tier = "CRITICAL" if pick.severity in OPUS_SEVERITIES or pinned_to_top and escalation is not None else (tier or "HIGH")
     is_public = model_scope.public(pick.repo)
     allow_outside = model_scope.opted_in(pick.repo)
     store = task_routing.CircuitBreakerStore(output_dir) if output_dir is not None else None
     models: list[str] = []
     seen: set[str] = set()
-    arms: list[tuple[str, str, bool]] = [
-        *((a.agent, a.model, a.stopped(day)) for a in cell.regular_share),
-        *((a.agent, a.model, a.stopped(day)) for a in cell.standby if cell.standby_pct > 0),
-    ]
+    if cell is None:
+        arms: list[tuple[str, str, bool]] = [(session_agent(MODEL), MODEL, False)]
+    else:
+        arms = [
+            *((a.agent, a.model, a.stopped(day)) for a in cell.regular_share),
+            *((a.agent, a.model, a.stopped(day)) for a in cell.standby if cell.standby_pct > 0),
+        ]
     for agent, model, stopped in arms:
         if model in seen or stopped:
             continue
@@ -1038,7 +1056,7 @@ def _task_routing_cell_models(
             continue
         if had_its_try(model, pick) or is_outside(model) and outside_spent(model, pick):
             continue
-        if store is not None and store.is_tripped(task_type=task_type, tier=tier, agent=agent):
+        if store is not None and store.is_tripped(task_type=task_type, tier=check_tier, agent=agent):
             continue
         if hold is not None and hold(model, pick)[1]:
             continue
@@ -1067,9 +1085,9 @@ def exclusive(
             pick,
             routing_cfg=routing_cfg,
             output_dir=output_dir,
-            hold=None if routing_cfg is not None else hold,
+            hold=None if (routing_cfg is not None and hold is arm_hold_code) else hold,
         )
-        return len({provider_of(m) for m in models}) <= 1
+        return len({provider_of(m) for m in models}) == 1
     return len({provider_of(m) for m in may_have(pick, tier, hold)}) == 1
 
 
@@ -1103,7 +1121,11 @@ def exclusive_first(
                 routing_cfg=routing_cfg,
                 output_dir=output_dir,
             )
-            is_excl = exclusive(p, r, hold, routing_cfg=routing_cfg, output_dir=output_dir)
+            is_excl = (
+                exclusive(p, r, routing_cfg=routing_cfg, output_dir=output_dir)
+                if routing_cfg is not None
+                else exclusive(p, r, hold, output_dir=output_dir)
+            )
         elif output_dir is not None and pre_escalation.is_pack_escalated(output_dir, p.id):
             r = route(p, cfg=cfg, hold=hold, output_dir=output_dir)
             is_excl = exclusive(p, r, hold, output_dir=output_dir)
@@ -4003,35 +4025,34 @@ def record_routing_outcome(
 
     with pr_lease.locked(history_path):
         records: list[dict[str, Any]] = []
-        seen_keys: set[tuple[str, str, str, str]] = set()
+        key_index: dict[tuple[str, str, str, str], int] = {}
 
-        def add_record(item: dict[str, Any]) -> bool:
+        def upsert_record(item: dict[str, Any]) -> None:
             key = _standby_dedupe_key(item)
             if key is not None:
-                if key in seen_keys:
-                    return False
-                seen_keys.add(key)
+                if (idx := key_index.get(key)) is not None:
+                    records[idx] = item
+                    return
+                key_index[key] = len(records)
             records.append(item)
-            return True
 
         # 1. Load daily pack-loop logs first (chronological order).
         for log_file in sorted(report_dir.glob("*.jsonl")):
-            if not _DAILY_LOG_RE.match(log_file.name):
-                continue
-            try:
-                lines = read_text_lenient(log_file).splitlines()
-            except OSError:
-                continue
-            for line in lines:
+            if _DAILY_LOG_RE.match(log_file.name):
                 try:
-                    parsed = json.loads(line)
-                except ValueError:
+                    lines = read_text_lenient(log_file).splitlines()
+                except OSError:
                     continue
-                if isinstance(parsed, Mapping) and (daily_obs := _standby_obs_from_row(parsed)):
-                    add_record(daily_obs)
+                for line in lines:
+                    try:
+                        parsed = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(parsed, Mapping) and (daily_obs := _standby_obs_from_row(parsed)):
+                        upsert_record(daily_obs)
 
-        # 2. Load persisted standby history (covers direct calls without daily log files).
-        persisted_keys: set[tuple[str, str, str, str]] = set()
+        # 2. Load persisted standby history (covers direct calls and overrides stale daily-log rows).
+        persisted_by_key: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         if history_path.exists():
             try:
                 hist_lines = read_text_lenient(history_path).splitlines()
@@ -4044,13 +4065,13 @@ def record_routing_outcome(
                     continue
                 if isinstance(parsed, dict) and parsed.get("task_type") and parsed.get("tier") and parsed.get("agent"):
                     if (k := _standby_dedupe_key(parsed)) is not None:
-                        persisted_keys.add(k)
-                    add_record(parsed)
+                        persisted_by_key[k] = parsed
+                    upsert_record(parsed)
 
-        # 3. Include and persist the current observation.
-        add_record(obs)
+        # 3. Upsert and persist the current observation so it overrides any stale earlier row.
+        upsert_record(obs)
         cur_key = _standby_dedupe_key(obs)
-        if cur_key is None or cur_key not in persisted_keys:
+        if cur_key is None or persisted_by_key.get(cur_key) != obs:
             with history_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(obs) + "\n")
 
@@ -4628,6 +4649,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         def admit(pick: Pick, r: Route | None) -> _Flight | _Wait | _No | str:
             """Whether the model of *r* may have *pick* now: every check a session passes before it starts."""
             nonlocal main_out
+            if halted:
+                suspended.add(str(halted["id"]))
+                return _No("suspended", f"autonomy suspended ({halted['id']}): {halted['reason']}")
             on = forced(pick) or (r.model if r else MODEL)
             slot = (provider_of(on), pick.severity)
             provider = slot[0]
