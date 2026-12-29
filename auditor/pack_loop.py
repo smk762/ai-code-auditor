@@ -4018,12 +4018,10 @@ def record_routing_outcome(
                 resolved_thresholds = task_routing.CircuitThresholds()
 
     task_type, tier, agent = obs["task_type"], obs["tier"], obs["agent"]
-    prev_state = task_routing.get_circuit_state(out, task_type=task_type, tier=tier, agent=agent)
-    reset_at: datetime | None = None
-    if prev_state.reset_history:
-        reset_at = _parse_iso_utc(str(prev_state.reset_history[-1].get("reset_at") or ""))
-
     with pr_lease.locked(history_path):
+        prev_state = task_routing.get_circuit_state(out, task_type=task_type, tier=tier, agent=agent)
+        last_reset = task_routing.last_reset(prev_state)
+        reset_at = _parse_iso_utc(last_reset) if last_reset else None
         records: list[dict[str, Any]] = []
         key_index: dict[tuple[str, str, str, str], int] = {}
 
@@ -4116,6 +4114,7 @@ def record_routing_outcome(
         n_resolved=n_resolved,
         harm=harm,
         thresholds=resolved_thresholds,
+        counted_since=last_reset,
     )
 
 
