@@ -314,7 +314,7 @@ def _records_from_lifecycle_report(
     for item in items:
         to_dict = getattr(item, "to_dict", None)
         row = to_dict() if callable(to_dict) else item
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or row.get("attempted") is False:  # charged, but its provider never answered
             continue
         rec = _normalize_lifecycle_item(row, index)
         if rec is None:
@@ -406,7 +406,7 @@ def _own_resolves(records: list[LifecycleRecord], output_dir: Path) -> list[Life
 def _is_untried(row: dict[str, Any]) -> bool:
     return bool(
         (row.get("refused") or row.get("limited") or row.get("box_refused"))
-        and _safe_float(row.get("cost_usd")) == 0.0
+        and (row.get("unanswered") or _safe_float(row.get("cost_usd")) == 0.0)
     )
 
 
@@ -422,11 +422,13 @@ def _load_fallback_lifecycles(
     Joins initial fix sessions with follow-up sessions and CI cleanup sessions on the same
     ``pack_id`` or ``pr_url`` so models pay full lifecycle cost (initial + cleanup).
     """
+    from auditor.pack_loop import turned_away
+
     raw_loop, raw_ci = _load_pack_loop_logs(output_dir)
     if not raw_loop and not raw_ci:
         return []
-    initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r)]
-    ci_rows = [r for r in raw_ci if not _is_untried(r)]
+    initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r) and not turned_away(r)]
+    ci_rows = [r for r in raw_ci if not _is_untried(r) and not turned_away(r)]
 
     # Group initial + follow-up sessions per (pack_id, agent, model), preserving chronological order.
     lifecycles: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -587,7 +589,9 @@ def _extract_harm_count(unit: dict[str, Any]) -> int:
         val = unit.get(key)
         if isinstance(val, int) and not isinstance(val, bool):
             return max(0, val)
-        if isinstance(val, list):
+        # An empty list is an absent source, not a zero count. Returning
+        # len([]) here would hide harms/harm_count/harm_prs on the same unit.
+        if isinstance(val, list) and val:
             return len(val)
     harm_prs = unit.get("harm_prs")
     if isinstance(harm_prs, list):
@@ -688,7 +692,7 @@ def load_routing_circuit(output_dir: str | Path) -> list[dict[str, Any]]:
             continue
         model = str(entry.get("model") or "").strip()
         agent = str(entry.get("agent") or "").strip()
-        task_type = str(entry.get("task_type") or "").strip()
+        task_type = str(entry.get("task_type") or "").strip().lower()
         severity = str(entry.get("severity") or "").strip().upper()
         if not model and not agent and key:
             parts = key.split("|")
@@ -739,9 +743,9 @@ def _match_circuit_trip(
         }
         if not (entry_ids & targets):
             continue
-        if entry["task_type"] and task_type and entry["task_type"] != task_type:
+        if entry["task_type"] and entry["task_type"] != task_type:
             continue
-        if entry["severity"] and severity and entry["severity"] != severity:
+        if entry["severity"] and entry["severity"] != severity:
             continue
         return True, entry["reason"]
     return False, ""
@@ -912,8 +916,8 @@ def compute_rankings(
                 tripped_entries,
                 agent=agent,
                 model=model,
-                task_type=g_task,
-                severity=g_sev,
+                task_type=g_task or want_task or None,
+                severity=g_sev or want_sev or None,
             )
             if circuit_tripped:
                 tripped_models.add(model)

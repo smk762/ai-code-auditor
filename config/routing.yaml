@@ -197,8 +197,8 @@ trials:
     sample: samples/low-local-1.json
     note: "fixed sample, 40 per arm; a local model beside Haiku, worked by hand (config/comparisons.yaml says how it is judged)"
     arms:
-      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
-      - {agent: "fix-loop:qwen3.6-35b-a3b", model: "ollama/qwen3.6:35b-a3b"}
+      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5, stop: 2026-12-29}
+      - {agent: "fix-loop:qwen3.6-35b-a3b", model: "ollama/qwen3.6:35b-a3b", stop: 2026-12-29}
 
 pinned:
   chancellor:

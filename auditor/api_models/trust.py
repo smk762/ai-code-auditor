@@ -1015,6 +1015,7 @@ class ComparisonReport(Shape):
     sample_per_arm: dict[str, int] | None
     arms: list[ArmReport]
     started: bool
+    in_use: bool = True  # False: task routing deals its packs now (config/routing.yaml)
     pairs: list[PairGap]
     eligible_in_tier: int
     no_sessions_why: str | None
@@ -1023,6 +1024,7 @@ class ComparisonReport(Shape):
 class Comparisons(Shape):
     generated_at: str
     config: str
+    task_routing: bool = False
     comparisons: list[ComparisonReport]
     tier_model: dict[str, int]
     eligible: dict[str, int]
@@ -1201,8 +1203,8 @@ class AssignStep(Shape):
 
 
 class LoopRoute(Shape):
-    model: str
-    agent: str
+    model: str | None  # None: no model may take the pack now, and why says so
+    agent: str | None
     tier: str
     why: str
     comparison: str | None
@@ -1219,6 +1221,7 @@ class PackArm(Shape):
     agent: str | None
     model: str | None
     steps: list[AssignStep]
+    task_routing: bool  # on: agent, model and comparison are loop_route's
     deterministic: str
     loop_route: LoopRoute
 

@@ -119,8 +119,12 @@ def tier_shares(cfg: RoutingConfig, task_type: str, tier: str,
     slice_pct = cell.standby_pct if standby else 0.0
     out: dict[str, float] = {}
     for pool, part in ((regular, 100.0 - slice_pct), (standby, slice_pct)):
+        if not part:
+            continue
         total = sum(a.share_pct or 0.0 for a in pool)
-        for a in pool if part else ():
+        if total <= 0:
+            raise SystemExit(f"{task_type}/{tier}: pool shares sum to zero: update scripts/render_statecharts.py")
+        for a in pool:
             out[a.model] = out.get(a.model, 0.0) + part * (a.share_pct or 0.0) / total
     return out
 
@@ -196,7 +200,8 @@ def agent_mix(cfg: RoutingConfig | None = None) -> str:
             "|---|---|---|---|"]
     rows += [f"| {t} | {row(main, t)} |" for t in tiers]
     rows += [f"| {t}, `{o}` | {row(o, t)} |" for t in tiers for o in others if row(o, t) != row(main, t)]
-    trials = [f"`{c.name}` ({c.tier}: {', '.join(_short(a.model) for a in c.arms if not a.stop)})" for c in cfg.trials]
+    trials = [f"`{c.name}` ({c.tier}: {', '.join(_short(a.model) for a in c.arms if not a.stop)})" for c in cfg.trials
+              if not all(a.stop for a in c.arms)]
     notes = [(f"A PR gets at most {pack_loop.MAX_CI_FIXES} CI fixes, {pack_loop.MAX_CONFLICTS} conflict fixes and "
               f"{pack_loop.MAX_REVIEWS} reviews before it moves up or goes to a person.")]
     if trials:

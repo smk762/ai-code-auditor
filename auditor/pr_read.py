@@ -1,6 +1,6 @@
-"""What the two readers of a PR share, :func:`auditor.unblock.gh_view` and :func:`auditor.pack_loop.gh_view`: the
-read-only App token for a repo the host's token can't read, and the re-read while GitHub doesn't know whether a PR
-merges. Below both, so neither imports the other.
+"""What the readers of a PR share, :func:`auditor.unblock.gh_view`, :func:`auditor.pack_loop.gh_view` and (its token
+alone) :mod:`auditor.chancellor_forge`: the read-only App token for a repo the host's token can't read, and the re-read
+while GitHub doesn't know whether a PR merges. Below them all, so none imports another.
 """
 from __future__ import annotations
 
@@ -23,14 +23,18 @@ _APP_READ = {"checks": "read", "statuses": "read", "actions": "read", "pull_requ
 
 def app_read_token(url: str) -> str:
     """A read-only agent-App token for PR *url*'s repo, "" where the App isn't set up here or doesn't cover it."""
+    m = _PR_URL.match(url)
+    return app_read_token_for(m.group(1)) if m else ""
+
+
+def app_read_token_for(slug: str) -> str:
+    """:func:`app_read_token` for the repo ``owner/name``."""
     from auditor import agent_box, merge_app
 
-    if not (m := _PR_URL.match(url)):
-        return ""
     try:
-        return merge_app.tokens_for(agent_box.app_settings()).token(m.group(1), _APP_READ)
+        return merge_app.tokens_for(agent_box.app_settings()).token(slug, _APP_READ)
     except (agent_box.BoxRefused, merge_app.MintError) as exc:
-        logger.warning("no App token to read %s: %s", url, exc)
+        logger.warning("no App token to read %s: %s", slug, exc)
         return ""
 
 

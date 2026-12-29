@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { olderThan } from "./age";
-import { byTrouble, countParts, missionCounts, type Session, topFindings } from "./night";
+import { allClear, byTrouble, countParts, missionCounts, type Session, topFindings } from "./night";
 
 const NOW = Date.parse("2026-11-20T14:00:00Z");
 const mission = (repo: string, status: string, findings: Session["missions"][number]["findings"] = []): Session["missions"][number] =>
@@ -30,4 +30,13 @@ test("data is old past its limit, and when its time can't be read", () => {
   expect(olderThan("2026-11-20T00:30:00Z", 36, NOW)).toBe(false);
   expect(olderThan("2026-11-18T00:30:00Z", 36, NOW)).toBe(true);
   expect(olderThan(null, 36, NOW)).toBe(true);
+});
+
+test("a night with nothing to list says how its missions ended, and speaks for scanners and decisions only from a record", () => {
+  const night = (mission_counts: Record<string, number>, mithrandir_generated_at: string | null = "2026-11-20T06:00:00Z") =>
+    allClear({ mission_counts, mithrandir_generated_at, missions_total: Object.values(mission_counts).reduce((a, b) => a + b, 0) });
+  expect(night({ COMPLETED: 6, PARTIAL: 0 })).toBe("Nothing: every mission completed, every scanner ran and no decisions are pending.");
+  expect(night({ COMPLETED: 6, PARTIAL: 5, UNKNOWN: 1 })).toBe("Nothing: no mission failed, and 6 of 12 missions completed (5 partial, 1 with no result this page can read), every scanner ran and no decisions are pending.");
+  expect(night({ COMPLETED: 2 }, null)).toBe("Nothing listed: every mission completed. The session left no record, so its scanners and decisions are unknown.");
+  expect(night({})).toContain("no mission left a file");
 });

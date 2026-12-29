@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -16,7 +17,9 @@ def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8", *, m
 
     *mode* is applied to the temp file before the rename, which cortex creates ``0o600``, so a secret is never
     readable at a wider mode. Without *mode* the file gets what a plain ``open()`` would give it (``0o666`` less the
-    umask), not cortex's ``0o600``: reports, packs and wiki pages are read by other processes."""
+    umask), not cortex's ``0o600``: reports, packs and wiki pages are read by other processes. Where the umask
+    cannot be read (:func:`_open_mode`), a caller that leaves *mode* out gets the conservative ``0o600`` rather
+    than a fixed ``0o644``; a secret belongs here only with an explicit *mode*, never on that fallback."""
     # Imported here: auditor.structure's parser child imports this module under `python -S`, without site-packages.
     from argus_cortex.fs import write_atomic
 
@@ -43,9 +46,18 @@ def fsync_dir_after_write(path: str | Path) -> bool:
     return True
 
 
+_UMASK_LOCK = threading.Lock()
+
+
 def _open_mode() -> int:
     """``0o666`` less the process umask. Linux reports the umask in ``/proc`` without changing it; ``os.umask``
-    can only be read by setting it, for every thread at once."""
+    can only be read by setting it, and the umask is per-process, so that read runs under :data:`_UMASK_LOCK`
+    and only where ``/proc`` gives no ``Umask:`` line (kernels before 4.7, non-Linux). The value set while it is
+    read (``0o077``) is never wider than a real umask, so a file another thread creates in that window is not
+    published wider than it should be.
+
+    ``0o600`` if even that fails: ``0o644`` is wider than a strict umask asks for, and guessed-too-narrow is the
+    recoverable mistake (the owner can chmod it up) where guessed-too-wide is not."""
     try:
         with open("/proc/self/status", encoding="ascii") as fh:
             for line in fh:
@@ -53,7 +65,13 @@ def _open_mode() -> int:
                     return 0o666 & ~int(line.split()[1], 8)
     except (OSError, ValueError):
         pass
-    return 0o644
+    try:
+        with _UMASK_LOCK:
+            umask = os.umask(0o077)  # a round trip: the only way to read a umask
+            os.umask(umask)
+    except (OSError, ValueError):
+        return 0o600
+    return 0o666 & ~umask
 
 
 # Files whose directory entry this process has fsynced. Keyed by path and identity, not by "existed

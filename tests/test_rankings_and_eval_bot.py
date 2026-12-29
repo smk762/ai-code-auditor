@@ -309,6 +309,116 @@ def test_circuit_tripped_model_sorts_below_healthy_models(tmp_path: Path) -> Non
     assert rep["summary"]["tripped_models"] == ["cheap-tripped"]
 
 
+def test_scoped_circuit_trip_does_not_match_unscoped_query(tmp_path: Path) -> None:
+    rows = [
+        _session_row(
+            f"s-{i}",
+            agent="fix-loop:scoped-model",
+            model="scoped-model",
+            severity="LOW",
+            cost_usd=0.05,
+            resolved=True,
+        )
+        for i in range(5)
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    _write_circuit(
+        tmp_path,
+        {
+            "tripped": {
+                "scoped-model": {
+                    "tripped": True,
+                    "task_type": "patch",
+                    "reason": "scoped trip",
+                    "consecutive_failures": 5,
+                }
+            }
+        },
+    )
+
+    rep_by_sev = rankings.compute_rankings(tmp_path, by="severity")
+    (sev_group,) = rep_by_sev["groups"]
+    assert sev_group["ranked_models"][0]["circuit_tripped"] is False
+
+    _write_circuit(
+        tmp_path,
+        {
+            "tripped": {
+                "scoped-model": {
+                    "tripped": True,
+                    "severity": "HIGH",
+                    "reason": "scoped trip",
+                    "consecutive_failures": 5,
+                }
+            }
+        },
+    )
+
+    rep_by_task = rankings.compute_rankings(tmp_path, by="task")
+    (task_group,) = rep_by_task["groups"]
+    assert task_group["ranked_models"][0]["circuit_tripped"] is False
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_scoped_circuit_trip_respects_filters_and_standalone_fallback(
+    tmp_path: Path, standalone: bool
+) -> None:
+    rows = [
+        {
+            **_session_row(
+                f"s-{i}",
+                agent="fix-loop:scoped-model",
+                model="scoped-model",
+                severity="LOW",
+                kind="security",
+                cost_usd=0.05,
+                resolved=True,
+            ),
+            "kind": "security",
+            "severity": "LOW",
+            "outcome": "resolved",
+        }
+        for i in range(5)
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    compute = getattr(governance_surfaces, "_" + "fallback_compute_rankings") if standalone else rankings.compute_rankings
+
+    _write_circuit(
+        tmp_path,
+        {
+            "circuits": {
+                "scoped-model": {
+                    "tripped": True,
+                    "task_type": "BUG_SECURITY",
+                    "reason": "scoped trip",
+                    "consecutive_failures": 5,
+                }
+            }
+        },
+    )
+    assert compute(tmp_path, by="severity")["groups"][0]["ranked_models"][0]["circuit_tripped"] is False
+    assert (
+        compute(tmp_path, by="severity", task_type="bug_security")["groups"][0]["ranked_models"][0]["circuit_tripped"]
+        is True
+    )
+
+    _write_circuit(
+        tmp_path,
+        {
+            "circuits": {
+                "scoped-model": {
+                    "tripped": True,
+                    "severity": "LOW",
+                    "reason": "scoped trip",
+                    "consecutive_failures": 5,
+                }
+            }
+        },
+    )
+    assert compute(tmp_path, by="task")["groups"][0]["ranked_models"][0]["circuit_tripped"] is False
+    assert compute(tmp_path, by="task", severity="LOW")["groups"][0]["ranked_models"][0]["circuit_tripped"] is True
+
+
 def test_small_n_noise_does_not_outrank_sufficient_sample_winner(tmp_path: Path) -> None:
     rows: list[dict[str, Any]] = []
     # 30 proven sessions at $0.12/resolved (90% resolve)
@@ -783,6 +893,21 @@ def test_eval_bot_blocks_promotion_on_harm_or_accuracy_loss_and_never_mutates_au
     assert autonomy_path.read_text(encoding="utf-8") == autonomy_raw
 
 
+def test_a_refused_session_charged_for_no_answer_is_not_ranked(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)  # the standalone reader
+    log = tmp_path / "pack_loop" / "2026-12-24.jsonl"
+    worked = _session_row("p1", agent="fix-loop:grok-4.7", model="xai/grok-4.7")
+    lost = {**_session_row("p2", agent="fix-loop:grok-4.7", model="xai/grok-4.7", resolved=False), "refused": True}
+
+    def ranked(*rows: dict[str, Any]) -> Any:
+        _write_jsonl(log, list(rows))
+        got = rankings.compute_rankings(tmp_path)
+        assert got["source"] == "pack_loop_fallback"
+        return got["summary"]["total_records"], got["summary"]["total_lifecycle_usd"], got["groups"]
+
+    assert ranked(worked, {**lost, "unanswered": True}) == ranked(worked) != ranked(worked, lost)
+
+
 def test_fallback_ignores_non_session_jsonl_files(tmp_path: Path) -> None:
     """Only dated YYYY-MM-DD.jsonl and ci-YYYY-MM-DD.jsonl logs are ingested; auxiliary jsonl files are ignored."""
     _write_jsonl(
@@ -1032,6 +1157,71 @@ def test_rankings_real_lifecycle_cost_integration(tmp_path: Path) -> None:
     )
 
 
+def test_empty_harm_list_does_not_hide_later_harm_sources(tmp_path: Path) -> None:
+    """An empty list on an earlier harm key is absent, not a zero that hides later sources.
+
+    ``compute_rankings`` reads ``autonomy.json`` and reports the matched unit's harm
+    count. A unit may carry an empty canonical list (``harm_events`` / ``harms`` /
+    ``harm_count``) next to a populated fallback; the empty list must not win.
+    A non-empty earlier list still outranks a later count.
+    """
+    _write_jsonl(
+        tmp_path / "pack_loop" / "2026-12-25.jsonl",
+        [
+            _session_row(
+                "empty-int",
+                agent="fix-loop:empty-int",
+                model="empty-int",
+                severity="LOW",
+            ),
+            _session_row(
+                "empty-prs",
+                agent="fix-loop:empty-prs",
+                model="empty-prs",
+                severity="LOW",
+            ),
+            _session_row(
+                "list-wins",
+                agent="fix-loop:list-wins",
+                model="list-wins",
+                severity="LOW",
+            ),
+        ],
+    )
+    _write_autonomy(
+        tmp_path,
+        {
+            "fix-loop:empty-int/LOW": {
+                "agent": "fix-loop:empty-int",
+                "tier": "LOW",
+                "rank": "pr",
+                "harm_events": [],
+                "harms": 3,
+            },
+            "fix-loop:empty-prs/LOW": {
+                "agent": "fix-loop:empty-prs",
+                "tier": "LOW",
+                "rank": "report",
+                "harm_events": [],
+                "harms": [],
+                "harm_count": [],
+                "harm_prs": ["https://example/pull/1", "https://example/pull/2"],
+            },
+            "fix-loop:list-wins/LOW": {
+                "agent": "fix-loop:list-wins",
+                "tier": "LOW",
+                "rank": "merge",
+                "harm_events": ["evt-1"],
+                "harms": 9,
+            },
+        },
+    )
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    by_model = {m["model"]: m for m in rep["groups"][0]["ranked_models"]}
+    assert by_model["empty-int"]["harm_events"] == 3
+    assert by_model["empty-prs"]["harm_events"] == 2
+    assert by_model["list-wins"]["harm_events"] == 1
 
 
 # ── The accuracy bar (auditor/accuracy_bar.py) ───────────────────────────────

@@ -13,7 +13,7 @@ import { neutral, series, status, type Token } from "@/lib/palette";
 import { findingsUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { olderThan } from "./age";
-import { byTrouble, countParts, missionCounts, type Night, type Session, statusLabel, statusTone, topFindings, troubleRank } from "./night";
+import { allClear, byTrouble, countParts, missionCounts, type Night, type Session, statusLabel, statusTone, topFindings, troubleRank } from "./night";
 import { ClassCoverage } from "./ClassCoverage";
 
 const when = (iso: string | null) =>
@@ -215,7 +215,7 @@ export function NightPage() {
             <Grid>
               <Card span={6} title="Needs attention" info="Mission failures grouped by reason, scanners that didn't run, repos the pack loop skipped, and decisions the session left for you.">
                 {s.problems.length ? <ul className="problems">{s.problems.map((p, i) => <ProblemItem key={i} p={p} />)}</ul>
-                  : <p className="muted">Nothing: every mission completed, every scanner ran and no decisions are pending.</p>}
+                  : <p className="muted">{allClear(s)}</p>}
               </Card>
               <Card span={6} title="Top findings" hint="Confirmed by the session, most severe first."><Top s={s} /></Card>
               <Outcomes s={s} />

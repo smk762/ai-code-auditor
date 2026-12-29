@@ -28,6 +28,18 @@ test.describe("night", () => {
     await expect(card(page, "Needs attention").getByRole("listitem")).toHaveCount(4);
   });
 
+  test("a night of partial missions doesn't say every mission completed", async ({ page, api }) => {
+    const night = fixture<{ session: { problems: object[]; mission_counts: object } }>("ops/night.json");
+    night.session.problems = [];
+    night.session.mission_counts = { COMPLETED: 2, PARTIAL: 4 };
+    api.answer("/audit/night.json", { json: night });
+    await page.goto("/ui/night");
+    const attention = card(page, "Needs attention");
+    await expect(attention).toContainText("2 of 6 missions completed (4 partial)");
+    await expect(attention).toContainText("no record"); // the fixture's night has none
+    await expect(attention).not.toContainText("every");
+  });
+
   test("says it is reading while the answer is on its way", async ({ page }) => {
     let release = () => {};
     const held = new Promise<void>((r) => { release = r; });
