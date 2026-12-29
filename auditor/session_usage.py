@@ -130,15 +130,17 @@ def _sessions_cut_short(line: bytes) -> set[str]:
         path = wt.group(1)
         if _UUID.fullmatch(Path(path).name):
             return {Path(path).name}
-        # Claude's project folder spells "/" as "-"; the transcript file's name is the session
-        folder = transcripts_root() / path.replace("/", "-")
-        try:
-            stems = [p.stem for p in folder.iterdir()
-                     if not p.is_symlink() and p.is_file() and p.suffix == ".jsonl" and _UUID.fullmatch(p.stem)]
-        except OSError:
-            stems = []
-        if len(stems) == 1:
-            return set(stems)
+        # Claude's project folder spells "/" as "-"; the transcript file's name is the session. "." and ".." name the
+        # transcripts root and its parent, not a project folder: a transcript there is no session of this one.
+        folder_name = path.replace("/", "-")
+        if folder_name not in (".", ".."):
+            try:
+                stems = [p.stem for p in (transcripts_root() / folder_name).iterdir()
+                         if not p.is_symlink() and p.is_file() and p.suffix == ".jsonl" and _UUID.fullmatch(p.stem)]
+            except OSError:
+                stems = []
+            if len(stems) == 1:
+                return set(stems)
     files = set(re.findall(r"(" + _UUID.pattern + r")\.jsonl", text))
     return files if len(files) == 1 else set()
 
