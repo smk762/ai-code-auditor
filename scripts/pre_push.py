@@ -107,11 +107,12 @@ def check_commit(root: Path, sha: str) -> list[tuple[str, str]]:
 
 
 def hook_text(python: str) -> str:
+    missing = shlex.quote(f"pre-push: no {python}; not checked")  # the path is text here: a $( or ` in it never runs
     return f"""#!/bin/sh
 {MARK}: the static checks CI runs, before a push. `git push --no-verify` skips them.
 root=$(git rev-parse --show-toplevel) || exit 0
 [ -f "$root/{SCRIPT}" ] || exit 0
-[ -x {shlex.quote(python)} ] || {{ echo "pre-push: no {python}; not checked" >&2; exit 0; }}
+[ -x {shlex.quote(python)} ] || {{ echo {missing} >&2; exit 0; }}
 exec {shlex.quote(python)} "$root/{SCRIPT}"
 """
 

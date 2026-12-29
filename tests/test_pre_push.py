@@ -127,3 +127,19 @@ def test_the_installed_hook_guards_every_worktree_and_replaces_no_other_hook(tmp
     _git(repo, "config", "core.hooksPath", "elsewhere")
     with pytest.raises(SystemExit, match="core.hooksPath"):
         pre_push.install(repo)
+
+
+def test_a_python_path_with_shell_syntax_is_echoed_as_text_and_never_run(tmp_path: Path) -> None:
+    """The hook's own message names the interpreter it could not find: a path holding $( or a backquote shows up as
+    written and runs nothing."""
+    repo, marker = tmp_path / "repo", tmp_path / "ran"
+    subprocess.run(["git", "init", "-q", "-b", "dev", str(repo)], check=True, timeout=60)
+    script = repo / "scripts" / "pre_push.py"
+    script.parent.mkdir()
+    script.write_text("", encoding="utf-8")
+    evil = f"{tmp_path}/$(touch {marker})/py"  # not executable, so the hook takes its message branch
+    hook = tmp_path / "hook.sh"
+    hook.write_text(pre_push.hook_text(evil), encoding="utf-8")
+    done = subprocess.run(["sh", str(hook)], cwd=repo, capture_output=True, text=True, timeout=60, check=False)
+    assert not marker.exists()
+    assert f"pre-push: no {evil}; not checked" in done.stderr
