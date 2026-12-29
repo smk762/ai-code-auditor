@@ -14,10 +14,13 @@ OLD, NEW = "awaiting-evidence", "needs-evidence"
 
 
 def _unreleased() -> dict[str, str]:
-    """The [Unreleased] section's subsections by name ("Added", "Changed", ...)."""
+    """The [Unreleased] section's subsections by name ("Added", "Changed", ...), a repeated name's joined."""
     body = CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
     parts = re.split(r"^### (\w+)\s*$", body, flags=re.MULTILINE)
-    return dict(zip(parts[1::2], parts[2::2], strict=True))
+    sections: dict[str, str] = {}
+    for name, text in zip(parts[1::2], parts[2::2], strict=True):
+        sections[name] = sections.get(name, "") + text
+    return sections
 
 
 def test_the_rename_is_not_filed_under_added() -> None:
@@ -34,3 +37,14 @@ def test_the_rename_is_a_breaking_entry_with_the_old_name_and_the_migration_path
     assert any("BREAKING" in e for e in renaming), f"the `{OLD}` rename is not marked as breaking"
     assert any("migrat" in e.lower() or "swap" in e.lower() for e in renaming), (
         "the breaking entry says neither what migrates the old label nor how")
+
+
+def test_the_plain_http_rule_is_a_breaking_entry_with_what_it_stops_and_both_ways_out() -> None:
+    """v0.3.0's `.env.example` set the API's address to plain http, so an upgraded install stops sending to it."""
+    sections = _unreleased()
+    entries = [e for name in ("Removed", "Changed") for e in sections.get(name, "").split("\n- ")[1:]]
+    entry = next((e for e in entries if "BREAKING" in e and "ARGUS_PLAIN_HTTP_KEY_HOSTS" in e), "")
+    assert entry, "no breaking Removed/Changed entry names ARGUS_PLAIN_HTTP_KEY_HOSTS"
+    for named in ("https", "AI_AUDIT_PUBLIC_BASE_URL", "merge-poll", "webhook", "RAG_CHAT_API_KEY", "LLM",
+                  "revalidate"):
+        assert named in entry, f"the plain-http entry doesn't name {named}"

@@ -392,7 +392,10 @@ days for a new pack-loop error signature. An event that needs an acknowledgement
 A token is sent only over https, to the same machine, or to a `host:port` listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS`
 (the suite file). A target on plain http to any other host is skipped (`plain_http_token`), and the watchdog's
 services check reports it as down. The same holds for `RAG_CHAT_API_KEY` and rag-chat's URL: unlisted, search and
-repair are refused before anything is sent.
+repair are refused before anything is sent. It holds for `AI_AUDIT_PUBLIC_BASE_URL` too: at an unlisted plain-http
+address of another host, `ai-audit revalidate` is refused, and `ai-audit merge-poll` exits 1 when it could send none of
+the merges it found, which the watchdog's jobs check reports. The merges are kept, and sent by the next poll after the
+address is https or listed.
 
 Merge-triggered refreshes are in [the webhook notes](../contrib/github/merge-refresh-webhook.md), and the repair loop in
 [the repair quick start](repair-quickstart.md).
