@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Comparisons and trust policy with task routing on** show what the pack loop does: only fixed samples count as running,
+  the other comparisons read "not in use since task routing", the policy page's model rules come from
+  `config/routing.yaml`, and "where does a pack fall" answers with the loop's own route.
 - **Weekly hunt:** a finding an open pack already covers is counted as known, also when the pack carries the mirror's
   absolute path. Until now all were counted new, so `new_per_usd` read too high.
 - **Google usage:** a failed Cloud Monitoring read always shows "Not up to date"; a stale Antigravity quota no longer

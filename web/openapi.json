@@ -3891,6 +3891,11 @@
             "title": "Eligible In Tier",
             "type": "integer"
           },
+          "in_use": {
+            "default": true,
+            "title": "In Use",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -4039,6 +4044,11 @@
           "rule": {
             "title": "Rule",
             "type": "string"
+          },
+          "task_routing": {
+            "default": false,
+            "title": "Task Routing",
+            "type": "boolean"
           },
           "tier_model": {
             "additionalProperties": {
@@ -12366,8 +12376,15 @@
         "additionalProperties": false,
         "properties": {
           "agent": {
-            "title": "Agent",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent"
           },
           "comparison": {
             "anyOf": [
@@ -12381,8 +12398,15 @@
             "title": "Comparison"
           },
           "model": {
-            "title": "Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "tier": {
             "title": "Tier",
@@ -13377,10 +13401,15 @@
           "security_title_pattern": {
             "title": "Security Title Pattern",
             "type": "string"
+          },
+          "task_routing": {
+            "title": "Task Routing",
+            "type": "boolean"
           }
         },
         "required": [
           "rules",
+          "task_routing",
           "comparisons",
           "comparisons_source",
           "comparisons_page",
@@ -15187,6 +15216,10 @@
             "title": "Steps",
             "type": "array"
           },
+          "task_routing": {
+            "title": "Task Routing",
+            "type": "boolean"
+          },
           "tier": {
             "title": "Tier",
             "type": "string"
@@ -15203,6 +15236,7 @@
           "agent",
           "model",
           "steps",
+          "task_routing",
           "deterministic",
           "loop_route"
         ],
@@ -30459,6 +30493,10 @@
             "title": "Deal",
             "type": "string"
           },
+          "in_use": {
+            "title": "In Use",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -30532,6 +30570,7 @@
           "note",
           "sample",
           "sample_per_arm",
+          "in_use",
           "arms"
         ],
         "title": "Split",

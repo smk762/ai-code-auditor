@@ -649,6 +649,21 @@ def use_task_routing() -> bool:
     return os.getenv(USE_TASK_ROUTING_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def routing_config() -> task_routing.RoutingConfig:
+    """``config/routing.yaml`` as :func:`route` reads it."""
+    return _load_task_routing_config()
+
+
+def running_comparisons(comps: list[comparisons.Comparison] | None = None) -> list[comparisons.Comparison]:
+    """The comparisons :func:`route` deals from now, of *comps* (default: the config's). All of them, or with
+    :func:`use_task_routing` only the fixed samples ``config/routing.yaml`` has as trials: it deals every other pack."""
+    comps = comparisons.load() if comps is None else comps
+    if not use_task_routing():
+        return comps
+    trials = {t.name.split("@", 1)[0] for t in routing_config().trials}
+    return [c for c in comps if c.sample and c.name in trials]
+
+
 def _normalize_routing_raw(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Adapt ``config/routing.yaml`` shorthand (``standby[*].share_pct`` and trials omitting ``task_type``) into
     the strict :func:`task_routing.parse_routing_config` schema without weakening any validation checks."""

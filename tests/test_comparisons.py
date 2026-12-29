@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from auditor import comparison_report, comparisons, pack_loop
+from auditor import comparison_report, comparisons, pack_loop, task_routing
 
 HAIKU_AGENT, SONNET_AGENT = "claude-code:claude-haiku-5.5", "claude-code:claude-sonnet-5.5"
 TRIAL = "low-haiku-vs-sonnet-1"
@@ -657,3 +657,97 @@ def test_no_trust_or_autonomy_code_reads_a_comparison():
                     seen.add(dep)
                     todo.append(dep)
         assert not seen & {"comparisons", "comparison_report"}, f"auditor/{name}.py reaches a comparison"
+
+
+# ── task routing on: config/routing.yaml deals the packs ─────────────────────
+
+SAMPLED = "low-sampled-1"
+ROUTED = f"""version: 1
+tasks:
+  bug_security:
+    LOW:
+      salt: bugs
+      standby_pct: 0
+      regular_share:
+        - {{agent: "claude-code:claude-opus-5.6", model: claude-opus-5-6, share_pct: 100}}
+  architecture:
+    LOW:
+      salt: arch
+      standby_pct: 15
+      regular_share:
+        - {{agent: "{SONNET_AGENT}", model: claude-sonnet-5-5, share_pct: 100}}
+      standby:
+        - {{agent: "{SONNET_AGENT}", model: claude-sonnet-5-5, share_pct: 100}}
+trials:
+  - name: {SAMPLED}
+    tier: LOW
+    sample: samples/{SAMPLED}.json
+    arms:
+      - {{agent: "{HAIKU_AGENT}", model: claude-haiku-5-5}}
+      - {{agent: "{SONNET_AGENT}", model: claude-sonnet-5-5}}
+"""
+
+
+@pytest.fixture
+def routed(set_comparisons, monkeypatch) -> dict[str, str]:
+    """A fixed sample of two packs that is a trial in routing.yaml, before the LOW trial that isn't; {pack: agent}."""
+    set_comparisons(TRIAL_ONLY)
+    here = comparisons.config_file().parent
+    (here / "samples").mkdir(exist_ok=True)
+    packs = {_packs_of(a, 1, SAMPLED)[0]: a for a in (HAIKU_AGENT, SONNET_AGENT)}
+    arms: dict[str, list[str]] = {a: [p] for p, a in packs.items()}
+    (here / "samples" / f"{SAMPLED}.json").write_text(json.dumps({"comparison": SAMPLED, "arms": arms}))
+    set_comparisons(TRIAL_ONLY + TRIAL_ONLY.split("\n", 1)[1].replace(TRIAL, SAMPLED).replace(
+        "    arms:", f"    sample: samples/{SAMPLED}.json\n    arms:"))
+    (here / "routing.yaml").write_text(ROUTED)
+    monkeypatch.setenv(task_routing.ROUTING_CONFIG_ENV, str(here / "routing.yaml"))
+    monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "task_routing")
+    monkeypatch.setattr("auditor.model_scope.opted_in", lambda *_a, **_k: True)
+    monkeypatch.setattr("auditor.model_scope.public", lambda *_a, **_k: True)
+    return packs
+
+
+def test_with_task_routing_on_only_a_fixed_sample_is_running(tmp_path, routed, monkeypatch):
+    """The report says a pack is a comparison's only where the loop deals it so; a comparison that deals none any more
+    keeps what its sessions came to."""
+    old = next(p for p in _packs_of(HAIKU_AGENT, 5) if p not in routed)
+    _index(tmp_path, [_e(p) for p in {*routed, *(f"pack-r-{i:04d}" for i in range(20))}])
+    _write(tmp_path, [_session(old, "claude-haiku-5-5", after="resolved"),
+                      _session(old, "claude-haiku-5-5", tier="forced", comparison="")], [_credit(old, HAIKU_AGENT)])
+    rep = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
+    trial, sample = rep["comparisons"]
+    assert rep["task_routing"] and rep["tier_model"] == {}
+    assert (sample["in_use"], [a["assigned"] for a in sample["arms"]]) == (True, [1, 1])
+    assert (trial["in_use"], trial["no_sessions_why"]) == (False, None)
+    assert [(a["assigned"], a["assigned_open"], a["held"]) for a in trial["arms"]] == [(0, 0, {})] * 2
+    haiku = trial["arms"][0]
+    assert (haiku["attempted"], haiku["resolved"], haiku["forced_not_counted"]["packs"]) == (1, 1, 1)
+    assert comparison_report.render(rep).count("Not in use since task routing") == 1
+    assert "Not in use" in comparison_report.sample(tmp_path, TRIAL, 5, now=NOW)["note"]
+
+    monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "comparisons")
+    off = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
+    assert not off["task_routing"] and all(c["in_use"] for c in off["comparisons"])
+    assert sum(a["assigned"] for a in off["comparisons"][0]["arms"]) == 20
+
+
+def test_with_task_routing_on_assign_answers_with_the_loops_own_route(tmp_path, routed, client):
+    """Its headline was the arm comparisons.yaml would have dealt, while the loop gave the pack to another model."""
+    (sampled, agent), *_ = routed.items()
+    plain = next(p for p in _packs_of(HAIKU_AGENT, 5) if p not in routed)
+    _index(tmp_path, [_e(sampled), _e(plain), _e("pack-arch", kind="architecture"), _e("pack-sec", finding_class="injection")])
+    got = comparison_report.assign(tmp_path, plain)
+    assert got["task_routing"] and (got["agent"], got["comparison"]) == ("claude-code:claude-opus-5.6", None)
+    assert TRIAL not in {s["comparison"] for s in got["steps"]}
+    assert "-> claude-code:claude-opus-5.6" in comparison_report.render_assign(got).splitlines()[1]
+    got = comparison_report.assign(tmp_path, sampled)
+    assert (got["agent"], got["comparison"], got["steps"][0]["outcome"]) == (agent, SAMPLED, "dealt")
+    # by its own task type, as the loop classifies it
+    assert comparison_report.assign(tmp_path, "pack-arch")["agent"] == SONNET_AGENT
+    security = comparison_report.assign(tmp_path, "pack-sec")
+    assert security["excluded"] and security["model"] == pack_loop.MODEL
+    # a tripped breaker holds the loop's model: the answer names what the loop does instead
+    task_routing.evaluate_and_trip(tmp_path, task_type="bug_security", tier="LOW", agent="claude-code:claude-opus-5.6",
+                                   consecutive_failures=0, n_completed=1, n_resolved=1, harm=True)
+    r = client.get("/audit/trust/comparisons/assign", params={"pack": plain})
+    assert r.status_code == 200 and r.json()["agent"] != "claude-code:claude-opus-5.6"
