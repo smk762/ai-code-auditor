@@ -159,16 +159,17 @@ def _within_window(started_at: str, *, since: str = "", until: str = "") -> bool
         return False
     if since:
         since_dt = _parse_ts(since)
-        if since_dt is not None and at < since_dt:
+        if since_dt is None or at < since_dt:
             return False
     if until:
         until_dt = _parse_ts(until)
-        if until_dt is not None:
-            if len(until.strip()) == 10 and "T" not in until:
-                if at.date() > until_dt.date():
-                    return False
-            elif at >= until_dt:
+        if until_dt is None:
+            return False
+        if len(until.strip()) == 10 and "T" not in until:
+            if at.date() > until_dt.date():
                 return False
+        elif at >= until_dt:
+            return False
     return True
 
 

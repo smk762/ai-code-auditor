@@ -1928,3 +1928,24 @@ def test_check_standing_agent_runnable_refuses_registered_agent_with_unresolved_
             config_path=cfg_path,
         )
     assert "not registered" not in str(exc_info.value)
+
+
+def test_within_window_fails_closed_on_malformed_bounds(tmp_path: Path, monkeypatch) -> None:
+    import importlib
+
+    _seed_pack_loop(tmp_path)
+    real_import = importlib.import_module
+
+    def fake_import(name: str, *a, **k):
+        if name == "auditor.rankings":
+            raise ModuleNotFoundError("No module named 'auditor.rankings'", name="auditor.rankings")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+    valid = governance_surfaces.get_rankings(tmp_path)
+    assert valid["summary"]["total_records"] > 0
+    bad_since = governance_surfaces.get_rankings(tmp_path, since="not-a-date")
+    assert bad_since["summary"]["total_records"] == 0
+    bad_until = governance_surfaces.get_rankings(tmp_path, until="not-a-date")
+    assert bad_until["summary"]["total_records"] == 0
+
