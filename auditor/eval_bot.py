@@ -15,20 +15,26 @@ with the next. :func:`reject` appends the person's reason to ``<output_dir>/eval
 evidence it was decided on (:func:`_basis`), and :func:`with_decisions` marks the proposal ``rejected`` wherever
 proposals are read. It returns by itself only on new evidence (:func:`_new_evidence`), saying what changed, or when a
 person reopens it. There is no "approve": the reviewed PR to ``config/routing.yaml`` is the approval.
+
+**A share snippet is the whole cell.** Applying it replaces the cell's ``regular_share``, so it is the cell's current
+arms with share moved between the two models the proposal compares (:func:`_move_share`). The arms it was made from are
+kept in ``replaces``: once the cell differs, or for a proposal stored without them, :func:`with_decisions` marks it
+``superseded`` and it isn't offered. The next run makes it again from the cell as it is then.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
-from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import asdict, dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from auditor import accuracy_bar, model_registry, rankings
+from auditor import accuracy_bar, model_registry, rankings, task_routing
 from auditor.contracts import utc_now_iso
 from auditor.fsutil import append_line, atomic_write_text
 from auditor.profile import REPO_ROOT
@@ -54,6 +60,10 @@ MIN_PROMOTE_N = rankings.MIN_CONFIDENT_N
 # A pack a lower model fails is raised to HIGH (auditor/pre_escalation.py), so its cost ends there.
 ESCALATION_SEVERITY = "HIGH"
 REBALANCE_COST_MULTIPLIER = 2.0
+SHARE_KINDS = ("promote_to_regular_share", "rebalance_regular_share")
+# What the dearer model keeps of its own share.
+PROMOTE_KEEPS = 0.5
+REBALANCE_KEEPS = 0.2
 CLEANUP_OVERHEAD_THRESHOLD = 0.40
 DEFAULT_LLM_MODEL = "claude-sonnet-5-6"
 DEFAULT_LLM_INPUT_TOKENS = 8_000
@@ -78,6 +88,8 @@ class EvalProposal:
     rationale: str
     evidence: dict[str, Any]
     proposed_yaml_snippet: str
+    # The cell's regular_share arms the snippet was made from; empty when it changes no regular_share.
+    replaces: list[dict[str, Any]] = field(default_factory=list)
     weismann_compliant: bool = True
 
 
@@ -169,6 +181,77 @@ def _load_yaml_file(path: Path) -> Any:
         return None
 
 
+def _routing_tasks(config_dir: Path) -> Mapping[Any, Any]:
+    raw = _load_yaml_file(config_dir / "routing.yaml")
+    if not isinstance(raw, dict):
+        return {}
+    # Support structured containers (`routes`, `cells`, `tasks`) or top-level task_type mappings.
+    container = raw.get("routes") or raw.get("cells") or raw.get("tasks") or raw
+    return container if isinstance(container, dict) else {}
+
+
+def _regular_arms(raw: Any) -> list[dict[str, Any]]:
+    """A cell's ``regular_share`` arms, a stopped one included, as JSON keeps them; none when one of them has no share
+    of its own, as no share can then be moved."""
+    arms: list[dict[str, Any]] = []
+    for item in raw if isinstance(raw, list) else []:
+        share = item.get("share_pct") if isinstance(item, dict) else None
+        if not isinstance(share, (int, float)) or isinstance(share, bool) or not item.get("model"):
+            return []
+        arm = {"agent": item.get("agent") or _agent_for_model(str(item["model"])), **item}
+        arms.append({k: v.isoformat() if isinstance(v, date) else v for k, v in arm.items() if v is not None})
+    return arms
+
+
+def _load_cell_arms(config_dir: Path) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """The current ``regular_share`` arms per ``(task_type, severity)`` cell of ``config/routing.yaml`` (read-only)."""
+    cells: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for key, val in _routing_tasks(config_dir).items():
+        task, sep, sev = str(key).strip().partition("|")
+        if not isinstance(val, dict) or not (sep or task.lower() in rankings.TASK_TYPES):
+            continue
+        for sev_key, cell in [(sev, val)] if sep else val.items():
+            if isinstance(cell, dict):
+                cells[(rankings.classify_task_type(task_type=task), rankings.classify_severity(sev_key))] = _regular_arms(
+                    cell.get("regular_share") or cell.get("primary"))
+    return cells
+
+
+def _last_resort_models(config_dir: Path) -> set[str]:
+    """The models ``config/routing.yaml`` keeps to HIGH packs: its loader refuses one as an arm of a lower tier."""
+    raw = _load_yaml_file(config_dir / "routing.yaml")
+    return set(_extract_model_list(raw.get("last_resort"))) if isinstance(raw, dict) else set()
+
+
+def _arm_of(arms: list[dict[str, Any]], row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The arm of *row*'s model: one that isn't stopped, and its own agent's, where there is a choice."""
+    same = [a for a in arms if _canonical_model_id(a["model"]) == _canonical_model_id(row["model"])]
+    return min(same, key=lambda a: ("stop" in a, a["agent"] != row["agent"]), default=None)
+
+
+def _move_share(arms: list[dict[str, Any]], giver: Mapping[str, Any], taker: Mapping[str, Any], *,
+                keeps: float) -> tuple[list[dict[str, Any]], float]:
+    """*arms* with all but *keeps* of *giver*'s share moved to *taker*, and the points moved. Every other arm, and the
+    total, stay as they are. No arms when *giver* has none here."""
+    out = [dict(a) for a in arms]
+    source = _arm_of(out, giver)
+    if source is None:
+        return [], 0.0
+    left = round(source["share_pct"] * keeps, 4)
+    moved = round(source["share_pct"] - left, 4)
+    target = _arm_of(out, taker)
+    if target is None:
+        target = {"agent": taker["agent"], "model": taker["model"], "share_pct": 0}
+        out.append(target)
+    target.pop("stop", None)  # it is given packs again
+    source["share_pct"] = left
+    target["share_pct"] = round(target["share_pct"] + moved, 4)
+    for arm in (source, target):
+        if float(arm["share_pct"]).is_integer():
+            arm["share_pct"] = int(arm["share_pct"])
+    return out, moved
+
+
 def _load_routing_state(config_dir: Path) -> dict[tuple[str, str], dict[str, list[str]]]:
     """Read current routing assignments per ``(task_type, severity)`` cell (read-only).
 
@@ -177,45 +260,35 @@ def _load_routing_state(config_dir: Path) -> dict[tuple[str, str], dict[str, lis
     """
     cells: dict[tuple[str, str], dict[str, list[str]]] = {}
 
-    routing_yaml = _load_yaml_file(config_dir / "routing.yaml")
-    if isinstance(routing_yaml, dict):
-        # Support structured containers (`routes`, `cells`, `tasks`) or top-level task_type mappings.
-        container = (
-            routing_yaml.get("routes")
-            or routing_yaml.get("cells")
-            or routing_yaml.get("tasks")
-            or routing_yaml
-        )
-        if isinstance(container, dict):
-            for key, val in container.items():
-                if not isinstance(val, dict):
+    for key, val in _routing_tasks(config_dir).items():
+        if not isinstance(val, dict):
+            continue
+        if "|" in str(key):
+            t_part, _, s_part = str(key).partition("|")
+            t_norm = rankings.classify_task_type(task_type=t_part)
+            s_norm = rankings.classify_severity(s_part)
+            cells[(t_norm, s_norm)] = {
+                "regular_share": _extract_model_list(val.get("regular_share") or val.get("primary")),
+                "standby": _extract_model_list(
+                    val.get("standby") or val.get("trial") or val.get("proving_ground")
+                ),
+            }
+        elif str(key).strip().lower() in rankings.TASK_TYPES:
+            t_norm = str(key).strip().lower()
+            for sev_key, sev_val in val.items():
+                if not isinstance(sev_val, dict):
                     continue
-                if "|" in str(key):
-                    t_part, _, s_part = str(key).partition("|")
-                    t_norm = rankings.classify_task_type(task_type=t_part)
-                    s_norm = rankings.classify_severity(s_part)
-                    cells[(t_norm, s_norm)] = {
-                        "regular_share": _extract_model_list(val.get("regular_share") or val.get("primary")),
-                        "standby": _extract_model_list(
-                            val.get("standby") or val.get("trial") or val.get("proving_ground")
-                        ),
-                    }
-                elif str(key).strip().lower() in rankings.TASK_TYPES:
-                    t_norm = str(key).strip().lower()
-                    for sev_key, sev_val in val.items():
-                        if not isinstance(sev_val, dict):
-                            continue
-                        s_norm = rankings.classify_severity(sev_key)
-                        reg = _extract_model_list(sev_val.get("regular_share") or sev_val.get("primary"))
-                        standby = _extract_model_list(sev_val.get("standby")) + _extract_model_list(
-                            sev_val.get("trial")
-                        ) + _extract_model_list(sev_val.get("proving_ground"))
-                        cells[(t_norm, s_norm)] = {
-                            "regular_share": list(dict.fromkeys(reg)),
-                            "standby": list(dict.fromkeys(standby)),
-                        }
-        if cells:
-            return cells
+                s_norm = rankings.classify_severity(sev_key)
+                reg = _extract_model_list(sev_val.get("regular_share") or sev_val.get("primary"))
+                standby = _extract_model_list(sev_val.get("standby")) + _extract_model_list(
+                    sev_val.get("trial")
+                ) + _extract_model_list(sev_val.get("proving_ground"))
+                cells[(t_norm, s_norm)] = {
+                    "regular_share": list(dict.fromkeys(reg)),
+                    "standby": list(dict.fromkeys(standby)),
+                }
+    if cells:
+        return cells
 
     # Fallback: derive tier baselines from config/models.yaml + active arms from config/comparisons.yaml.
     models_cfg = _load_yaml_file(config_dir / "models.yaml")
@@ -381,6 +454,8 @@ def _build_proposals(
     *,
     created_at: str,
     min_confident_n: int = MIN_PROMOTE_N,
+    cell_arms: Mapping[tuple[str, str], list[dict[str, Any]]],
+    last_resort: Collection[str] = (),
 ) -> list[EvalProposal]:
     proposals: list[EvalProposal] = []
     seen_ids: set[str] = set()
@@ -389,6 +464,17 @@ def _build_proposals(
         if prop.proposal_id not in seen_ids:
             seen_ids.add(prop.proposal_id)
             proposals.append(prop)
+
+    def _shares(cell: tuple[str, str], giver: Mapping[str, Any], taker: Mapping[str, Any], keeps: float,
+                ) -> tuple[str, str, list[dict[str, Any]]]:
+        """The snippet that moves *giver*'s share to *taker* in *cell*, what it does, and the arms it replaces."""
+        now = cell_arms.get(cell) or []
+        arms, moved = _move_share(now, giver, taker, keeps=keeps)
+        if not arms:
+            return "", f" No snippet: {TARGET_ROUTING_FILE} gives {giver['model']} no share_pct in this cell.", []
+        return (_yaml_snippet({"tasks": {cell[0]: {cell[1]: {"regular_share": arms}}}}),
+                f" The snippet is the cell's whole regular_share: it moves {moved:g} points from "
+                f"{_canonical_model_id(giver['model'])} to {_canonical_model_id(taker['model'])} and leaves the rest.", now)
 
     tripped_model_names = {
         _canonical_model_id(c["model"] or c["agent"] or c["key"]) for c in tripped_circuits if c
@@ -482,11 +568,14 @@ def _build_proposals(
             and (_canonical_model_id(r["model"]) in standby_set or bool(regular_set))
         ]
 
+        high_only = set(last_resort) if sev in task_routing.BELOW_HIGH_TIERS else set()
+
         # 2. promote_to_regular_share
         for challenger in challenger_rows:
             c_mod = _canonical_model_id(challenger["model"])
             if (
-                challenger["n_total"] < min_confident_n
+                c_mod in high_only
+                or challenger["n_total"] < min_confident_n
                 or challenger["harm_events"] > 0
                 or challenger["circuit_tripped"]
                 or not challenger["accuracy_proven"]
@@ -508,20 +597,7 @@ def _build_proposals(
             savings_pct = round(
                 (1.0 - challenger["usd_to_finish"] / incumbent["usd_to_finish"]) * 100.0, 1
             )
-            snippet = _yaml_snippet(
-                {
-                    "tasks": {
-                        t_type: {
-                            sev: {
-                                "regular_share": [
-                                    {"agent": challenger["agent"], "model": challenger["model"], "share_pct": 50},
-                                    {"agent": incumbent["agent"], "model": incumbent["model"], "share_pct": 50},
-                                ]
-                            }
-                        }
-                    }
-                }
-            )
+            snippet, change, replaces = _shares((t_type, sev), incumbent, challenger, PROMOTE_KEEPS)
             _add(
                 EvalProposal(
                     # Not the incumbent: the costliest one beaten changes from run to run, and a new id would ask a
@@ -544,6 +620,7 @@ def _build_proposals(
                         f"${incumbent['usd_per_resolved']:.4f}/resolved ({incumbent['resolve_rate']:.1%})."
                         + (no_price_note or f" With failed packs escalated: ${challenger['usd_to_finish']:.4f} against "
                                             f"${incumbent['usd_to_finish']:.4f} a pack.")
+                        + change
                     ),
                     evidence={
                         "challenger": {
@@ -571,6 +648,7 @@ def _build_proposals(
                         "escalation_usd": escalation_usd,
                     },
                     proposed_yaml_snippet=snippet,
+                    replaces=replaces,
                 )
             )
 
@@ -578,7 +656,8 @@ def _build_proposals(
         healthy_confident = [
             r
             for r in ranked
-            if not r["circuit_tripped"]
+            if _canonical_model_id(r["model"]) not in high_only
+            and not r["circuit_tripped"]
             and r["harm_events"] == 0
             and r["n_total"] >= min_confident_n
             and r["accuracy_proven"]
@@ -620,11 +699,7 @@ def _build_proposals(
                     f"is follow-up/CI cleanup: ${inc['cleanup_usd']:.4f} of ${inc['total_lifecycle_usd']:.4f})"
                 )
 
-            new_shares = [
-                {"agent": best["agent"], "model": best["model"], "share_pct": 80},
-                {"agent": inc["agent"], "model": inc["model"], "share_pct": 20},
-            ]
-            snippet = _yaml_snippet({"tasks": {t_type: {sev: {"regular_share": new_shares}}}})
+            snippet, change, replaces = _shares((t_type, sev), inc, best, REBALANCE_KEEPS)
             _add(
                 EvalProposal(
                     proposal_id=_proposal_id("rebalance_regular_share", t_type, sev, inc_mod),
@@ -634,7 +709,8 @@ def _build_proposals(
                     severity=sev,
                     target_file=TARGET_ROUTING_FILE,
                     summary=f"Rebalance regular_share for {inc_mod} on {t_type}/{sev}",
-                    rationale=f"At n={inc['n_total']}, {inc_mod} exhibits " + " and ".join(reasons) + "." + no_price_note,
+                    rationale=f"At n={inc['n_total']}, {inc_mod} exhibits " + " and ".join(reasons) + "." + no_price_note
+                              + change,
                     evidence={
                         "incumbent": {
                             "model": inc_mod,
@@ -661,6 +737,7 @@ def _build_proposals(
                         "high_cleanup_overhead": high_cleanup,
                     },
                     proposed_yaml_snippet=snippet,
+                    replaces=replaces,
                 )
             )
 
@@ -693,7 +770,8 @@ def _build_proposals(
                     t_type: {
                         sev: {
                             "standby": [
-                                {"agent": pick_agent, "model": pick_mod, "share_pct": 10},
+                                # the pool's only arm: how much goes to the pool is the cell's standby_pct
+                                {"agent": pick_agent, "model": pick_mod, "share_pct": 100},
                             ]
                         }
                     }
@@ -779,6 +857,8 @@ def run_eval_bot(
         tripped_circuits,
         created_at=created_at,
         min_confident_n=min_confident_n,
+        cell_arms=_load_cell_arms(cfg_dir),
+        last_resort=_last_resort_models(cfg_dir),
     )
 
     payload: dict[str, Any] = {
@@ -790,7 +870,7 @@ def run_eval_bot(
         "cost_estimate": cost_estimate,
         "rankings_summary": rank_report["summary"],
         "proposal_count": len(proposals),
-        "proposals": with_decisions(out_dir, (asdict(p) for p in proposals)),
+        "proposals": with_decisions(out_dir, (asdict(p) for p in proposals), config_dir=cfg_dir),
     }
 
     if not dry_run:
@@ -809,7 +889,7 @@ def _basis(proposal: Mapping[str, Any]) -> dict[str, Any]:
     ev = proposal.get("evidence")
     ev = ev if isinstance(ev, Mapping) else {}
     kind = proposal.get("kind")
-    if kind in ("promote_to_regular_share", "rebalance_regular_share"):
+    if kind in SHARE_KINDS:
         side = ev.get("challenger" if kind == "promote_to_regular_share" else "incumbent")
         n = side.get("n_total") if isinstance(side, Mapping) else None
         basis: dict[str, Any] = {"n": n} if isinstance(n, int) else {}
@@ -859,22 +939,42 @@ def _last_decisions(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     return last
 
 
-def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def _superseded(proposal: Mapping[str, Any], cell_arms: Mapping[tuple[str, str], list[dict[str, Any]]]) -> str:
+    """Why *proposal*'s snippet must not be applied to its cell as the cell is now, or ""."""
+    if proposal.get("kind") not in SHARE_KINDS or not proposal.get("proposed_yaml_snippet"):
+        return ""
+    made_from = proposal.get("replaces")
+    if not made_from:
+        return "its snippet leaves out the cell's other models; the next run makes it again with them"
+    if made_from != cell_arms.get((str(proposal.get("task_type")), str(proposal.get("severity")))):
+        return f"the cell's shares in {TARGET_ROUTING_FILE} changed after it was made; the next run looks at them again"
+    return ""
+
+
+def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]], *,
+                   config_dir: str | Path | None = None) -> list[dict[str, Any]]:
     """*proposals* with a person's rejections applied: ``status`` ``rejected`` and the ``decision``, or, once there
     is new evidence, ``pending`` with ``returned_because``. Any other proposal keeps what it had. A status this
-    function overwrites is kept in ``base_status`` and put back once no rejection is in effect."""
+    function overwrites is kept in ``base_status`` and put back once no rejection is in effect. One that isn't
+    rejected and whose snippet no longer fits its cell in *config_dir* is ``superseded``, with ``superseded_because``."""
     last = _last_decisions(output_dir)
+    cell_arms = _load_cell_arms(Path(config_dir) if config_dir is not None else REPO_ROOT / "config")
     out: list[dict[str, Any]] = []
     missing = object()
     for p in proposals:
         row = dict(p)
-        # A decision on the row was put on by an earlier read and saved. Only the status written beside it is
-        # ours; ``base_status`` is what the proposal had before that. Work both out again here.
+        if row.pop("superseded_because", None):  # worked out by an earlier read and saved: work it out again
+            row.pop("status", None)
+        # A decision on the row was put on by an earlier read and saved. ``base_status``, when it was recorded,
+        # is what the proposal had before the status written beside that decision. Work both out again here.
         saved_decision = row.pop("decision", None)
         base_status = row.pop("base_status", missing)
-        if saved_decision is not None:
+        # A missing ``base_status`` was never recorded: the status on the row is the proposal's own, so keep it.
+        # A recorded None means it had no status. Those are not the same. Only strip the status written beside a
+        # saved decision when a recorded base_status is there to put back, and never replace a recorded one with None.
+        if saved_decision is not None and base_status is not missing:
             row.pop("status", None)
-            if base_status not in (missing, None):
+            if base_status is not None:
                 row["status"] = base_status
         row.pop("returned_because", None)
         proposal_id = row.get("proposal_id")
@@ -883,12 +983,14 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
             then = d.get("basis")
             why = _new_evidence(then if isinstance(then, Mapping) else {}, _basis(row))
             if base_status is missing:
-                base_status = None if saved_decision is not None else row.get("status")
+                base_status = row.get("status")
             row["base_status"] = base_status
             row["decision"] = {k: d.get(k) for k in ("decision", "reason", "at", "recorded_by")}
             row["status"] = "pending" if why else "rejected"
             if why:
                 row["returned_because"] = why
+        if row.get("status") != "rejected" and (stale := _superseded(row, cell_arms)):
+            row.update(status="superseded", superseded_because=stale)
         out.append(row)
     return out
 
@@ -939,7 +1041,7 @@ def reopen(output_dir: str | Path, item_id: str, *, recorded_by: str) -> dict[st
                                 "recorded_by": recorded_by})
 
 
-def load_proposals(output_dir: str | Path) -> dict[str, Any]:
+def load_proposals(output_dir: str | Path, *, config_dir: str | Path | None = None) -> dict[str, Any]:
     """Read ``<output_dir>/eval_proposals.json`` (for Chancellor Feed 5), returning an empty shell if absent."""
     path = Path(output_dir) / PROPOSALS_FILENAME
     if not path.is_file():
@@ -953,6 +1055,7 @@ def load_proposals(output_dir: str | Path) -> dict[str, Any]:
         return {"generated_at": None, "weismann_compliant": True, "proposal_count": 0, "proposals": []}
     rows = data.get("proposals")
     data["proposals"] = with_decisions(
-        output_dir, (p for p in rows if isinstance(p, Mapping)) if isinstance(rows, list) else ())
+        output_dir, (p for p in rows if isinstance(p, Mapping)) if isinstance(rows, list) else (),
+        config_dir=config_dir)
     data["proposal_count"] = len(data["proposals"])
     return data

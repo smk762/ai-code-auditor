@@ -50,7 +50,7 @@ flowchart LR
 
 A PR gets at most 3 CI fixes, 3 conflict fixes and 2 reviews before it moves up or goes to a person.
 
-Fixed-sample trials take their own packs first, outside these shares: `low-cheap-4way-1` (LOW: claude-haiku-5-5, claude-sonnet-5-5, grok-4.7); `low-flash-1` (LOW: claude-haiku-5-5, gemini-3.5-flash-lite); `low-openrouter-1` (LOW: claude-haiku-5-5, particle-1, gpt-5.6-luna, deepseek-v4.1-flash); `low-local-1` (LOW: claude-haiku-5-5, qwen3.6:35b-a3b).
+Fixed-sample trials take their own packs first, outside these shares: `low-cheap-4way-1` (LOW: claude-haiku-5-5, claude-sonnet-5-5, grok-4.7); `low-flash-1` (LOW: claude-haiku-5-5, gemini-3.5-flash-lite); `low-openrouter-1` (LOW: claude-haiku-5-5, particle-1, gpt-5.6-luna, deepseek-v4.1-flash).
 
 A pack a lower model failed goes to gemini-4-carbon or claude-fable-5-2 only when no other model of HIGH may have it.
 

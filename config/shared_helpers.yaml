@@ -16,6 +16,7 @@ rules:
       - argus_cortex.fs.safe_name
       - argus_cortex.server.env_flag
       - argus_cortex.server.WriteGuard
+      - argus_cortex.limits.read_upload
       - argus_cortex.moderation.nudenet.DEFAULT_EXPOSED_LABELS
   cortex-fs-copy:
     since: "0.8.0"

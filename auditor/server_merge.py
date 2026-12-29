@@ -31,6 +31,10 @@ of these holds, all checked at call time on the PR's current head:
    with the same lines around it. The merge call can't pin ``dev``, so a push to it in the seconds after isn't seen.
 6. **CI is green on that head**: the check rollup for that exact sha reads ``SUCCESS`` (``repo_readiness
    .rollup_result``). Pending, missing, failing or unreadable is not green.
+   And ``dev`` isn't red (:func:`_dev_ci`): of the checks that passed on the PR, none fails in its newest finished run
+   on ``dev``. A PR that holds the commit it fails on and passes it has the fix, and merges. ``dev``'s tip is often
+   still running, so its older commits are read until one is finished. A failed run being rerun is still a failure
+   until the rerun ends, and after one that was cancelled. A check the PR didn't run holds nothing.
 7. **The repo's CI counts as a merge signal** (``repo_readiness.ci_merge_signal``): CI runs the tests and is green
    on dev in a fresh readiness report.
 8. **No person holds it** (#1156): the PR carries no ``needs-human`` label (whoever put it there), no person's latest
@@ -70,6 +74,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
+from auditor import check_runs
 from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -82,6 +87,9 @@ MAX_GITHUB_RESPONSE_BYTES = 20 * 1024 * 1024
 REASON_MAX = 400
 WORKFLOWS_DIR = ".github/workflows/"  # the App has no Workflows permission: a change here is a person's to merge
 HOLD_LABEL = "needs-human"
+_CUT_SHORT = frozenset({"CANCELLED", "ACTION_REQUIRED", "STALE"})  # should have tested the commit, and didn't
+_TESTED_NOTHING = _CUT_SHORT | {"SKIPPED", "NEUTRAL"}
+DEV_COMMITS = 30  # how far back dev is read for a commit whose checks all finished; a burst of merges is shorter
 COMPARE_FILES_CAP = 300  # GitHub's compare lists at most this many files: a list that reaches it may be cut
 
 # Every refusal the route gives, by its code (the action log keeps the codes; the policy page lists these).
@@ -118,6 +126,9 @@ CONDITIONS: dict[str, str] = {
     "mergeable_unknown": "GitHub has worked out whether it merges (mergeable not still null).",
     "ci_not_green": "The check rollup on that exact head sha reads SUCCESS; pending, missing or unreadable is not "
                     "green.",
+    "dev_red": "No check that passed on the PR fails in its newest finished run on dev, unless the PR holds the dev "
+               "commit it fails on: then the PR has the fix.",
+    "dev_ci_unreadable": "What CI says about dev can be read from GitHub.",
     "no_merge_signal": "The repo's CI counts as a merge signal (repo_readiness.ci_merge_signal: CI runs the tests and "
                        "is green on dev, in a fresh readiness report).",
     "needs_human": "The PR doesn't carry the needs-human label.",
@@ -149,11 +160,29 @@ query($owner: String!, $name: String!, $number: Int!) {
 """
 
 
+DEV_CI_QUERY = """
+query($owner: String!, $name: String!, $sha: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $sha) { ... on Commit { parents(first: 1) { nodes { oid } } statusCheckRollup { state
+      contexts(first: 100) { pageInfo { hasNextPage } nodes {
+        __typename
+        ... on CheckRun { name conclusion status checkSuite { databaseId } """ + check_runs.RUN_FIELDS + """ }
+        ... on StatusContext { context state }
+      } }
+    } } }
+  }
+}
+"""
+
+
 class MergeHub(Protocol):
     """The GitHub calls the merge route makes with its own identity; :class:`GitHubMergeHub` is the real one."""
 
     def pull_state(self, slug: str, number: int) -> dict[str, Any]: ...
     def rollup(self, slug: str, sha: str) -> Any: ...
+    def dev_ci(self, slug: str, sha: str) -> Any: ...
+    def finished_checks(self, slug: str, sha: str) -> list[dict[str, Any]]: ...
+    def contains(self, slug: str, commit: str, head: str) -> bool: ...
     def change_at(self, slug: str, base: str, sha: str) -> dict[str, Any]: ...
     def tip(self, slug: str, branch: str) -> str: ...
     def changed_between(self, slug: str, old: str, new: str) -> set[str] | None: ...
@@ -263,6 +292,27 @@ class GitHubMergeHub(GitHubRest):
                 "head": str((meta.get("head") or {}).get("sha") or ""), "mergeable": meta.get("mergeable"),
                 "mergeable_state": str(meta.get("mergeable_state") or ""), "title": str(meta.get("title") or "")}
 
+    def dev_ci(self, slug: str, sha: str) -> Any:
+        """A commit's check rollup and its first parent, as :data:`DEV_CI_QUERY` reads them."""
+        return self._repository(DEV_CI_QUERY, slug, sha=sha).get("object")
+
+    def finished_checks(self, slug: str, sha: str) -> list[dict[str, Any]]:
+        """Every finished check run of a commit, those a rerun replaced included: the rollup has only the newest."""
+        rows: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            got = self._call("GET", f"/repos/{slug}/commits/{quote(sha, safe='')}/check-runs"
+                                    f"?filter=all&status=completed&per_page=100&page={page}")
+            rows += got["check_runs"]
+            if not got["check_runs"] or len(rows) >= int(got["total_count"]):
+                return rows
+            page += 1
+
+    def contains(self, slug: str, commit: str, head: str) -> bool:
+        """Whether *head* has *commit* in its history."""
+        meta = self._call("GET", f"/repos/{slug}/compare/{quote(commit, safe='')}...{quote(head, safe='')}?per_page=1")
+        return (meta or {}).get("status") in ("ahead", "identical")
+
     def change_at(self, slug: str, base: str, sha: str) -> dict[str, Any]:
         """The change *sha* makes against *base* (three dots: from their merge base, as a PR shows it), pinned to
         that commit: its diff and ``files`` (``[{filename, status, sha}]``, None when GitHub cut the list). *base* is
@@ -334,6 +384,7 @@ class Outcome:
     grant: str | None = None
     decision: dict[str, Any] | None = None
     record_error: str = ""
+    red_on_dev: dict[str, str] = field(default_factory=dict)  # why ``dev_red`` refused: check -> the dev commit it fails on
 
     @property
     def merged(self) -> bool:
@@ -352,7 +403,7 @@ class Outcome:
                 "agent": self.agent or None, "credited_agent": self.credited or None, "head": self.head or None,
                 "merge_sha": self.merge_sha or None, "codes": list(self.codes), "reasons": list(self.reasons),
                 "rank": self.rank or None, "unit": self.unit or None, "grant": self.grant,
-                "decision": self.decision, "record_error": self.record_error or None}
+                "red_on_dev": dict(self.red_on_dev), "decision": self.decision, "record_error": self.record_error or None}
 
 
 def _scrub(text: str) -> str:
@@ -450,15 +501,15 @@ def _decide(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, cf
     return allowed
 
 
-def _github(o: Outcome, hub: MergeHub, slug: str, pr: int) -> None:
-    """Steps 5 and 6: the PR as GitHub has it now, and CI on the head decide judged."""
+def _github(o: Outcome, hub: MergeHub, slug: str, pr: int) -> Any:
+    """Steps 5 and 6: the PR as GitHub has it now, and CI on the head decide judged. The rollup it read, or None."""
     from auditor import repo_readiness
 
     try:
         st = hub.pull_state(slug, pr)
     except Exception as exc:  # noqa: BLE001 — anything that stops the read refuses: nothing is established
         o.refuse("pr_unreadable", f"GitHub: the PR couldn't be read: {type(exc).__name__}: {exc}")
-        return
+        return None
     if st.get("merged") or st.get("state") != "open":
         o.refuse("not_open", f"the PR is {'merged' if st.get('merged') else st.get('state') or 'not open'}")
     if st.get("draft"):
@@ -471,19 +522,99 @@ def _github(o: Outcome, hub: MergeHub, slug: str, pr: int) -> None:
     if not head or head != o.head:
         o.refuse("head_moved", f"the PR's head is {head[:12] or 'unknown'} but decide judged "
                                f"{o.head[:12] or 'no head'}: ask again once it settles")
-        return
+        return None
     m = st.get("mergeable")
     if m is not True:
         o.refuse("not_mergeable" if m is False else "mergeable_unknown",
                  "GitHub says the PR can't be merged (a conflict with dev)" if m is False else
                  "GitHub hasn't worked out whether the PR can be merged yet: ask again in a minute")
     try:
-        ci = repo_readiness.rollup_result(hub.rollup(slug, head), head, where="the PR head")
+        got = hub.rollup(slug, head)
+        ci = repo_readiness.rollup_result(got, head, where="the PR head")
     except Exception as exc:  # noqa: BLE001 — CI that can't be read is not green
         o.refuse("ci_not_green", f"CI on {head[:12]} couldn't be read: {type(exc).__name__}: {exc}")
-        return
+        return None
     if ci.status != repo_readiness.PASS:
         o.refuse("ci_not_green", f"CI on the head is not green: {ci.detail}")
+    return got
+
+
+def _check_rows(commit: Any) -> list[dict[str, Any]]:
+    """The checks of a commit GitHub answered with its rollup, without the cancelled runs a later one replaced; [] when
+    none started. ValueError when the list was cut short or isn't the shape asked for."""
+    if not isinstance(commit, dict):
+        raise ValueError("GitHub doesn't have the commit")
+    rollup = commit.get("statusCheckRollup")
+    return check_runs.current(_whole(rollup, "contexts")) if rollup is not None else []
+
+
+def _suite(check: dict[str, Any]) -> dict[str, Any]:
+    got = check.get("checkSuite")
+    return got if isinstance(got, dict) else {}
+
+
+def _before_rerun(hub: MergeHub, slug: str, sha: str, unanswered: list[dict[str, Any]]) -> list[tuple[str, bool]]:
+    """``(check, red)`` for each of the *unanswered* checks (still running, or cut short) that is a rerun: how the run it
+    replaced ended. A rerun keeps its check suite, so that is where the replaced run is found."""
+    wanted = {(_suite(c).get("databaseId"), check_runs.label(c)) for c in unanswered if _suite(c).get("databaseId")}
+    if not wanted:
+        return []
+    last: dict[tuple[Any, str], dict[str, Any]] = {}
+    for r in sorted(hub.finished_checks(slug, sha), key=lambda r: int(r["id"])):  # ids only go up
+        key = ((r.get("check_suite") or {}).get("id"), check_runs.label(r))
+        if key in wanted and check_runs.outcome(r) not in _TESTED_NOTHING:
+            last[key] = r
+    return [(name, check_runs.is_red(r)) for (_, name), r in last.items()]
+
+
+def _red_on_dev(hub: MergeHub, slug: str, names: set[str]) -> dict[str, str]:
+    """``{check: dev commit}`` for each check of *names* whose newest finished run on ``dev`` failed. Read back from the
+    tip, along first parents, to the first commit with every check finished and none of *names* still without an answer
+    for being cancelled (:data:`DEV_COMMITS` at most): a cancelled run tested nothing, so the one before it stands. A
+    run being rerun counts as it ended until a rerun ends with an answer: a cancelled one gives none."""
+    newest: dict[str, tuple[str, bool]] = {}
+    sha = hub.tip(slug, BASE_BRANCH)
+    if not sha:
+        raise ValueError("GitHub named no dev commit")
+    for _ in range(DEV_COMMITS):
+        commit = hub.dev_ci(slug, sha)
+        rows = _check_rows(commit)
+        running = [c for c in rows if check_runs.pending(c)]
+        ended = [(check_runs.label(c), check_runs.is_red(c)) for c in rows
+                 if not check_runs.pending(c) and check_runs.outcome(c) not in _TESTED_NOTHING]
+        unanswered = [*running, *(c for c in rows if check_runs.outcome(c) in _CUT_SHORT)]
+        ended += _before_rerun(hub, slug, sha, [c for c in unanswered if check_runs.label(c) in names - newest.keys()])
+        here: dict[str, bool] = {}
+        for name, red in ended:
+            here[name] = here.get(name, False) or red
+        for name, red in here.items():
+            newest.setdefault(name, (sha, red))
+        cut_short = {check_runs.label(c) for c in rows if check_runs.outcome(c) in _CUT_SHORT} & names - newest.keys()
+        if here and not running and not cut_short:
+            break
+        parents = (commit.get("parents") or {}).get("nodes") or []
+        if not parents:
+            break
+        sha = str(parents[0]["oid"])
+    return {name: at for name, (at, red) in newest.items() if red and name in names}
+
+
+def _dev_ci(o: Outcome, hub: MergeHub, slug: str, rollup: Any) -> None:
+    """Step 6b: nothing merges onto a red ``dev`` but its fix. *rollup* is the PR head's own, read green: a check that
+    passed there on a branch holding the commit it fails on passes because of the PR."""
+    try:
+        passed = {check_runs.label(c) for c in _check_rows(rollup) if check_runs.outcome(c) == "SUCCESS"}
+        red = _red_on_dev(hub, slug, passed)
+        held = {at: hub.contains(slug, at, o.head) for at in sorted(set(red.values()))}
+    except Exception as exc:  # a dev whose CI can't be read isn't known to be green
+        logger.exception("merge route: dev's CI couldn't be read for %s#%s", o.repo, o.pr)
+        o.refuse("dev_ci_unreadable", f"CI on dev couldn't be read: {type(exc).__name__}: {exc}")
+        return
+    o.red_on_dev = {name: at for name, at in sorted(red.items()) if not held[at]}
+    if o.red_on_dev:
+        o.refuse("dev_red", "dev is red (" + ", ".join(f"{n} at {at[:12]}" for n, at in list(o.red_on_dev.items())[:5])
+                 + "): nothing merges until it passes there; ask again then. If this PR is the fix, merge origin/dev "
+                   "into it: green CI with that commit in the branch proves it")
 
 
 def _pinned(o: Outcome, hub: MergeHub, slug: str, judged: dict[str, Any]) -> None:
@@ -709,11 +840,12 @@ def cached_fetch(fetch: Callable[[str, int], dict[str, Any]] | None) -> Callable
 
 
 # What :func:`preview` leaves to the route itself: read on GitHub with the merge identity at call time, so decide
-# would need a token minted and seven or more reads (PR state, the pinned compare twice, dev and what it changed, the CI
-# rollup, the holds) to say them.
+# would need a token minted and nine or more reads (PR state, the pinned compare twice, dev and what it changed, the CI
+# rollup, dev's own CI, the holds) to say them.
 NOT_PREVIEWED: dict[str, str] = {
     code: CONDITIONS[code] for code in ("merge_credential_failed", "not_open", "base_not_dev", "head_moved",
                                         "diff_not_head", "dev_moved_here", "dev_unreadable", "not_mergeable", "mergeable_unknown", "ci_not_green",
+                                        "dev_red", "dev_ci_unreadable",
                                         "needs_human", "changes_requested", "open_thread", "holds_unreadable")}
 
 
@@ -780,11 +912,13 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     if "pr_unreadable" in o.codes:
         return
     hub = hub or GitHubMergeHub(credential)
-    _github(o, hub, slug, pr)
+    rollup = _github(o, hub, slug, pr)
     if not o.codes:
         _pinned(o, hub, slug, once(repo, pr))
     if not o.codes:
         _on_dev(o, hub, slug, pr, once(repo, pr))
+    if not o.codes:
+        _dev_ci(o, hub, slug, rollup)
     _signal(o, repo, output_dir, now)
     _holds(o, hub, slug, pr)  # the last read before the merge, and made on a refusal too: every reason is said at once
     if o.codes:

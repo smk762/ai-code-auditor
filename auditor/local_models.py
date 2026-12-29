@@ -24,6 +24,7 @@ import fcntl
 import json
 import os
 import uuid
+from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -113,9 +114,10 @@ class Server:
     token: str = ""
 
     def chat(self, model: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, prompt_tokens: int,
-             max_tokens: int, post: Callable[..., Any] | None = None) -> dict[str, Any]:
+             max_tokens: int, think: bool = True, post: Callable[..., Any] | None = None) -> dict[str, Any]:
         """One turn, given and answered in the OpenAI shape the fix loop keeps its conversation in. *prompt_tokens* is
-        the caller's count of the request: past the context less :data:`MIN_REPLY_TOKENS`, :class:`ContextFull`."""
+        the caller's count of the request: past the context less :data:`MIN_REPLY_TOKENS`, :class:`ContextFull`.
+        *think* False asks for no thinking; True sends nothing, so a model that can't think is never told to."""
         room = self.context - prompt_tokens
         if room < MIN_REPLY_TOKENS:
             raise ContextFull(f"about {prompt_tokens} tokens of conversation leave no room for a reply in the "
@@ -123,7 +125,8 @@ class Server:
         url = f"{self.origin}/api/chat"
         body = {"model": model.split("/", 1)[-1], "messages": _to_ollama(messages), "tools": tools, "stream": False,
                 "truncate": False, "shift": False,
-                "options": {"num_ctx": self.context, "num_predict": min(max_tokens, room)}}
+                "options": {"num_ctx": self.context, "num_predict": min(max_tokens, room)},
+                **({} if think else {"think": False})}
         headers = http_credential.with_bearer(url, self.token, {"Content-Type": "application/json"})
         try:
             resp = (post or requests.post)(url, json=body, headers=headers, timeout=TIMEOUT_S, allow_redirects=False,
@@ -143,17 +146,23 @@ def _to_ollama(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The conversation in Ollama's shape: a call's arguments are an object, and an answer names its tool, not its id."""
     out: list[dict[str, Any]] = []
     names: dict[str, str] = {}
+    unkeyed: deque[str] = deque()
     for m in messages:
         if m.get("role") == "tool":
-            out.append({"role": "tool", "tool_name": names.get(str(m.get("tool_call_id") or ""), ""),
-                        "content": m.get("content") or ""})
+            call_id = str(m.get("tool_call_id") or "")
+            tool_name = names.get(call_id, "") if call_id else (unkeyed.popleft() if unkeyed else "")
+            out.append({"role": "tool", "tool_name": tool_name, "content": m.get("content") or ""})
             continue
+        unkeyed.clear()
         kept: dict[str, Any] = {"role": m.get("role"), "content": m.get("content") or ""}
         calls = []
         for c in m.get("tool_calls") or []:
             fn = c.get("function") or {}
             name = str(fn.get("name") or "")
-            names[str(c.get("id") or "")] = name
+            if call_id := str(c.get("id") or ""):
+                names[call_id] = name
+            else:
+                unkeyed.append(name)
             calls.append({"function": {"name": name, "arguments": _object(fn.get("arguments"))}})
         if calls:
             kept["tool_calls"] = calls
@@ -186,7 +195,7 @@ def _from_ollama(data: Any) -> dict[str, Any]:
                                    "arguments": args if isinstance(args, str) else json.dumps(args or {})}})
     if calls:
         message["tool_calls"] = calls
-    return {"model": data.get("model") or "",
+    return {"model": data.get("model") or "", "thought": bool(said.get("thinking")),
             "choices": [{"finish_reason": data.get("done_reason") or "", "message": message}],
             "usage": {"prompt_tokens": data.get("prompt_eval_count") or 0,
                       "completion_tokens": data.get("eval_count") or 0}}
