@@ -1045,3 +1045,9 @@ def test_awaiting_evidence_run_surfaces_open_prs_errors_while_processing_healthy
     assert rep["counts"].get("proven") == 1
     assert rep["counts"].get("error") == 2  # 1 failed LEGACY search batch + 1 unreadable commits PR
     assert hub.ready == ["n2"]
+
+
+def test_a_persons_approval_to_land_is_not_answered_with_the_hold_it_lifted() -> None:
+    v = pr_labels.Verdict(want={pr_labels.NEEDS_HUMAN: "x", pr_labels.TOUCHES_AUTH: "x"}, evidence_known=True)
+    assert pr_labels.plan([pr_labels.APPROVED_TO_LAND], v) == ([], [])
+    assert pr_labels.NEEDS_HUMAN in pr_labels.plan([], v)[0]

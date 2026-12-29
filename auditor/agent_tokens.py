@@ -200,6 +200,7 @@ JOB_ROUTES = frozenset({
     ("POST", "/audit/validate_patch"),  # revalidate, awaiting-evidence
     ("POST", "/audit/packs/{pack_id}/status"),  # the pack loop releasing a stale or abandoned claim
     ("POST", "/audit/merge"),  # merge-poll / merge-refresh: re-score after a merge into dev
+    ("POST", "/audit/landing/run"),  # landing-queue: the server lands only what a person labelled (#2660)
 })
 
 

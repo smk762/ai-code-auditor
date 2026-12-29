@@ -955,6 +955,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         "green pack-loop PR it says its agent may merge (no LLM)")
     mb.add_argument("--dry-run", action="store_true", help="Say what it would ask for; merge nothing")
 
+    lq = sub.add_parser("landing-queue", help="One pass of the landing queue (auditor/landing_queue.py), on the server: "
+                        "test the PRs a person labelled approved-to-land together on dev, merge a batch that passed (no LLM)")
+    lq.add_argument("--status", action="store_true", help="Print what is queued and the trial's numbers; run nothing")
+
     es = sub.add_parser("error-signatures", help="A night's session errors per provider, by signature "
                         "(auditor/error_signatures.py): how many, and which are new; reads the logs, no LLM")
     es.add_argument("--night", default="", metavar="YYYY-MM-DD", help="The run logs' date (default: today, UTC)")
@@ -1874,6 +1878,18 @@ def _run_merge_bot(args, out: str) -> None:
         raise SystemExit("merge-bot: AI_AUDIT_PUBLIC_BASE_URL is unset; it asks the audit API")
     rep = merge_bot.run(out, pr_scanner.bot(merge_bot.NAME), ask=merge_bot.api(base), dry_run=args.dry_run)
     print(merge_bot.render(rep, dry_run=args.dry_run))
+
+
+def _run_landing_queue(args) -> None:
+    from auditor import landing_queue
+    from conductor.publish import public_base_url
+
+    if not (base := public_base_url()):
+        raise SystemExit("landing-queue: AI_AUDIT_PUBLIC_BASE_URL is unset; it asks the audit API")
+    got = landing_queue.ask_server(base, status=args.status)
+    print(json.dumps(got, indent=2))
+    if failed := [f"{r}: {a['failed']}" for r, a in got["repos"].items() if a.get("failed")]:
+        raise SystemExit(f"landing-queue: the pass failed for {'; '.join(failed)} (the API's log says more)")
 
 
 def _run_issues_audit(args, out: str) -> None:
@@ -4791,6 +4807,8 @@ def main() -> None:
         _run_pack_loop(args, _output_dir_default())
     elif args.command == "merge-bot":
         _run_merge_bot(args, _output_dir_default())
+    elif args.command == "landing-queue":
+        _run_landing_queue(args)
     elif args.command == "error-signatures":
         from datetime import UTC, datetime
 

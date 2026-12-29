@@ -321,7 +321,8 @@ OPT_IN: dict[str, str] = {
 
 # The cleanup crew, opt-in too, but installed as a set: only a host that never installed a timer opted out of it. One
 # that is installed and off is a fault to report.
-CREW = ("ai-audit-conflict-resolution-bot", "ai-audit-red-ci-bot", "ai-audit-review-bot", "ai-audit-merge-bot")
+CREW = ("ai-audit-conflict-resolution-bot", "ai-audit-red-ci-bot", "ai-audit-review-bot", "ai-audit-merge-bot",
+        "ai-audit-landing-queue")
 CREW_OPT_IN = ("opt-in, not installed here: the crew spends its own budget every day "
                "(scripts/install_overnight_timers.sh --cleanup-crew)")
 
