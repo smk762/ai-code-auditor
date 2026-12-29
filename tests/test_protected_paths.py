@@ -145,17 +145,21 @@ def _imports(*nodes: ast.AST) -> set[str]:
 
 def _autonomy_routes(tree: ast.Module) -> list[ast.stmt]:
     """The ``/audit/autonomy`` routes of the API and every top-level definition and import they use, followed through."""
-    defs: dict[str, ast.stmt] = {}
+    defs: dict[str, list[ast.stmt]] = {}  # every statement that binds the name: a later one may only add to it
     for n in tree.body:
+        bound: dict[str, ast.stmt] = {}
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            defs[n.name] = n
-        elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+            bound = {n.name: n}
+        elif isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-            defs |= {t.id: n for t in targets if isinstance(t, ast.Name)}
+            bound = {x.id: n for t in targets for x in ast.walk(t)  # unpacked names too
+                     if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)}
         elif isinstance(n, ast.Import):
-            defs |= {(a.asname or a.name).split(".")[0]: ast.Import(names=[a]) for a in n.names}
+            bound = {(a.asname or a.name).split(".")[0]: ast.Import(names=[a]) for a in n.names}
         elif isinstance(n, ast.ImportFrom):
-            defs |= {a.asname or a.name: ast.ImportFrom(module=n.module, names=[a], level=n.level) for a in n.names}
+            bound = {a.asname or a.name: ast.ImportFrom(module=n.module, names=[a], level=n.level) for a in n.names}
+        for name, stmt in bound.items():
+            defs.setdefault(name, []).append(stmt)
     defs.pop("app")  # its start-up code serves every route
     todo = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
             and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]
@@ -163,7 +167,7 @@ def _autonomy_routes(tree: ast.Module) -> list[ast.stmt]:
     while todo:
         if (n := todo.pop()) not in seen:
             seen.append(n)
-            todo += [defs[x.id] for x in ast.walk(n) if isinstance(x, ast.Name) and x.id in defs]
+            todo += [d for x in ast.walk(n) if isinstance(x, ast.Name) for d in defs.get(x.id, [])]
     return seen
 
 
@@ -200,6 +204,17 @@ def test_the_walk_sees_each_way_a_gate_imports() -> None:
     assert {"auditor/server_merge.py", "auditor/server_tag.py", "auditor/merge_grants.py", "auditor/tag_grants.py",
             "auditor/auth.py"} <= got[AUDIT_API]  # the routes, and the person check they depend on
     assert "auditor/pack_gc.py" not in got[AUDIT_API]  # another route's
+
+
+@pytest.mark.parametrize("bound", [
+    "X, Y = import_module('auditor.db'), 1",
+    "[Y, (X, *Z)] = 1, (import_module('auditor.db'), 2)",
+    "X = []\nX += [import_module('auditor.db')]",
+    "X = [import_module('auditor.db')]\nX += [1]",  # the later statement doesn't hide the first
+])
+def test_the_walk_follows_each_way_a_module_level_name_is_bound(bound: str) -> None:
+    route = "@app.get('/audit/autonomy/x')\ndef route():\n    return X\n"
+    assert _imports(*_autonomy_routes(ast.parse(f"app = FastAPI()\n{bound}\n{route}"))) == {"auditor/db.py"}
 
 
 def test_the_pre_merge_review_check_is_protected() -> None:
