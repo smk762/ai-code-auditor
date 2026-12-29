@@ -56,13 +56,22 @@ def _thread(author: dict | None = PERSON, *, resolved: bool = False, outdated: b
     return {"isResolved": resolved, "isOutdated": outdated, "comments": {"nodes": [{"author": author}]}}
 
 
+def _contexts(cut: bool = False, **checks: str) -> dict:
+    """A rollup's checks: name -> conclusion, "" while it runs."""
+    return {"pageInfo": {"hasNextPage": cut}, "nodes": [
+        {"__typename": "CheckRun", "name": n, "status": "COMPLETED" if c else "IN_PROGRESS", "conclusion": c or None}
+        for n, c in checks.items()]}
+
+
 class FakeHub:
     """GitHub as the merge identity sees it. ``merges`` records every merge call."""
 
     def __init__(self) -> None:
         self.state = {"state": "open", "merged": False, "draft": False, "base": "dev", "head": HEAD,
                       "mergeable": True, "mergeable_state": "clean", "title": "Fix x"}
-        self.ci: object = {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}
+        self.ci: object = {"statusCheckRollup": {"state": "SUCCESS", "contexts": _contexts(pytest="SUCCESS")}}
+        self.dev_runs: dict[str, dict[str, str]] = {DEV: {"pytest": "SUCCESS"}}  # dev commit -> its checks, tip first
+        self.holds_commits: set[str] = set()  # the dev commits the PR's head has in its history
         self.merges: list[dict] = []
         self.merge_error: Exception | None = None
         self.change: dict | None = None  # the change pinned to a head; None: the world's own diff
@@ -78,6 +87,17 @@ class FakeHub:
 
     def rollup(self, slug: str, sha: str) -> object:
         return self.ci
+
+    def dev_ci(self, slug: str, sha: str) -> object:
+        order = list(self.dev_runs)
+        older = order[order.index(sha) + 1:][:1]
+        runs = self.dev_runs[sha]
+        return {"parents": {"nodes": [{"oid": s} for s in older]},
+                "statusCheckRollup": {"state": "?", "contexts": _contexts(**runs)} if runs else None}
+
+    def contains(self, slug: str, commit: str, head: str) -> bool:
+        assert head == HEAD
+        return commit in self.holds_commits
 
     def change_at(self, slug: str, base: str, sha: str) -> dict:
         self.pinned.append(f"{base}...{sha}")
@@ -472,6 +492,90 @@ def test_every_refusal_code_is_a_listed_condition() -> None:
     codes = set(re.findall(r'refuse\(\s*"([a-z_]+)"', src)) | set(re.findall(r'"([a-z_]+)" if m is False else', src))
     codes |= {"mergeable_unknown"}
     assert codes <= set(server_merge.CONDITIONS), codes - set(server_merge.CONDITIONS)
+
+
+# ── a red dev ────────────────────────────────────────────────────────────────
+
+D2, D3 = "2" * 40, "3" * 40
+
+
+@pytest.mark.parametrize("runs, red_at", [
+    ({DEV: {"pytest": "FAILURE"}}, DEV),
+    ({DEV: {"pytest": ""}, D2: {"pytest": "FAILURE"}}, D2),  # the tip still runs: the last finished run stands
+    ({DEV: {}, D2: {"pytest": "FAILURE"}}, D2),  # nothing started on the tip yet
+    ({DEV: {"pytest": "CANCELLED"}, D2: {"pytest": "FAILURE"}}, D2),  # a cancelled run tested nothing
+    ({DEV: {"pytest": "", "lint": "SUCCESS"}, D2: {"pytest": "TIMED_OUT", "lint": "FAILURE"}}, D2),
+])
+def test_nothing_merges_onto_a_red_dev(world, runs: dict, red_at: str) -> None:
+    hub = world["hub"]
+    hub.dev_runs = {**runs, D3: {"pytest": "SUCCESS"}}
+    body = _refused(world, "dev_red")
+    assert body["red_on_dev"] == {"pytest": red_at}
+    assert "pytest" in body["error"] and "merge origin/dev" in body["error"]
+
+
+@pytest.mark.parametrize("runs", [
+    {DEV: {"pytest": "SUCCESS"}, D2: {"pytest": "FAILURE"}},  # fixed since
+    {DEV: {"pytest": ""}, D2: {"pytest": "SUCCESS"}, D3: {"pytest": "FAILURE"}},
+    {DEV: {"pytest": "SUCCESS", "deploy": "FAILURE"}},  # a check the PR didn't run can't be shown fixed by one
+    {DEV: {}},  # no CI on dev at all: the merge signal's question, not this one's
+])
+def test_a_dev_that_is_not_red_for_the_pr_holds_nothing(world, runs: dict) -> None:
+    world["hub"].dev_runs = runs
+    assert _merge(world)[0] == 200
+
+
+def test_the_fix_merges_onto_a_red_dev_only_with_the_broken_commit_in_it(world) -> None:
+    hub = world["hub"]
+    hub.dev_runs = {DEV: {"pytest": "FAILURE"}}
+    _refused(world, "dev_red")  # green, but on a dev from before the break: it proves nothing
+    hub.holds_commits = {D2}
+    _refused(world, "dev_red")
+    hub.holds_commits = {DEV}
+    status, body = _merge(world)
+    assert status == 200 and body["red_on_dev"] == {}
+
+
+def test_a_pr_that_fixes_one_of_two_breaks_waits(world) -> None:
+    hub = world["hub"]
+    hub.ci = {"statusCheckRollup": {"state": "SUCCESS", "contexts": _contexts(pytest="SUCCESS", web="SUCCESS")}}
+    hub.dev_runs = {DEV: {"pytest": "FAILURE", "web": ""}, D2: {"web": "FAILURE"}}
+    hub.holds_commits = {D2}
+    assert _refused(world, "dev_red")["red_on_dev"] == {"pytest": DEV}
+
+
+def test_devs_ci_that_cant_be_read_whole_refuses(world, monkeypatch) -> None:
+    hub = world["hub"]
+    good = hub.dev_ci
+    cut = {"statusCheckRollup": {"contexts": _contexts(cut=True, pytest="SUCCESS")}}
+    for answer in (None, cut, {"statusCheckRollup": {"contexts": None}}):
+        monkeypatch.setattr(hub, "dev_ci", lambda slug, sha, a=answer: a)
+        _refused(world, "dev_ci_unreadable")
+    monkeypatch.setattr(hub, "dev_ci", good)
+
+    def boom(*a, **k):
+        raise RuntimeError("compare failed")
+    hub.dev_runs = {DEV: {"pytest": "FAILURE"}}
+    monkeypatch.setattr(hub, "contains", boom)
+    _refused(world, "dev_ci_unreadable")
+
+
+def test_dev_is_read_back_no_further_than_its_limit(world, monkeypatch) -> None:
+    hub = world["hub"]
+    hub.dev_runs = {DEV: {"pytest": ""}, **{f"{i:040d}": {"pytest": ""} for i in range(server_merge.DEV_COMMITS * 2)}}
+    read: list[str] = []
+    real = hub.dev_ci
+    monkeypatch.setattr(hub, "dev_ci", lambda slug, sha: read.append(sha) or real(slug, sha))
+    assert _merge(world)[0] == 200 and len(read) == server_merge.DEV_COMMITS
+
+
+def test_the_hub_says_whether_a_head_holds_a_commit(monkeypatch) -> None:
+    hub = server_merge.GitHubMergeHub("t")
+    for status, holds in (("ahead", True), ("identical", True), ("diverged", False), ("behind", False), (None, False)):
+        asked: list[str] = []
+        monkeypatch.setattr(hub, "_call", lambda method, path, s=status, a=asked, **kw: a.append(path) or {"status": s})
+        assert hub.contains("o/r", DEV, HEAD) is holds
+        assert asked == [f"/repos/o/r/compare/{DEV}...{HEAD}?per_page=1"]
 
 
 # ── the sha race ─────────────────────────────────────────────────────────────

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 from typing import Any
 
@@ -606,17 +605,20 @@ def test_run_spin_workflow_end_to_end_cycles_and_private_imports(env: Path) -> N
     assert (agent_pack.load_pack(env, pid) or {})["status"] == "obsolete"
 
 
-def test_solve_dense_k20_scc_bounded_time_and_valid_cut() -> None:
+def test_solve_dense_k20_scc_bounded_work_and_valid_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bound is on graph traversals, not seconds: a busy CI runner took 0.8 s over a 0.5 s limit and turned dev red.
+    The edge-by-edge search needs at least one traversal per edge."""
     nodes = [f"dense/m{i:02d}.py" for i in range(20)]
     edges = [
         {"from": a, "to": b, "names": [f"sym_{i}"], "lazy": False, "implicit": False, "sites": [f"{a}:1"]}
         for i, (a, b) in enumerate((u, v) for u in nodes for v in nodes if u != v)
     ]
-    t0 = time.monotonic()
+    traversals = []
+    real = spin_workflow._is_acyclic
+    monkeypatch.setattr(spin_workflow, "_is_acyclic", lambda e: traversals.append(len(e)) or real(e))
     proposal = spin_workflow.solve_cycle_cut(edges, members=nodes)
-    elapsed = time.monotonic() - t0
     assert proposal is not None
-    assert elapsed < 0.5, f"K20 solve took {elapsed:.3f}s (expected < 0.5s)"
+    assert len(traversals) <= 10, f"K20 solve walked the graph {len(traversals)} times"
     assert proposal["cut_size"] == 190  # minimum feedback arc set of K_20 is C(20, 2) = 190
     checked = structure_proposals.check(proposal, edges, structure_packs.NOTE_MIN)
     have = _edge_pairs(edges)

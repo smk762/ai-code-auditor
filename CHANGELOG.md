@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The merge route no longer merges onto a red `dev`:** it refuses (`dev_red`) while a check the PR passed fails in
+  its newest finished run on `dev`. The fix still merges, once `origin/dev` is merged into it. The merge bot reruns the
+  failed run once, and the watchdog says so when a hold lasts an hour.
+- **A test that failed on a busy CI runner** (`test_solve_dense_k20_scc…`, a 0.5 s limit) now bounds the work, not the
+  time.
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
 
