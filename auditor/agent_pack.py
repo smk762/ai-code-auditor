@@ -14,6 +14,7 @@ import re
 import shlex
 import threading
 from collections import defaultdict
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -356,6 +357,12 @@ class AgentCodingPack:
             return ("The structure scan must find the violation on `dev` and not with your patch, the patch must not "
                     "add or move one, and the project's tests must run and pass; otherwise the pack becomes "
                     "`unverified`. `evidence_waiver` can stand in for the tests, never for the structure.")
+        if self.kind == "cortex_dedupe":
+            if short:
+                return "the copy is gone, none added, moved, renamed or exempted, tests pass"
+            return ("The shared-helper rule must find the copy on `dev` and not with your patch, the patch must not add, "
+                    "move, rename or exempt one, and the project's tests must run and pass; otherwise the pack becomes "
+                    "`unverified`. `evidence_waiver` can stand in for the tests, never for the copy.")
         repro = needs_repro({"kind": self.kind, "narrative": self.narrative})
         if short:
             return "a test failing on dev, passing with the fix" if repro else "tests pass (lint alone: unverified)"
@@ -1690,6 +1697,7 @@ def build_pack_bundle(
     limit_specialists: int = 5,
     status: str = ",".join(BUNDLE_STATUSES),
     public_base_url: str = "",
+    reserved: Callable[[list[str]], dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """One-call mission bundle for a consuming agent working in *repo*.
 
@@ -1697,6 +1705,9 @@ def build_pack_bundle(
     top-ranked specialist packs, with ``briefs_markdown`` capped at roughly
     ``token_budget`` tokens (``CHARS_PER_TOKEN`` chars each). Lowest-ranked specialists
     are dropped first; the ecosystem world pack is never dropped (only truncated).
+
+    *reserved* answers which of some pack ids are kept for one agent, and why (``clear_packs.reserved_reasons``): they
+    are left out and named under ``reserved``. The caller passes it, because this module may not reach what it reads.
 
     Raises ``ValueError`` when *repo* is not a plain repo name (letters, digits, ``.``, ``_``, ``-``; no ``..``).
     """
@@ -1713,7 +1724,8 @@ def build_pack_bundle(
         ),
         key=lambda t: (-t[0], str(t[1].get("id", ""))),
     )
-    ranked = consolidation_first(ranked)
+    held = reserved([str(e.get("id") or "") for _, e in ranked]) if reserved else {}
+    ranked = consolidation_first([(r, e) for r, e in ranked if str(e.get("id") or "") not in held])
     candidates = len(ranked)
     ranked = ranked[: max(0, limit_specialists)]
 
@@ -1802,6 +1814,8 @@ def build_pack_bundle(
         "candidates": candidates,
         "included_ids": included,
         "dropped_ids": dropped,
+        # left out: another session's work on one would lose it to its comparison
+        "reserved": dict(sorted(held.items())),
         "discovery": discovery,
         "hints": [
             "Read briefs_markdown first; fetch GET /audit/packs/{id} for full evidence.",

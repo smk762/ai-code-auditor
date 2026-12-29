@@ -15,6 +15,8 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from auditor import yamlio
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -167,6 +169,21 @@ def test_the_images_semgrep_is_installed_with_its_bytecode() -> None:
     [install] = [c for i in stage if i.startswith("RUN ") for c in i.split(" && ")
                  if "uv pip install" in c and "semgrep-requirements" in c]
     assert "uv pip install " in install and "--compile-bytecode" in install.split(), install
+
+
+def test_ci_installs_the_images_semgrep_pins() -> None:
+    """Nothing else in CI reads the set: two bumps semgrep's metadata forbids merged green and broke the image build."""
+    job = yamlio.safe_load((ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8"))["jobs"]["semgrep-pins"]
+    script = "\n".join(step.get("run", "") for step in job["steps"])
+    [install] = [line for line in script.splitlines() if "docker/semgrep-requirements.txt" in line]
+    assert "uv pip install --require-hashes " in install, install
+    assert "--no-deps" not in install and "--dry-run" not in install, install  # each skips part of what the build checks
+    # The image's own uv and Python: either one apart from the build's could resolve what the build refuses.
+    pins = _uv_pins(script)
+    assert pins and set(pins) == set(_uv_pins((ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8")))
+    [python] = [s["with"]["python-version"] for s in job["steps"] if "actions/setup-python@" in s.get("uses", "")]
+    image = re.search(r"^ARG PYTHON_VERSION=(\S+)$", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M)
+    assert image and python == image[1], (python, image)
 
 
 @pytest.mark.parametrize(("flag", "installs_project"), [("--deps-only", False), ("--editable", True)])

@@ -254,16 +254,12 @@ def _since(night: str) -> str:
 
 def _send(status: dict[str, Any], notify: Callable[[dict[str, Any]], Any] | None) -> bool:
     try:
-        if notify is None:
-            from conductor.webhook import notify_extra_targets
+        from conductor.webhook import notify_extra_targets, reached
 
-            res = notify_extra_targets(status=status)
-        else:
-            res = notify(status)
+        return reached(notify_extra_targets(status=status) if notify is None else notify(status))
     except Exception:  # the log holds it either way
         logger.exception("error signatures: the notice failed")
         return False
-    return any(isinstance(r, dict) and r.get("sent") for r in res) if isinstance(res, list) else res is not False
 
 
 def _notice(provider: str, model: str, session: str, tell: list[dict[str, Any]]) -> dict[str, Any]:

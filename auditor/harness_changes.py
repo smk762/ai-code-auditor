@@ -51,8 +51,8 @@ A difference no larger than chance is none: an observation's ``margin`` is the l
 (:func:`share_margin` for a share gate, :func:`auditor.harness_metrics.margin` for a computed metric). A metric read by
 hand, and a gate that isn't a sampled share, has none, so there any move counts. Verdicts already recorded stand.
 
-A gate whose formula changed (:data:`REDEFINED`) gives no verdict on a change recorded before: its baseline is another
-quantity. The report says so, and what the change did is a person's to work out.
+A gate whose formula changed (:data:`REDEFINED`) gives no verdict on a change whose baseline is another quantity than
+the gate reads now. The report says so, and what the change did is a person's to work out.
 """
 from __future__ import annotations
 
@@ -89,14 +89,23 @@ POINT = GATE_REPORTS
 # Gates counted over everything so far, or a lookback far longer than a change's wait: the rows before a change are
 # still in the reading that judges it.
 RUNNING = frozenset({"trust.regressed", "trust.reverted", "gc.reopen_rate", "scan.persistence"})
-# Gates whose formula changed, and the time of the first reading under the new one. A baseline recorded before it is
-# another quantity, so nothing later can be compared with it. Changing what a gate counts means adding it here (or
-# moving its date): only the latest matters, since it rules out every earlier baseline too.
-REDEFINED = {
-    "gc.reopen_rate": datetime(2026, 12, 8, 18, 44, tzinfo=UTC),  # #541: GC's own closures only, not hand closures
-    "trust.reverted": datetime(2026, 12, 9, 19, 41, tzinfo=UTC),  # #558: reverts at any time, another maturity age
-    "classes.precision": datetime(2026, 12, 11, 14, 59, tzinfo=UTC),  # #651, #723: by family, unclear rows unscored
-    "trust.regressed": datetime(2026, 12, 12, 6, 29, tzinfo=UTC),  # #753: the same defect only (x its measured share)
+# Gates whose formula changed: when the first reading under each new one was taken, and what it reads (the report's
+# field, where the gate reads one). A baseline is compared only with a reading of the same quantity, so a gate switched
+# and switched back keeps its earlier baselines. Changing what a gate counts means adding an entry here.
+REDEFINED: dict[str, tuple[tuple[datetime, str], ...]] = {
+    # #541: GC's own closures only, not hand closures
+    "gc.reopen_rate": ((datetime(2026, 12, 8, 18, 44, tzinfo=UTC), "rate"),),
+    # #558: reverts at any time, another maturity age
+    "trust.reverted": ((datetime(2026, 12, 9, 19, 41, tzinfo=UTC), "mature_rate"),),
+    "classes.precision": (
+        (datetime(2026, 12, 11, 14, 59, tzinfo=UTC), "precision_family"),  # #651, #723: by family, unclear rows unscored
+        (datetime(2026, 12, 25, 19, 29, tzinfo=UTC), "precision"),  # #2008: exact, by mistake
+        # By family again. The time is a day's end after the switch back was due to be live: a reading by family taken
+        # before it only waits, but an exact one taken after it would be judged as by family.
+        (datetime(2026, 12, 31, tzinfo=UTC), "precision_family"),
+    ),
+    # #753: the same defect only
+    "trust.regressed": ((datetime(2026, 12, 12, 6, 29, tzinfo=UTC), "rate x its measured same-defect share"),),
 }
 
 
@@ -185,6 +194,11 @@ def _measured_at(out: Path, metric: str) -> datetime | None:
     return _at(rep.get("at")) if isinstance(rep, dict) else None
 
 
+def _quantity(metric: str, at: datetime) -> str:
+    """What gate *metric* read at *at* (:data:`REDEFINED`); "" before its first redefinition, or with none."""
+    return next((name for when, name in reversed(REDEFINED.get(metric, ())) if at >= when), "")
+
+
 def after_reading(out: Path, change: dict[str, Any], *, now: datetime,
                   events: list[dict[str, Any]] | None = None) -> tuple[dict[str, Any] | None, bool]:
     """(the metric's "after" reading, whether it is ready to judge). A gate that's gone reads (None, False).
@@ -206,14 +220,14 @@ def after_reading(out: Path, change: dict[str, Any], *, now: datetime,
         reading = {"value": counts[COUNTED[metric]] / n if n else None, "n": n, "min_n": min_n,
                    "status": "insufficient" if n < min_n else "measured", "since": since.isoformat()}
         return reading, n >= min_n
+    measured, reading = _measured_at(out, metric), _gate_reading(gate)
+    same = _quantity(metric, measured or now) == _quantity(metric, since)
     if kind == "point":
-        measured = _measured_at(out, metric)
-        fresh = measured is not None and measured > since
-        reading = _gate_reading(gate)
+        fresh = same and measured is not None and measured > since
         if not fresh:
-            reading["status"] = "insufficient"  # nothing measured since the change: it can't speak for it
+            reading["status"] = "insufficient"  # nothing measured since the change, or another quantity
         return {**reading, "measured_at": measured.isoformat() if measured else None}, fresh
-    return _gate_reading(gate), True
+    return (reading if same else {**reading, "status": "insufficient"}), same
 
 
 def load(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
@@ -464,10 +478,12 @@ def verdict(change: dict[str, Any], after: dict[str, Any], margin: float | None 
 
 
 def redefined(change: dict[str, Any]) -> str:
-    """Why *change*'s baseline can't be compared with a reading now (its gate was redefined since), or ""."""
-    when, at = REDEFINED.get(str(change.get("metric"))), _at(change.get("at"))
-    if when is None or at is None or at >= when:
+    """Why *change*'s baseline can't be compared with a reading now (its gate reads another quantity since), or ""."""
+    metric, at = str(change.get("metric")), _at(change.get("at"))
+    periods = REDEFINED.get(metric, ())
+    if not periods or at is None or _quantity(metric, at) == periods[-1][1]:
         return ""
+    when = next(w for w, _name in periods if w > at)
     return f"{change['metric']} was redefined on {when.date().isoformat()}, after its baseline"
 
 
@@ -592,7 +608,7 @@ def observe_due(output_dir: str | Path | None = None, *, now: datetime | None = 
     A counted or point change is observed once, when its "after" side is ready (the sample since the change
     reaches the gate's minimum, or a measurement post-dates it), or at ``CEILING`` as ``insufficient``; that
     observation is final. A rolling one still insufficient is tried again after ``RETRY_INSUFFICIENT``.
-    One whose gate was redefined since its baseline is left alone (:data:`REDEFINED`).
+    One whose baseline is another quantity than its gate reads now is left alone (:data:`REDEFINED`).
     A manual metric the logs give is judged once (:func:`_observe_computed`); the rest are left to whoever
     measures them."""
     out, now = _out(output_dir), now or datetime.now(UTC)

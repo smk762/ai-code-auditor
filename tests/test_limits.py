@@ -218,14 +218,14 @@ def test_a_retired_variable_is_ignored_with_a_warning_naming_it_not_its_value(mo
     assert "424242" not in caplog.text
 
 
-def test_the_nightly_pack_loop_without_a_night_budget_is_skipped(monkeypatch, capsys) -> None:
+def test_the_nightly_pack_loop_without_a_night_budget_is_skipped(monkeypatch, capsys, tmp_path) -> None:
     import cli
     from auditor import pack_loop
 
     monkeypatch.setattr(pack_loop, "run", lambda *a, **k: pytest.fail("a run without a night budget"))
     args = argparse.Namespace(nightly=True, budget_usd=None, per_pack_usd=None, limit=None, dry_run=False,
                               until="", claude="")
-    cli._run_pack_loop(args, "reports")
+    cli._run_pack_loop(args, str(tmp_path))
     assert "skipped" in capsys.readouterr().out
 
 

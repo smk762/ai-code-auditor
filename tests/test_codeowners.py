@@ -33,8 +33,11 @@ def _owners(path: str) -> list[str]:
 
 @pytest.mark.parametrize("glob", autonomy.POLICY_PATHS)
 def test_every_policy_path_has_an_owner(glob: str) -> None:
+    # CODEOWNERS is case-sensitive and the globs are lower case: ask about a file at the root by the name it has
+    names = {p.name.lower(): p.name for p in ROOT.iterdir()}
     # fnmatch's * crosses "/", so "*/x" is x at any depth
-    for path in {glob.replace("*", "a"), glob.replace("*", "a/b")}:
+    path_glob = names.get(glob, glob)
+    for path in {path_glob.replace("*", "a"), path_glob.replace("*", "a/b")}:
         assert _owners(path), f"{path} (autonomy.POLICY_PATHS {glob!r}) has no owner in .github/CODEOWNERS"
 
 
