@@ -867,3 +867,35 @@ def test_a_session_its_provider_turned_away_is_no_failure_of_the_model(
     (group,) = rankings.compute_rankings(tmp_path)["groups"]
     (model,) = group["ranked_models"]
     assert (model["n_total"], model["n_resolved"]) == (3, 1)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_a_session_never_answered_is_spend_but_no_attempt(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fallback: bool) -> None:
+    """Its tries are charged at their worst case, though the provider said nothing: a pack session and a CI fix."""
+    lost = {"is_error": True, "tokens": {}, "unanswered": True}
+    pr = "https://github.com/smk762/demo/pull/1"
+    loop = [
+        {**_loop_row("pack-a", cost_usd=0.5, turns=1, status_after="open"), **lost},  # then the same model worked it
+        _loop_row("pack-a", cost_usd=0.02, started_at="2026-12-25T02:00:00+00:00", pr_url=pr),
+        {**_loop_row("pack-b", cost_usd=0.7, turns=1, status_after="open"), **lost},
+    ]
+    ci = [{**_ci_row(url=pr, pack_id="pack-a", cost_usd=0.3, turns=1, started_at="2026-12-25T03:00:00+00:00"), **lost}]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", loop)
+    _write_jsonl(tmp_path / "pack_loop" / "ci-2026-12-25.jsonl", ci)
+
+    report = lc.build_lifecycle_report(tmp_path)
+    (cell,) = report["cells"]
+    for got in (report["records"], cell, report["by_task_severity"]["bug_security:MEDIUM"]):
+        assert (got["initial_usd"], got["followup_usd"], got["total_usd"]) == pytest.approx((1.22, 0.3, 1.52))
+    assert (cell["n_total"], cell["n_resolved"], cell["n_nothing"], cell["n_followup_prs"]) == (1, 1, 0, 0)
+    assert cell["usd_per_resolved"] == cell["mean_lifecycle_usd"] == pytest.approx(0.02)
+    assert report["records"]["total"] == sum(report["records"]["by_pool"].values()) == 1
+
+    if fallback:
+        def broken(*a: Any, **k: Any) -> Any:
+            raise ValueError("no join")
+        monkeypatch.setattr(lc, "join_lifecycle_records", broken)
+    (group,) = rankings.compute_rankings(tmp_path)["groups"]
+    (model,) = group["ranked_models"]
+    assert (model["n_total"], model["n_resolved"], model["usd_per_resolved"]) == (1, 1, pytest.approx(0.02))

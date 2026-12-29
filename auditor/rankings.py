@@ -314,7 +314,7 @@ def _records_from_lifecycle_report(
     for item in items:
         to_dict = getattr(item, "to_dict", None)
         row = to_dict() if callable(to_dict) else item
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or row.get("attempted") is False:  # charged, but its provider never answered
             continue
         rec = _normalize_lifecycle_item(row, index)
         if rec is None:
@@ -428,7 +428,7 @@ def _load_fallback_lifecycles(
     if not raw_loop and not raw_ci:
         return []
     initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r) and not turned_away(r)]
-    ci_rows = [r for r in raw_ci if not _is_untried(r)]
+    ci_rows = [r for r in raw_ci if not _is_untried(r) and not turned_away(r)]
 
     # Group initial + follow-up sessions per (pack_id, agent, model), preserving chronological order.
     lifecycles: dict[tuple[str, str, str], dict[str, Any]] = {}

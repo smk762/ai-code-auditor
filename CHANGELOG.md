@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   between the two models it compares. One made before this, or whose cell has changed since, is marked `superseded` and
   leaves the digest until the next run makes it again.
 - **Model rankings** no longer count a session the provider turned away before any work (no credit, a rate limit, an
-  outage) as the model failing the pack.
+  outage) as the model failing the pack. What a session its provider never answered was charged stays in the spend
+  totals, in no attempt count or price.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.
