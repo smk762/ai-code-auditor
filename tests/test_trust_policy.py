@@ -512,7 +512,8 @@ def test_with_task_routing_on_the_model_rules_are_routing_yamls(tmp_path: Path, 
     from auditor import comparisons
 
     monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "task_routing")
-    tiers, cfg, today = trust_policy.build(tmp_path)["model_tiers"], pack_loop.routing_config(), datetime.now(UTC).date()
+    tiers = trust_policy.build(tmp_path)["unlocks"]["model_tiers"]
+    cfg, today = pack_loop.routing_config(), datetime.now(UTC).date()
     assert tiers["task_routing"] and "config/routing.yaml deals" in tiers["note"]
     rules = tiers["rules"]
     assert not [r for r in rules if r["tier"] == "compare" or "comparisons.yaml" in r["source"]]
@@ -527,6 +528,6 @@ def test_with_task_routing_on_the_model_rules_are_routing_yamls(tmp_path: Path, 
     assert {c["name"] for c in tiers["comparisons"] if c["in_use"]} == {
         c.name for c in comparisons.load() if c.sample and c.name in trials}
     monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "comparisons")
-    off = trust_policy.build(tmp_path)["model_tiers"]
+    off = trust_policy.build(tmp_path)["unlocks"]["model_tiers"]
     assert not off["task_routing"] and all(c["in_use"] for c in off["comparisons"])
     assert [r["comparison"] for r in off["rules"] if r["tier"] == "compare"] == [c.name for c in comparisons.load()]
