@@ -350,15 +350,25 @@ def test_a_failed_sweep_never_puts_a_lifted_hold_back(tmp_path, answer):
     assert ae.NEEDS_HUMAN not in hub.comments[0][1]
 
 
-@pytest.mark.parametrize("answer", [RELANDS, {"passed": False, "patch_applied": True, "failure_summary": ["test_x failed"]}])
-def test_a_failed_validation_holds_an_approved_pr_for_a_person(tmp_path, monkeypatch, answer):
-    """The approval came before this verdict: ``needs-human`` is what keeps the landing queue from merging the PR."""
+@pytest.mark.parametrize("before", [(), ("needs-human", "touches-auth"), ("needs-human", "test-failing"), ("hold-lifted",)])
+@pytest.mark.parametrize("answer", [RELANDS, {"passed": False, "patch_applied": True, "failure_summary": ["test_x failed"]},
+                                    {"passed": False, "patch_applied": False, "patch_error": "does not apply"}])
+def test_a_failed_validation_ends_the_approval_to_land(tmp_path, monkeypatch, answer, before):
+    """The approval came before this verdict. A hold that was on already gets no new date, so the label itself comes off."""
     monkeypatch.setattr(ae.pre_escalation, "evaluate_pre_escalation", lambda *a, **k: pytest.fail("no session, no close"))
-    hub = FakeHub([_pr(labels=(ae.LABEL, "approved-to-land"))])
-    _run(tmp_path, hub, lambda b: answer)
+    hub = FakeHub([])
+    pr = _pr(labels=(ae.LABEL, "approved-to-land", *before))
+    ae.process(pr, hub, lambda b: answer, {}, output_dir=tmp_path)
     [(_, added, removed)] = hub.label_calls
-    assert ae.NEEDS_HUMAN in added and "approved-to-land" not in removed
-    assert hub.comments[0][1].startswith(ae.NEEDS_HUMAN)
+    assert "approved-to-land" in removed and "approved-to-land" in hub.comments[0][1]
+    assert (ae.NEEDS_HUMAN in added) == (not {"needs-human", "hold-lifted"} & set(before))
+
+
+def test_a_pr_that_only_lacks_proof_keeps_its_approval(tmp_path):
+    hub = FakeHub([_pr(labels=(ae.LABEL, "approved-to-land"))])
+    _run(tmp_path, hub, lambda b: WEAK)
+    [(_, added, removed)] = hub.label_calls
+    assert ae.NEEDS_HUMAN not in added and "approved-to-land" not in removed
 
 
 def test_the_sweeper_takes_a_held_or_test_missing_pr_once_per_commit(tmp_path):

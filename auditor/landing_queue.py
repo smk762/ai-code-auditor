@@ -21,8 +21,9 @@ came after the PR's newest push and its newest change of base branch. The push i
 it started was made, never a commit's own date, and a force-push by its own event too, as one back to an older commit may
 start no run. A later push takes the approval away, whoever made it. ``needs-human`` doesn't hold an approved PR, as the
 approval is the person's answer to it, unless it was put on after the approval and is still there (:data:`HOLDS`, with
-``human-only`` and ``test-failing``). A PR that waits for another one or for ``dev`` (:data:`PARKED`) waits here too,
-whenever it was labelled.
+``human-only`` and ``test-failing``); a validation that fails takes the label off
+(``awaiting_evidence``). A PR that waits for another one or for ``dev`` (:data:`PARKED`) waits here too, whenever it was
+labelled.
 
 **What it never lands.** A change to a file with a code owner, workflows among them: the owner merges those on GitHub.
 The merge App can't bypass that rule, and must not be able to: anyone holding the owner's login can set a label, so a
@@ -59,7 +60,7 @@ logger = logging.getLogger(__name__)
 
 LABEL = pr_labels.APPROVED_TO_LAND
 HOLDS = frozenset({pr_labels.NEEDS_HUMAN, pr_labels.HUMAN_ONLY, pr_labels.TEST_FAILING})  # put on after the approval
-PARKED = frozenset({pr_labels.WAITING_FOR_PR, pr_labels.BLOCKED_BY_DEV})  # whenever put on: a sweep takes them off
+PARKED = frozenset({pr_labels.WAITING_FOR_PR, pr_labels.BLOCKED_BY_DEV})  # whenever put on, until they are off
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "landing_queue.yaml"
 STATE_NAME, LOG_NAME, LOCK_NAME = "landing_queue.json", "landing_queue.jsonl", "landing_queue.lock"
 BRANCH, BUILD_BRANCH = "landing/", "landing-build/"  # CI runs on a push to the first; the second is work in progress
@@ -241,7 +242,8 @@ def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
     elif any((e.get("label") or {}).get("name", "").lower() in HOLDS & on_now and _when(e["createdAt"]) > at for e in events):
         p.verdict, p.code, p.why = _WAITS, "held", "it was marked for a person, or its tests failed, after it was approved"
     elif parked := sorted(PARKED & on_now):
-        p.verdict, p.code, p.why = _WAITS, "parked", f"it is labelled {parked[0]}: it goes on once that label is off"
+        p.verdict, p.code, p.why = _WAITS, "parked", (
+            f"it is labelled {parked[0]}: it goes on once that label is off, or needs a new approval if dev was merged into it")
     return p
 
 

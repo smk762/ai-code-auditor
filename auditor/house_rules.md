@@ -180,7 +180,7 @@ lifting the hold to a person: never remove the label, dismiss the review or reso
 A person may approve a PR with the `approved-to-land` label instead of merging it: the server then tests it on `dev`
 with other approved PRs and merges it (`GET /audit/landing.json` says where it stands). Never put that label on or take
 it off, even where your GitHub login would allow it. Don't push to a PR that has it unless it conflicts, its CI is red or
-a person asks: a push takes the approval away.
+a person asks: a push takes the approval away. So does a validation that fails.
 
 Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypass, no push to `dev` or `main`, no
 change to a ruleset or the merge App's settings, even where your GitHub login would allow it.
