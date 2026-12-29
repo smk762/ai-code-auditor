@@ -71,7 +71,7 @@ from argus_cortex.fs import PathRefused, is_within, safe_name
 from auditor import (action_log, agent_tokens, gpu_lease, http_credential, http_open, local_models, lost_tests,
                      model_scope, pack_feedback, review_findings, secret_screen, session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
-from auditor.model_outage import SPENDING_CAP, SPENDING_CAP_WHY, NoKey, dead_key, session_end, session_error
+from auditor.model_outage import SPENDING_CAP, SPENDING_CAP_WHY, NoKey, dead_key, never_sent, session_end, session_error
 from auditor.outside_models import ENDPOINTS
 from auditor.providers import (BY_ID, LOCAL, api_key, billed_tokens, cached_tokens, is_free_variant, key_var,
                                provider_of)
@@ -692,9 +692,10 @@ class Chat:
             self.refused = not self.trace  # the server is off: nothing was tried, so a PR keeps its attempt
             raise
 
-    def _book(self, usage: dict[str, Any], tail: str = "") -> tuple[int, int, int, int, float]:
+    def _book(self, usage: dict[str, Any], tail: str = "", said: str = "") -> tuple[int, int, int, int, float]:
         """Charge one reply's *usage* to the ledger and the session: its prompt tokens, those billed in full, those read
-        from the cache, the output tokens, and dollars. *tail* sets a failed try's row apart from its turn's."""
+        from the cache, the output tokens, and dollars. *tail* sets a failed try's row apart from its turn's; *said* is
+        added to its note."""
         prompt, tout = billed_tokens(usage)
         # every turn resends the conversation, and the provider reads most of it from its cache: that part
         # bills at the cache rate, as on the invoice (the turn's worst case assumes no cache at all).
@@ -702,7 +703,7 @@ class Chat:
         cached = cached_tokens(usage) if cache_rate_known(self.model) else 0
         tin = prompt - cached
         try:
-            usd = get_ledger().record(self.lane, self.model, tin, tout, cache_read=cached, note=self.note,
+            usd = get_ledger().record(self.lane, self.model, tin, tout, cache_read=cached, note=self.note + said,
                                       agent=self.agent, key=f"{self.lane}:{self.session}:{self.turns}{tail}")
         except Exception:  # the ledger is accounting: the session's own count still caps it
             logger.exception("could not record fix-loop spend for %s", self.note)
@@ -745,14 +746,21 @@ class Chat:
         def call() -> dict[str, Any]:
             nonlocal failed
             self.refused = False
-            if failed:  # a failed reply may have been billed
+            if failed:  # a failed try may have been billed
                 if self.spent + worst > self.budget_usd:
                     raise OverBudget(f"${self.spent:.2f} spent; another try could pass the ${self.budget_usd:.2f} cap")
                 if hold_key:
                     ledger.reserve(self.lane, {hold_key: worst}, model=self.model)
                 else:
                     ledger.check(self.lane, self.model)
-            resp = post(ENDPOINTS[provider], json=body, timeout=300, headers=headers)
+            try:
+                resp = post(ENDPOINTS[provider], json=body, timeout=300, headers=headers)
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+                if not never_sent(exc):  # it may be billed, and no answer will say how much: charged its worst case
+                    failed += 1
+                    self._book({"prompt_tokens": self._prompt_tokens(tools), "completion_tokens": MAX_OUTPUT_TOKENS},
+                               f":failed-{failed}", " (no answer, worst case)")
+                raise
             self.refused = _turned_away(resp)
             resp.raise_for_status()
             data = resp.json()

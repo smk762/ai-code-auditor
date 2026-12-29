@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Fix loop:** a request to an outside model that gets no answer (a read timeout, a connection lost after it was made)
+  is charged its worst case, in the session and the ledger, and is sent again only if both caps still have room. Until
+  now it was sent up to twice more with nothing charged. A connection that was never made is still retried free.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.

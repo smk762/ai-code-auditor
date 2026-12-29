@@ -8,6 +8,7 @@ import re
 import subprocess
 import urllib.error
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -1147,6 +1148,100 @@ def test_a_retried_grok_turn_keeps_its_conversation_id(keys, monkeypatch) -> Non
     fix_loop.Chat(model=GROK, agent=AGENT, session="fl-1", budget_usd=5, lane="pack_loop", note="n",
                   messages=[{"role": "user", "content": "x"}], post=flaky).turn([])
     assert sent == ["fl-1", "fl-1"]
+
+
+def _refused_connection() -> Exception:
+    import requests
+    from urllib3.exceptions import MaxRetryError, NewConnectionError
+
+    return requests.ConnectionError(MaxRetryError(cast(Any, None), "/v1", NewConnectionError(cast(Any, None), "refused")))
+
+
+@pytest.fixture
+def turn_on(keys, monkeypatch):
+    """One Grok turn whose first tries end in *errors*: (what ended it, tries sent, the chat, a try's worst case, the
+    ledger's rows). *room*: the session's cap, in worst cases."""
+    from datetime import UTC, datetime, timedelta
+
+    import requests
+
+    from auditor import action_record
+
+    monkeypatch.setattr("auditor.retry.time.sleep", lambda _s: None)
+
+    def run(*errors: Exception, room: float = 10):
+        answer, left, sent = Provider("done"), list(errors), []
+
+        def post(url, **kw):
+            sent.append(url)
+            if left:
+                raise left.pop(0)
+            return answer(url, **kw)
+
+        chat = fix_loop.Chat(model=GROK, agent=AGENT, session="fl-lost", budget_usd=0, lane="pack_loop", note="pack:p1",
+                             messages=[{"role": "user", "content": "x" * 3000}], post=post)
+        worst = chat.worst_case([])
+        chat.budget_usd = worst * room
+        ended = None
+        try:
+            chat.turn([])
+        except (requests.RequestException, fix_loop.OverBudget, fix_loop.BudgetExceeded) as exc:
+            ended = exc
+        now = datetime.now(UTC)
+        rows = action_record.load_ledger(now - timedelta(hours=1), now + timedelta(hours=1)) or []
+        return ended, len(sent), chat, worst, rows
+
+    return run
+
+
+def _lost(kind: str) -> Exception:
+    import requests
+
+    return {"read timeout": requests.ReadTimeout("slow"), "reset": requests.ConnectionError("reset"),
+            "cut short": requests.exceptions.ChunkedEncodingError("cut short")}[kind]
+
+
+@pytest.mark.parametrize("kind", ["read timeout", "reset"])
+def test_a_try_that_got_no_answer_is_charged_its_worst_case(turn_on, kind) -> None:
+    """The provider may have billed it, and nothing will ever say how much."""
+    ended, sent, chat, worst, rows = turn_on(_lost(kind))
+    answered = fix_loop.cost_usd(GROK, 1000, 200)
+    assert (ended, sent) == (None, 2)  # there is room for it, so the turn is still tried again
+    assert chat.spent == pytest.approx(worst + answered)
+    assert sorted(r["cost_usd"] for r in rows) == pytest.approx(sorted([worst, answered]))
+    assert {r["agent"] for r in rows} == {AGENT}
+
+
+def test_an_answer_cut_short_is_charged_its_worst_case_and_not_asked_for_again(turn_on) -> None:
+    ended, sent, chat, worst, rows = turn_on(_lost("cut short"))
+    assert type(ended).__name__ == "ChunkedEncodingError" and (sent, len(rows)) == (1, 1)
+    assert chat.spent == pytest.approx(worst)
+
+
+def test_a_retry_after_no_answer_keeps_to_the_sessions_cap(turn_on) -> None:
+    ended, sent, chat, worst, rows = turn_on(_lost("read timeout"), room=1.5)
+    assert isinstance(ended, fix_loop.OverBudget) and sent == 1
+    assert chat.spent == pytest.approx(worst) and [r["cost_usd"] for r in rows] == pytest.approx([worst])
+
+
+def test_a_retry_after_no_answer_keeps_to_the_ledgers_cap(turn_on, set_limits) -> None:
+    worst = turn_on()[3]  # its answered turn is in the ledger too
+    set_limits({"spend.providers.xai_usd": fix_loop.cost_usd(GROK, 1000, 200) + worst * 1.5})
+    ended, sent, *_ = turn_on(_lost("read timeout"))
+    assert isinstance(ended, fix_loop.BudgetExceeded) and sent == 1
+
+
+def test_every_unanswered_try_is_charged_the_last_one_too(turn_on) -> None:
+    ended, sent, chat, worst, rows = turn_on(*[_lost("read timeout") for _ in range(3)])
+    assert type(ended).__name__ == "ReadTimeout" and (sent, len(rows)) == (3, 3)
+    assert chat.spent == pytest.approx(3 * worst) == sum(r["cost_usd"] for r in rows)
+
+
+def test_a_connection_never_made_is_retried_free(turn_on) -> None:
+    import requests
+
+    ended, sent, chat, _worst, rows = turn_on(_refused_connection(), requests.ConnectTimeout("no route"), room=1.01)
+    assert (ended, sent, len(rows)) == (None, 3, 1) and chat.spent == pytest.approx(fix_loop.cost_usd(GROK, 1000, 200))
 
 
 @pytest.mark.parametrize("model", ["gemini/gemini-3.8-flash", "openrouter/x-ai/grok-4.7", "openrouter/z-ai/glm-5.3"])
