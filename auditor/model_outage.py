@@ -19,6 +19,7 @@ that would pay for the item twice.
 from __future__ import annotations
 
 import logging
+import math
 import random
 import re
 import time
@@ -119,7 +120,12 @@ def worked_usd(row: Mapping[str, Any]) -> float:
     """What a run-log *row*'s session cost, as a sign that the model did something: $0 when no turn of it was ever
     answered (``unanswered``, from ``fix_loop.Chat``), though the tries were charged in case the provider bills them.
     Money (a cap, a night's spend, a report) is ``cost_usd`` itself."""
-    return 0.0 if row.get("unanswered") else float(row.get("cost_usd") or 0)
+    if row.get("unanswered"):
+        return 0.0
+    try:
+        return float(row.get("cost_usd") or 0)
+    except OverflowError:  # an integer past what a float holds: a corrupt figure, but not a $0 session
+        return math.inf
 
 
 def told_not_to_retry(exc: BaseException) -> bool:
