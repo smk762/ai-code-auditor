@@ -150,7 +150,16 @@ def agent_mix(cfg: RoutingConfig | None = None) -> str:
     if cfg is None:
         cfg = routing()
     finders = {job: registry.jobs[job].mix for job in ("batch_review", "weekly_hunt")}
-    found = {_shares({a.model: a.share_pct for a in mix.arms}, "<br/>") if mix else _short(registry.jobs[job].model) for job, mix in finders.items()}
+    found = set()
+    for job, mix in finders.items():
+        if not mix:
+            found.add(_short(registry.jobs[job].model))
+            continue
+        # a model listed twice in one mix keeps both shares, not just the last one listed
+        by_model: dict[str, float] = {}
+        for a in mix.arms:
+            by_model[a.model] = by_model.get(a.model, 0.0) + a.share_pct
+        found.add(_shares(by_model, "<br/>"))
     if len(found) != 1:
         raise SystemExit("the nightly review and the weekly hunt no longer share a mix: update "
                          "scripts/render_statecharts.py")
