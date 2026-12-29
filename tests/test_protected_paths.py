@@ -1,6 +1,7 @@
 """``auditor/protected_paths.py``: one list of the files an agent may not change on its own say, read by every gate."""
 from __future__ import annotations
 
+import ast
 import fnmatch
 from dataclasses import replace
 from pathlib import Path
@@ -61,3 +62,150 @@ def test_each_gate_is_built_from_the_one_list() -> None:
     for p in pp.LOOP_CONTROLS:
         assert person_packs.person_only({"file_path": f"/host/r/{p}"}), p
         assert any(fnmatch.fnmatch(p, g) for g in person_packs.HARNESS_PATHS)
+
+
+# ── what the gates import ────────────────────────────────────────────────────
+
+AUDIT_API = "auditor/audit_api.py"  # every route: only what its autonomy routes use is walked
+# What a gate module imports that decides no merge or tag, so an agent may still change it. Each was read, and has the
+# reason. A module that holds a verdict, a threshold, an identity or a credential rule the merge or tag decision relies
+# on belongs in MERGE_POLICY instead.
+NOT_A_DECIDER = {
+    # reads or carries data; the gate judges it
+    "auditor/agent_pack.py": "loads a pack's YAML; autonomy tiers and classes it, and one it can't read is unknown",
+    "auditor/bombadil.py": "a source name the trust metrics leave out of the scans",
+    "auditor/contracts.py": "the shape of a parsed diff",
+    "auditor/db.py": "the findings tables",
+    "auditor/merge_poll.py": "a repo's GitHub slug from the mirror config, and the read token",
+    "auditor/pr_intel.py": "sends the GraphQL query; the merge route refuses an answer that isn't whole",
+    "auditor/repo_paths.py": "where a repo's mirror is, and paths relative to it",
+    "auditor/repo_tree.py": "reads files out of a mirror's commit",
+    "auditor/run_views.py": "the statuses of a finished scan",
+    "auditor/validate_base.py": "fetches dev; trust_recompute refuses a base that wasn't fetched",
+    "conductor/mirrors.py": "loads the mirror config",
+    # general helpers and config loaders
+    "auditor/config.py": "loads the ecosystem config",
+    "auditor/env_loader.py": "loads .env",
+    "auditor/limits.py": "loads config/limits.yaml",
+    "auditor/merge_hook.py": "the name of the dev branch",
+    "auditor/netns.py": "runs a command without the network, or says it couldn't",
+    "auditor/persistence.py": "writes the log line of an auth check",
+    "auditor/proc.py": "runs a subprocess",
+    "auditor/profile.py": "which profile is active; autonomy checks the policy file it reads itself",
+    "auditor/providers.py": "a model's own name and maker; model_registry and agent_tokens say who may hold a token",
+    "auditor/safe_paths.py": "joins and normalises paths",
+    "auditor/secret_screen.py": "redacts text before it is posted",
+    "auditor/spend_ledger.py": "the priced model names the token form offers",
+    "auditor/textio.py": "decodes text",
+    "auditor/yamlio.py": "parses YAML",
+    # runs a patch's tests; evidence.py judges the outcomes
+    "auditor/install_cause.py": "words why an install failed",
+    "auditor/validate_cache.py": "keeps the test environments",
+    "auditor/validate_client.py": "calls validate_patch for the evidence sweep",
+    "auditor/validate_node.py": "installs and runs node projects",
+    "auditor/validator.py": "builds the test environments",
+    # reports and readiness checks beside the ones a gate reads
+    "auditor/comparison_report.py": "a report people read; no rank or tag does",
+    "auditor/cost_efficiency.py": "a report people read; no rank or tag does",
+    "auditor/doc_refs.py": "a readiness check outside MERGE_SIGNAL_CHECKS",
+    "auditor/fix_records.py": "a report people read; no rank or tag does",
+    "auditor/outcome_causes.py": "a block of the trust report no rank reads",
+    "auditor/pr_fixes.py": "a block of the trust report no rank reads",
+    "auditor/repro_fidelity.py": "a block of the trust report no rank reads",
+    "auditor/runtime_unchecked.py": "a block of the trust report no rank reads",
+    "auditor/test_env_readiness.py": "a readiness check outside MERGE_SIGNAL_CHECKS",
+    "auditor/ui.py": "the DB session the trust metrics read with",
+    "auditor/usage_store.py": "a report people read; no rank or tag does",
+    "auditor/work.py": "the work page's trend",
+    # labels, messages and response shapes
+    "auditor/api_models/__init__.py": "response shapes",
+    "auditor/api_models/trust.py": "response shapes",
+    "auditor/pr_labels.py": "label names and texts; in AGENT_TEXT, so a PR on it is labelled needs-human",
+    "auditor/pre_escalation.py": "the evidence sweep's diagnosis before it asks a person",
+    "auditor/routes/__init__.py": "the tag the UI routes carry",
+    "conductor/webhook.py": "posts a suspension to the status webhooks",
+}
+
+
+def _module_file(dotted: str) -> str:
+    """The repo's file for a dotted module name, or "" when it isn't one of ours."""
+    base = dotted.replace(".", "/")
+    return next((f for f in (f"{base}.py", f"{base}/__init__.py") if (ROOT / f).is_file()), "")
+
+
+def _imports(*nodes: ast.AST) -> set[str]:
+    """The first-party files *nodes* import, at any depth, a module named in a string (``import_module``) included."""
+    out: set[str] = set()
+    for x in (x for n in nodes for x in ast.walk(n)):
+        if isinstance(x, ast.Import):
+            out |= {_module_file(a.name) for a in x.names}
+        elif isinstance(x, ast.ImportFrom):
+            assert not x.level, "teach this test relative imports"
+            out |= {_module_file(f"{x.module}.{a.name}") or _module_file(str(x.module)) for a in x.names}
+        elif isinstance(x, ast.Constant) and isinstance(x.value, str) and x.value.startswith(("auditor.", "conductor.")):
+            out.add(_module_file(x.value))
+    return out - {""}
+
+
+def _autonomy_routes(tree: ast.Module) -> list[ast.stmt]:
+    """The ``/audit/autonomy`` routes of the API and every top-level definition and import they use, followed through."""
+    defs: dict[str, ast.stmt] = {}
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defs[n.name] = n
+        elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+            defs |= {t.id: n for t in targets if isinstance(t, ast.Name)}
+        elif isinstance(n, ast.Import):
+            defs |= {(a.asname or a.name).split(".")[0]: ast.Import(names=[a]) for a in n.names}
+        elif isinstance(n, ast.ImportFrom):
+            defs |= {a.asname or a.name: ast.ImportFrom(module=n.module, names=[a], level=n.level) for a in n.names}
+    defs.pop("app")  # its start-up code serves every route
+    todo = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]
+    seen: list[ast.stmt] = []
+    while todo:
+        if (n := todo.pop()) not in seen:
+            seen.append(n)
+            todo += [defs[x.id] for x in ast.walk(n) if isinstance(x, ast.Name) and x.id in defs]
+    return seen
+
+
+def _gate_imports() -> dict[str, set[str]]:
+    """Each module of ``MERGE_POLICY`` and the first-party files it imports."""
+    out = {}
+    for path in (g for g in pp.MERGE_POLICY if g.endswith(".py")):
+        tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+        out[path] = _imports(*_autonomy_routes(tree)) if path == AUDIT_API else _imports(tree)
+    return out
+
+
+def test_what_a_gate_module_imports_is_protected_or_reviewed_as_no_decider() -> None:
+    unreviewed = {f"{path} (imported by {gate})" for gate, files in _gate_imports().items() for path in files
+                  if not autonomy.policy_reason([path]) and path not in NOT_A_DECIDER}
+    assert not unreviewed, (f"{', '.join(sorted(unreviewed))}: add each to protected_paths.MERGE_POLICY and "
+                            ".github/CODEOWNERS if a change to it could allow a merge or a tag, else to NOT_A_DECIDER "
+                            "with the reason")
+
+
+def test_the_reviewed_list_holds_only_unprotected_modules_a_gate_imports() -> None:
+    """An entry nothing imports any more would excuse the module the day a gate starts to rely on it."""
+    imported = set().union(*_gate_imports().values())
+    assert not {p for p in NOT_A_DECIDER if p not in imported or autonomy.policy_reason([p])}
+    assert all(why.strip() for why in NOT_A_DECIDER.values())
+
+
+def test_the_walk_sees_each_way_a_gate_imports() -> None:
+    got = _gate_imports()
+    assert "auditor/check_runs.py" in got["auditor/repo_readiness.py"]  # from auditor import x
+    assert "auditor/http_credential.py" in got["auditor/server_merge.py"]  # inside a function
+    assert "auditor/finding_match.py" in got["auditor/trust_metrics.py"]  # from auditor.x import y
+    assert "auditor/cost_efficiency.py" in got["auditor/trust_recompute.py"]  # by name, at run time
+    assert {"auditor/server_merge.py", "auditor/server_tag.py", "auditor/merge_grants.py", "auditor/tag_grants.py",
+            "auditor/auth.py"} <= got[AUDIT_API]  # the routes, and the person check they depend on
+    assert "auditor/pack_gc.py" not in got[AUDIT_API]  # another route's
+
+
+def test_the_pre_merge_review_check_is_protected() -> None:
+    """No gate imports it: CI runs it, and its commit status is in the rollup the merge route needs green."""
+    assert autonomy.policy_reason(["auditor/pre_merge_review.py"])

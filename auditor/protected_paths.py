@@ -17,6 +17,9 @@ Three gates read these, and they do different things, so a file belongs to the g
   one. The loop may still take a pack on a judge; its PR then waits for a person. A PR that touches a loop control
   which is in no other group is not held by its path.
 
+A module ``MERGE_POLICY`` imports is in a group too, or on the reviewed list of modules that decide nothing in
+``tests/test_protected_paths.py``, with the reason.
+
 A leaf module that holds globs and reads nothing. Globs are matched on lowercased repo-relative paths.
 """
 from __future__ import annotations
@@ -39,6 +42,14 @@ MERGE_POLICY: tuple[str, ...] = (
     # and what feeds that gate: the merge signal, the token scopes, the merge credential, the forge reconciliation
     "auditor/repo_readiness.py", "auditor/agent_tokens.py", "auditor/github_auth.py", "auditor/merge_app.py",
     "auditor/merge_enforcement.py",
+    # whether CI is green on a head, and the one check in that rollup this repo decides itself (its size floor included)
+    "auditor/check_runs.py", "auditor/pre_merge_review.py", "auditor/diff_size.py",
+    # which host the merge credential is sent to, first and after a redirect
+    "auditor/http_credential.py", "auditor/http_open.py",
+    # who is a person on the routes that record a grant: the JWT check and the secret it accepts
+    "auditor/auth.py", "auditor/settings.py",
+    # what evidence.py and trust_metrics.py judge by: which changed files are code, and whether a finding came back
+    "auditor/change_kinds.py", "auditor/finding_match.py",
     # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
     "config/models.yaml", "auditor/model_registry.py",
     # centralized agent registry & germline routing policy (#2265, Weismann Barrier) and its loader
