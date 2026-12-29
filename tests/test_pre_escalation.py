@@ -16,6 +16,7 @@ from auditor import (
     pr_labels,
     pr_scanner,
     pre_escalation,
+    standing_agents,
     task_routing,
     unblock,
     untrusted,
@@ -775,6 +776,7 @@ def test_b1_test_failing_green_ci_draft_evidence_pr_selected_by_unblock_pack_loo
     rep = pr_scanner.scan(
         out,
         bot,
+        now=standing_agents.get(bot.agent_id).started,  # it stops when its term ends: a day inside it, not today
         binary="claude",
         day_usd=10.0,
         per_session_usd=3.0,
