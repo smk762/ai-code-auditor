@@ -16,12 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Routing proposals** no longer drop a cell's other models: the snippet is the cell's current shares with points moved
-  between the two models it compares. One made before this, or whose cell has changed since, is marked `superseded` and
-  leaves the digest until the next run makes it again.
-- **Model rankings** no longer count a session the provider turned away before any work (no credit, a rate limit, an
-  outage) as the model failing the pack. What a session its provider never answered was charged stays in the spend
-  totals, in no attempt count or price.
+- **validate_patch:** a failing test's message was read as a run timeout when it said "timed out". A run is now timed
+  out only when it was killed at its limit. The timeout circuit and the fix loop still go by the text.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.
@@ -32,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed run once, and the watchdog says so when a hold lasts an hour.
 - **A test that failed on a busy CI runner** (`test_solve_dense_k20_scc…`, a 0.5 s limit) now bounds the work, not the
   time.
+- **Routing proposals** no longer drop a cell's other models: the snippet is the cell's current shares with points moved
+  between the two models it compares. One made before this, or whose cell has changed since, is marked `superseded` and
+  leaves the digest until the next run makes it again.
+- **Model rankings** no longer count a session the provider turned away before any work (no credit, a rate limit, an
+  outage) as the model failing the pack. What a session its provider never answered was charged stays in the spend
+  totals, in no attempt count or price.
 - **Status events expire:** each one sent to mithrandir or an `AI_AUDIT_STATUS_WEBHOOKS` target carries an
   `expires_at` (48 hours; 7 days for a new error signature), so old watchdog notices no longer pile up in an inbox.
   An event that needs an acknowledgement and an autonomy suspension still stay open.
