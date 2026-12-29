@@ -15,6 +15,9 @@ Chancellor prepares a concise, leverage-prioritized human decision digest from 5
 5. ``eval_proposals`` — pending strict-Weismann germline routing proposals from
    ``<output_dir>/eval_proposals.json``.
 
+A feed that couldn't be read, or was read only in part, is in the digest's ``unread_feeds`` with the reason, and
+``complete`` is then false: an unread feed is never reported as one with nothing in it (its count is ``None``).
+
 Stage 1 runs deterministic live collection plus an optional cheap-model prescreen filter. Stage 2 pins
 counsel generation to a single top model (``claude-opus-5-6`` by default). All repo, PR, comment, and ADR
 prose is fenced with :func:`auditor.untrusted.block` before entering any prompt. ``dry_run=True`` computes
@@ -33,12 +36,13 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 import yaml
 from argus_cortex.fs import PathRefused, safe_join
+from argus_cortex.hashing import sha256_hex
 from argus_cortex.timestamps import utc_now_iso
 
 from auditor import (
@@ -60,8 +64,7 @@ from auditor import (
     waiting_pr,
     yamlio,
 )
-
-MAX_CONCURRENT_FETCH = 8
+from auditor.chancellor_forge import MAX_CONCURRENT_FETCH, FeedUnread, GhForgeClient, PullRequestRecord
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +79,8 @@ FEEDS: tuple[str, ...] = (
 )
 ADR_SKIP_FILES = frozenset({"0000-template.md", "readme.md"})
 ADR_STALE_DAYS = 14
+# The one repo whose merged PRs count as harness changes by the paths they touch, with no command in their text.
+HARNESS_REPO = "ai-code-auditor"
 
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---(?:\s*\n|\Z)", re.DOTALL)
 _TABLE_STATUS_RE = re.compile(
@@ -125,27 +130,6 @@ _SAFE_HEADER_RE = re.compile(r"[^A-Za-z0-9._:#/-]+")
 
 
 # ── Domain records ───────────────────────────────────────────────────────────
-
-
-@dataclass(frozen=True)
-class PullRequestRecord:
-    """Normalized forge pull request record (live open or recently merged)."""
-
-    repo: str
-    slug: str
-    number: int
-    title: str
-    url: str
-    state: str = "open"
-    draft: bool = False
-    labels: tuple[str, ...] = ()
-    body: str = ""
-    head_sha: str = ""
-    updated_at: str = ""
-    created_at: str = ""
-    merged_at: str = ""
-    changed_files: tuple[str, ...] = ()
-    comments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -241,6 +225,7 @@ class DecisionCard:
     deferral_status: dict[str, Any] | None = None
     resurfaced_from_deferral: dict[str, Any] | None = None
     rethink_suggested: bool = False
+    fingerprint: dict[str, Any] = field(default_factory=dict)
     deferred: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -260,9 +245,23 @@ class DecisionCard:
             "deferral_status": self.deferral_status,
             "resurfaced_from_deferral": self.resurfaced_from_deferral,
             "rethink_suggested": self.rethink_suggested,
+            "fingerprint": dict(self.fingerprint),
             "deferred": self.deferred,
             "metadata": dict(self.metadata),
         }
+
+
+@dataclass(frozen=True)
+class UnreadFeed:
+    """A feed read in part (*partial*) or not at all, why, and which repos or files were missed."""
+
+    feed: str
+    reason: str
+    missed: tuple[str, ...] = ()
+    partial: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"feed": self.feed, "reason": self.reason, "missed": list(self.missed), "partial": self.partial}
 
 
 @dataclass(frozen=True)
@@ -306,11 +305,12 @@ class ChancellorDigest:
     cards: tuple[DecisionCard, ...]
     deferred_count: int
     stale_dropped_count: int
-    feed_counts: dict[str, int]
+    feed_counts: dict[str, int | None]  # None: unread, and nothing found in what was read
     cost_estimate: CostEstimate
     total_active_count: int = 0
     returned_count: int = 0
     counsel_prompt_preview: str = ""
+    unread_feeds: tuple[UnreadFeed, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -324,6 +324,8 @@ class ChancellorDigest:
             "deferred_count": self.deferred_count,
             "stale_dropped_count": self.stale_dropped_count,
             "feed_counts": dict(self.feed_counts),
+            "complete": not self.unread_feeds,
+            "unread_feeds": [u.to_dict() for u in self.unread_feeds],
             "cost_estimate": self.cost_estimate.to_dict(),
         }
         if self.counsel_prompt_preview:
@@ -335,7 +337,8 @@ class ChancellorDigest:
 
 
 class ForgeClient(Protocol):
-    """Live forge client used by Stage 1 to read and verify PR state."""
+    """Live forge client used by Stage 1 to read and verify PR state. What it can't read it raises as
+    :class:`FeedUnread`, with what it could."""
 
     def list_open_prs(self, repo: str | None = None) -> Sequence[PullRequestRecord]: ...
 
@@ -383,153 +386,6 @@ def _parse_iso_utc(iso_ts: str) -> datetime | None:
     return dt.astimezone(UTC)
 
 
-class GhForgeClient:
-    """Production :class:`ForgeClient` backed by the ``gh`` CLI."""
-
-    def __init__(self, *, owner: str = "smk762", repos: Sequence[str] = ()) -> None:
-        self.owner = owner
-        self.repos = tuple(repos)
-
-    def _run_gh_json(self, args: Sequence[str]) -> Any:
-        try:
-            proc = subprocess.run(
-                ["gh", *args],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=60,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            logger.warning("gh %s failed: %s", " ".join(args[:3]), exc)
-            return None
-        if proc.returncode != 0:
-            logger.warning("gh %s exited %d: %s", " ".join(args[:3]), proc.returncode, proc.stderr[:200])
-            return None
-        try:
-            return json.loads(proc.stdout)
-        except ValueError as exc:
-            logger.warning("gh %s returned non-JSON output: %s", " ".join(args[:3]), exc)
-            return None
-
-    def _target_repos(self, repo: str | None) -> tuple[str, ...]:
-        if repo:
-            return (repo,)
-        if self.repos:
-            return self.repos
-        return tuple(sorted(repo_paths.mirror_paths()))
-
-    def _to_record(self, repo: str, raw: Mapping[str, Any]) -> PullRequestRecord:
-        slug = f"{self.owner}/{repo}" if "/" not in repo else repo
-        short_repo = slug.split("/", 1)[-1]
-        labels = tuple(
-            str(lb.get("name") if isinstance(lb, Mapping) else lb)
-            for lb in (raw.get("labels") or [])
-            if (lb.get("name") if isinstance(lb, Mapping) else lb)
-        )
-        files = tuple(
-            str(f.get("path") if isinstance(f, Mapping) else f)
-            for f in (raw.get("files") or [])
-            if (f.get("path") if isinstance(f, Mapping) else f)
-        )
-        comments = tuple(
-            str(c.get("body") if isinstance(c, Mapping) else c)
-            for c in (raw.get("comments") or [])
-            if (c.get("body") if isinstance(c, Mapping) else c)
-        )
-        state = str(raw.get("state") or "open").lower()
-        if raw.get("mergedAt") or raw.get("merged_at"):
-            state = "merged"
-        return PullRequestRecord(
-            repo=short_repo,
-            slug=slug,
-            number=int(raw.get("number") or 0),
-            title=str(raw.get("title") or ""),
-            url=str(raw.get("url") or raw.get("html_url") or ""),
-            state=state,
-            draft=bool(raw.get("isDraft", raw.get("draft", False))),
-            labels=labels,
-            body=str(raw.get("body") or ""),
-            head_sha=str(raw.get("headRefOid") or (raw.get("head") or {}).get("sha") or ""),
-            updated_at=str(raw.get("updatedAt") or raw.get("updated_at") or ""),
-            created_at=str(raw.get("createdAt") or raw.get("created_at") or ""),
-            merged_at=str(raw.get("mergedAt") or raw.get("merged_at") or ""),
-            changed_files=files,
-            comments=comments,
-        )
-
-    def list_open_prs(self, repo: str | None = None) -> list[PullRequestRecord]:
-        fields = "number,title,url,state,isDraft,labels,body,headRefOid,updatedAt,createdAt"
-        repos = self._target_repos(repo)
-
-        def _fetch(name: str) -> list[PullRequestRecord]:
-            slug = f"{self.owner}/{name}" if "/" not in name else name
-            rows = self._run_gh_json(["pr", "list", "-R", slug, "--state", "open", "--limit", "200", "--json", fields])
-            if not isinstance(rows, list):
-                return []
-            return [self._to_record(slug, r) for r in rows if isinstance(r, Mapping)]
-
-        if len(repos) <= 1:
-            return _fetch(repos[0]) if repos else []
-        out: list[PullRequestRecord] = []
-        with ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_FETCH, len(repos))) as pool:
-            for batch in pool.map(_fetch, repos):
-                out.extend(batch)
-        return out
-
-    def get_pr(self, slug: str, number: int) -> PullRequestRecord | None:
-        fields = "number,title,url,state,isDraft,labels,body,headRefOid,updatedAt,createdAt,mergedAt"
-        raw = self._run_gh_json(["pr", "view", str(number), "-R", slug, "--json", fields])
-        if not isinstance(raw, Mapping):
-            return None
-        return self._to_record(slug, raw)
-
-    def list_merged_prs(self, repo: str | None = None, *, since_days: int = 30) -> list[PullRequestRecord]:
-        cutoff_dt = datetime.now(UTC) - timedelta(days=since_days)
-        search_date = cutoff_dt.date().isoformat()
-        fields = "number,title,url,state,labels,body,headRefOid,mergedAt,files,comments"
-        repos = self._target_repos(repo)
-
-        def _fetch(name: str) -> list[PullRequestRecord]:
-            slug = f"{self.owner}/{name}" if "/" not in name else name
-            rows = self._run_gh_json(
-                [
-                    "pr",
-                    "list",
-                    "-R",
-                    slug,
-                    "--state",
-                    "merged",
-                    "--search",
-                    f"merged:>={search_date}",
-                    "--limit",
-                    "1000",
-                    "--json",
-                    fields,
-                ]
-            )
-            if not isinstance(rows, list):
-                return []
-            batch: list[PullRequestRecord] = []
-            for r in rows:
-                if not isinstance(r, Mapping):
-                    continue
-                rec = self._to_record(slug, r)
-                merged_dt = _parse_iso_utc(rec.merged_at)
-                if merged_dt is not None and merged_dt >= cutoff_dt:
-                    batch.append(rec)
-            return batch
-
-        if len(repos) <= 1:
-            return _fetch(repos[0]) if repos else []
-        out: list[PullRequestRecord] = []
-        with ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_FETCH, len(repos))) as pool:
-            for batch in pool.map(_fetch, repos):
-                out.extend(batch)
-        return out
-
-
 class DefaultChancellorSources:
     """Default production implementation of :class:`ChancellorSources`."""
 
@@ -542,6 +398,7 @@ class DefaultChancellorSources:
         owner: str = "smk762",
         structure_decisions_path: str | Path | None = None,
         extraction_decisions_path: str | Path | None = None,
+        patient: bool = False,
     ) -> None:
         self.output_dir = Path(output_dir)
         self._mirrors = dict(mirrors) if mirrors is not None else None
@@ -549,6 +406,7 @@ class DefaultChancellorSources:
         self._forge = forge
         self._structure_decisions_path = structure_decisions_path
         self._extraction_decisions_path = extraction_decisions_path
+        self._patient = patient
 
     def _get_mirrors(self) -> dict[str, Path]:
         if self._mirrors is not None:
@@ -557,7 +415,9 @@ class DefaultChancellorSources:
 
     def _get_forge(self) -> ForgeClient:
         if self._forge is None:
-            self._forge = GhForgeClient(owner=self.owner, repos=sorted(self._get_mirrors()))
+            self._forge = GhForgeClient(
+                owner=self.owner, repos=sorted(self._get_mirrors()), store=self.output_dir,
+                keep=lambda pr: any(_harness_signs(pr)), rules=_harness_rules(), patient=self._patient)
         return self._forge
 
     def list_open_prs(self, repo: str | None = None) -> Sequence[PullRequestRecord]:
@@ -593,6 +453,7 @@ class DefaultChancellorSources:
 
     def read_pending_approvals(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
+        unread: dict[str, str] = {}
         # 1. Explicit pending_approvals.json if present
         explicit = self.output_dir / "pending_approvals.json"
         if explicit.is_file():
@@ -605,6 +466,7 @@ class DefaultChancellorSources:
                             out.append(dict(item))
             except (OSError, ValueError) as exc:
                 logger.warning("chancellor: failed reading %s: %s", explicit, exc)
+                unread[explicit.name] = _unreadable(explicit.name, exc)
 
         # 2. Unapproved module cycles (structure report vs decisions)
         struct_path = self.output_dir / "structure.json"
@@ -636,6 +498,7 @@ class DefaultChancellorSources:
                             })
             except (OSError, ValueError) as exc:
                 logger.warning("chancellor: failed reading structure approvals: %s", exc)
+                unread[struct_path.name] = _unreadable(struct_path.name, exc)
 
         # 3. Unapproved extraction candidates
         ext_path = self.output_dir / "extraction_candidates.yaml"
@@ -664,6 +527,7 @@ class DefaultChancellorSources:
                         })
             except (OSError, ValueError, yaml.YAMLError) as exc:
                 logger.warning("chancellor: failed reading extraction candidates: %s", exc)
+                unread[ext_path.name] = _unreadable(ext_path.name, exc)
 
         # 4. Unlabelled harm candidates
         if (self.output_dir / harm_labels.TRUST_REPORT_NAME).is_file():
@@ -682,7 +546,10 @@ class DefaultChancellorSources:
                     })
             except (OSError, ValueError) as exc:
                 logger.warning("chancellor: failed reading harm candidates: %s", exc)
+                unread[harm_labels.TRUST_REPORT_NAME] = _unreadable(harm_labels.TRUST_REPORT_NAME, exc)
 
+        if unread:
+            raise FeedUnread(unread, out)
         return out
 
     def read_eval_proposals(self) -> list[dict[str, Any]]:
@@ -693,7 +560,7 @@ class DefaultChancellorSources:
             return []
         except (OSError, ValueError) as exc:
             logger.warning("chancellor: failed reading %s: %s", path, exc)
-            return []
+            raise FeedUnread({path.name: _unreadable(path.name, exc)}, nothing_read=True) from exc
         rows = raw.get("proposals") if isinstance(raw, Mapping) else raw
         if not isinstance(rows, list):
             return []
@@ -711,13 +578,21 @@ class DefaultChancellorSources:
             for repo_name, root in sorted(mirrors.items())
             if not repo or repo_name == repo
         ]
-        if len(targets) <= 1:
-            return _scan_repo_adrs(targets[0][0], targets[0][1], owner=self.owner) if targets else []
+        # A mirror that isn't there says nothing about its repo's ADRs.
+        gone = {name: "its mirror is missing" for name, root in targets if not root.exists()}
+        targets = [(name, root) for name, root in targets if name not in gone]
         out: list[AdrFile] = []
-        with ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_FETCH, len(targets))) as pool:
-            for batch in pool.map(lambda item: _scan_repo_adrs(item[0], item[1], owner=self.owner), targets):
-                out.extend(batch)
+        if targets:
+            with ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_FETCH, len(targets))) as pool:
+                for batch in pool.map(lambda item: _scan_repo_adrs(item[0], item[1], owner=self.owner), targets):
+                    out.extend(batch)
+        if gone:
+            raise FeedUnread(gone, out, nothing_read=not targets)
         return out
+
+
+def _unreadable(name: str, exc: Exception) -> str:
+    return f"{name} could not be read ({type(exc).__name__})"
 
 
 # ── Git / ADR helpers ────────────────────────────────────────────────────────
@@ -949,10 +824,15 @@ def _parse_harness_cmd_args(cmd: str) -> tuple[str, str]:
     return metric, change
 
 
-_ALLOWED_HARNESS_FLAGS = frozenset({
-    "--component", "--change", "--metric", "--direction", "--why",
-    "--rationale", "--repo", "--pr", "--window-days", "--baseline",
-})
+# The only flags a PR's own command may carry into an executable action; PRs often call ``--why`` ``--rationale``.
+_ACTION_FLAGS = {
+    "--component": "component", "--change": "change", "--why": "why", "--rationale": "why",
+    "--metric": "metric", "--expect": "expect", "--better": "better",
+}
+_ACTION_CHOICES = {
+    "component": harness_changes.COMPONENTS, "expect": harness_changes.EXPECTS, "better": ("up", "down"),
+}
+_METRIC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
 
 
 def _post_merge_argv_ok(parts: Sequence[str]) -> bool:
@@ -990,32 +870,41 @@ def _safe_post_merge_command(raw_cmd: str) -> str:
     return " ".join(shlex.quote(part) for part in parts)
 
 
-def _safe_harness_action(raw_cmd: str) -> str:
-    """Return a shell-safe allowlisted ``ai-audit harness-change add`` command, or ``""`` if untrusted."""
-    if not raw_cmd or _SHELL_META_RE.search(raw_cmd):
+def _safe_harness_action(cmd: str, *, repo: str, pr_number: Any) -> str:
+    """Rebuild a PR's ``ai-audit harness-change add`` with every value checked and quoted, or ``""`` to refuse it.
+
+    The command is text anyone who can write a PR body or comment chose, so none of it is passed on as shell: any
+    other command, unknown flag, stray word, bad value or shell metacharacter (:data:`_SHELL_META_RE`), quoted or
+    not, leaves nothing to execute.
+    """
+    if not cmd or _SHELL_META_RE.search(cmd):
         return ""
     try:
-        parts = shlex.split(raw_cmd)
+        words = shlex.split(cmd)
     except ValueError:
         return ""
-    if parts[:3] != ["ai-audit", "harness-change", "add"]:
+    if words[:3] != ["ai-audit", "harness-change", "add"]:
         return ""
-    out = ["ai-audit", "harness-change", "add"]
-    i = 3
-    while i < len(parts):
-        part = parts[i]
-        if "=" in part and part.startswith("--"):
-            flag, val = part.split("=", 1)
-            if flag not in _ALLOWED_HARNESS_FLAGS:
-                return ""
-            out.extend([flag, shlex.quote(val)])
-            i += 1
-        elif part in _ALLOWED_HARNESS_FLAGS and i + 1 < len(parts):
-            out.extend([part, shlex.quote(parts[i + 1])])
-            i += 2
-        else:
+    values: dict[str, str] = {}
+    rest = iter(words[3:])
+    for word in rest:
+        flag, eq, value = word.partition("=")
+        name = _ACTION_FLAGS.get(flag)
+        if name is None or name in values:
             return ""
-    return " ".join(out)
+        value = (value if eq else next(rest, "")).strip()
+        if not value or value.startswith("-") or not value.isprintable():
+            return ""
+        if name in _ACTION_CHOICES and value not in _ACTION_CHOICES[name]:
+            return ""
+        values[name] = value
+    if not {"component", "change", "metric"} <= values.keys() or not _METRIC_RE.fullmatch(values["metric"]):
+        return ""
+    values.setdefault("why", f"Record merged harness change from {repo}#{pr_number}")
+    order = ("component", "metric", "change", "why", "expect", "better")
+    return "ai-audit harness-change add " + " ".join(
+        f"--{name} {shlex.quote(values[name])}" for name in order if name in values
+    )
 
 
 def _is_harness_pr_recorded(
@@ -1066,6 +955,19 @@ def _is_harness_pr_recorded(
     return False
 
 
+def _harness_signs(pr: PullRequestRecord) -> tuple[list[str], list[str]]:
+    """What makes merged *pr* one to record: the commands in its text, and the harness paths it touches (the paths in
+    :data:`HARNESS_REPO` alone; other repos count only by an explicit command)."""
+    commands = extract_harness_commands("\n\n".join([pr.body, *pr.comments]))
+    return commands, _touches_harness_paths(pr.changed_files) if pr.repo == HARNESS_REPO else []
+
+
+def _harness_rules() -> str:
+    """Names what :func:`_harness_signs` looks for, so merged PRs kept under other rules are read again."""
+    return sha256_hex("\n".join([_HARNESS_CMD_RE.pattern, _POST_MERGE_CMD_RE.pattern, HARNESS_REPO,
+                                 *autonomy.POLICY_PATHS, *pr_labeller.HARNESS_PATHS]).encode())[:16]
+
+
 # ── Stage 1: Deterministic live prescreen across 5 feeds ─────────────────────
 
 
@@ -1073,12 +975,26 @@ def _owner_of(slug: str, default: str = "smk762") -> str:
     return slug.split("/", 1)[0] if "/" in slug else default
 
 
+Unread = dict[str, UnreadFeed]
+
+
+def _reading(feed: str, unread: Unread, read: Callable[[], Sequence[Any]]) -> list[Any]:
+    """What *read* returns, or could read before it raised :class:`FeedUnread`, which goes in *unread* under *feed*."""
+    try:
+        return list(read())
+    except FeedUnread as exc:
+        unread[feed] = UnreadFeed(feed, str(exc), tuple(sorted(exc.reasons)), partial=not exc.nothing_read)
+        return exc.records
+
+
 def _collect_needs_human_prs(
     sources: ChancellorSources,
     *,
     repo: str | None,
+    unread: Unread,
 ) -> tuple[list[RawFeedItem], int]:
-    open_prs = list(sources.list_open_prs(repo))
+    feed = "needs_human_prs"
+    open_prs = _reading(feed, unread, lambda: sources.list_open_prs(repo))
     # Build reverse unblock-leverage graph across all open PRs
     blocked_map: dict[tuple[str, int], list[str]] = {}
     for pr in open_prs:
@@ -1095,11 +1011,25 @@ def _collect_needs_human_prs(
         for pr in open_prs
         if (not repo or pr.repo == repo) and pr_labels.NEEDS_HUMAN in {lb.lower() for lb in pr.labels}
     ]
+
+    def _verify(pr: PullRequestRecord) -> tuple[PullRequestRecord | None, FeedUnread | None]:
+        try:
+            return sources.verify_pr(pr.slug, pr.number), None
+        except FeedUnread as exc:
+            return pr, exc  # still held as far as anyone could read: shown, not dropped as stale
+
     if len(candidates) <= 1:
-        verified = [sources.verify_pr(pr.slug, pr.number) for pr in candidates]
+        looked = [_verify(pr) for pr in candidates]
     else:
         with ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_FETCH, len(candidates))) as pool:
-            verified = list(pool.map(lambda pr: sources.verify_pr(pr.slug, pr.number), candidates))
+            looked = list(pool.map(_verify, candidates))
+    if failed := [exc for _, exc in looked if exc is not None]:
+        missed = {name for exc in failed for name in exc.reasons}
+        if feed in unread:
+            missed |= set(unread[feed].missed)
+        unread[feed] = UnreadFeed(feed, unread[feed].reason if feed in unread else str(failed[0]),
+                                  tuple(sorted(missed)), partial=True)
+    verified = [live for live, _ in looked]
 
     items: list[RawFeedItem] = []
     stale_dropped = 0
@@ -1151,19 +1081,18 @@ def _collect_unapplied_harness_commands(
     sources: ChancellorSources,
     *,
     repo: str | None,
+    unread: Unread,
     since_days: int = 30,
 ) -> list[RawFeedItem]:
     recorded = sources.read_harness_changes()
-    merged_prs = sources.list_merged_prs(repo, since_days=since_days)
+    merged_prs = _reading("unapplied_harness_commands", unread,
+                          lambda: sources.list_merged_prs(repo, since_days=since_days))
     items: list[RawFeedItem] = []
 
     for pr in merged_prs:
         if repo and pr.repo != repo:
             continue
-        combined_text = "\n\n".join([pr.body, *pr.comments])
-        commands = extract_harness_commands(combined_text)
-        # Path-heuristic fallback tracks ai-code-auditor's own harness/policy files; other repos only trigger on explicit commands.
-        touched = _touches_harness_paths(pr.changed_files) if pr.repo == "ai-code-auditor" else []
+        commands, touched = _harness_signs(pr)
         if not commands and not touched:
             continue
         if _is_harness_pr_recorded(pr, commands, recorded):
@@ -1186,7 +1115,7 @@ def _collect_unapplied_harness_commands(
                 repo=pr.repo,
                 title=f"Unapplied harness command from merged PR #{pr.number}: {pr.title}",
                 url=pr.url,
-                summary=f"Unrecorded command: {primary_cmd}",
+                summary=f"Post-merge command to review: {primary_cmd}",
                 fingerprint={
                     "pr_number": pr.number,
                     "commands_count": len(commands),
@@ -1250,9 +1179,10 @@ def _collect_proposed_adrs(
     sources: ChancellorSources,
     *,
     repo: str | None,
+    unread: Unread,
     now: datetime,
 ) -> list[RawFeedItem]:
-    adrs = sources.list_adr_files(repo)
+    adrs = _reading("proposed_adrs", unread, lambda: sources.list_adr_files(repo))
     open_packs = sources.read_open_packs()
     items: list[RawFeedItem] = []
 
@@ -1322,9 +1252,10 @@ def _collect_pending_approvals(
     sources: ChancellorSources,
     *,
     repo: str | None,
+    unread: Unread,
 ) -> list[RawFeedItem]:
     items: list[RawFeedItem] = []
-    for row in sources.read_pending_approvals():
+    for row in _reading("pending_approvals", unread, sources.read_pending_approvals):
         row_repo = str(row.get("repo") or "ecosystem")
         if repo and row_repo != repo:
             continue
@@ -1355,9 +1286,10 @@ def _collect_eval_proposals(
     sources: ChancellorSources,
     *,
     repo: str | None,
+    unread: Unread,
 ) -> list[RawFeedItem]:
     items: list[RawFeedItem] = []
-    for row in sources.read_eval_proposals():
+    for row in _reading("eval_proposals", unread, sources.read_eval_proposals):
         row_repo = str(row.get("repo") or "ecosystem")
         if repo and row_repo not in (repo, "ecosystem", ""):
             continue
@@ -1388,6 +1320,9 @@ def _collect_eval_proposals(
 def _score_item(item: RawFeedItem) -> float:
     """Deterministic leverage & urgency score matching Chancellor priority tiers."""
     resurfaced_bonus = 15.0 if item.resurfaced_from_deferral else 0.0
+    if item.feed == "unapplied_harness_commands" and not item.metadata.get("command_extracted", True):
+        # Only the paths it touched say so. Hundreds of merges a month do, and would hide every PR waiting on a person.
+        return round(300.0 + resurfaced_bonus, 2)
     if item.feed == "unapplied_harness_commands":
         cmds = item.metadata.get("commands") or []
         return round(950.0 + min(len(cmds), 10) * 5.0 + resurfaced_bonus, 2)
@@ -1673,35 +1608,41 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
             decide_later,
         )
     elif item.feed == "unapplied_harness_commands":
-        primary_cmd = str(item.metadata.get("primary_command") or "")
-        safe_cmd = _safe_harness_action(primary_cmd)
         pr_num = item.metadata.get("pr_number")
+        action = _safe_harness_action(
+            str(item.metadata.get("primary_command") or ""),
+            repo=item.repo,
+            pr_number=pr_num,
+        )
         why = (
             f"Merged PR {item.repo}#{pr_num} changed harness/policy or specified a post-merge command "
             "that has not been recorded in harness_changes.jsonl."
         )
-        if safe_cmd:
+        if action:
             counsel = (
-                "Run the extracted command now so the nightly observation window and baseline start cleanly "
-                "before later changes confound the metric."
+                "Check the command's values against the PR, then run it now so the nightly observation window and "
+                "baseline start cleanly before later changes confound the metric."
+            )
+            primary_option = DecisionOption(
+                id="run_command",
+                label="Record the harness change now",
+                tradeoffs="Records baseline immediately while metrics are fresh; takes seconds.",
+                recommended=True,
+                action=action,
             )
         else:
             counsel = (
-                "The command in the PR is not a plain `ai-audit harness-change add`, so it is not offered to run. "
-                "Read it in the PR and decide by hand."
+                "The PR's command is not a plain `ai-audit harness-change add`, so it is not offered to run. "
+                "Read it in the PR (`primary_command`) and decide by hand."
+            )
+            primary_option = DecisionOption(
+                id="review_command",
+                label="Review the PR's command by hand",
+                tradeoffs="Takes a read of the PR; its text is unverified, so there is nothing to run from here.",
+                recommended=True,
             )
         options = (
-            DecisionOption(
-                id="run_command",
-                label="Run extracted harness command now" if safe_cmd else "Review extracted harness command (display-only)",
-                tradeoffs=(
-                    "Records baseline immediately while metrics are fresh; takes seconds."
-                    if safe_cmd
-                    else "Anyone who can write on the PR can put a command there; reading it first takes a minute."
-                ),
-                recommended=bool(safe_cmd),
-                action=safe_cmd,
-            ),
+            primary_option,
             DecisionOption(
                 id="skip_non_behavioral",
                 label="Skip if refactor-only (no behavioral harness change)",
@@ -1848,6 +1789,7 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         deferral_status=item.deferral_status,
         resurfaced_from_deferral=item.resurfaced_from_deferral,
         rethink_suggested=item.rethink_suggested,
+        fingerprint=dict(item.fingerprint),
         deferred=item.deferred,
         metadata=dict(item.metadata),
     )
@@ -1928,7 +1870,8 @@ def _merge_llm_counsel(
         if opts and (own := next((o for o in card.options if o.id == "reject_proposal"), None)):
             # The command that records a rejection, never the model's wording of it.
             opts = [o for o in opts if o.id != own.id and not o.label.lower().startswith("reject")] + [own]
-        if not opts:
+        if not opts or card.feed == "unapplied_harness_commands":
+            # The model read the PR's text, so its options could carry the raw command back in as an action.
             opts = list(card.options)
         elif not any(o.id == "decide_later" for o in opts):
             opts.append(_decide_later_option(card.item_id))
@@ -1949,6 +1892,7 @@ def _merge_llm_counsel(
                 deferral_status=card.deferral_status,
                 resurfaced_from_deferral=card.resurfaced_from_deferral,
                 rethink_suggested=card.rethink_suggested,
+                fingerprint=card.fingerprint,
                 deferred=card.deferred,
                 metadata=card.metadata,
             )
@@ -1975,6 +1919,7 @@ def build_digest(
     llm_complete: LlmComplete | None = None,
     since_days: int = 30,
     now: datetime | None = None,
+    patient: bool = False,
 ) -> ChancellorDigest:
     """Run Stage 1 prescreen + Stage 2 top-model counsel across all 5 feeds.
 
@@ -1982,22 +1927,28 @@ def build_digest(
     :mod:`auditor.model_registry` (``config/models.yaml``) without calling any LLM callback.
     With *limit*, slices ranked items before Stage 2 counsel prompting and pricing while
     preserving full ``feed_counts`` and ``total_active_count``. Raw prompt text is omitted
-    unless ``include_prompts=True``.
+    unless ``include_prompts=True``. With *feed*, only that feed is read. *patient*: nobody waits on this call, so
+    GitHub is read to the end instead of up to a page load's budget (:mod:`auditor.chancellor_forge`).
     """
     if limit is not None and limit < 1:
         raise ValueError(f"limit must be >= 1, got {limit}")
     at = now.astimezone(UTC) if (now and now.tzinfo) else (now.replace(tzinfo=UTC) if now else datetime.now(UTC))
-    src = sources if sources is not None else DefaultChancellorSources(output_dir)
+    src = sources if sources is not None else DefaultChancellorSources(output_dir, patient=patient)
 
-    pr_items, stale_dropped = _collect_needs_human_prs(src, repo=repo)
-    harness_items = _collect_unapplied_harness_commands(src, repo=repo, since_days=since_days)
-    adr_items = _collect_proposed_adrs(src, repo=repo, now=at)
-    approval_items = _collect_pending_approvals(src, repo=repo)
-    eval_items = _collect_eval_proposals(src, repo=repo)
-
-    all_raw = [*pr_items, *harness_items, *adr_items, *approval_items, *eval_items]
-    if feed:
-        all_raw = [it for it in all_raw if it.feed == feed]
+    unread: Unread = {}
+    stale_dropped = 0
+    all_raw: list[RawFeedItem] = []
+    if feed in (None, "", "needs_human_prs"):
+        pr_items, stale_dropped = _collect_needs_human_prs(src, repo=repo, unread=unread)
+        all_raw += pr_items
+    if feed in (None, "", "unapplied_harness_commands"):
+        all_raw += _collect_unapplied_harness_commands(src, repo=repo, unread=unread, since_days=since_days)
+    if feed in (None, "", "proposed_adrs"):
+        all_raw += _collect_proposed_adrs(src, repo=repo, unread=unread, now=at)
+    if feed in (None, "", "pending_approvals"):
+        all_raw += _collect_pending_approvals(src, repo=repo, unread=unread)
+    if feed in (None, "", "eval_proposals"):
+        all_raw += _collect_eval_proposals(src, repo=repo, unread=unread)
     filtered, deferred_count = _apply_deferrals(
         all_raw,
         output_dir=output_dir,
@@ -2012,12 +1963,13 @@ def build_digest(
             prescreen_complete=prescreen_complete,
         )
 
-    feed_counts = {name: 0 for name in FEEDS}
+    counts = {name: 0 for name in FEEDS}
     total_active_count = 0
     for item in filtered:
         if not item.deferred:
             total_active_count += 1
-            feed_counts[item.feed] = feed_counts.get(item.feed, 0) + 1
+            counts[item.feed] = counts.get(item.feed, 0) + 1
+    feed_counts = {name: None if name in unread and not n else n for name, n in counts.items()}
 
     selected = filtered[:limit] if limit is not None else filtered
     cost_estimate = estimate_digest_cost(
@@ -2052,4 +2004,5 @@ def build_digest(
         feed_counts=feed_counts,
         cost_estimate=cost_estimate,
         counsel_prompt_preview=counsel_prompt if include_prompts else "",
+        unread_feeds=tuple(unread[name] for name in FEEDS if name in unread),
     )

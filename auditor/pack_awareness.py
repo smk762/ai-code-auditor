@@ -140,6 +140,7 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
 **Stuck?** If the pack is wrong, can't be reproduced, or you're blocked, say so before moving on:
 `POST {base}/audit/packs/<id>/feedback` `{{"category":"false_positive|cant_reproduce|blocked_by_env|blocked_on_repo|too_big|unclear|already_fixed|harness_problem|needs_human|other","message":"<what you saw and tried>","agent":"<tool>:<model>"}}`.
 It never changes the pack's status (release your claim separately); the next agent sees it in the brief.
+For `blocked_on_repo`, add `"blocked_on":"<URL>"` of the PR or issue there that unblocks the pack, when there is one.
 **A person's choice?** (a breaking change, a version bump, a design question) Ask your user: the options, what each
 gains, costs and breaks, and your recommendation; send their answer as `"category":"decided"` and act on it. With nobody
 to ask, send `needs_human` with the question and options: no agent is offered the pack until a person decides.

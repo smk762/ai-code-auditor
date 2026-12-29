@@ -460,7 +460,7 @@ def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL, *, isolate
             except subprocess.TimeoutExpired:
                 logger.warning("%s (pid %s) is still running after its kill: left unreaped", tool, proc.pid)
         return ValidationResult(passed=False, tool=tool, duration_ms=int((time.monotonic() - t0) * 1000),
-                                errors=[f"timed out after {timeout_s}s"], raw_output="")
+                                errors=[f"timed out after {timeout_s}s"], raw_output="", timed_out=True)
     out = tripwire.screen(out)  # under validate_patch: decoys and host secrets recorded and blanked
     if why := netns.setup_failed(proc.returncode, out or ""):
         reason = f"network isolation failed, so the check didn't run: {why}"
@@ -704,6 +704,7 @@ def validate_node_projects(
             raw_output=("\n".join(f"-- {label} npm run {s}\n{r.raw_output}" for s, r in failed)
                         if failed else ", ".join(s for s, _ in results))[-_OUTPUT_LIMIT:],
             base_failures={label: {"checks": checks}} if checks else {},
+            timed_out=any(r.timed_out for _, r in failed),
         )
         out.ran.append((label, merged))
     out.syntax_only = bool(out.ran) and all(lbl == "node --check" for lbl, _ in out.ran)

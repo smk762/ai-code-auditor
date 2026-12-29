@@ -998,7 +998,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "dates, missing files and broken links (auditor/memory_audit.py; no LLM, changes nothing)")
     ma.add_argument("--dir", type=Path, help="The memory folder (default: this host's ai-code-auditor sessions')")
 
-    sa = sub.add_parser("standing-agent", help="Recurring agent jobs (config/standing_agents.yaml): list where each "
+    sa = sub.add_parser("standing-agent", help="Recurring agent jobs (config/agents.yaml): list where each "
                         "stands, print one run's prompt, or record a run, quiet ones too (no LLM)")
     sa.add_argument("action", choices=["list", "prompt", "record"])
     sa.add_argument("id", nargs="?", default="", help="The job's id (prompt, record)")
@@ -1702,6 +1702,27 @@ def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
 
 
 def _run_pack_loop(args, out: str) -> None:
+    """The run and, for the nightly one, its record as a run of the ``pack-loop`` standing agent (config/agents.yaml),
+    which the watchdog misses when a night leaves none. Its spend is in the note, not counted against the job's cap:
+    the loop isn't held to that job's cap, term or failure stop."""
+    if getattr(args, "claim_night", False):
+        _claim_night(out)
+        return
+    if not args.nightly or args.dry_run:
+        _work_packs(args, out)
+        return
+    from auditor import standing_agents
+
+    try:
+        note = _work_packs(args, out)
+    except BaseException as exc:  # a SystemExit too: a night refused at its checks worked no pack
+        standing_agents.record_quietly("pack-loop", out, failed=type(exc).__name__)
+        raise
+    standing_agents.record_quietly("pack-loop", out, note=note)
+
+
+def _work_packs(args, out: str) -> str:
+    """One run of the pack loop; what it did, in one line that holds no error text (it is the run's public note)."""
     from dataclasses import asdict
     from datetime import datetime, timedelta
     from datetime import time as dtime
@@ -1711,17 +1732,15 @@ def _run_pack_loop(args, out: str) -> None:
 
     if getattr(args, "box", None) is not None:
         os.environ["AI_AUDIT_AGENT_BOX"] = "1" if args.box else "0"
-    if getattr(args, "claim_night", False):
-        _claim_night(out)
-        return
     if args.nightly:
         from auditor import comparison_sample, limits
 
         # `ai-audit compare run` (a comparison's fixed sample) shares tonight's budgets: take off what it spent
         night = comparison_sample.night_budgets(out, anthropic=args.budget_usd)
         if night.get("anthropic") is None:
-            print("pack-loop: skipped: spend.pack_loop_night_usd.anthropic is null in config/limits.yaml")
-            return
+            why = "skipped: spend.pack_loop_night_usd.anthropic is null in config/limits.yaml"
+            print(f"pack-loop: {why}")
+            return why
         if (ran := comparison_sample.spent_tonight(out)):
             print(f"pack-loop: tonight's compare runs spent {ran}: night budgets left {night}", file=sys.stderr)
         args.budget_usd = night["anthropic"]
@@ -1803,6 +1822,8 @@ def _run_pack_loop(args, out: str) -> None:
         from auditor.comparison_report import refresh_quietly as refresh_comparisons
 
         print(f"comparisons: {refresh_comparisons(out)}", file=sys.stderr)
+    return f"{len(rep.outcomes)} pack session(s), ${rep.spent:.2f} with the CI passes"
+
 
 def _positive_int(value: str) -> int:
     n = int(value)
@@ -4132,7 +4153,7 @@ def main() -> None:
                 args.link_duplicates and args.apply):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
         if args.bundle:
-            from auditor import pack_feedback
+            from auditor import clear_packs, pack_feedback
             from auditor.agent_pack import BUNDLE_STATUSES, build_pack_bundle
 
             if not args.repo:
@@ -4146,6 +4167,7 @@ def main() -> None:
                 status=args.status or ",".join(BUNDLE_STATUSES),
                 public_base_url=public_base_url(),
                 refused=lambda pid: pack_feedback.refused(out, pid) is not None,
+                reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
             )
             if args.json:
                 print(json.dumps(bundle, indent=2))
@@ -4483,19 +4505,25 @@ def main() -> None:
                     auth_token=token,
                 )
 
-        result = poll_dev_tips(
+        polled = poll_dev_tips(
             enqueue=not args.baseline_only,
             baseline_only=bool(args.baseline_only),
             force_queue=True,
             dispatch=dispatch,
         )
         # Retries of unaudited merges run in this process's worker too: a daemon thread that dies with it.
-        if not args.schedule and (result.queued or result.retried):
+        if not args.schedule and (polled.queued or polled.retried):
             get_scheduler().wait_idle()
-        out = result.to_dict()
+        out = polled.to_dict()
         if not args.no_pr_intel:
             out["pr_intel"] = _refresh_pr_intel_quietly()
         print(json.dumps(out, indent=2))
+        if polled.refused:
+            repos = ", ".join(r["repo"] for r in polled.refused)
+            why = f"{len(polled.refused)} merge refresh(es) not sent ({repos}): {polled.refused[0]['error']}"
+            if not (polled.queued or polled.retried):  # exit 1: the timer's job reads as failed, not as a quiet hour
+                raise SystemExit(f"merge-poll: {why}")
+            print(f"merge-poll: {why}", file=sys.stderr)
     elif args.command == "pr-intel":
         _run_pr_intel(as_json=args.json, cached=args.cached, label_p0=args.label_p0, dry_run=args.dry_run)
     elif args.command == "bombadil":

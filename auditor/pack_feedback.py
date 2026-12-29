@@ -17,6 +17,10 @@ A pack agents refused (:func:`refused`) waits for a person instead of being offe
 it again: every selection leaves it out, the triage list's ``decide`` tasks hold exactly those, and the hand-off of one
 has the agent put the options to the user. An unattended session, with nobody to ask, reports ``needs_human``. The
 person's answer is a ``decided`` entry, after which the pack is ordinary work again, the answer in its brief.
+
+``blocked_on`` is the pull request or issue that would unblock a ``blocked_on_repo`` pack, kept as its GitHub URL. The Work
+pages link to it. A reference that only the message's prose holds is shown as "mentioned", never as what unblocks the
+pack: agents also cite the PR that caused the problem, or the half already merged (:func:`blocked_view`).
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -67,10 +72,17 @@ MAX_MESSAGE = 2000
 MAX_AGENT = 100
 BRIEF_LIMIT = 5
 MAX_COPIED_FROM = 300
+MAX_BLOCKED_ON = 300
+MAX_MENTIONED = 5
 ROOT_MIN = 2             # packs naming one place before it is a root worth fixing: each report is a person-sized lead
 # A repo-relative path, optionally :line or :start-end. No scheme, no leading "/", no "..": it names a file in the
 # scanned repo and is shown outside an untrusted block, so it can't carry a sentence.
 _COPIED_FROM = re.compile(r"(?!/)(?!(?:.*/)?\.\.(?:/|:|$))[\w.@+-]+(?:/[\w.@+-]+)*(?::\d{1,7}(?:-\d{1,7})?)?")
+
+# A GitHub PR or issue, as its URL or as owner/repo#number. A bare "#12" or "repo #12" names no repo for certain.
+_OWNER_REPO = r"(?P<owner>[A-Za-z0-9][A-Za-z0-9-]{0,38})/(?P<repo>(?!\.{1,2}(?:[/#]))[A-Za-z0-9._-]{1,100})"
+_REF_URL = re.compile(rf"https://github\.com/{_OWNER_REPO}/(?P<kind>pull|issues)/(?P<number>[0-9]{{1,7}})(?![0-9A-Za-z])")
+_REF_SHORT = re.compile(rf"(?<![A-Za-z0-9._/-]){_OWNER_REPO}#(?P<number>[0-9]{{1,7}})(?![0-9A-Za-z])")
 
 _LOCK = threading.Lock()
 # What an agent id may show outside a block: `<tool>:<model>` characters, never a sentence to read as advice.
@@ -90,6 +102,27 @@ def clean_copied_from(value: str) -> str:
     return value
 
 
+def _ref(m: re.Match[str]) -> dict[str, str]:
+    """A matched reference as a link. ``owner/repo#n`` doesn't say which it is: GitHub sends /issues/n on to the PR."""
+    kind = m.groupdict().get("kind") or ""
+    name = f"{m['owner']}/{m['repo']}"
+    return {"url": f"https://github.com/{name}/{kind or 'issues'}/{m['number']}", "label": f"{name}#{m['number']}",
+            "kind": {"pull": "PR", "issues": "issue"}.get(kind, "")}
+
+
+def clean_blocked_on(value: str) -> str:
+    """*value* (a GitHub PR or issue URL, or ``owner/repo#number``) as its URL, or ``ValueError``; "" stays ""."""
+    value = value.strip()
+    if not value:
+        return ""
+    m = _REF_URL.match(value) or _REF_SHORT.fullmatch(value)
+    # a copied URL may go on to a tab, a comment or a query: only the PR or issue itself is kept
+    if not m or len(value) > MAX_BLOCKED_ON or not re.fullmatch(r"(?:[/?#]\S*)?", value[m.end():]):
+        raise ValueError("blocked_on must be the GitHub PR or issue that unblocks the pack: its https://github.com/ URL, "
+                         "or owner/repo#number")
+    return _ref(m)["url"]
+
+
 def _file_of(copied_from: str) -> str:
     return copied_from.split(":", 1)[0]
 
@@ -107,9 +140,10 @@ def _one_line(entry: dict[str, Any]) -> str:
 
 
 def record(output_dir: str | Path, pack_id: str, *, category: str, message: str, agent: str = "",
-           copied_from: str = "") -> dict[str, Any]:
-    """Append one entry for *pack_id* and return it. Raises ``ValueError`` on a bad category, message or
-    *copied_from*, and on ``root_example`` without a *copied_from*.
+           copied_from: str = "", blocked_on: str = "") -> dict[str, Any]:
+    """Append one entry for *pack_id* and return it. Raises ``ValueError`` on a bad category, message,
+    *copied_from* or *blocked_on*, on ``root_example`` without a *copied_from*, and on a *blocked_on* with any
+    category but ``blocked_on_repo``.
 
     The caller checks the pack exists; this never reads or writes the pack itself."""
     if category not in CATEGORIES:
@@ -120,6 +154,9 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
     copied_from = clean_copied_from(copied_from)
     if category == "root_example" and not copied_from:
         raise ValueError("root_example needs copied_from: the path (and line) of the pattern this code copies")
+    blocked_on = clean_blocked_on(blocked_on)
+    if blocked_on and category != "blocked_on_repo":
+        raise ValueError("blocked_on goes with category blocked_on_repo")
     entry = {
         "pack_id": pack_id,
         "category": category,
@@ -129,6 +166,8 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
     }
     if copied_from:
         entry["copied_from"] = copied_from
+    if blocked_on:
+        entry["blocked_on"] = blocked_on
     path = _path(output_dir, pack_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _LOCK, path.open("a", encoding="utf-8") as fh:
@@ -184,7 +223,12 @@ def brief_section(entries: list[dict[str, Any]], limit: int = BRIEF_LIMIT) -> st
         except ValueError:
             src = ""  # a hand-edited line: drop it rather than show it outside the block
         copied = f", copies `{src}`" if src else ""
-        lines += [f"- **{category}**{who}, {at}{copied}:", "", untrusted.block(text), ""]
+        try:
+            ref = clean_blocked_on(str(e.get("blocked_on") or ""))
+        except ValueError:
+            ref = ""
+        waits = f", unblocked by {ref}" if ref else ""
+        lines += [f"- **{category}**{who}, {at}{copied}{waits}:", "", untrusted.block(text), ""]
     return "\n".join(lines) + "\n"
 
 
@@ -364,3 +408,36 @@ def refused(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
 def needs_decision(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
     """:func:`refused`, but None for a pack whose fix lives in another repo: no choice here would unblock it."""
     return None if blocked_on_repo(output_dir, pack_id) else refused(output_dir, pack_id)
+
+
+def blocked_packs(output_dir: str | Path, pack_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """:func:`blocked_on_repo` for many packs: the blocked ones' entries by id. Lists the directory once, so only the
+    packs that have feedback cost a read."""
+    try:
+        have = {p.name for p in (Path(output_dir) / DIR_NAME).iterdir()}
+    except OSError:
+        return {}
+    found = ((pid, blocked_on_repo(output_dir, pid)) for pid in pack_ids if _path(output_dir, pid).name in have)
+    return {pid: entry for pid, entry in found if entry}
+
+
+def blocked_view(entry: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A :func:`blocked_on_repo` entry for a page: who said it, when, why, and its links. ``unblocked_by`` is the PR or
+    issue the agent named as the one that unblocks the pack; ``mentioned`` the others its message cites."""
+    if not entry:
+        return None
+    message = str(entry.get("message") or "")
+    try:
+        url = clean_blocked_on(str(entry.get("blocked_on") or ""))
+    except ValueError:
+        url = ""  # a hand-edited line
+    named = _REF_URL.match(url)
+    seen = {_ref(named)["label"].lower()} if named else set()
+    mentioned = []
+    for m in sorted([*_REF_URL.finditer(message), *_REF_SHORT.finditer(message)], key=lambda m: m.start()):
+        ref = _ref(m)
+        if ref["label"].lower() not in seen:
+            seen.add(ref["label"].lower())
+            mentioned.append(ref)
+    return {"agent": str(entry.get("agent") or ""), "at": str(entry.get("at") or ""), "message": message,
+            "unblocked_by": _ref(named) if named else None, "mentioned": mentioned[:MAX_MENTIONED]}

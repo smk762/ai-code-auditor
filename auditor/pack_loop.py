@@ -650,6 +650,21 @@ def use_task_routing() -> bool:
     return os.getenv(USE_TASK_ROUTING_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def routing_config() -> task_routing.RoutingConfig:
+    """``config/routing.yaml`` as :func:`route` reads it."""
+    return _load_task_routing_config()
+
+
+def running_comparisons(comps: list[comparisons.Comparison] | None = None) -> list[comparisons.Comparison]:
+    """The comparisons :func:`route` deals from now, of *comps* (default: the config's). All of them, or with
+    :func:`use_task_routing` only the fixed samples ``config/routing.yaml`` has as trials: it deals every other pack."""
+    comps = comparisons.load() if comps is None else comps
+    if not use_task_routing():
+        return comps
+    trials = {t.name.split("@", 1)[0] for t in routing_config().trials}
+    return [c for c in comps if c.sample and c.name in trials]
+
+
 def _normalize_routing_raw(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Adapt ``config/routing.yaml`` shorthand (``standby[*].share_pct`` and trials omitting ``task_type``) into
     the strict :func:`task_routing.parse_routing_config` schema without weakening any validation checks."""
@@ -926,10 +941,10 @@ def may_move(pick: Pick, r: Route | None) -> bool:
 
 
 def untouched(o: Outcome) -> bool:
-    """Whether a session its provider turned away did nothing for its pack: no money, no tokens, no PR, no worktree kept
-    for what is in it, and the pack free again. Only then may the pack go to another model tonight. Not ``turns``: the
-    fix loop counts the refused one."""
-    return not (o.cost_usd or any(o.tokens.values()) or o.pr_url or o.worktree and Path(o.worktree).exists()
+    """Whether a session its provider turned away did nothing for its pack: no money (but for tries nothing answered),
+    no tokens, no PR, no worktree kept for what is in it, and the pack free again. Only then may the pack go to another
+    model tonight. Not ``turns``: the fix loop counts the refused one."""
+    return not (o.cost_usd and not o.unanswered or any(o.tokens.values()) or o.pr_url or o.worktree and Path(o.worktree).exists()
                 ) and o.status_after in FREE
 
 
@@ -1128,6 +1143,7 @@ class Outcome:
     limited: bool = False  # a plan session refused for usage
     refused: bool = False  # its provider turned it away (provider_refused)
     outage: str = ""  # session_outage(): what the error that ended it says of its provider
+    unanswered: bool = False  # no turn was ever answered, though its tries were charged (model_outage.worked_usd)
     box_refused: bool = False  # the agent box refused to start it: a fault of the host, not of the work
     started: bool = False  # a model was asked: not so when the hand-off, the claim, the worktree or a token failed first
     ended_at: str = ""
@@ -1209,6 +1225,7 @@ class CiResult:
     box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     limited: bool = False
     refused: bool = False  # its provider turned it away (provider_refused)
+    unanswered: bool = False  # no turn was ever answered, though its tries were charged (model_outage.worked_usd)
     box_refused: bool = False  # the agent box refused to start it: a fault of the host, not of the work
     cost_usd: float = 0.0
     turns: int = 0
@@ -1232,7 +1249,7 @@ class CiResult:
     def untried(self) -> bool:
         """The provider, or the agent box, turned the session away before it cost anything, so nobody worked on the
         PR."""
-        return (self.refused or self.limited or self.box_refused) and not self.cost_usd
+        return (self.refused or self.limited or self.box_refused) and (self.unanswered or not self.cost_usd)
 
 
 # ── selection: free, from the index, feedback and attempts ───────────────────
@@ -1316,10 +1333,11 @@ class _History:
 
 def _no_attempt(row: dict[str, Any]) -> bool:
     """Whether a run-log line is no attempt on its pack: the pre-flight's, a session that never started (a line from
-    before that was kept counts as started), or one its provider or the agent box refused before anything was done."""
+    before that was kept counts as started), one its provider or the agent box refused before anything was done, or one
+    no turn of which was answered, whatever its tries were charged."""
     got = row.get("tokens")
     tokens = got if isinstance(got, dict) else {}
-    return bool(row.get("preflight") or row.get("box_refused") or not row.get("started", True)) or not (
+    return bool(row.get("preflight") or row.get("box_refused") or row.get("unanswered") or not row.get("started", True)) or not (
         row.get("cost_usd") or any(tokens.values())) and bool(row.get("refused") or row.get("outage"))
 
 
@@ -1337,13 +1355,23 @@ def refused_outright(row: dict[str, Any]) -> bool:
     if provider_of(str(row.get("model") or MODEL)) == providers.LOCAL:
         return not row.get("preflight") and _no_attempt(row)
     got = row.get("tokens")
-    did = row.get("cost_usd") or row.get("pr_url") or (isinstance(got, dict) and any(got.values()))
+    did = model_outage.worked_usd(row) or row.get("pr_url") or (isinstance(got, dict) and any(got.values()))
     if did or not row.get("is_error") or row.get("preflight") or row.get("billing") == "plan" or int(row.get("turns") or 0) > 1:
         return False
     if row.get("outage") in (model_outage.NO_CREDIT, model_outage.SPENDING_CAP) or row.get("outage") == model_outage.KEY and row.get("refused"):
         return True  # as read when it ended, from the whole answer; ``refused`` leaves out a key we never set
     said = _ANSWERED.match(error := str(row.get("error") or ""))
     return said is not None and model_outage.account_refused(int(said.group(1)), error)
+
+
+def turned_away(row: dict[str, Any]) -> bool:
+    """Whether a run-log line's session ended before its model did anything because its provider wouldn't serve it, a
+    rate limit or an outage included. It says nothing of how well the model works packs. :func:`refused_outright` also
+    reads the lines from before the loop kept ``refused`` and ``outage``. One never answered (``unanswered``) can have a
+    cost all the same, its tries charged at their worst case: that is spend, though no attempt."""
+    if row.get("preflight") or row.get("box_refused") or not row.get("started", True):
+        return False  # our own doing
+    return row.get("unanswered") is True or refused_outright(row) or _no_attempt(row)
 
 
 def _history(out: Path) -> _History:
@@ -1746,9 +1774,9 @@ def notify_mirror_sync(rep: Report, *, notify: Callable[[dict[str, Any]], Any] |
             pass  # no notice sent yet, or a state file this can't read: send
     one = mirror_sync_line(rep.mirror_sync)
     try:
-        if notify is None:
-            from conductor.webhook import notify_extra_targets
+        from conductor.webhook import notify_extra_targets, reached
 
+        if notify is None:
             def notify(status: dict[str, Any]) -> Any:
                 return notify_extra_targets(status=status)
         res = notify({"type": "pack_loop_mirror_sync", "source": "ai-code-auditor", "severity": "notice",
@@ -1758,9 +1786,7 @@ def notify_mirror_sync(rep: Report, *, notify: Callable[[dict[str, Any]], Any] |
     except Exception:  # the report is written either way; the night page still lists it
         logger.exception("pack-loop: the mirror-sync notice failed")
         return False
-    # notify_extra_targets never raises: it answers one result per target, and none when no target is configured
-    sent = any(isinstance(r, dict) and r.get("sent") for r in res) if isinstance(res, list) else res is not False
-    if not sent:
+    if not reached(res):
         logger.warning("pack-loop: the mirror-sync notice reached no status webhook")
         return False
     if state_path is not None:
@@ -1859,6 +1885,103 @@ def worktree_left(checkout: str | Path, pack_id: str) -> str:
         what = f"the branch {branch}"
     return (f"{WORKTREE_LEFT}: an earlier session left {what}: open a PR from its work or remove it "
             "(`ai-audit stranded` lists it)")
+
+
+def _attempt_closed(output_dir: Path, pack_id: str) -> bool:
+    """Whether an attempt at the pack ended in a closed PR: it was raised, or the loop's record of one of its PRs says
+    closed. The second alone is a tier-up whose close GitHub didn't confirm in time, or a person who closed the PR."""
+    return pre_escalation.is_pack_escalated(output_dir, pack_id) or any(
+        p.get("pack_id") == pack_id and p.get("state") == "closed" for p in _load_prs(output_dir).values())
+
+
+def clear_closed_attempt(checkout: str | Path, pack_id: str, *, boxed: bool = False) -> str:
+    """Remove what a pack's closed attempt left under the branch name its next attempt uses, or say why it stays
+    (then the pack gets no session). A pack whose PR was closed is worked again from ``origin/dev`` on that same name, so
+    an old worktree or local branch stops the start, and an old remote branch would refuse the push.
+
+    Nothing that is only here is removed: a dirty worktree and a commit that is in neither a closed PR nor
+    ``origin/dev`` stay. The remote branch goes only while it still points at the head of a closed or merged PR,
+    whose commits GitHub keeps, and only when no open PR is based on it. A *boxed* attempt works in a clone of its
+    own, so for it only the remote branch matters."""
+    checkout = Path(checkout)
+    path, branch = _worktree_names(checkout, pack_id)
+    ref = f"refs/heads/{branch}"
+
+    def kept(why: str) -> str:
+        return f"{WORKTREE_LEFT}: the closed attempt's leftovers were kept: {why}"
+
+    try:
+        remote = _git(checkout, "ls-remote", "origin", ref).split("\t")[0].strip()
+        here = os.path.lexists(path) or bool(_git(checkout, "for-each-ref", ref).strip())
+        if not remote and not here:
+            return ""
+        prs = agent_box.branch_prs(branch, cwd=checkout)
+        if prs is None:
+            return kept(f"GitHub couldn't list the PRs of {branch}")
+        if live := [str(p.get("url")) for p in prs if p.get("state") not in ("CLOSED", "MERGED")]:
+            return kept(f"{live[0]} is still open")
+        heads = {str(p.get("headRefOid") or ""): int(p.get("number") or 0) for p in prs}
+        if remote and remote not in heads:
+            return kept(f"origin's {branch} has commits that no closed PR has")
+        if remote:
+            stacked = agent_box.branch_prs(branch, cwd=checkout, of="base", state="open")
+            if stacked is None or stacked:
+                return kept(f"an open PR is, or may be, based on {branch}")
+        with repo_git_lock(checkout):
+            if here and (why := _clear_local_attempt(checkout, path, branch, heads)) and not boxed:
+                return kept(why)
+            if remote:  # the lease: gone only while it still points at the PR's head
+                _git(checkout, "push", "-q", f"--force-with-lease={ref}:{remote}", "origin", f":{ref}")
+        return ""
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        logger.warning("pack-loop: couldn't clear %s's closed attempt: %s", pack_id, exc)
+        return kept(f"{type(exc).__name__}: {exc}"[:300])
+
+
+def _clear_local_attempt(checkout: Path, path: Path, branch: str, heads: Mapping[str, int]) -> str:
+    """Remove the worktree at *path* and the local *branch*, or say why not. *heads*: closed PRs' heads, with their
+    numbers."""
+    ref = f"refs/heads/{branch}"
+    trees = {}  # every worktree git knows, one whose directory is gone included: that one blocks the path too
+    for block in _git(checkout, "worktree", "list", "--porcelain").split("\n\n"):
+        row = dict(line.partition(" ")[::2] for line in block.splitlines())
+        if row.get("worktree"):
+            trees[Path(row["worktree"]).resolve()] = row.get("branch", "")
+    mine = trees.pop(path.resolve(), None)
+    exists = os.path.lexists(path)
+    if (exists or mine is not None) and mine != ref:
+        return f"{path.name} is not a worktree of {branch}"
+    if ref in trees.values():
+        return f"another worktree has {branch} checked out"
+    if exists and _git(path, "status", "--porcelain").strip():
+        return f"{path.name} has uncommitted changes"
+    sha = _git(checkout, "for-each-ref", "--format=%(objectname)", ref).strip()
+    if sha and not _in_closed_pr(checkout, sha, heads):
+        return f"{branch} has commits that no closed PR has"
+    if mine is not None:
+        _git(checkout, "worktree", "remove", str(path))  # git itself refuses a tree that got dirty since
+    if sha:
+        _delete_branch_at(checkout, branch, sha)
+    return ""
+
+
+def _in_closed_pr(checkout: Path, sha: str, heads: Mapping[str, int]) -> bool:
+    """Whether commit *sha* is in ``origin/dev`` or in one of the PR heads *heads*."""
+    def has(tip: str) -> bool:
+        try:
+            _git(checkout, "merge-base", "--is-ancestor", sha, tip)
+            return True
+        except subprocess.CalledProcessError:
+            return False
+
+    if sha in heads or has("origin/dev"):
+        return True
+    for head, number in heads.items():
+        with suppress(subprocess.CalledProcessError):  # a head this checkout never fetched: GitHub keeps it here
+            _git(checkout, "fetch", "-q", "origin", f"refs/pull/{number}/head")
+        if head and has(head):
+            return True
+    return False
 
 
 def _make_worktree(checkout: Path, pack_id: str) -> tuple[Path, str]:
@@ -2204,9 +2327,32 @@ def remove_if_empty(checkout: str | Path, worktree: Path, branch: str) -> bool:
         return False
 
 
+def _claim_began(pack: Mapping[str, Any], worktree: Path) -> tuple[datetime | None, bool]:
+    """When the claim *pack* is under now was made (None: no claim, or nobody can say), and whether that claim is
+    someone else's: *worktree* is older than it, so an earlier attempt's, and a live interactive agent may hold it. Not
+    once it is stale: the worktree stops every session on the pack, so nothing else would free it."""
+    began = last = None
+    for entry in reversed(pack.get("status_history") or []):
+        if not isinstance(entry, Mapping) or entry.get("status") not in CLAIMED:
+            break
+        began = work._ts(entry.get("at"))
+        last = last or began
+    if began is None:
+        return None, False
+    try:  # git writes `commondir` once, when it makes the worktree
+        git_dir = Path(_git(worktree, "rev-parse", "--absolute-git-dir").strip())
+        made = datetime.fromtimestamp((git_dir / "commondir").stat().st_mtime, UTC)
+    except (subprocess.SubprocessError, OSError):
+        return None, False
+    live = last is not None and last > datetime.now(UTC) - timedelta(days=STALE_DAYS)
+    return began, live and made < began - agent_box.PR_CLOCK_SKEW
+
+
 def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[str]:
     """Clean up after a run that died mid-session. Called under the run lock, so no session of ours is live: each
-    loop worktree with nothing in it and no PR is removed, and its pack, if still claimed, is released."""
+    loop worktree with nothing in it and no PR is removed, and its pack, if still claimed, is released. A PR from
+    before that claim is an earlier attempt's (:func:`_claim_began`), so it doesn't keep the dead session's claim. A
+    claim newer than the worktree is someone else's: until it is stale, it and the worktree stay."""
     from auditor import stranded
     from auditor.agent_pack import load_pack
 
@@ -2218,11 +2364,16 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
             continue
         for wt in trees:
             branch = str(getattr(wt, "branch", "") or "").removeprefix("refs/heads/")
-            if not branch.startswith(BRANCH_PREFIX) or pr_for(Path(wt.path), branch):
-                continue
-            pack_id = "pack-" + branch.removeprefix(BRANCH_PREFIX)
-            if not _is_empty(Path(wt.path)):
+            if not branch.startswith(BRANCH_PREFIX) or not _is_empty(Path(wt.path)):
                 continue  # work in it: the stranded sweep reports it, a person decides
+            pack_id = "pack-" + branch.removeprefix(BRANCH_PREFIX)
+            try:
+                since, others = _claim_began(load_pack(output_dir, pack_id) or {}, Path(wt.path))
+            except Exception as exc:  # one bad pack must not stop the others' recovery
+                logger.warning("pack-loop: couldn't read %s, keeping its worktree: %s", pack_id, exc, exc_info=True)
+                continue
+            if others or pr_for(Path(wt.path), branch, since=since):
+                continue
             # release first, remove after: the worktree is what brings this pack back to the next pass, so it
             # goes only once the claim is freed (a failed release keeps it for a retry)
             try:
@@ -2242,14 +2393,9 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
     return done
 
 
-def pr_for(worktree: Path, branch: str) -> str:
-    try:
-        out = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "--limit", "1"],
-                             cwd=worktree, capture_output=True, **LENIENT_TEXT, timeout=60, check=False).stdout
-        rows = json.loads(out or "[]")
-        return str(rows[0]["url"]) if rows else ""
-    except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError):
-        return ""
+def pr_for(worktree: Path, branch: str, *, since: datetime | None = None) -> str:
+    """The PR a host session opened from *branch* since *since*: :func:`agent_box.pr_for`, in *worktree*'s repo."""
+    return agent_box.pr_for("", branch, since=since, cwd=worktree)
 
 
 # ── what a session ran: read from its transcript ─────────────────────────────
@@ -2427,10 +2573,11 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 box_ran = False
             o.box_refused = bool(res.get("box_fault"))
             o.started = not (res.get("box_refused") or o.box_refused)
-        o.pr_url = (agent_box.pr_for(box.slug, branch, since=datetime.fromisoformat(o.started_at))
-                    if box is not None else pr_for(wt, branch))
+        since = datetime.fromisoformat(o.started_at)
+        o.pr_url = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
         o.limited = o.billing == "plan" and usage_limited(res)
         o.refused = provider_refused(res)
+        o.unanswered = bool(res.get("unanswered"))
         o.outage = "" if o.box_refused else session_outage(res, o.billing)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
@@ -2684,7 +2831,7 @@ def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", mo
                     cur[k] = entry[k]
         if bump:
             cur[bump] = entry[bump] = int(cur.get(bump) or 0) + 1
-            # when the attempt was taken: the PR scanner spaces a PR's sessions by it (config/cleanup_crew.yaml, retry_minutes)
+            # when the attempt was taken: the PR scanner spaces a PR's sessions by it (config/agents.yaml, retry_minutes)
             at = cur["attempt_at"] = entry["attempt_at"] = datetime.now(UTC).isoformat(timespec="seconds")
             # and per kind: a review that follows a CI fix doesn't wait for it
             cur["attempts_at"] = entry["attempts_at"] = {**(cur.get("attempts_at") or {}), bump: at}
@@ -3183,6 +3330,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 def _do_close(body: str) -> bool:
                     return close_fn(url, co_path, body)
 
+                def _forge_state() -> str:
+                    return str(view(url).get("state") or "")
+
                 pr_head = str(pr_view.get("headRefOid") or "")
                 pr_branch = str(p.get("branch") or pr_view.get("headRefName") or "")
                 diag_parts: list[str] = []
@@ -3217,12 +3367,19 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     diff_excerpt=diag_diff,
                     failure_detail=diag_detail,
                     close_pr_fn=_do_close,
+                    pr_state_fn=_forge_state,
                     routing_cfg=routing_cfg,
                     senior_llm_fn=senior_llm_fn,
                 )
                 if decision.action == "tier_up":
                     r.action = "tier_up"
                     p["state"] = "closed"
+                    if decision.not_requeued:
+                        r.error = decision.reason[:500]
+                    handled_exhausted = True
+                elif decision.action == "none":  # not open any more, or nobody can say: told below, or the next pass's
+                    r.action, r.error = "left", decision.reason[:500]
+                    now = reread(out, url, state, view)
                     handled_exhausted = True
                 elif decision.action == "retry_in_family":
                     comment_fn(url, co_path, decision.comment)
@@ -3321,7 +3478,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     if r.result_line.startswith("RESULT: cant_fix"):
                         dev_broken.clear()  # dev may have moved while the session ran
                     if r.result_line.startswith("RESULT: blocked_by_dev"):
-                        outside = r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500]
+                        outside = (_review_stopped(r) if state == "review" else
+                                   r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500])
                     elif (r.result_line.startswith("RESULT: cant_fix") and state == "red"
                           and (on_dev := dev_blocked.red_on_dev(url, str(v.get("headRefOid") or ""), known=dev_broken))):
                         said = r.result_line.removeprefix("RESULT: cant_fix").strip(" ,:") if r.turns else ""
@@ -3342,8 +3500,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     }:
                         (swap_test_failing or _swap_test_failing_to_stale)(url, Path(str(p.get("checkout"))))
                     if r.result_line.startswith("RESULT: cant_fix") and not parked_it:
-                        needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500],
-                                    reason=pr_labels.AGENT_CANT_FIX)
+                        # no agent: no session started, and the loop wrote the line itself (fix_pr)
+                        why = (f"cant_fix {_review_stopped(r)}" if state == "review" and r.agent else
+                               r.result_line.removeprefix("RESULT: ")[:500])
+                        needs_human(url, Path(str(p.get("checkout"))), why, reason=pr_labels.AGENT_CANT_FIX)
                         p["needs_human"] = True
                         r.action = "needs_human"
             if now and now.why:
@@ -3356,6 +3516,14 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     if n := past_deadline(results):
         logger.warning("pack-loop: %s", past_deadline_line(n))
     return results
+
+
+def _review_stopped(r: CiResult) -> str:
+    """What a PR is told of review session *r* that stopped. The PR may be public and the bug is still there, so the
+    session's own words stay in the run log, as the fix loop's do in its trace (:func:`fix_loop.run_review`)."""
+    day = (r.started_at or datetime.now(UTC).isoformat())[:10]  # as _append_ci files it
+    return ("the pre-merge review found something it can't fix safely here; what it is is in the session's record on the "
+            f"audit host (this PR's review line in {REPORT_DIR}/ci-{day}.jsonl, which names its transcript)")
 
 
 def _note_followup(out: Path, r: CiResult, author: str) -> None:
@@ -3601,6 +3769,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             r.box_refused = bool(res.get("box_fault"))
         r.limited = r.billing == "plan" and usage_limited(res)
         r.refused = provider_refused(res)
+        r.unanswered = bool(res.get("unanswered"))
         r.cost_usd = float(res.get("total_cost_usd") or 0)
         if r.refused and not r.cost_usd:  # no turn was answered, so the box holds no work: don't keep one per retry
             ran = False
@@ -4531,6 +4700,11 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 # the rest of the plan's would be refused too (not a miss)
                 return _No("plan_limited", "the plan refused a session tonight")
             boxed = harness_for(on) != OUTSIDE_TOOL and agent_box.wanted()
+            # as select() picks: an unverified pack is free too, and a stale claim is released only once its session starts
+            if (pick.status in FREE or pick.stale_claim) and _attempt_closed(out, pick.id) and (
+                    why := clear_closed_attempt(pick.checkout, pick.id, boxed=boxed)):
+                skip_preflight(out, rep, pick, why, feedback=False)
+                return _SKIP  # nothing spent: not a session, not a miss
             if not boxed and (why := worktree_left(pick.checkout, pick.id)):  # a box has a clone of its own
                 skip_preflight(out, rep, pick, why, feedback=False)
                 return _SKIP  # nothing spent: not a session, not a miss

@@ -9,6 +9,7 @@ fix → `validate_patch`) is in [AGENTS.md](AGENTS.md).
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e .[dev]            # ai-audit CLI; .[semantic] adds faiss-cpu; semgrep: `uv tool install semgrep==` the Dockerfile's `SEMGREP_VERSION`
+python scripts/pre_push.py --install    # once per clone: CI's quick static checks run before each push
 alembic upgrade head             # audit DB (Postgres or SQLite)
 python -m pytest tests/test_<area>.py -q     # the tests you touched; CI runs the whole suite (`-n auto`) on the PR
 docker compose up -d --build audit-api        # API on :8765
@@ -74,7 +75,7 @@ No check catches these. Rely on review here, and close a gap with a check rather
   user's own config.
 - Who gave a `decided` answer on a refused pack: an agent records it for the user, and the server can't tell whether
   the user was asked. Only the instructions forbid an agent answering for them.
-- A recurring agent job scheduled with a hand-written prompt instead of an entry in `config/standing_agents.yaml`: no
+- A recurring agent job scheduled with a hand-written prompt instead of an entry in `config/agents.yaml`: no
   check sees it. An entry's `ask_first` and spend cap are told to the agent, not enforced on its session.
 
 ## Branches

@@ -94,7 +94,7 @@ def test_one_run_works_each_pack_on_its_named_model_three_at_once_under_one_lock
             passes.append((free, len(seats.caps)))
         return []
 
-    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b: "https://github.com/o/r/pull/1")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b, **_k: "https://github.com/o/r/pull/1")
     rep = _assigned(night, assign, seats, ci=ci)
     assert seats.peak == 3 and dict(night.ran) == assign and len(night.ran) == 5
     assert passes == [(False, 0), (False, 5)]  # before the first and after the last, in the lock another run can't get
@@ -412,7 +412,7 @@ def test_three_sessions_fetch_commit_push_and_clean_up_in_one_checkout_at_once(t
     monkeypatch.setattr(requests, "post", post)
     monkeypatch.setattr(fix_loop, "AgentApi", lambda *_a: Server(RESOLVED))
     monkeypatch.setattr(fix_loop, "run_pack", partial(fix_loop.run_pack, pr=open_pr))
-    monkeypatch.setattr(pack_loop, "pr_for", lambda _wt, branch: prs.get(branch, ""))
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _wt, branch, **_k: prs.get(branch, ""))
     monkeypatch.setattr(pack_loop, "_git", watched(pack_loop._git))
     monkeypatch.setattr(fix_loop, "_git", watched(fix_loop._git))
 

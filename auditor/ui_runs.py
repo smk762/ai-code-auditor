@@ -384,6 +384,29 @@ def run_summary(run_id: str, output_dir: str | Path) -> dict[str, Any] | None:
 
 # ── findings ─────────────────────────────────────────────────────────────────
 
+def _pack_matrix(findings: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Pack work on *findings*, each with its ``pack``, per repo."""
+    out: dict[str, dict[str, Any]] = {}
+    for f in findings:
+        st = (f.get("pack") or {}).get("status") or "none"
+        cell = out.setdefault(f["repo"], {"by_status": {}, "resolved_by_severity": {}, "open_by_severity": {}})
+        cell["by_status"][st] = cell["by_status"].get(st, 0) + 1
+        if st in ("resolved", "open"):  # open: what the page's default agent prompt picks from
+            bucket = cell[f"{st}_by_severity"]
+            bucket[f["severity"]] = bucket.get(f["severity"], 0) + 1
+    return dict(sorted(out.items()))
+
+
+def pack_matrix_of(audits: dict[str, set[str]], output_dir: str | Path) -> dict[str, dict[str, Any]]:
+    """Pack work on the findings each run of *audits* (run_id -> repos) stored for those repos."""
+    packs = _pack_lookup(output_dir)
+    with ui._db_session() as s:
+        found = [f for run_id, repos in audits.items() for f in _findings(s, run_id) if f["repo"] in repos]
+    for f in found:
+        f["pack"] = packs.get((f["repo"], f["file_path"], f["title"]))
+    return _pack_matrix(found)
+
+
 def _pack_lookup(output_dir: str | Path) -> dict[tuple[str, str, str], dict[str, Any]]:
     """Specialist packs from ``agent_packs/INDEX.json`` keyed by ``(repo, file_path, title)``.
 
@@ -501,18 +524,7 @@ def findings_data(
             f["pack"] = packs.get((f["repo"], f["file_path"], f["title"]))
     # Pack work on this run's findings, whole run like the matrix: the scan counts above only
     # change on the next scan, so this is where a fix an agent already validated shows up.
-    pack_matrix: dict[str, dict[str, Any]] | None = None
-    if output_dir:
-        pack_matrix = {}
-        for f in current:
-            st = (f.get("pack") or {}).get("status") or "none"
-            cell = pack_matrix.setdefault(f["repo"], {"by_status": {}, "resolved_by_severity": {},
-                                                      "open_by_severity": {}})
-            cell["by_status"][st] = cell["by_status"].get(st, 0) + 1
-            if st in ("resolved", "open"):  # open: what the page's default agent prompt picks from
-                bucket = cell[f"{st}_by_severity"]
-                bucket[f["severity"]] = bucket.get(f["severity"], 0) + 1
-        pack_matrix = dict(sorted(pack_matrix.items()))
+    pack_matrix = _pack_matrix(current) if output_dir else None
     ps_set = {x.strip().lower() for x in pack_status.split(",") if x.strip()}
     sev_set = {x.strip().upper() for x in severity.split(",") if x.strip()}
     ql = q.strip().lower()

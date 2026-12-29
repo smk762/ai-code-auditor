@@ -299,3 +299,8 @@ def test_http_chancellor_defer_refuses_to_overwrite_corrupt_or_unreadable_store(
         assert store.read_bytes() == corrupt
 
 
+def test_until_change_without_a_fingerprint_is_refused_and_a_stored_one_wakes(tmp_path: Path) -> None:
+    with pytest.raises(DeferralError, match="no change could ever wake it"):
+        defer_item(tmp_path, item_id="pr:repo#9", duration="until-change")
+    old = DeferralRecord(item_id="pr:repo#9", duration="until-change", deferred_at="2026-12-01T00:00:00+00:00")
+    assert evaluate_deferral(old, current_fingerprint={"head_sha": "a"}) == (False, "no_fingerprint")

@@ -286,13 +286,15 @@ async def pack_brief(ctx: Context, pack_id: str) -> str:
 
 @_tool("write")
 async def pack_set_status(ctx: Context, pack_id: str, status: Literal["claimed", "in_progress", "open", "wontfix"],
-                          note: str = "", force: bool = False) -> dict[str, Any]:
+                          note: str = "", force: bool = False, take_reserved: bool = False) -> dict[str, Any]:
     """Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it
     as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another.
-    force takes a claim over; use it only for your own earlier claim. A pack resolves only through
+    force takes a claim over; use it only for your own earlier claim. A claim also fails on a pack reserved for a
+    comparison between models; take_reserved takes it, only when a person named that pack to you. A pack resolves only through
     validate_patch, never here."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/status",
-                        body={"status": status, "note": note, "force": force})).json()
+                        body={"status": status, "note": note, "force": force,
+                              **({"take_reserved": True} if take_reserved else {})})).json()
 
 
 @_tool("write")
@@ -496,10 +498,12 @@ async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: in
 @_tool("write")
 async def pack_feedback(ctx: Context, pack_id: str,
                         category: FeedbackCategory,
-                        message: str, agent: str = "", copied_from: str = "") -> dict[str, Any]:
+                        message: str, agent: str = "", copied_from: str = "",
+                        blocked_on: str = "") -> dict[str, Any]:
     """Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test
     could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo:
-    name it; later hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the
+    name it, with blocked_on the URL of the PR or issue there that unblocks this pack, when there is one; later
+    hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the
     fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear.
     needs_human: what to do is a person's choice and you have nobody to ask; put the question, the options and what
     each costs in message. The pack is then offered to no agent until the user decides. decided: the user's answer to
@@ -509,7 +513,7 @@ async def pack_feedback(ctx: Context, pack_id: str,
     root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/feedback",
                         body={"category": category, "message": message, "agent": agent,
-                              "copied_from": copied_from})).json()
+                              "copied_from": copied_from, "blocked_on": blocked_on})).json()
 
 
 @_tool("read")

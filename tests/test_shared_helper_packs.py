@@ -207,9 +207,10 @@ def test_evidence_and_task_type_classification_align_for_dedupe_refactor(tmp_pat
         changed=["app/paths.py"],
         repro=None,
         tests={"passed": 5, "failed": 0, "skipped": 0},
+        structure={"gone": True, "reason": "the copy is gone"},
     )
     assert decision_tests.status == "resolved"
-    assert decision_tests.kind == "tests"
+    assert decision_tests.kind == "structure"
 
     # Lint-only still fails the evidence bar
     decision_lint = evidence.decide(
