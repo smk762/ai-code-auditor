@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
 - **Shared-helper copy packs resolve only when the copy is gone:** `validate_patch` runs the rule that reported the
   copy on dev and on the patched tree, and a renamed, moved or exempted copy stays `unverified`. A resolved pack
-  reopens when a later scan of `dev` still finds its copy.
+  reopens when its PR merged and `dev` still holds the copy, or its PR was closed unmerged; while that isn't known it
+  stays resolved and the emit names it.
 
 ### Changed
 

@@ -2,6 +2,7 @@
 later scan of ``dev`` still finds it."""
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -152,9 +153,9 @@ def _git(cwd: Path, *a: str) -> str:
                           capture_output=True, text=True).stdout
 
 
-def _report(dev_at: str = "", copies: tuple[str, ...] = (f"{PATH}:4",)) -> dict:
-    return {"rules": {RULE: {"repos": [{"repo": "mono", "pin": "v1", "reaches": True, "copies": list(copies),
-                                        "exempt": [], "scanned": True, "dev_at": dev_at}]}}}
+def _report(dev_sha: str = "") -> dict:
+    return {"rules": {RULE: {"repos": [{"repo": "mono", "pin": "v1", "reaches": True, "copies": [f"{PATH}:4"],
+                                        "exempt": [], "scanned": True, "dev_sha": dev_sha}]}}}
 
 
 @pytest.mark.parametrize("patch,status,why", [
@@ -198,41 +199,105 @@ def test_endpoint_resolves_only_a_patch_that_replaces_the_copy(patch, status: st
 
 # ── reopening ────────────────────────────────────────────────────────────────
 
-LATER, EARLIER = "2099-01-01T00:00:00+10:00", "2020-01-01T00:00:00+10:00"
+LATER, EARLIER = "2099-01-01T00:00:00Z", "2020-01-01T00:00:00Z"  # than the resolution
+URL = "https://github.com/o/mono/pull/7"
+
+
+@pytest.fixture
+def mirror(tmp_path: Path) -> tuple[Path, str, str]:
+    """A repo whose dev moved on from the first commit to the second."""
+    repo = _write(tmp_path / "mirror", BASE)
+    _git(repo, "init", "-q")
+    shas = []
+    for name in ("one", "two"):
+        _write(repo, {"app/other.py": f"x = {name!r}\n"})
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-qm", name)
+        shas.append(_git(repo, "rev-parse", "HEAD").strip())
+    return repo, shas[0], shas[1]
 
 
 def _closed(out: Path, status: str, note: str = "closed for a reason of its own") -> str:
     [pid] = shp.emit_packs(_report(), out)["pack_ids"]
-    agent_pack.update_pack_status(
-        out, pid, status, note,
-        via_validate_patch=agent_pack.ValidatedPass(repo="mono", tool="pytest", pack_id=pid)
-        if status == "resolved" and not note.startswith(agent_pack.OVERRIDE_PREFIX) else None)
+    pack = agent_pack.AgentCodingPack.from_dict(agent_pack.load_pack(out, pid) or {})
+    pack.apply_status(status, note)
+    agent_pack.write_pack(pack, out, preserve_status=False)
     return pid
 
 
-def test_a_resolved_pack_whose_copy_a_later_scan_still_reports_reopens(tmp_path: Path) -> None:
-    pid = _closed(tmp_path, "resolved")
-    assert shp.emit_packs(_report(LATER), tmp_path)["reopened"] == 1
-    pack = agent_pack.load_pack(tmp_path, pid) or {}
-    assert pack["status"] == "open" and "still reports cortex-util-copy copies in app/util.py" in pack["status_note"]
+def _prs(out: Path, pid: str, *, loop: tuple[str, str] | None = None, merged: tuple[str, str] | None = None) -> None:
+    """The records: the pack loop's PR as ``(state, checked_at)``, the cache's merged one as ``(sha, merged_at)``."""
+    if loop:
+        _write(out, {"pack_loop/prs.json": json.dumps(
+            {URL: {"pack_id": pid, "repo": "mono", "state": loop[0], "checked_at": loop[1]}})})
+    if merged:
+        _write(out, {"trust_prs.json": json.dumps({"prs": [
+            {"repo": "mono", "url": URL, "merge_sha": merged[0], "merged_at": merged[1], "pack_ids": [pid]}]})})
+
+
+def _emit(out: Path, mirror: tuple[Path, str, str], dev_sha: str = "") -> dict:
+    return shp.emit_packs(_report(dev_sha or mirror[2]), out, repo_paths={"mono": mirror[0]})
+
+
+def _reopened(out: Path, mirror: tuple[Path, str, str], pid: str) -> dict:
+    res = _emit(out, mirror)
+    pack = agent_pack.load_pack(out, pid) or {}
+    assert (res["reopened"], res["still_reported"], pack["status"]) == (1, {}, "open"), res
+    assert "still reports cortex-util-copy copies in app/util.py" in pack["status_note"]
     assert [h["status"] for h in pack["status_history"]][-2:] == ["resolved", "open"]
-    assert shp.emit_packs(_report(LATER), tmp_path)["reopened"] == 0
+    assert _emit(out, mirror)["reopened"] == 0
+    return pack
 
 
-@pytest.mark.parametrize("dev_at", [EARLIER, "", "not a date"])
-def test_a_scan_of_dev_from_before_the_resolution_reopens_nothing(dev_at: str, tmp_path: Path) -> None:
+def _stays(out: Path, mirror: tuple[Path, str, str], pid: str, why: str, caplog, dev_sha: str = "") -> None:
+    caplog.clear()
+    res = _emit(out, mirror, dev_sha)
+    assert res["reopened"] == 0 and why in res["still_reported"][pid], res
+    assert pid in caplog.text and why in caplog.text
+    assert (agent_pack.load_pack(out, pid) or {})["status"] == "resolved"
+
+
+def test_a_merged_fix_that_left_the_copy_on_dev_reopens_the_pack(tmp_path: Path, mirror) -> None:
     pid = _closed(tmp_path, "resolved")
-    assert shp.emit_packs(_report(dev_at), tmp_path)["reopened"] == 0
-    assert (agent_pack.load_pack(tmp_path, pid) or {})["status"] == "resolved"
+    _prs(tmp_path, pid, loop=("merged", LATER), merged=(mirror[1], LATER))
+    assert "its PR merged" in _reopened(tmp_path, mirror, pid)["status_note"]
 
 
-def test_a_wontfix_or_a_persons_override_stays_closed(tmp_path: Path) -> None:
-    for i, (status, note) in enumerate((("wontfix", "standalone script, kept on purpose"),
-                                        ("resolved", agent_pack.OVERRIDE_PREFIX + "checked by hand"))):
-        pid = _closed(tmp_path / str(i), "wontfix" if status == "wontfix" else "open")
-        if status == "resolved":
-            pack = agent_pack.AgentCodingPack.from_dict(agent_pack.load_pack(tmp_path / str(i), pid) or {})
-            pack.apply_status(status, note)
-            agent_pack.write_pack(pack, tmp_path / str(i), preserve_status=False)
-        assert shp.emit_packs(_report(LATER), tmp_path / str(i))["reopened"] == 0
-        assert (agent_pack.load_pack(tmp_path / str(i), pid) or {})["status"] == status
+def test_a_fix_whose_pr_was_closed_unmerged_reopens_the_pack(tmp_path: Path, mirror) -> None:
+    pid = _closed(tmp_path, "resolved")
+    _prs(tmp_path, pid, loop=("closed", LATER))
+    assert "closed unmerged" in _reopened(tmp_path, mirror, pid)["status_note"]
+
+
+@pytest.mark.parametrize("state", ["", "red", "green", "conflict", "review"])
+def test_a_pack_whose_pr_is_open_stays_resolved_while_dev_moves(state: str, tmp_path: Path, mirror, caplog) -> None:
+    pid = _closed(tmp_path, "resolved")
+    _prs(tmp_path, pid, loop=(state, LATER), merged=(mirror[1], EARLIER))
+    _stays(tmp_path, mirror, pid, f"still open: {URL}", caplog)
+
+
+def test_a_pack_whose_pr_nothing_knows_stays_resolved_and_is_named(tmp_path: Path, mirror, caplog) -> None:
+    pid = _closed(tmp_path, "resolved")
+    _stays(tmp_path, mirror, pid, "no record says what became of its PR", caplog)
+    # an earlier try's PRs, ended before this resolution, say nothing of this one's
+    _prs(tmp_path, pid, loop=("closed", EARLIER), merged=(mirror[1], EARLIER))
+    _stays(tmp_path, mirror, pid, "no record says what became of its PR", caplog)
+
+
+def test_a_scan_that_did_not_read_the_merge_reopens_nothing(tmp_path: Path, mirror, caplog) -> None:
+    pid = _closed(tmp_path, "resolved")
+    _prs(tmp_path, pid, loop=("merged", LATER))
+    _stays(tmp_path, mirror, pid, "isn't in the merged-PR cache yet", caplog)
+    _prs(tmp_path, pid, merged=(mirror[2], LATER))
+    _stays(tmp_path, mirror, pid, "isn't known to hold it", caplog, dev_sha=mirror[1])
+
+
+@pytest.mark.parametrize("status,note", [
+    ("wontfix", "standalone script, kept on purpose"),
+    ("resolved", agent_pack.OVERRIDE_PREFIX + "checked by hand"),
+])
+def test_a_wontfix_or_a_persons_override_stays_closed(status: str, note: str, tmp_path: Path, mirror) -> None:
+    pid = _closed(tmp_path, status, note)
+    _prs(tmp_path, pid, loop=("closed", LATER))
+    assert _emit(tmp_path, mirror)["reopened"] == 0
+    assert (agent_pack.load_pack(tmp_path, pid) or {})["status"] == status

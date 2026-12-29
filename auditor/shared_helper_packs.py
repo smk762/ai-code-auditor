@@ -20,8 +20,10 @@ Design notes
   ``wontfix`` statuses, ``status_history``, ``attempts``, ``evidence``, and ``draft_pr_url`` survive re-emits.
   When a repo is scanned (``scanned=True``) and a previously reported file's copies are gone on ``dev``, open
   packs become ``obsolete`` while active/closed history is preserved. A ``resolved`` pack whose copy is still
-  reported reopens once the scan read a ``dev`` committed after the resolution (before that the fix can't have been
-  there to see); one a person resolved by override stays. Unscanned repos (``scanned=False``)
+  reported reopens only once its fix had its chance on ``dev``: the scan read a merged PR that names the pack, or the
+  pack loop's PR for it was closed unmerged. While a PR may still be open it stays resolved, or a second agent would
+  be paid for the same fix; the result's ``still_reported`` and the log say why (``_reopens``). One a person
+  resolved by override stays. Unscanned repos (``scanned=False``)
   never mark existing packs obsolete. All repo-derived text in briefs is fenced via :mod:`auditor.untrusted`
   (through :meth:`auditor.agent_pack.AgentCodingPack.to_brief_md`).
 """
@@ -32,6 +34,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -373,12 +376,52 @@ def _existing_packs(output_dir: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
-def _scanned_since_resolved(prev: Mapping[str, Any], dev_at: str) -> bool:
-    """Whether the scan read a ``dev`` committed after *prev* was resolved. Unknown is no."""
+@dataclass
+class _KnownPrs:
+    """The PRs the records tie to each pack. ``opened_prs`` isn't one of them: it keeps neither pack ids nor how a PR
+    ended, so a PR an interactive agent opened is unknown until it merges."""
+    merged: dict[str, list[dict[str, Any]]]  # the merged-PR cache's
+    loop: dict[str, list[Mapping[str, Any]]]  # the pack loop's own, open or ended
+
+    @classmethod
+    def read(cls, output_dir: Path) -> _KnownPrs:
+        from auditor import pack_loop, revalidate, trust_metrics
+
+        loop: dict[str, list[Mapping[str, Any]]] = {}
+        for url, pr in pack_loop._load_prs(output_dir).items():
+            pr = {**_as_mapping(pr), "url": url}
+            loop.setdefault(str(pr.get("pack_id") or ""), []).append(pr)
+        return cls(revalidate.prs_by_pack(trust_metrics.load_prs_cache(output_dir) or []), loop)
+
+
+def _after(at: Any, since: Any) -> bool:
     try:
-        return datetime.fromisoformat(dev_at) > datetime.fromisoformat(str(prev.get("status_updated_at") or ""))
+        return datetime.fromisoformat(str(at)) > datetime.fromisoformat(str(since))
     except (TypeError, ValueError):  # TypeError: one of them names no timezone
         return False
+
+
+def _reopens(prev: Mapping[str, Any], prs: _KnownPrs, *, dev_sha: str, mirror: str | Path | None) -> tuple[bool, str]:
+    """``(reopen, why)`` for a resolved pack whose copy the scan of *dev_sha* still reports.
+
+    Only a PR that ended after the resolution speaks for it: an earlier one is an earlier try's, and this
+    try's own PR may be open."""
+    pid, since = str(prev.get("work_item_id") or ""), prev.get("status_updated_at")
+    loop = prs.loop.get(pid, [])
+    if live := next((p for p in loop if p.get("state") not in ("merged", "closed")), None):
+        return False, f"its PR is still open: {live['url']}"
+    merged = [p for p in prs.merged.get(pid, []) if _after(p.get("merged_at"), since)]
+    for pr in merged:
+        if mirror and shared_helpers.contains(Path(mirror), dev_sha, str(pr.get("merge_sha") or "")):
+            return True, f"its PR merged and the scanned dev holds it: {pr.get('url')}"
+    if merged:
+        return False, f"its PR merged, but the scanned dev isn't known to hold it: {merged[0].get('url')}"
+    ended = [p for p in loop if _after(p.get("checked_at"), since)]
+    if landed := next((p for p in ended if p.get("state") == "merged"), None):
+        return False, f"its PR merged, but isn't in the merged-PR cache yet: {landed['url']}"
+    if ended:
+        return True, f"its PR was closed unmerged: {ended[0]['url']}"
+    return False, "no record says what became of its PR, which may be open"
 
 
 def _validate_pack_paths(output_dir: Path, pid: str) -> None:
@@ -453,7 +496,7 @@ def _group_copies(
                         "pin": pin,
                         "reaches": reaches,
                         "exempt_count": exempt_count,
-                        "dev_at": str(row.get("dev_at") or ""),
+                        "dev_sha": str(row.get("dev_sha") or ""),
                     }
                     grouped[key] = bucket
                 bucket["lines"].append(line)
@@ -479,6 +522,8 @@ def emit_packs(
 
     written = updated = reopened = unchanged = obsolete = held_kept = 0
     wanted_ids: set[str] = set()
+    still_reported: dict[str, str] = {}  # resolved packs whose copy is still on dev, left resolved, and why
+    known_prs: _KnownPrs | None = None  # read only when a resolved pack asks
 
     with agent_pack.pack_lock(out):
         existing = _existing_packs(out)
@@ -510,17 +555,25 @@ def emit_packs(
             if prev is None:
                 agent_pack.write_pack(pack, out, preserve_status=False)
                 written += 1
-            elif str(prev.get("status") or "open") == "obsolete":
+                continue
+            if str(prev.get("status") or "open") == "obsolete":
                 agent_pack.write_pack(pack, out, preserve_status=True)
                 reopened += 1
-            elif (prev.get("status") == "resolved" and _scanned_since_resolved(prev, item["dev_at"])
-                  and not str(prev.get("status_note") or "").startswith(agent_pack.OVERRIDE_PREFIX)):
-                agent_pack.write_pack(pack, out, preserve_status=True)
-                pack.apply_status("open", f"shared_helpers scan still reports {rule} copies in {file_path} on dev "
-                                          f"({item['dev_at']}), after this pack was resolved")
-                agent_pack.write_pack(pack, out, preserve_status=False)
-                reopened += 1
-            elif _material(prev) != _material(pack.to_dict()):
+                continue
+            if prev.get("status") == "resolved" and not str(prev.get("status_note") or "").startswith(
+                    agent_pack.OVERRIDE_PREFIX):
+                known_prs = known_prs or _KnownPrs.read(out)
+                reopen, why = _reopens(prev, known_prs, dev_sha=item["dev_sha"], mirror=paths.get(repo))
+                if reopen:
+                    agent_pack.write_pack(pack, out, preserve_status=True)
+                    pack.apply_status("open", f"shared_helpers scan still reports {rule} copies in {file_path} on dev "
+                                              f"({item['dev_sha'][:12]}); {why}")
+                    agent_pack.write_pack(pack, out, preserve_status=False)
+                    reopened += 1
+                    continue
+                still_reported[pid] = why
+                logger.warning("shared helper packs: %s stays resolved though its copy is still on dev: %s", pid, why)
+            if _material(prev) != _material(pack.to_dict()):
                 agent_pack.write_pack(pack, out, preserve_status=True)
                 updated += 1
             else:
@@ -561,6 +614,7 @@ def emit_packs(
         "unchanged": unchanged,
         "obsolete": obsolete,
         "held_kept": held_kept,
+        "still_reported": still_reported,
         "pack_ids": sorted(wanted_ids),
     }
 

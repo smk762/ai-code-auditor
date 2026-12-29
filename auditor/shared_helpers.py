@@ -69,7 +69,7 @@ class RepoStatus:
     copies: list[str] = field(default_factory=list)  # "path:line" the rule finds on dev
     exempt: list[str] = field(default_factory=list)  # "path:line" kept on purpose: a nosemgrep comment naming the rule and a reason
     scanned: bool = True  # False when the scan couldn't run: nothing is known about copies
-    dev_at: str = ""  # when the commit scanned was made, so a reader can tell a fix it couldn't have seen yet
+    dev_sha: str = ""  # the commit scanned, so a reader can tell whether a merged fix was in it (``contains``)
 
     @property
     def done(self) -> bool:
@@ -105,6 +105,13 @@ def _git(repo: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProc
         timeout=timeout,
         check=False,
     )
+
+
+def contains(mirror: Path, dev_sha: str, commit: str) -> bool:
+    """Whether *dev_sha* holds *commit* in *mirror*. False too when the mirror can't tell."""
+    if not all(re.fullmatch(r"[0-9a-f]{40}", s) for s in (dev_sha, commit)):
+        return False
+    return _git(mirror, "merge-base", "--is-ancestor", commit, dev_sha).returncode == 0
 
 
 def suite_rules_pins(mirror: Path) -> list[str]:
@@ -288,13 +295,13 @@ def report(repos: list[str] | None = None, *, mirrors: dict[str, Path] | None = 
         pins = suite_rules_pins(mirror)
         found = _copies(mirror, rules, cdir) if cdir else None
         exempt, bare = _exemptions(mirror, rules)
-        dev_at = _git(mirror, "log", "-1", "--format=%cI", DEV).stdout.strip()
+        dev_sha = _git(mirror, "rev-parse", "--verify", "-q", DEV).stdout.strip()
         for rule in rules:
             per_rule[rule].append(RepoStatus(
                 # any job that runs the rule refuses the next copy
                 repo=name, pin=", ".join(pins) or None, reaches=bool(ci and any(rule_at(ci, p, rule) for p in pins)),
                 copies=(found or {}).get(rule, []) + bare[rule], exempt=exempt[rule], scanned=found is not None,
-                dev_at=dev_at))
+                dev_sha=dev_sha))
     out: dict[str, Any] = {"rules": {}}
     for rule, rows in per_rule.items():
         out["rules"][rule] = {

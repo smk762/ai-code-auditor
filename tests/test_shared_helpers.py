@@ -358,8 +358,11 @@ def test_tokenize_fallback_line_numbers_do_not_drift_on_form_feed(suite, tmp_pat
     assert row["copies"] == ["app/ff.py:4"]
 
 
-def test_the_report_says_when_the_scanned_dev_was_committed(suite: dict[str, Path], tmp_path: Path) -> None:
+def test_the_report_names_the_dev_commit_it_scanned(suite: dict[str, Path], tmp_path: Path) -> None:
     rep = sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry={RULE: {"since": "1", "helpers": ["x"]}})
     for row in rep["rules"][RULE]["repos"]:
-        assert row["dev_at"] == subprocess.run(["git", "-C", str(suite[row["repo"]]), "log", "-1", "--format=%cI", "dev"],
-                                               capture_output=True, text=True, check=True).stdout.strip() != ""
+        mirror = suite[row["repo"]]
+        assert row["dev_sha"] == subprocess.run(["git", "-C", str(mirror), "rev-parse", "origin/dev"],
+                                                capture_output=True, text=True, check=True).stdout.strip()
+        assert sh.contains(mirror, row["dev_sha"], row["dev_sha"])
+        assert not sh.contains(mirror, row["dev_sha"], "0" * 40) and not sh.contains(mirror, "", "")
