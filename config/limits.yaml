@@ -56,8 +56,9 @@ spend:
                             # raised 2026-12-10; kept for the rest of December, re-evaluated in January (#501)
     hunter_weekly_usd: 25   # the weekly bughunt (`ai-audit hunt-weekly`); was 15, raised 2026-12-24 for the last hunt of
                             # December; to be scaled back in January (#501)
-    pr_scanner_usd: 140     # the cleanup crew's sessions (auditor/pr_scanner.py); its day cap is pr_scanner_day_usd; was
-                            # 60, raised 2026-12-24 to last the month; to be scaled back in January (#501)
+    pr_scanner_usd: 200     # the cleanup crew's sessions (auditor/pr_scanner.py); its day cap is pr_scanner_day_usd; was
+                            # 60, raised to 140 on 2026-12-24 and to 200 on 2026-12-30 so the three bots last
+                            # January (their own caps: config/agents.yaml); re-evaluate at the end of January (#501)
     issues_audit_usd: 25    # issues_audit_bot (auditor/issues_audit.py); one run's cap is issues_audit_run_usd
     harm_council_usd: 5     # the harm council's suggestions (`ai-audit harm-council run`, auditor/harm_council.py)
     pr_audit_usd: 20        # the pre-merge audit trial (#617, auditor/pr_audit.py): about $0.35 a day when priced on
