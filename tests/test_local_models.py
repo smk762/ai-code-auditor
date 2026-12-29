@@ -38,6 +38,9 @@ checkout = test_openrouter_packs.checkout  # the fixture
 TOOLS = [{"type": "function", "function": {"name": "look", "description": "", "parameters": {"type": "object"}}}]
 
 
+CUT = "cut off while thinking"  # a turn that hit the output cap with nothing but thinking
+
+
 class Ollama:
     """Answers each turn with the next of *turns*: tool calls ({name: arguments}), text, a status or an exception."""
 
@@ -58,8 +61,11 @@ class Ollama:
             said = {"role": "assistant", "content": turn if isinstance(turn, str) else "", "thinking": "hmm " * 50}
             if isinstance(turn, dict):
                 said["tool_calls"] = [{"function": {"name": n, "arguments": a}} for n, a in turn.items()]
-            resp.json = lambda **_: {"model": "qwen3.6:35b-a3b", "message": said, "done_reason": "stop",
-                                     "prompt_eval_count": self.prompt, "eval_count": 40}
+            cut = turn is CUT
+            if cut:
+                said["content"] = ""
+            resp.json = lambda **_: {"model": "qwen3.6:35b-a3b", "message": said, "done_reason": "length" if cut else "stop",
+                                     "prompt_eval_count": self.prompt, "eval_count": 8000 if cut else 40}
         return resp
 
 
@@ -107,6 +113,34 @@ def test_a_session_talks_to_ollama_with_its_context_set_and_costs_nothing(monkey
     assert "hmm" not in json.dumps(second)  # its thinking isn't sent back
     assert (chat.spent, chat.tokens_in, chat.tokens_out) == (0.0, 1800, 80)
     assert get_ledger().spent("pack_loop") == 0
+
+
+def _thinks(server: Ollama) -> list[bool]:
+    return ["think" not in s["body"] for s in server.sent]
+
+
+def test_a_reply_cut_off_while_thinking_is_asked_again_without_thinking():
+    server = Ollama(CUT, {"look": {"at": "m.py"}}, {"done": {}})
+    chat = _chat(server)
+    assert _run(chat).outcome == "done"
+    first, again, after = (s["body"] for s in server.sent)
+    assert again == {**first, "think": False}  # the same turn: no nudge, nothing of the lost reply
+    assert "think" not in after  # one runaway doesn't stop the session's thinking
+    assert (chat.turns, chat.tokens_out) == (2, 8080)  # one turn, both replies counted
+    assert [r.get("runaway") for r in chat.trace if "out" in r] == [1, None, None]
+
+
+def test_after_a_second_runaway_the_session_stops_thinking():
+    server = Ollama(CUT, {"look": {"at": "a"}}, CUT, {"look": {"at": "b"}}, {"look": {"at": "c"}}, {"done": {}})
+    assert _run(_chat(server)).outcome == "done"
+    assert _thinks(server) == [True, False, True, False, False, False]
+
+
+def test_a_model_cut_off_without_thinking_still_ends_silent():
+    server = Ollama(*[CUT] * 9)
+    assert _run(_chat(server)).outcome == "silent"
+    # two turns sent twice, then one without thinking: no turn is sent a third time
+    assert _thinks(server) == [True, False, True, False, False]
 
 
 def test_a_spent_month_does_not_stop_a_free_model(monkeypatch):

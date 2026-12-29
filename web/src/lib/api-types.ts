@@ -11747,6 +11747,11 @@ export interface components {
              * @enum {string}
              */
             status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
+            /**
+             * Take Reserved
+             * @default false
+             */
+            take_reserved: boolean;
         };
         /** _PairLabel */
         _PairLabel: {

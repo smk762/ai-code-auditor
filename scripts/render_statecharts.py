@@ -200,7 +200,8 @@ def agent_mix(cfg: RoutingConfig | None = None) -> str:
             "|---|---|---|---|"]
     rows += [f"| {t} | {row(main, t)} |" for t in tiers]
     rows += [f"| {t}, `{o}` | {row(o, t)} |" for t in tiers for o in others if row(o, t) != row(main, t)]
-    trials = [f"`{c.name}` ({c.tier}: {', '.join(_short(a.model) for a in c.arms if not a.stop)})" for c in cfg.trials]
+    trials = [f"`{c.name}` ({c.tier}: {', '.join(_short(a.model) for a in c.arms if not a.stop)})" for c in cfg.trials
+              if not all(a.stop for a in c.arms)]
     notes = [(f"A PR gets at most {pack_loop.MAX_CI_FIXES} CI fixes, {pack_loop.MAX_CONFLICTS} conflict fixes and "
               f"{pack_loop.MAX_REVIEWS} reviews before it moves up or goes to a person.")]
     if trials:
