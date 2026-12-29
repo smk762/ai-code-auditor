@@ -1867,3 +1867,25 @@ def test_a_pack_that_could_not_be_reopened_is_named(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(agent_pack, "update_pack_status", refuse)
     got = _tier_up(tmp_path, ["open", "closed"])
     assert got.action == "tier_up" and got.not_requeued == (PACK_LOW,) and PACK_LOW in got.reason
+
+
+def test_frontier_models_rejects_non_finite_and_boolean_shares() -> None:
+    def frontier(arms: list[dict[str, Any]]) -> frozenset[str]:
+        return pre_escalation.frontier_models({"tasks": {
+            "task": {
+                "HIGH": {"regular_share": arms},
+                "LOW": {"regular_share": [{"model": "example/model", "share_pct": 20}]},
+            },
+        }})
+
+    model = "example/model"
+    assert model in frontier([
+        {"model": model, "share_pct": float("nan")},
+        {"model": model, "share_pct": 30},
+    ])
+    assert model in frontier([
+        {"model": model, "share_pct": 30},
+        {"model": model, "share_pct": float("nan")},
+    ])
+    assert model not in frontier([{ "model": model, "share_pct": float("inf")}])
+    assert model not in frontier([{ "model": model, "share_pct": True}])

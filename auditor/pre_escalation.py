@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import logging
 import os
 import re
@@ -167,7 +168,7 @@ def _pool_shares(tasks: Mapping[str, Any], tiers: tuple[str, ...], pools: tuple[
                 arms = _field(by_tier.get(tier), pool)
                 for arm in arms if isinstance(arms, (list, tuple)) else ():
                     raw = _field(arm, "share_pct") if pool == "regular_share" else 0
-                    share = float(raw) if isinstance(raw, (int, float)) else 0.0
+                    share = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) else 0.0
                     for key in ("model", "agent"):
                         if token := normalize_model_token(str(_field(arm, key) or "")):
                             shares[token] = max(share, shares.get(token, 0.0))
