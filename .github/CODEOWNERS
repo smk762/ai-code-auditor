@@ -61,6 +61,16 @@ guard_seeds.yaml @smk762
 /docker/semgrep.sh @smk762
 /docker/semgrep-requirements.txt @smk762
 /scripts/install_locked.sh @smk762
+/uv.lock @smk762
+/docker/geo/geo-linux-64.lock @smk762
+/docker/geo/proj-grids.sha256 @smk762
+/docker/geo/wrap.sh @smk762
+/web/Dockerfile @smk762
+/web/nginx.conf @smk762
+/web/nginx-headers.conf @smk762
+/web/nginx-proxy.conf @smk762
+/docker/agent-box/Dockerfile @smk762
+/docker/agent-box/proxy.Dockerfile @smk762
 /auditor/merge_poll.py @smk762
 /conductor/mirrors.py @smk762
 /config/repo_mirrors.yaml @smk762
