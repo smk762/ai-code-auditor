@@ -1131,3 +1131,19 @@ def test_pack_commit_metric_uses_earliest_fix_regardless_of_order() -> None:
     assert res["packs"] == 1 and res["mature"] == 1
     cross = tm.pack_commit_metric({"r2": [newer], "r1": [older]}, lambda _r, _c: [], now=now, window_days=14)
     assert cross["packs"] == 1 and cross["mature"] == 1
+
+
+def test_a_reverted_revert_does_not_count_its_pack_as_reverted() -> None:
+    """The fix is older than the commits read, so only the revert that repeats its trailer names the pack."""
+    now = T0 + timedelta(days=30)
+
+    def commit(sha: str, days: int, message: str) -> dict:
+        return {"sha": sha * 40, "date": (now - timedelta(days=days)).isoformat(), "message": message}
+
+    pack = "pack-x-1111111111"
+    revert = commit("b", 5, f'Revert "fix"\n\nThis reverts commit {"a" * 40}.\n\nPack: {pack}')
+    back = commit("c", 4, f'Revert "Revert \\"fix\\""\n\nThis reverts commit {"b" * 40}.')
+    assert tm.pack_commit_metric({"r": [back, revert]}, lambda _r, _c: [], now=now)["reverted_packs"] == []
+    fix = commit("a", 6, f"fix\n\nPack: {pack}")
+    [got] = tm.pack_commit_metric({"r": [revert, fix]}, lambda _r, _c: [], now=now)["reverted_packs"]
+    assert (got["pack"], got["revert"]) == (pack, "b" * 40)  # a plain revert still counts

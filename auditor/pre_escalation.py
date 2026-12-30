@@ -562,11 +562,8 @@ def pinned_senior_model(routing_cfg: Any = None) -> tuple[str, str]:
     cfg_pinned = getattr(routing_cfg, "pinned", None) if routing_cfg is not None and not isinstance(routing_cfg, Mapping) else None
     if isinstance(cfg_pinned, Mapping):
         pin = cfg_pinned.get("chancellor")
-        if pin is not None and str(getattr(pin, "model", "") or "").strip():
-            return (
-                str(getattr(pin, "model")).strip(),
-                str(getattr(pin, "effort", "") or DEFAULT_SENIOR_EFFORT).strip(),
-            )
+        if model := str(_field(pin, "model") or "").strip():
+            return model, str(_field(pin, "effort") or DEFAULT_SENIOR_EFFORT).strip()
         return DEFAULT_SENIOR_MODEL, DEFAULT_SENIOR_EFFORT
     raw = _read_raw_routing_mapping(routing_cfg)
     if isinstance(raw, Mapping) and isinstance(raw.get("pinned"), Mapping):

@@ -1889,3 +1889,15 @@ def test_frontier_models_rejects_non_finite_and_boolean_shares() -> None:
     ])
     assert model not in frontier([{ "model": model, "share_pct": float("inf")}])
     assert model not in frontier([{ "model": model, "share_pct": True}])
+
+
+def test_a_pinned_model_is_read_whether_the_pin_is_an_object_or_a_mapping() -> None:
+    from types import SimpleNamespace
+
+    pin = {"model": "claude-opus-5-5", "effort": "low"}
+    for shape in (pin, SimpleNamespace(**pin)):
+        cfg = SimpleNamespace(pinned={"chancellor": shape})
+        assert pre_escalation.pinned_senior_model(cfg) == ("claude-opus-5-5", "low")
+    default = (pre_escalation.DEFAULT_SENIOR_MODEL, pre_escalation.DEFAULT_SENIOR_EFFORT)
+    assert pre_escalation.pinned_senior_model(SimpleNamespace(pinned={"chancellor": None})) == default
+
