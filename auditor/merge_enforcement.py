@@ -309,7 +309,9 @@ def ref_matches(pattern: str, ref: str) -> bool:
         elif pattern.startswith("**", i):
             parts.append(".*")
             i += 2
-        elif pattern[i] == "[" and (j := pattern.find("]", i + 2)) != -1:
+        # A class's first member may be ``]`` (``[]a]``, ``[!]a]``), so it closes at a later one: the search starts
+        # past the negation mark too, or ``[!]a]`` closed with an empty body, ``[^]`` to re, which doesn't compile.
+        elif pattern[i] == "[" and (j := pattern.find("]", i + 2 + (pattern[i + 1:i + 2] in ("!", "^")))) != -1:
             body = pattern[i + 1:j]
             neg = body[:1] in ("!", "^")
             body = "".join("\\" + c if c in "\\[]^" else c for c in (body[1:] if neg else body))

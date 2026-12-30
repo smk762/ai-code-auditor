@@ -82,6 +82,23 @@ def test_negated_class_starting_with_dash_is_not_a_range() -> None:
     assert not merge_enforcement.ref_matches("refs/tags/v[!0-9]", "refs/tags/v/")
 
 
+def test_negated_class_may_start_with_a_closing_bracket() -> None:
+    """``[!]a]`` excludes ``]`` and ``a``: a class's first member may be ``]``, negated or not. Closed at that ``]``,
+    the negated class had an empty body, which re doesn't compile: the tag check raised on the ruleset."""
+    assert merge_enforcement.ref_matches("refs/tags/[!]a]", "refs/tags/b")
+    assert not merge_enforcement.ref_matches("refs/tags/[!]a]", "refs/tags/a")
+    assert not merge_enforcement.ref_matches("refs/tags/[!]a]", "refs/tags/]")
+    assert not merge_enforcement.ref_matches("refs/tags/[!]a]", "refs/tags//")
+    assert merge_enforcement.ref_matches("refs/tags/[^]a]*", "refs/tags/v1.2.3")
+    assert merge_enforcement.ref_matches("refs/tags/[]a]", "refs/tags/]")
+    # with no later ``]`` it is no class: its characters are literal, and nothing raises
+    assert not merge_enforcement.ref_matches("refs/tags/[!]", "refs/tags/a")
+    assert merge_enforcement.ref_matches("refs/tags/[!]", "refs/tags/[!]")
+    assert not merge_enforcement.ref_matches("refs/tags/[^]**", "refs/tags/v1.2.3")
+    covered = merge_enforcement.check_tags("demo", "owner/demo", _hub(("refs/tags/[!]a]*",)))
+    assert covered["status"] == "restricted", covered
+
+
 def test_github_read_hub_refuses_oversized_response(monkeypatch) -> None:
     import io
 
