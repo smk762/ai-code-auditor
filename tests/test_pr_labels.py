@@ -1027,6 +1027,9 @@ def test_awaiting_evidence_run_surfaces_open_prs_errors_while_processing_healthy
         def pr_state(self, slug: str, number: int) -> str:
             return "open"
 
+        def pr_head(self, slug: str, number: int) -> str:
+            return HEAD
+
         def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None:
             self.label_ops.append((list(add), list(remove)))
 

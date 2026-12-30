@@ -42,7 +42,9 @@ Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evid
 
    Giving up for any reason but a plain **weak** also ends a person's approval for the landing queue:
    ``approved-to-land`` comes off first, in its own call, whatever the labels were when the run began, and is tried
-   again after the hold is on. The comment says so, a later night's if this one's fails (``approval_ended``).
+   again after the other labels. Refused twice, the PR is taken again the next night (``approval_stuck``). The comment
+   says that the approval ended, a later night's if this one's fails (``approval_ended``). A verdict on a commit the PR
+   has moved on from does nothing: the next night validates the new one.
 
 A new commit on the PR resets its count, and a PR the sweeper gave up on is taken again. ``sweeper-unblock-failed``
 comes off with the evidence labels once the PR is proven; ``needs-human`` is a person's to take off. A draft is marked ready on proof only when it
@@ -123,6 +125,7 @@ class Outcome:
     relands: bool = False  # the change puts back reverted work: no test clears it, only a person's review
     unposted: bool = False  # GitHub refused the labels or the comment: tried again the next night
     approval_ended: bool = False  # approved-to-land came off for a verdict on this head nobody may have been told yet
+    approval_stuck: bool = False  # GitHub refused to take approved-to-land off: this commit isn't given up on yet
     kept_draft: bool = False  # a proven draft left a draft: its Draft: line waits on more than evidence
 
 
@@ -343,14 +346,18 @@ def _pr_author_and_model(pr: Mapping[str, Any], output_dir: Path | None) -> tupl
     return opening_agent, model
 
 
-def _end_approval(o: Outcome, hub: Hub, slug: str) -> bool:
-    """Take ``approved-to-land`` off before anything else is done with a verdict. False when GitHub refused."""
+def _end_approval(o: Outcome, hub: Hub, slug: str, had_lower: set[str]) -> None:
+    """Take ``approved-to-land`` off, in a call of its own, and note in *o* whether it ended or is stuck."""
     try:
-        o.approval_ended = hub.drop_label(slug, o.number, pr_labels.APPROVED_TO_LAND) or o.approval_ended
+        was_on = hub.drop_label(slug, o.number, pr_labels.APPROVED_TO_LAND)
     except Exception as exc:
         logger.warning("awaiting-evidence: could not end the approval of %s#%s: %s", slug, o.number, exc, exc_info=True)
-        return False
-    return True
+        o.approval_stuck = True
+        return
+    # gone on the second try: the first one worked and only its answer was lost
+    lost_answer = o.approval_stuck and pr_labels.APPROVED_TO_LAND in had_lower
+    o.approval_ended = o.approval_ended or was_on or lost_answer
+    o.approval_stuck = False
 
 
 def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *,
@@ -417,23 +424,30 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
     if dry_run or o.result in ("env", "error"):
         return o
     slug, n = pr["slug"], o.number
-    approval_stuck = _ends_approval(o) and not _end_approval(o, hub, slug)
-    read_state = getattr(hub, "pr_state", None)
+    had_lower = {str(x).lower() for x in (pr.get("labels") or [])}
+    read_state, read_head = getattr(hub, "pr_state", None), getattr(hub, "pr_head", None)
     if callable(read_state):  # the list is from the start of the run, hours ago: the PR may have merged since
         try:
             now_state = read_state(slug, n)
-        except Exception as exc:  # nobody can say, so nothing is done to it: the next night retries
+            now_head = read_head(slug, n) if callable(read_head) else o.head
+        except Exception as exc:  # nobody can say, so only the approval ends, to be safe: the next night retries
+            if _ends_approval(o):
+                _end_approval(o, hub, slug, had_lower)
             logger.warning("awaiting-evidence: could not read %s#%s: %s", slug, n, exc, exc_info=True)
             o.result, o.detail = "error", f"the PR's state could not be read: {exc}"[:300]
             return o
         if now_state != "open":
             o.result, o.detail = "ended", f"the PR is {now_state or 'in an unknown state'} by now"
             return o
-    had_lower = {str(x).lower() for x in (pr.get("labels") or [])}
+        if now_head != o.head:  # the verdict says nothing about it, nor about an approval of it
+            o.result, o.detail = "ended", "the PR has a newer commit by now: the next night validates that one"
+            return o
+    if _ends_approval(o):
+        _end_approval(o, hub, slug, had_lower)
     senior_diagnosis = ""
     # One a person approved goes back to that person, never to another session or a closed PR.
     if (output_dir is not None and o.result not in ("proven", "weak") and _to_person(o, had_lower)
-            and not (approval_stuck or o.approval_ended) and pr_labels.APPROVED_TO_LAND not in had_lower):
+            and not (o.approval_stuck or o.approval_ended) and pr_labels.APPROVED_TO_LAND not in had_lower):
         author, model = _pr_author_and_model(pr, output_dir)
         hub_close = getattr(hub, "close_pr", None)
 
@@ -516,9 +530,13 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
                 hub.mark_ready(pr["node_id"])
             else:
                 o.kept_draft = True  # its Draft: line names something besides evidence, or it has none
-        hub.labels(slug, n, add=add, remove=remove)
-        if approval_stuck:  # last, so a hold newer than the approval is on if this fails too
-            o.approval_ended = hub.drop_label(slug, n, pr_labels.APPROVED_TO_LAND) or o.approval_ended
+        try:
+            hub.labels(slug, n, add=add, remove=remove)
+        finally:  # after the labels, so a hold newer than the approval is on if this is refused too
+            if o.approval_stuck:
+                _end_approval(o, hub, slug, had_lower)
+        if o.approval_stuck:
+            raise RuntimeError(f"{pr_labels.APPROVED_TO_LAND} could not be taken off")
     except Exception as exc:  # a failure before the label change leaves the PR selected, so the next night retries it
         logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
         o.detail, o.unposted = f"{o.detail} (PR update failed: {exc})"[:500], True
@@ -527,7 +545,8 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         said = _comment(o, hold_lifted=pr_labels.HOLD_LIFTED in had_lower, draft=bool(pr.get("draft")),
                         on_hold=NEEDS_HUMAN in had_lower, to_person=_to_person(o, had_lower),
                         senior_diagnosis=senior_diagnosis)
-        if o.approval_ended and not (o.result == "proven" and pr_labels.APPROVED_TO_LAND in had_lower):
+        # not when a person has put it on again since and this verdict keeps it
+        if o.approval_ended and (_ends_approval(o) or pr_labels.APPROVED_TO_LAND not in had_lower):
             said += (f"\n\nThe approval came before the sweeper gave up on this commit, so `{pr_labels.APPROVED_TO_LAND}` was "
                      "taken off. A person who wants the PR landed as it is puts it on again.")
         hub.comment(slug, n, said)
@@ -627,10 +646,16 @@ def _remember(saved: dict[str, Any], o: Outcome) -> None:
         # handed to a person: remembered by head, so a new commit is re-validated (selected)
         saved[o.url] = {"head": o.head, "result": o.result, "at": now}
         return
-    # nobody was told yet: the comment of a later night says that the approval ended
-    if o.approval_ended and (o.result in ("env", "error") or o.unposted):
-        prev = saved.get(o.url) or {}
-        saved[o.url] = {**(prev if prev.get("head") == o.head else {"head": o.head, "at": now}), "approval_ended": True}
+    if o.result != "env" and o.result != "error" and not o.unposted:
+        return
+    prev = saved.get(o.url) or {}
+    rec = dict(prev) if prev.get("head") == o.head else {"head": o.head, "at": now}
+    if o.approval_stuck:
+        rec.pop("result", None)  # with it, `selected` would call this commit given up on, and the approval stay
+    if o.approval_ended:
+        rec["approval_ended"] = True  # nobody was told yet: a later night's comment says it
+    if o.approval_stuck or o.approval_ended:
+        saved[o.url] = rec
 
 
 def _write_report(out: Path, saved: dict[str, Any], outcomes: list[Outcome], *, dry_run: bool = False) -> dict[str, Any]:
@@ -980,6 +1005,10 @@ class GitHubHub:
         if not isinstance(meta, dict):
             return ""
         return "merged" if meta.get("merged") else str(meta.get("state") or "")
+
+    def pr_head(self, slug: str, number: int) -> str:
+        """The PR's head commit now. An error when GitHub's answer has none."""
+        return str(self._call("GET", f"/repos/{slug}/pulls/{int(number)}")["head"]["sha"])
 
     def close_pr(self, slug: str, number: int) -> None:
         self._call("PATCH", f"/repos/{slug}/pulls/{int(number)}", {"state": "closed"})
