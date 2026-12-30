@@ -1861,6 +1861,48 @@ def test_a_tier_up_never_closes_a_pr_an_interactive_agent_opened_or_one_with_no_
     assert got.action == "escalate_human" and pre_escalation.get_pack_escalation(tmp_path, pack) is None
 
 
+@pytest.mark.parametrize("url", ["http://github.com/o/demo/pull/90", _url(90) + "/", "https://git.example.test/o/demo/pull/90"])
+def test_a_tier_up_never_closes_a_pr_whose_url_it_cannot_place(tmp_path, url) -> None:
+    _seed_pack(tmp_path, PACK_LOW)
+    ok, why = pre_escalation.can_tier_up(tmp_path, pr_url=url, author="claude-code:claude-haiku-5.5",
+                                         model="claude-haiku-5-5", pack_ids=[PACK_LOW], routing_cfg=_routing_cfg())
+    assert not ok and "not the loop's to close" in why
+
+
+@pytest.mark.parametrize("content", ['{"packs": {"pack-demo-1": {"reason": "x"', "[]"])
+def test_a_damaged_escalation_store_is_kept_and_raises_no_pack(tmp_path, content) -> None:
+    """Read as empty, it let a pack be raised twice, and the next write destroyed what it held."""
+    _seed_pack(tmp_path, PACK_LOW)
+    store = tmp_path / pre_escalation.ESCALATION_FILE
+    store.write_text(content, encoding="utf-8")
+    got = _tier_up(tmp_path, ["open", "closed"], close=lambda _b: pytest.fail("it may have been raised already"))
+    assert got.action == "escalate_human" and got.diagnosis == "d"
+    [kept] = tmp_path.glob(f"{pre_escalation.ESCALATION_FILE}.corrupt-*")
+    assert kept.read_text(encoding="utf-8") == content
+    assert json.loads(store.read_text(encoding="utf-8"))["consults"]  # the new store works from here
+
+
+def test_an_unreadable_escalation_store_is_left_alone_and_buys_no_consult(tmp_path, monkeypatch) -> None:
+    _seed_pack(tmp_path, PACK_LOW)
+    store = tmp_path / pre_escalation.ESCALATION_FILE
+    before = json.dumps({"packs": {PACK_LOW: {"reason": "raised before"}}, "consults": {}})
+    store.write_text(before, encoding="utf-8")
+    real = pre_escalation.read_text_lenient
+
+    def read(path, *a, **kw):
+        if Path(path) == store:
+            raise OSError(5, "Input/output error")
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(pre_escalation, "read_text_lenient", read)
+    got = _tier_up(tmp_path, ["open", "closed"], close=lambda _b: pytest.fail("it may have been raised already"))
+    assert (got.action, got.consult) == ("escalate_human", None)
+    with pytest.raises(OSError):
+        pre_escalation.record_pack_escalation(tmp_path, pre_escalation.PackEscalation(
+            pack_id="pack-demo-2", escalated_from_agent="a", escalated_from_model="m", closed_pr_url=_url(1), reason="r"))
+    assert store.read_text(encoding="utf-8") == before
+
+
 def test_a_pack_that_could_not_be_reopened_is_named(tmp_path, monkeypatch) -> None:
     _seed_pack(tmp_path, PACK_LOW)
 

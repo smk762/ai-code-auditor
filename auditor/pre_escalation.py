@@ -31,7 +31,7 @@ from argus_cortex.fs import safe_join
 from argus_cortex.timestamps import utc_now_iso
 
 from auditor import pr_labels, pr_lease, secret_screen, untrusted, yamlio
-from auditor.fsutil import atomic_write_text
+from auditor.fsutil import atomic_write_text, set_aside
 from auditor.profile import config_path as profile_config_path
 from auditor.textio import read_text_lenient
 
@@ -225,26 +225,33 @@ def _store_locked(path: Path) -> Iterator[None]:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def _read_store_unlocked(path: Path) -> dict[str, dict[str, Any]]:
+def _read_store_strict(path: Path) -> dict[str, dict[str, Any]]:
+    """The store, empty when there is none yet. OSError when it can't be read, ValueError when it isn't a JSON object:
+    what it held is then unknown, which is not "nothing"."""
     try:
         raw = read_text_lenient(path)
     except FileNotFoundError:
         return {"packs": {}, "consults": {}}
-    except OSError as exc:
-        logger.warning("pre-escalation: could not read %s: %s", path, exc)
-        return {"packs": {}, "consults": {}}
-    try:
-        data = json.loads(raw)
-    except ValueError as exc:
-        logger.warning("pre-escalation: corrupt JSON in %s: %s", path, exc)
-        return {"packs": {}, "consults": {}}
+    data = json.loads(raw)
     if not isinstance(data, dict):
-        return {"packs": {}, "consults": {}}
+        raise ValueError("not a JSON object")
     packs_raw = data.get("packs")
     consults_raw = data.get("consults")
     packs: dict[str, Any] = dict(packs_raw) if isinstance(packs_raw, dict) else {}
     consults: dict[str, Any] = dict(consults_raw) if isinstance(consults_raw, dict) else {}
     return {"packs": packs, "consults": consults}
+
+
+def _read_store_for_update(path: Path) -> dict[str, dict[str, Any]]:
+    """The store a writer adds to. A damaged one is kept under another name, never written over; one that can't be read
+    raises, so its records aren't replaced by the new one alone."""
+    try:
+        return _read_store_strict(path)
+    except ValueError as exc:
+        kept = set_aside(path)
+        logger.error("pre-escalation: %s is damaged (%s), kept as %s: which packs were raised and which PRs had a "
+                     "consult starts over", path, exc, kept.name)
+        return {"packs": {}, "consults": {}}
 
 
 def _write_store_unlocked(path: Path, data: Mapping[str, Any]) -> None:
@@ -253,8 +260,13 @@ def _write_store_unlocked(path: Path, data: Mapping[str, Any]) -> None:
 
 
 def load_store(output_dir: str | Path) -> dict[str, dict[str, Any]]:
-    """Read ``<output_dir>/pack_escalations.json`` (empty dicts when absent)."""
-    return _read_store_unlocked(_store_path(output_dir))
+    """Read ``<output_dir>/pack_escalations.json`` (empty dicts when absent, damaged or unreadable)."""
+    path = _store_path(output_dir)
+    try:
+        return _read_store_strict(path)
+    except (OSError, ValueError) as exc:
+        logger.warning("pre-escalation: could not read %s: %s", path, exc)
+        return {"packs": {}, "consults": {}}
 
 
 def get_pack_escalation(output_dir: str | Path | None, pack_id: str) -> PackEscalation | None:
@@ -293,7 +305,7 @@ def record_pack_escalation(output_dir: str | Path, escalation: PackEscalation) -
         escalated_at=escalation.escalated_at or utc_now_iso(),
     )
     with _store_locked(path):
-        store = _read_store_unlocked(path)
+        store = _read_store_for_update(path)
         payload = asdict(stamped)
         payload.pop("pack_id", None)
         store["packs"][stamped.pack_id] = payload
@@ -323,10 +335,15 @@ def get_consult(output_dir: str | Path | None, pr_url: str) -> SeniorConsult | N
 
 
 def _claim_consult(output_dir: str | Path, pr_url: str) -> bool:
-    """Atomically claim *pr_url* before calling the senior LLM; return ``False`` if already claimed or recorded."""
+    """Atomically claim *pr_url* before calling the senior LLM; return ``False`` if already claimed or recorded, or
+    when the store can't be read (a consult is paid for, and this PR may have had its one)."""
     path = _store_path(output_dir)
     with _store_locked(path):
-        store = _read_store_unlocked(path)
+        try:
+            store = _read_store_for_update(path)
+        except OSError as exc:
+            logger.warning("pre-escalation: no consult on %s, could not read %s: %s", pr_url, path, exc)
+            return False
         if pr_url in store["consults"]:
             return False
         store["consults"][pr_url] = {"status": "pending", "at": utc_now_iso()}
@@ -338,7 +355,7 @@ def _release_consult_claim(output_dir: str | Path, pr_url: str) -> None:
     """Release an in-flight pending claim for *pr_url* after a failed or empty consult."""
     path = _store_path(output_dir)
     with _store_locked(path):
-        store = _read_store_unlocked(path)
+        store = _read_store_for_update(path)
         entry = store["consults"].get(pr_url)
         if isinstance(entry, Mapping) and entry.get("status") == "pending":
             store["consults"].pop(pr_url, None)
@@ -361,7 +378,7 @@ def record_consult(output_dir: str | Path, consult: SeniorConsult) -> SeniorCons
         at=consult.at or utc_now_iso(),
     )
     with _store_locked(path):
-        store = _read_store_unlocked(path)
+        store = _read_store_for_update(path)
         payload = asdict(stamped)
         payload.pop("pr_url", None)
         store["consults"][stamped.pr_url] = payload
@@ -426,8 +443,8 @@ def _opened_outside_the_loop(output_dir: str | Path, pr_url: str) -> bool:
     from auditor import merge_poll, opened_pr_log
 
     m = re.fullmatch(r"https://github\.com/([^/]+/([^/]+))/pull/(\d+)", pr_url)
-    if not m:
-        return False
+    if not m:  # nobody can say whose it is, so it isn't closed
+        return True
     try:
         repos = {m[2], *(name for name, slug in merge_poll.list_poll_targets() if slug == m[1])}
     except (OSError, ValueError, yaml.YAMLError) as exc:  # nobody can say whose it is, so it isn't closed
@@ -469,6 +486,10 @@ def can_tier_up(
     have = {str(lb).strip().lower() for lb in labels if str(lb).strip()}
     if blocking := sorted(have & (pr_labels.TOUCHES | {pr_labels.HUMAN_ONLY})):
         return False, f"PR carries sensitive/human label(s): {', '.join(blocking)}"
+    try:  # before the PR is closed: a pack goes one tier up once, and only the store says whether it has
+        _read_store_strict(_store_path(output_dir))
+    except (OSError, ValueError) as exc:
+        return False, f"the escalation record can't be read, so the pack(s) may have been escalated already: {exc}"
     already = [pid for pid in cleaned_packs if is_pack_escalated(output_dir, pid)]
     if already:
         return False, f"pack(s) already escalated once: {', '.join(already)}"

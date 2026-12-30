@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,13 @@ def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8", *, m
 
     write_atomic(path, text, encoding=encoding, mode=_open_mode() if mode is None else mode, dir_fsync=False)
     fsync_dir_after_write(path)
+
+
+def set_aside(path: Path) -> Path:
+    """Rename a damaged state file, so the next write doesn't destroy what a person could still read out of it."""
+    aside = path.with_name(f"{path.name}.corrupt-{datetime.now(UTC):%Y%m%dT%H%M%SZ}")
+    path.replace(aside)
+    return aside
 
 
 def fsync_dir_after_write(path: str | Path) -> bool:

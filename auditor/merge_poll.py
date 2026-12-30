@@ -23,6 +23,7 @@ from argus_cortex.limits import TooLarge, read_response
 
 from auditor import http_credential, http_open
 from auditor.config import _bool_env
+from auditor.fsutil import set_aside
 from auditor.github_auth import github_token  # callers import it from here too
 from auditor.merge_state import (  # callers import the state helpers from here too
     StateUnreadable,
@@ -235,7 +236,7 @@ def poll_dev_tips(
     except StateUnreadable as exc:
         # Keep the unreadable file for a human (a failed rename raises: the poll fails, state untouched),
         # and start fresh. Tips are re-baselined, so merges since the last good poll aren't audited: say so.
-        aside = _set_aside(path)
+        aside = set_aside(path)
         logger.error("merge poll state unreadable (%s); kept as %s. Repos are re-baselined, so merges since "
                      "the last good poll are not audited", exc, aside.name)
         state = {"repos": {}, "updated_at": ""}
@@ -358,12 +359,6 @@ def _dispatch_failed(result: PollResult, name: str, exc: Exception, *, prefix: s
         result.refused.append({"repo": name, "error": str(exc)[:400]})
 
 
-def _set_aside(path: Path) -> Path:
-    aside = path.with_name(f"{path.name}.corrupt-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}")
-    path.replace(aside)
-    return aside
-
-
 def _save_repos(path: Path, snapshot: dict[str, Any], repos_state: dict[str, Any], branch: str) -> None:
     """Write the poll's own keys (``repos``, ``branch``) into the state as it is on disk now, under the lock:
     the merge worker (here or in the API container) records ``pending`` and ``audited`` in the same file
@@ -372,7 +367,7 @@ def _save_repos(path: Path, snapshot: dict[str, Any], repos_state: dict[str, Any
         try:
             disk = load_state(path, strict=True)
         except StateUnreadable as exc:
-            aside = _set_aside(path)
+            aside = set_aside(path)
             logger.error("merge poll state unreadable at save (%s); kept as %s, saved from this poll's copy",
                          exc, aside.name)
             disk = dict(snapshot)
