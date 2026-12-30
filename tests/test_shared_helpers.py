@@ -2,6 +2,7 @@
 argus-ci ref the repo runs carries it and no unexempted copy is left on dev."""
 from __future__ import annotations
 
+import inspect
 import json
 import subprocess
 import textwrap
@@ -166,8 +167,11 @@ def _helper_origin(obj: object, module: ModuleType) -> str:
     module-level check above passes while the implementation is another package's. A function or class names its
     own module; a plain constant (a tuple of labels, say) carries no such name, so its origin is the module it is
     bound in, which the checks above already proved is cortex's."""
-    origin = getattr(obj, "__module__", None)
-    return origin if isinstance(origin, str) and origin else getattr(module, "__name__", "")
+    if inspect.isclass(obj) or inspect.isfunction(obj) or inspect.isbuiltin(obj):
+        origin = getattr(obj, "__module__", None)
+        if isinstance(origin, str) and origin:
+            return origin
+    return getattr(module, "__name__", "")
 
 
 def test_every_registry_helper_is_one_cortex_ships() -> None:
@@ -232,6 +236,17 @@ def test_a_cortex_helper_that_is_no_callable_still_ships_with_its_module(monkeyp
     monkeypatch.setattr(fs, "LABELS", ("a", "b"), raising=False)
     monkeypatch.setattr(sh, "load_registry", lambda: {"cortex-copy": {"helpers": ["argus_cortex.fs.LABELS"]}})
     test_every_registry_helper_is_one_cortex_ships()  # no AssertionError
+
+
+def test_a_foreign_class_instance_uses_the_module_it_is_bound_in(monkeypatch) -> None:
+    class ForeignRegistry:
+        pass
+
+    from argus_cortex import fs
+
+    monkeypatch.setattr(fs, "REGISTRY", ForeignRegistry(), raising=False)
+    monkeypatch.setattr(sh, "load_registry", lambda: {"cortex-copy": {"helpers": ["argus_cortex.fs.REGISTRY"]}})
+    test_every_registry_helper_is_one_cortex_ships()  # the instance is bound in a cortex module
 
 
 def test_every_silencing_nosemgrep_form_is_a_copy_unless_it_names_the_rule_with_a_reason(suite, tmp_path: Path) -> None:
