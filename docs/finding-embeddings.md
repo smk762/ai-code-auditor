@@ -273,16 +273,27 @@ these limits:
 
 The stock `postgres:16` image has no `vector` extension. To turn the feature on for an existing database:
 
-1. `pg_dump -Fc` the database (keep the dump).
-2. Start `timescale/timescaledb-ha:pg16` (same major version) on a new volume and `pg_restore` into it.
-3. Point `DATABASE_URL` at it, run `alembic upgrade head` (or `ai-audit embeddings init` if already at head),
-   then `ai-audit embeddings backfill --dry-run` and `backfill`.
-4. Keep the old volume until a nightly run has passed on the new one.
+1. Stop everything that writes to it. A row written after the dump exists only in the old database.
+
+   ```bash
+   docker compose stop audit-api audit-web
+   systemctl --user list-units --plain --no-legend 'ai-audit-*.timer' | awk '{print $1}' > ~/ai-audit-timers.txt
+   xargs systemctl --user stop < ~/ai-audit-timers.txt
+   systemctl --user list-units 'ai-audit-*.service'   # wait until none is running
+   ```
+
+2. `pg_dump -Fc` the database (keep the dump).
+3. Start `timescale/timescaledb-ha:pg16` (same major version) on a new volume and `pg_restore` into it.
+4. Compare row counts with the old database, table by table. Then point `DATABASE_URL` at the new one, run `alembic upgrade
+   head` (or `ai-audit embeddings init` if already at head), then `ai-audit embeddings backfill --dry-run` and
+   `backfill`.
+5. Start the writers again: `docker compose up -d`, and
+   `xargs systemctl --user start < ~/ai-audit-timers.txt` (a glob would miss stopped timers).
+6. Keep the old volume until a nightly run has passed on the new one.
 
 When the database shares its Postgres with other applications, don't change the shared image. Give the audit DB
-its own `timescaledb-ha` container on another port, dump and restore only that database, compare row counts
-table by table, and switch `DATABASE_URL`. The old database stays where it was as the rollback, but it stops
-getting writes at the switch. This is how production moved on 2026-12-05: 15,654 findings matched exactly, the
+its own `timescaledb-ha` container on another port, and follow the same steps for that database only. The old
+database stays where it was as the rollback, but it gets no more writes. This is how production moved on 2026-12-05: 15,654 findings matched exactly, the
 API was down about 5 minutes, and the backfill of 5,865 packs took 62 s on a local model.
 
 To keep new packs embedded, set `AI_AUDIT_FINDING_EMBEDDER=ollama`, `AI_AUDIT_FINDING_EMBEDDINGS=1`, and an
