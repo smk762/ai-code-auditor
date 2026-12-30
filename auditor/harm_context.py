@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor import untrusted
+from auditor.diff_parser import split_lines
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,6 @@ MESSAGE_LIMIT = 4000
 FILES_LIMIT = 100
 TITLE_LIMIT = 200
 PACKS_LIMIT = 20
-COMMITS_LIMIT = 30
 _SHA_RE = re.compile(r"[0-9a-f]{7,64}")
 _FILE_RE = re.compile(r"^diff --git a/.* b/(.*)$")
 _PACK_LINE = re.compile(r"^Pack:[ \t]*(pack-[a-z0-9][a-z0-9-]*)[ \t]*$", re.MULTILINE | re.IGNORECASE)
@@ -150,7 +150,7 @@ def _git(path: Path, *args: str) -> str | None:
 def split_files(diff: str) -> list[tuple[str, str]]:
     """``[(path, that file's part of the diff)]`` in the diff's own order. Text before the first file is dropped."""
     sections: list[list[str]] = []
-    for line in diff.splitlines():
+    for line in split_lines(diff):
         if line.startswith("diff --git "):
             sections.append([line])
         elif sections:
@@ -213,7 +213,8 @@ def _title(output_dir: Path, pack_id: str) -> str:
 def pr_commits(candidate: dict[str, Any], output_dir: str | Path, *,
                mirrors: dict[str, Path] | None = None) -> list[dict[str, Any]]:
     """The PR's own commits that fix packs (their ``Pack:`` trailers), oldest first, each with the files it changes.
-    A hand-off asks for one commit per root cause, so this is what a label can name. Empty where the mirror can't say."""
+    A hand-off asks for one commit per root cause, so this is what a label can name: all of them, as a label naming one
+    left out would be refused. Empty where the mirror can't say."""
     from auditor.repo_paths import mirror_paths
 
     out = Path(output_dir)
@@ -222,8 +223,8 @@ def pr_commits(candidate: dict[str, Any], output_dir: str | Path, *,
     path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
     if not path or not _SHA_RE.fullmatch(merge_sha):
         return []
-    raw = _git(path, "log", "--reverse", "--no-merges", "--no-color", f"--max-count={COMMITS_LIMIT}", "--name-only",
-               "-z", "--format=%x01%H%x02%s%x02%B%x02", f"{merge_sha}^1..{merge_sha}", "--")
+    raw = _git(path, "log", "--reverse", "--no-merges", "--no-color", "--name-only", "-z",
+               "--format=%x01%H%x02%s%x02%B%x02", f"{merge_sha}^1..{merge_sha}", "--")
     got = []
     for chunk in (raw or "").split("\x01")[1:]:
         sha, subject, message, names = (chunk.split("\x02", 3) + ["", "", ""])[:4]

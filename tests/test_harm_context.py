@@ -170,6 +170,14 @@ def test_split_files_ignores_hunk_body_lines_that_look_like_headers() -> None:
     assert harm_context.split_files(removed)[0][0] == "src/app.py"
 
 
+@pytest.mark.parametrize("sep", ["\u2028", "\x85", "\x0c", "\x1c", "\r"])
+def test_only_git_s_own_line_ends_start_a_file(sep: str) -> None:
+    """Every other separator is content inside a line, so it can't start another file's section."""
+    line = f"+x = 1{sep}diff --git a/other.py b/other.py"
+    diff = f"diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -0,0 +1 @@\n{line}\n"
+    assert harm_context.split_files(diff) == [("app.py", diff.removesuffix("\n"))]
+
+
 def test_c_quoted_non_utf8_paths_keep_their_bytes() -> None:
     # core.quotepath writes a non-UTF-8 name as octal escapes. Two names that differ only in such a byte must not
     # decode to the same string, or every lookup keyed on the path (shared_files, ordered's "first" set) hits the
@@ -213,3 +221,19 @@ def test_the_prs_pack_commits_are_listed_oldest_first_with_their_files(tmp_path:
             harm_context.full_fix(rows, cid, wrong, out, mirrors={"demo": repo})
     assert harm_labels.add(cid, "harmful", by="token", fix=full, output_dir=out)["fix"] == second
     assert harm_labels.candidates(out)[0]["fix"] == second
+
+
+def test_a_pr_of_many_commits_lists_its_first_ones_too(tmp_path: Path) -> None:
+    repo, out = tmp_path / "demo", tmp_path / "out"
+    repo.mkdir()
+    out.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"a.py": "a\n"}, "start")
+    _git(repo, "checkout", "-q", "-b", "fix/many")
+    shas = [_commit(repo, {"a.py": f"{i}\n"}, f"fix {i}\n\nPack: pack-demo-{i}") for i in range(35)]
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #7", "fix/many")
+    url = "https://github.com/o/demo/pull/7"
+    (out / PRS_CACHE_NAME).write_text(json.dumps({"prs": [{"url": url, "merge_sha": _git(repo, "rev-parse", "HEAD").strip()}]}))
+    got = harm_context.pr_commits({"pr": url, "repo": "demo"}, out, mirrors={"demo": repo})
+    assert [c["sha"] for c in got] == shas
