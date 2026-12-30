@@ -422,8 +422,9 @@ def build_index(tree: Tree, ctx: Ctx) -> Index:
                 if isinstance(job, dict) and job.get("name") and str(job["name"]) != str(jid):
                     jobs.append(str(job["name"]))
                 for st in (job.get("steps") or []) if isinstance(job, dict) else []:
-                    if isinstance(st, dict) and (st.get("name") or st.get("run")):
-                        steps.append(str(st.get("name") or st.get("run")).strip().splitlines()[0][:160])
+                    text = str(st.get("name") or st.get("run") or "").strip() if isinstance(st, dict) else ""
+                    if text:  # a whitespace-only name or run has no first line: skip the step, not the repo
+                        steps.append(text.splitlines()[0][:160])
         workflows.append({"path": f, "name": str(doc.get("name") or "") if isinstance(doc, dict) else "",
                           "jobs": jobs, "steps": steps})
     ci = read_ci(tree, ctx)

@@ -81,6 +81,13 @@ ROOTLESS_KINDS = _NO_TITLE_MATCH_KINDS
 ROOT_EXAMPLE_ASK = ("Copied code? If the flagged code copies a pattern from elsewhere in the repo, fixed or not, say so "
                     "in this pack's feedback: category `root_example`, `copied_from` the `path:line` of the original, "
                     "so the root gets fixed, not only this copy.")
+# A rule of one repo's own tests that a pack fails on before anyone has said it: the private-access guard
+# (tests/test_private_access_guard.py) failed 213 cheaper models' first patches by 2026-12-30.
+_REPO_TEST_ASKS = {
+    "ai-code-auditor": ("Tests must not add access to private names (`_name` imported, read, called or patched): go "
+                        "through a route, the CLI, a public function or a config env var. Patching a seam that runs "
+                        "git, the network or a model is fine."),
+}
 _STRUCTURE_GUIDANCE = """## How to fix structure
 Fix it from first principles, not with the smallest diff:
 - Which layer should each module be at, and who may use whom? For a private name: why does the other module
@@ -308,6 +315,8 @@ class AgentCodingPack:
         lines.extend(["", "## Done means", f"- {self.done_means()}"])
         if self.kind not in ROOTLESS_KINDS:
             lines.append(f"- {ROOT_EXAMPLE_ASK}")
+        if ask := _REPO_TEST_ASKS.get(repo):
+            lines.append(f"- {ask}")
         if self.kind == "class_guard" and (cov := (self.governance or {}).get("class_coverage")):
             from auditor.class_coverage import coverage_brief
 
@@ -400,6 +409,7 @@ class AgentCodingPack:
             untrusted.block("\n".join(data)),
             f"Done: {self.done_means(short=True)}",
             *([_PYTHON_ASK_SHORT] if self.requires_python() else []),
+            *([ask] if (ask := _REPO_TEST_ASKS.get((self.repo or {}).get("name", ""))) else []),
         ])
 
     def attempts(self) -> list[dict[str, Any]]:

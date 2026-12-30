@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fixer_eval_run as fr
 
-from auditor import agent_box
+from auditor import agent_box, limits
 
 
 def _network(cmd: list[str], options: dict[str, str] = agent_box.ISOLATED) -> str:
@@ -53,6 +53,22 @@ def test_up_returns_once_the_proxy_stays_running(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(fr.time, "monotonic", lambda: float(next(clock)))
     fr.up(_args(tmp_path), "claude-opus-5-5")
     assert sum(c[:2] == ["docker", "inspect"] for c in calls) >= 2  # polled through the settle window
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_the_proxy_reads_the_hosts_own_spend_caps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, there: bool) -> None:
+    """Without the mount the proxy meters against the default caps, whatever the host's own file says."""
+    local = tmp_path / "limits" / "limits.yaml"
+    local.parent.mkdir()
+    if there:
+        local.write_text("spend:\n  total_usd: 1\n", encoding="utf-8")
+    monkeypatch.setenv(limits.LOCAL_ENV, str(local))
+    calls = _docker(monkeypatch, tmp_path, running="true\n")
+    monkeypatch.setattr(fr, "wait_running", lambda name: None)
+    fr.up(_args(tmp_path), "claude-opus-5-5")
+    [run] = [c for c in calls if c[:2] == ["docker", "run"]]
+    assert (f"{local.parent}:/limits:ro" in run) is there
+    assert (f"{limits.LOCAL_ENV}=/limits/limits.yaml" in run) is there
 
 
 def test_up_refuses_a_network_with_a_host_address(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

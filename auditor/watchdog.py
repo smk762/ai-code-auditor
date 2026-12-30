@@ -422,7 +422,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
             out.append(Check(f"spend:{acc}:cap", "fail",
                              f"{_usd(spent)} spent this budget month, at or over its {_usd(cap)} cap "
                              f"({key}): its calls are refused until the {reset} reset",
-                             f"Raise {key} in config/limits.yaml if the spend is meant", alert_key="over"))
+                             f"Raise {key} in {limits.LOCAL_DEFAULT} if the spend is meant", alert_key="over"))
             continue
         hit = (f"reaching the cap ~{today + timedelta(days=math.ceil((cap - spent) / per_day))}"
                if projected >= cap else f"within {margin:g}% of the cap")
@@ -430,7 +430,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
                          f"{_usd(spent)} of its {_usd(cap)} cap ({key}) spent this budget month; at "
                          f"{_usd(per_day)}/day (its 7-day burn) it heads for {_usd(projected)} by the {reset} "
                          f"reset, {hit}",
-                         f"Find the lane that is burning (ai-audit budget), or raise {key} in config/limits.yaml if "
+                         f"Find the lane that is burning (ai-audit budget), or raise {key} in {limits.LOCAL_DEFAULT} if "
                          "the use is meant: at the cap every call to it is refused", alert_key="near"))
 
     for acc, (at, usd, spent) in sorted(readings.items()):
@@ -1116,14 +1116,14 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     for _, row in sorted(rows, key=lambda r: r[0]):
         pick = row["pick"] if isinstance(row.get("pick"), dict) else {}
         repo = str(row.get("repo") or pick.get("repo") or "")
+        tokens = row["tokens"] if isinstance(row.get("tokens"), dict) else {}
         if row.get("box_refused"):
             boxed.setdefault(repo, []).append(row)
-        elif row.get("box") and (row.get("cost_usd") or row.get("refused")):  # it started, whatever became of it
+        elif row.get("box") and (row.get("cost_usd") or row.get("refused") or any(tokens.values())):  # it started, whatever became of it
             boxed.pop(repo, None)
         model = str(row.get("model") or MODEL)
         local = provider_of(model) == LOCAL
         run = runs.setdefault(LOCAL if local else account_of(model), [])
-        tokens = row["tokens"] if isinstance(row.get("tokens"), dict) else {}
         if _ended_night(row) or row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
             run.append(row)
         elif worked_usd(row) or local and any(tokens.values()):  # it answered: that clears the provider, and of a model that failed only itself

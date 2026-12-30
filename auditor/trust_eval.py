@@ -215,8 +215,11 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                         len(controls) if fresh else 0, stale))
 
     # ── #52 trust metrics ──
+    from auditor import trust_metrics
+
     rc = t.get("recurrence") or {}
-    rate, share = rc.get("rate"), regressed_share or {}
+    recent, trend = rc.get("recent") or {}, rc.get("recent_30") or {}
+    rate, share = recent.get("rate"), regressed_share or {}
     if rate is not None and "share" in share:
         value = round(rate * share["share"], 4)
         lo, hi = share.get("ci95") or (None, None)
@@ -224,14 +227,17 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                 + (f"; share 95% CI {lo:.0%}-{hi:.0%}" if lo is not None else "") + ")")
     else:
         value, note = rate, share.get("why", "")
+    # the slower readings, so a slow decline or a late failure isn't lost with the short window
+    beside = [f"{name} {r:.2%} matched" for name, r in ((f"last {trend.get('days')} days", trend.get("rate")),
+                                                        ("all time", rc.get("rate"))) if r is not None]
+    note = "; ".join(x for x in (note, ", ".join(beside)) if x)
     gates.append(Gate("trust.regressed", "trust metrics", 52,
-                      "Resolved packs whose defect came back (the same defect, not another in the same area: the "
+                      f"Fixes that reached dev {trust_metrics.SETTLE_DAYS} to {trust_metrics.GATE_DAYS} days ago whose defect "
+                      f"came back within {trust_metrics.SETTLE_DAYS} days (the same defect, not another in the same area: the "
                       "matcher's rate times its hand-measured same-defect share; fleet-wide, every attribution: the "
                       "trust ranks' effectiveness rate is per agent and tier, verified PRs only)", "<=", 0.05, 50)
-                 .judge(value, int(rc.get("observed") or 0), note))
+                 .judge(value, int(recent.get("observed") or 0), note))
     prs = t.get("agent_prs") or {}
-    from auditor import trust_metrics
-
     gates.append(Gate("trust.reverted", "trust metrics", 52,
                       f"Agent fix PRs reverted at any time since merge (mature PRs only: merged "
                       f"{prs.get('mature_days') or trust_metrics.mature_days()}+ days ago; fleet-wide: in the trust ranks one "

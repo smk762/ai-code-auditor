@@ -780,7 +780,8 @@ def test_the_boxed_docker_client_keeps_the_hosts_docker_config(tmp_path, monkeyp
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-x")
     monkeypatch.setenv(agent_box.BASE_URL_VAR, "https://h.dev")
     monkeypatch.setattr(agent_box, "push_token", lambda _slug: "ghs_x")
-    _argv, env = pack_loop.box_command(box, "sh", ["-p", "x"], token="aat_x", billing="api")
+    _argv, env = agent_box.session_command(box, "sh", ["-p", "x"], token="aat_x", billing="api", settings="s.json",
+                                           host_env={}, cache_ttl="1h")
     assert env["HOME"] == agent_box.BOX_HOME  # the box's, passed on by name
     assert env["DOCKER_CONFIG"] == str(Path.home() / ".docker")  # the client still finds the host's context
 
@@ -959,7 +960,7 @@ def test_a_box_session_that_fails_before_it_starts_is_refused(tmp_path, monkeypa
     def no(*_a, **_k):
         raise OSError("disk full")
 
-    monkeypatch.setattr(pack_loop, "box_command", no)
+    monkeypatch.setattr(agent_box, "session_command", no)
     res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, box=box)
     assert res["box_refused"] and res["box_fault"] and res["is_error"] and "disk full" in res["result"]
     monkeypatch.setattr(pack_loop, "session_settings", no)

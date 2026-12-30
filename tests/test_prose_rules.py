@@ -116,6 +116,13 @@ def test_a_rule_citing_a_test_on_dev_is_enforced_and_one_citing_a_missing_test_i
     assert not gone["checks"]
 
 
+def test_a_whitespace_only_workflow_step_is_skipped_and_the_others_still_count() -> None:
+    blank = 'name: Blank\njobs:\n  b:\n    steps:\n      - run: "\\n"\n      - name: "  "\n        run: echo ok\n'
+    r = _by_text(_assess({"CLAUDE.md": CLAUDE, **TESTS, ".github/workflows/blank.yml": blank}))
+    assert r["A push to main"]["checks"][0] == {"kind": "workflow", "ref": "Branch rules",
+                                                "where": ".github/workflows/branch.yml"}
+
+
 def test_lint_codes_and_workflows_are_checks_when_configured() -> None:
     r = _by_text(_assess({"CLAUDE.md": CLAUDE, **TESTS}))
     assert r["A lint-silenced except"]["checks"][0]["kind"] == "lint"

@@ -349,7 +349,7 @@ agents:
     operations:
       look_at: |
         Each run: open specialist packs routed by config/routing.yaml and config/comparisons.yaml across enabled repos,
-        respecting repo opt-ins, spend caps in config/limits.yaml, agent-box isolation, and per-file concurrency locks.
+        respecting repo opt-ins, spend caps (docs/cost-control.md), agent-box isolation, and per-file concurrency locks.
       ask_first: Raising spend caps, merging PRs outside the server autonomy route, or modifying germline configs.
     cadence:
       every_hours: 24

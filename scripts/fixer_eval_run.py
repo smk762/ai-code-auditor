@@ -28,7 +28,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
-from auditor import agent_box
+from auditor import agent_box, limits
 from auditor import fixer_eval_stats as stats
 from auditor.fixer_eval import (
     ARMS,
@@ -150,7 +150,11 @@ def network() -> None:
 def up(args: argparse.Namespace, models: str) -> None:
     network()
     subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
-    # The proxy's spend caps come from config/limits.yaml in the mounted checkout (/src), like the host's.
+    # The proxy's spend caps are the host's: config/limits.yaml in the mounted checkout (/src), and the host's own
+    # limits file, by its directory, so an edit saved by a rename is read too.
+    local = limits.local_path().resolve()
+    caps = (["-v", f"{local.parent}:/limits:ro", "-e", f"{limits.LOCAL_ENV}=/limits/{local.name}"]
+            if local.exists() else [])
     subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", "-e",
                     f"FIXER_MODEL={models}", "-e", f"FIXER_TOTAL_USD={args.total_usd}", "-e",
                     f"FIXER_RUN_USD={args.run_usd}", "-e", "AI_AUDIT_SPEND_DB=/ledger/llm_spend.db",
@@ -159,8 +163,8 @@ def up(args: argparse.Namespace, models: str) -> None:
                     # the default bridge too (its route out), where the host and other containers reach it,
                     # so it serves only requests that carry FIXER_PROXY_KEY.
                     "-e", "FIXER_PROXY_BIND=0.0.0.0", "-e", "FIXER_PROXY_KEY", "-v",
-                    f"{SRC}:/src:ro", "-v", f"{args.ledger}:/ledger", "-w", "/src", "--entrypoint", "python", IMAGE,
-                    "-m", "auditor.fixer_proxy"], check=True, timeout=_DOCKER_TIMEOUT_S,
+                    f"{SRC}:/src:ro", "-v", f"{args.ledger}:/ledger", *caps, "-w", "/src", "--entrypoint", "python",
+                    IMAGE, "-m", "auditor.fixer_proxy"], check=True, timeout=_DOCKER_TIMEOUT_S,
                    env={**os.environ, "FIXER_PROXY_KEY": proxy_key()})
     subprocess.run(["docker", "network", "connect", NET, PROXY], check=True, timeout=_DOCKER_QUICK_TIMEOUT_S)
     wait_running(PROXY)

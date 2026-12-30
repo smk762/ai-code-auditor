@@ -2,12 +2,15 @@
 # code defaults; nothing reads these from the environment any more (an old AI_AUDIT_* variable for one is
 # ignored, with a warning naming it).
 #
-# - A missing key, or a missing/unreadable file, takes the code default. A bad value (not a number, negative, out
+# - Spend caps: this file holds only the code defaults, as documentation. A host's own go in
+#   ~/.config/ai-code-auditor/limits/limits.yaml, outside git: same layout, only the keys that differ, `spend` only.
+#   A budget is not committed here (tests/test_limits.py).
+# - A missing key, or a missing file, takes the code default. A bad value (not a number, negative, out
 #   of range, an unknown key) stops the process with LimitsError when the file is loaded.
 # - Dollar caps: `null` = no cap; `0` = a cap of nothing (every call in it is refused).
-# - An audit profile's own limits.yaml is laid over this one key by key; it can't set spend.total_usd,
+# - An audit profile's own limits.yaml is laid over both key by key; it can't set spend.total_usd,
 #   spend.reset_day or spend.providers (its own cap is budget_usd in its profile.yaml).
-# - Values are this host's hand-tuned ones where they differ from the code default (noted "default N").
+# - Values outside `spend` are hand-tuned where they differ from the code default (noted "default N").
 #   Edits apply on the next read, no restart needed. `ai-audit budget` shows the spend caps in force.
 
 spend:
@@ -15,96 +18,72 @@ spend:
   reset_day: 1
   # USD a budget month for Anthropic (and manual ledger entries) across every lane. Mirrors the Console workspace
   # limit, so a spent Claude budget doesn't stop an outside model. Anthropic has no entry under providers:
-  # this is its cap. Default 190.
-  total_usd: 800   # raised 2026-12-24 for the rest of December; was 700 from 2026-12-22, 600 from 2026-12-17,
-                   # 400, 305 before 2026-12-10; to be scaled back in January (#501)
+  # this is its cap.
+  total_usd: 190
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
-    gemini_usd: 250  # Google Gemini; was 30, 100 from 2026-12-16 for Carbon/Hydrogen/Flash comparison arms, 150 from
-                     # 2026-12-22 for the finders mix, 250 from 2026-12-24 (about $16 a day); to be scaled back in
-                     # January (#501)
-    xai_usd: 850     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
-                     # usage, not the bill; was 110 from 2026-12-10, 250 from 2026-12-19,
-                     # 400 from 2026-12-20 so one-off bursts leave the nightly loop its share,
-                     # 750 from 2026-12-22 for the finders mix beside the fix loop, 850 from 2026-12-24 (about $36 a
-                     # day); to be scaled back in January (#501)
+    gemini_usd: 10   # Google Gemini
+    xai_usd: 10      # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
+                     # usage, not the bill
     openai_usd: 10   # OpenAI
     # Hosted platforms (#571): a model they serve is their spend, whoever made it (vertex_ai/claude-… is Vertex's,
-    # not Anthropic's). 0 refuses every call: none is used today. Default 0.
+    # not Anthropic's). 0 refuses every call.
     vertex_usd: 0       # Google Vertex AI
     bedrock_usd: 0      # AWS Bedrock
     azure_usd: 0        # Microsoft Azure
-    openrouter_usd: 25  # OpenRouter: from 2026-12-24, for the model taste (auditor/model_taste.py), low-openrouter-1
-                        # and hand runs on real packs; $25 of credit bought that day, and the key's own limit is $25
+    openrouter_usd: 0   # OpenRouter
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
-    pack_loop_usd: 950      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
-                            # 150 from 2026-12-10, 250 from 2026-12-18 for a large Grok run after the Grok plan
-                            # moved to Ultra, 450 from 2026-12-19 with three sessions at once, 650 from
-                            # 2026-12-20 so one-off Grok bursts leave the nightly its share, 950 from 2026-12-24 so it
-                            # lasts the month; re-evaluated in January (#501)
-    audit_usd: 30           # merge/sync audits, and the PR-time diff audit (#617). Default 15
-    audit_batch_usd: 375    # the nightly batch review. Default 100; was 200, raised 2026-12-22 for the finders mix;
-                            # to be scaled back in January (#501)
+    pack_loop_usd: 60       # the nightly pack loop's headless sessions (#412), API-billed ones only
+    audit_usd: 15           # merge/sync audits, and the PR-time diff audit (#617)
+    audit_batch_usd: 100    # the nightly batch review
     conductor_usd: 80       # the night conductor's tasks
-    wiki_usd: 150           # the generated repo wiki. Default 30
-    classes_usd: 25         # the LLM finding classifier (#53); was 15,
-                            # raised 2026-12-10; kept for the rest of December, re-evaluated in January (#501)
-    prose_rules_usd: 15      # `ai-audit prose-rules --llm`. Default 2
+    wiki_usd: 30            # the generated repo wiki
+    classes_usd: 5          # the LLM finding classifier (#53)
+    prose_rules_usd: 2      # `ai-audit prose-rules --llm`
     fixer_eval_usd: 50      # scripts/fixer_eval_run.py (#167)
-    hunter_loop_usd: 25     # the conductor's tool-loop hunters and scripts/hunter_eval.py (#210); was 15,
-                            # raised 2026-12-10; kept for the rest of December, re-evaluated in January (#501)
-    hunter_weekly_usd: 25   # the weekly bughunt (`ai-audit hunt-weekly`); was 15, raised 2026-12-24 for the last hunt of
-                            # December; to be scaled back in January (#501)
-    pr_scanner_usd: 140     # the cleanup crew's sessions (auditor/pr_scanner.py); its day cap is pr_scanner_day_usd; was
-                            # 60, raised 2026-12-24 to last the month; to be scaled back in January (#501)
+    hunter_loop_usd: 15     # the conductor's tool-loop hunters and scripts/hunter_eval.py (#210)
+    hunter_weekly_usd: 15   # the weekly bughunt (`ai-audit hunt-weekly`)
+    pr_scanner_usd: 60      # the cleanup crew's sessions (auditor/pr_scanner.py); its day cap is pr_scanner_day_usd
     issues_audit_usd: 25    # issues_audit_bot (auditor/issues_audit.py); one run's cap is issues_audit_run_usd
     harm_council_usd: 5     # the harm council's suggestions (`ai-audit harm-council run`, auditor/harm_council.py)
-    pr_audit_usd: 20        # the pre-merge audit trial (#617, auditor/pr_audit.py): about $0.35 a day when priced on
-                            # 2026-12-24. Its own lane, so it can't spend the post-merge audits' budget, which measure it
+    pr_audit_usd: 20        # the pre-merge audit trial (#617, auditor/pr_audit.py). Its own lane, so it can't spend the
+                            # post-merge audits' budget, which measure it
     recurrence_usd: 0       # the pairwise recurrence judge (#336), retired by #415: set a cap to run it again
   # USD one night of `ai-audit pack-loop --nightly` (ai-audit-pack-loop.service) may spend on each model provider's
   # sessions, each counted on its own; null = that provider runs none (anthropic null: the loop doesn't run).
-  # Default null. An outside provider's sessions also count toward its monthly cap under providers: above.
+  # An outside provider's sessions also count toward its monthly cap under providers: above.
   pack_loop_night_usd:
-    anthropic: 10   # Claude Code sessions
-    xai: 50         # Grok fix-loop sessions (auditor/fix_loop.py); the month cap under providers: still binds. Was 5,
-                    # 25 from 2026-12-10 (Grok's LOW share is 50%), 50 from 2026-12-18 (Grok plan now Ultra); kept
-                    # for the rest of December, re-evaluated in January (#501)
-    gemini: 20      # Gemini fix-loop sessions: raised 2026-12-16 from 5 for 25% Carbon/Hydrogen/Flash shares
-    openai: null    # no OpenAI model takes packs
-    openrouter: 3   # OpenRouter, every model it serves together (owner, 2026-12-24): the nightly loop deals it
-                    # low-openrouter-1's sample and low-luna-1's Luna packs (config/comparisons.yaml), about $0.01 to
-                    # $0.03 a session; a run by hand (`pack-loop --model openrouter/…`, or --assign) has it whole, with
-                    # the CI and review sessions of those PRs. Sessions side by side share it: each one's cap is its part of what is left.
-                    # The month cap above binds both.
+    anthropic: null   # Claude Code sessions
+    xai: null         # Grok fix-loop sessions (auditor/fix_loop.py)
+    gemini: null      # Gemini fix-loop sessions
+    openai: null      # no OpenAI model takes packs
+    openrouter: null  # OpenRouter, every model it serves together; a run by hand (`pack-loop --model openrouter/…`, or
+                      # --assign) has it whole, with the CI and review sessions of those PRs. Sessions side by side
+                      # share it: each one's cap is its part of what is left
   # USD one night's batch review may spend on each outside model provider of its mix (jobs.batch_review in
   # config/models.yaml), apart from the fix loop's night budget above; the provider's monthly cap binds both. Units past
   # it wait for their own model, security-relevant ones first in line: only a provider that is itself out hands units to
-  # the others. null = that provider reviews nothing, so its units wait for as long as it is in the mix. Default null.
+  # the others. null = that provider reviews nothing, so its units wait for as long as it is in the mix.
   # The night's units are counted at their estimate before any is sent. For Gemini that was three times the real cost on
   # 2026-12-23, so its share must be well above what it spends.
-  # Raised for December (xai was 3, then 8 from 2026-12-22; gemini 4, then 9); to be scaled back in January (#501).
   finder_night_usd:
-    xai: 12       # xAI (Grok)
-    gemini: 15    # Google Gemini
+    xai: null     # xAI (Grok)
+    gemini: null  # Google Gemini
     openai: null  # no OpenAI model reviews
   # USD of Anthropic's night budget above that `ai-audit compare run --nightly` (a comparison's fixed sample, run by
   # ai-audit-pack-loop.service before the nightly loop) may spend on Claude sessions; the nightly loop gets what it
-  # leaves. The run starts no session whose $3 cap would pass it, so 5 lets it spend about 2 (20 Haiku/Sonnet LOW
-  # sessions); outside providers' sessions come out of their own night budgets above, shared the same way.
-  # null: compare run starts no Claude session. Set for the LOW cheap-model test (2026-12-10).
-  compare_night_usd: 5
+  # leaves. The run starts no session whose cap (pack_loop_session_usd) would pass it; outside providers' sessions come
+  # out of their own night budgets above, shared the same way. null: compare run starts no Claude session.
+  compare_night_usd: null
   # USD cap of one pack-loop session (its --max-budget-usd): 1.5x the dearest session of the 2026-12-05 cost test.
   pack_loop_session_usd: 3
   # USD one night of `ai-audit pack-loop --nightly` may spend on Claude sessions on Claude's own MEDIUM and LOW packs, on
   # top of pack_loop_night_usd.anthropic, once that has no room for the next session: HIGH packs take nearly all of it.
-  # Never HIGH, CI or handed-over sessions; what is left doesn't carry over. null: nothing on top. Default null.
-  # Owner's decision of 2026-12-24, until the end of December: to be scaled back in January (#501), by setting it to null.
-  pack_loop_below_high_night_usd: 5
+  # Never HIGH, CI or handed-over sessions; what is left doesn't carry over. null: nothing on top.
+  pack_loop_below_high_night_usd: null
   # USD cap of one of those sessions. Of 165 API-billed Claude sessions on MEDIUM and LOW packs up to 2026-12-24 one cost
-  # more ($1.98, a PR but no resolve); the dearest that resolved its pack cost $1.38. No session starts that could pass the $5, so the
-  # $3 cap above would leave up to $3 of it unspent, this one up to $1.50. Default 1.5.
+  # more ($1.98, a PR but no resolve); the dearest that resolved its pack cost $1.38.
   pack_loop_below_high_session_usd: 1.5
   # USD one day (the host's clock) of the cleanup crew's three PR bots together (`ai-audit pr-scanner`, every 5
   # minutes) may spend on fix and review sessions of blocked agent PRs, every provider's together, each capped at pack_loop_session_usd;

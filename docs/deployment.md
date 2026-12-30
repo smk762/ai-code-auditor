@@ -260,7 +260,7 @@ In a profile:
   Activation points `AI_AUDIT_AUTONOMY_CONFIG` at that file; outside a profile the variable is honoured only when it
   names the checkout's `config/autonomy.yaml`, and any other path refuses every merge, tag and trust recompute.
 - Spend is tagged with the profile in the shared ledger. Its lanes are its own, it stops at `budget_usd`, and it
-  still counts toward `spend.total_usd` in `config/limits.yaml`. `ai-audit --profile <name> budget` shows it, and the default
+  still counts toward the host's `spend.total_usd` ([cost control](cost-control.md)). `ai-audit --profile <name> budget` shows it, and the default
   `ai-audit budget` lists every profile's total.
 
 A nightly timer per profile runs `repo-run --sync-mirrors --batch` from the template units
@@ -280,7 +280,9 @@ and fetches with the timer host's git credentials.
 `POST /audit/autonomy/merge {repo, pr}` (#546 task 5, `auditor/server_merge.py`) merges an agent's PR with the
 server's own GitHub identity when decide (or a person's merge grant) allows it, CI is green on the head it judged,
 the repo's CI is a merge signal and no person holds the PR (the `needs-human` label, a review requesting changes, an
-unresolved review thread). The trust policy page (`/ui/trust/policy`) lists every condition. Two things make it
+unresolved review thread). The trust policy page (`/ui/trust/policy`) lists every condition. In a repo the
+landing queue takes by rank (`config/landing_queue.yaml`: `by_rank`) the route hands the PR to the queue instead, which
+asks the same conditions again and merges it with the same identity. Two things make it
 the only automated way into `dev`, and both are the owner's to set up: nothing in this repo changes a GitHub setting.
 They do not make it the only way in: the owner's bypass and the cases listed under "What is not the route" below
 are outside it.
