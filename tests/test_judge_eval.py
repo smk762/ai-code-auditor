@@ -692,3 +692,15 @@ def test_resume_refuses_a_sample_case_that_cannot_be_named(tmp_path: Path, monke
     assert mod._case_ids([{"set": "real", "pack": "p", "unit": "u"}]) == [("real", "p", "u")]
     with pytest.raises(ValueError, match="not an object"):
         mod._case_ids(["not-a-case"])
+
+
+def test_labels_from_checklist_does_not_capture_next_line_when_label_empty() -> None:
+    from auditor import judge_eval
+
+    checklist = (
+        "### Case 1\n"
+        "`pack-demo-abc123`\n"
+        "-> label:\n"
+        "real issue discussed on next line\n"
+    )
+    assert judge_eval.labels_from_checklist(checklist) == {}

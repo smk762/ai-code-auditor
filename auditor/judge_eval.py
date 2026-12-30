@@ -49,8 +49,8 @@ REAL, FALSE = "real", "false"
 EXPECTED = {REAL: "real", FALSE: "false_positive"}
 VERDICTS = ("real", "latent", "false_positive", "unclear")  # latent: the repo-reading judge's (#661)
 _LABEL_CASE = re.compile(r"^`(pack-[\w.-]+)`", re.MULTILINE)
-_LABEL_LINE = re.compile(r"^->\s*label:\s*(\S*)", re.MULTILINE)
-_REPRO_LINE = re.compile(r"^->\s*repro tests the finding\?[^:]*:\s*(\S*)", re.MULTILINE)
+_LABEL_LINE = re.compile(r"^->[ \t]*label:[ \t]*(\S+)", re.MULTILINE)
+_REPRO_LINE = re.compile(r"^->[ \t]*repro tests the finding\?[^:]*:[ \t]*(\S+)", re.MULTILINE)
 _SHA = re.compile(r"[0-9a-f]{40}")
 
 
