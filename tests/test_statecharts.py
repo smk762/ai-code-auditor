@@ -75,6 +75,15 @@ def test_an_anchor_left_only_in_else_or_finally_prose_does_not_count(tmp_path, m
                                "return 5", "else:", "pass", "finally:", "pass"])
 
 
+@pytest.mark.parametrize("pseudo", ["CLAIMABLE", "[*]"])
+def test_render_refuses_a_pseudo_state_as_an_edge_target(monkeypatch, pseudo: str) -> None:
+    """Only a source is expanded (CLAIMABLE) or drawn as the start ([*]): as a target either would draw a state no
+    pack can be in."""
+    monkeypatch.setattr(gen, "EDGES", (*gen.EDGES, ("claimed", pseudo, "agent releases the claim")))
+    with pytest.raises(SystemExit, match="edge names .*, not a pack status"):
+        gen.render()
+
+
 def test_render_refuses_when_every_status_is_claimable(monkeypatch) -> None:
     """lifecycle reads CLAIMABLE_STATUSES from agent_pack. If nothing is held, note right of held[-1] must
     SystemExit like the other consistency checks, not IndexError."""
