@@ -291,7 +291,8 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         *[f"{i}. {step}" for i, step in enumerate(steps, start=2)],
         f"{len(steps) + 2}. Then the next pack, from step 1. A pack you gave feedback on and released is not "
         "offered to you again: the server knows it from your token (`held_back` counts them), so it needn't go into "
-        "skip. Only a pack whose claim in step 2 got a 409, or that you left without feedback, goes into skip, and "
+        "skip. A pack goes into skip when its claim in step 2 got a 409, when you left it without feedback or with only a "
+        "root_example report, or when it is offered to you again all the same. "
         f"skip takes at most {MAX_SKIP} ids (`skip_dropped` says how many it ignored).",
         "",
         "Stop when any of these holds, and say which:",

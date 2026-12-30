@@ -349,3 +349,10 @@ def test_the_curl_for_the_next_pack_sends_the_askers_token() -> None:
 
     flat = " ".join(clear_packs.instructions("https://audit.example", repo=REPO)["prompt"].split())
     assert f'curl -s {work.AUTH_HEADER} "https://audit.example/audit/work/next?' in flat
+
+
+def test_the_text_sends_a_pack_the_server_does_not_hold_into_skip() -> None:
+    """A root_example report is no give-up, so the server offers that pack again: the text has to send it into skip, or
+    the loop is handed the same pack without end."""
+    flat = " ".join(clear_packs.instructions("https://audit.example", repo=REPO)["prompt"].split())
+    assert "with only a root_example report, or when it is offered to you again all the same" in flat
