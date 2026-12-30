@@ -64,7 +64,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 from auditor import check_runs, fsutil, landing_entries, pr_labels, server_merge
-from auditor.landing_entries import BLOCKING, NOT_BY_RANK, PARKED, Config, load_config, when
+from auditor.landing_entries import BLOCKING, NOT_BY_RANK, PARKED, UNPROVEN, Config, load_config, when
 from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -201,6 +201,15 @@ class _Pr:
                 **({"by_rank": True} if self.by_rank else {})}
 
 
+# What gets a PR past a blocking label, for the comment that turns its approval down.
+_WAY_PAST = (
+    (UNPROVEN, "The evidence labels go by themselves once validate_patch proves this change. Taken off by hand they come "
+               "back, so a person who wants it without that proof merges it on GitHub"),
+    (frozenset({pr_labels.NEEDS_HUMAN}), f"A person takes `{pr_labels.NEEDS_HUMAN}` off before approving, and adds "
+                                         f"`{pr_labels.HOLD_LIFTED}` if a touches-* label is on, or it comes back"),
+)
+
+
 def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
     """The PR and whether its label is an approval of the commit it has now."""
     p = _Pr(int(node["number"]), str(node["headRefOid"]), str(node["title"]))
@@ -228,7 +237,8 @@ def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
     since = {(e.get("label") or {}).get("name", "").lower(): when(e["createdAt"]) for e in events}  # its newest time on
     if before := sorted(x for x in blocking if x not in since or since[x] <= at):
         p.verdict, p.code, p.why = _LEAVES, "blocked", (
-            f"it was labelled {', '.join(before)} when it was approved, and that has to be off first")
+            f"it was labelled {', '.join(before)} when it was approved" + "".join(
+                f". {say}" for names, say in _WAY_PAST if not names.isdisjoint(before)))
         return p
     commit = node["commits"]["nodes"][0]["commit"]
     runs = [when(s["createdAt"]) for s in commit["checkSuites"]["nodes"]

@@ -13,7 +13,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, http_open, landing_queue, merge_trust, profile, server_merge, suspension
+from auditor import agent_tokens, audit_api, http_open, landing_queue, merge_trust, pr_labels, profile, server_merge, suspension
 
 ROOT = Path(__file__).resolve().parents[1]
 T0 = datetime(2026, 12, 30, 8, 0, tzinfo=UTC)
@@ -568,6 +568,22 @@ def test_once_the_blocking_label_is_off_a_new_approval_lands(world) -> None:
     p["events"].append(_label(at=1))
     world.run(2)
     assert world.hub.dev == ("c1",)
+
+
+def test_the_turn_down_says_what_gets_past_the_label_and_that_is_true(world) -> None:
+    """``needs-evidence`` taken off by hand comes back though the PR is approved, and ``needs-human`` doesn't with
+    ``hold-lifted`` on: what the labeller does decides which advice works."""
+    back = pr_labels.Verdict(want={"needs-evidence": "x", "test-env-error": "x", "needs-human": "x", "touches-auth": "x"},
+                             evidence_known=True)
+    assert pr_labels.plan([landing_queue.LABEL, "hold-lifted"], back)[0] == ["needs-evidence", "test-env-error"]
+    assert "needs-human" in pr_labels.plan(["touches-auth"], back)[0]
+    for n, name in enumerate(["needs-evidence", "needs-human", "waiting-for-pr"], 1):
+        world.hub.pr(n, events=[_label(name, at=-40), _label(at=-20)], labels=[landing_queue.LABEL, name])
+    world.run()
+    told = dict(world.told)
+    assert "merges it on GitHub" in told[1] and "hold-lifted" not in told[1]
+    assert "hold-lifted" in told[2] and "merges it on GitHub" not in told[2]
+    assert told[3] == "it was labelled waiting-for-pr when it was approved"
 
 
 def test_what_a_pr_touches_doesnt_block_it(world) -> None:

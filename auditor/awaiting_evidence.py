@@ -548,7 +548,8 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         # not when a person has put it on again since and this verdict keeps it
         if o.approval_ended and (_ends_approval(o) or pr_labels.APPROVED_TO_LAND not in had_lower):
             said += (f"\n\nThe approval came before the sweeper gave up on this commit, so `{pr_labels.APPROVED_TO_LAND}` was "
-                     "taken off. A person who wants the PR landed as it is puts it on again.")
+                     "taken off. The landing queue takes the PR again once this change is proven and a person approves it "
+                     "again; a person who wants it as it is merges it on GitHub.")
         hub.comment(slug, n, said)
     except Exception as exc:
         # The label change stuck and the comment did not. Put the selection back: what came off back on, and what
