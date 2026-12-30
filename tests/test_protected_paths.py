@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ast
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
 import fnmatch
 from dataclasses import replace
 from pathlib import Path
@@ -143,27 +145,41 @@ def _imports(*nodes: ast.AST) -> set[str]:
     return out - {""}
 
 
+def _module_level(body: Iterable[ast.AST]) -> Iterator[ast.AST]:
+    """Every statement that runs when the module loads: *body*, and what its ``if``, ``try``, ``with`` and loops hold."""
+    for n in body:
+        yield n
+        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield from _module_level(c for c in ast.iter_child_nodes(n)
+                                     if isinstance(c, (ast.stmt, ast.ExceptHandler, ast.match_case)))
+
+
 def _autonomy_routes(tree: ast.Module) -> list[ast.stmt]:
-    """The ``/audit/autonomy`` routes of the API and every top-level definition and import they use, followed through."""
-    defs: dict[str, ast.stmt] = {}
-    for n in tree.body:
+    """The ``/audit/autonomy`` routes of the API and every top-level definition and import they use, followed through. A
+    name bound twice (``try: import x``, ``except ImportError: x = None``) brings both."""
+    defs: dict[str, list[ast.stmt]] = defaultdict(list)
+    top = list(_module_level(tree.body))
+    for n in top:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            defs[n.name] = n
+            defs[n.name].append(n)
         elif isinstance(n, (ast.Assign, ast.AnnAssign)):
-            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-            defs |= {t.id: n for t in targets if isinstance(t, ast.Name)}
+            for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
+                if isinstance(t, ast.Name):
+                    defs[t.id].append(n)
         elif isinstance(n, ast.Import):
-            defs |= {(a.asname or a.name).split(".")[0]: ast.Import(names=[a]) for a in n.names}
+            for a in n.names:
+                defs[(a.asname or a.name).split(".")[0]].append(ast.Import(names=[a]))
         elif isinstance(n, ast.ImportFrom):
-            defs |= {a.asname or a.name: ast.ImportFrom(module=n.module, names=[a], level=n.level) for a in n.names}
+            for a in n.names:
+                defs[a.asname or a.name].append(ast.ImportFrom(module=n.module, names=[a], level=n.level))
     defs.pop("app")  # its start-up code serves every route
-    todo = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]
+    todo: list[ast.stmt] = [n for n in top if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                            and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]
     seen: list[ast.stmt] = []
     while todo:
         if (n := todo.pop()) not in seen:
             seen.append(n)
-            todo += [defs[x.id] for x in ast.walk(n) if isinstance(x, ast.Name) and x.id in defs]
+            todo += [d for x in ast.walk(n) if isinstance(x, ast.Name) for d in defs.get(x.id, [])]
     return seen
 
 
@@ -200,6 +216,29 @@ def test_the_walk_sees_each_way_a_gate_imports() -> None:
     assert {"auditor/server_merge.py", "auditor/server_tag.py", "auditor/merge_grants.py", "auditor/tag_grants.py",
             "auditor/auth.py"} <= got[AUDIT_API]  # the routes, and the person check they depend on
     assert "auditor/pack_gc.py" not in got[AUDIT_API]  # another route's
+
+
+def test_the_walk_sees_what_a_route_uses_from_inside_a_top_level_block() -> None:
+    tree = ast.parse("""
+app = FastAPI()
+try:
+    from auditor import server_merge as gate
+except ImportError:
+    from auditor import merge_grants as gate
+if FAST:
+    def helper():
+        from auditor import pack_gc
+        return gate
+else:
+    from auditor.auth import helper
+with warnings.catch_warnings():
+    import auditor.ui as unused
+@app.post("/audit/autonomy/merge")
+def merge():
+    return helper()
+""")
+    assert _imports(*_autonomy_routes(tree)) == {"auditor/server_merge.py", "auditor/merge_grants.py", "auditor/pack_gc.py",
+                                                 "auditor/auth.py"}
 
 
 def test_the_pre_merge_review_check_is_protected() -> None:
