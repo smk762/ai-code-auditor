@@ -723,6 +723,9 @@ class EvidenceHub:
     def labels(self, slug, number, *, add, remove):
         self.label_calls.append((number, add, remove))
 
+    def drop_label(self, slug, number, name):
+        return False
+
     def mark_ready(self, node_id):
         self.ready.append(node_id)
 
