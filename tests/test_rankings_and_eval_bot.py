@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from auditor import eval_bot, governance_surfaces, model_registry, rankings
+from auditor import eval_bot, governance_surfaces, model_registry, rankings, task_routing
 from auditor.profile import REPO_ROOT
 
 
@@ -307,6 +307,32 @@ def test_circuit_tripped_model_sorts_below_healthy_models(tmp_path: Path) -> Non
     assert group["recommended_primary"]["model"] == "claude-haiku-5-5"
     assert group["recommended_standby"] is None
     assert rep["summary"]["tripped_models"] == ["cheap-tripped"]
+
+
+def test_a_breaker_trips_only_the_tier_it_was_tripped_in(tmp_path: Path) -> None:
+    """Read from the file ``task_routing`` writes, which names the tier ``tier`` and keeps the count in ``metrics``."""
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", [
+        _session_row(f"{sev}-{i}", agent="fix-loop:m", model="m", severity=sev, cost_usd=0.05, resolved=True)
+        for sev in ("LOW", "MEDIUM") for i in range(5)])
+    task_routing.evaluate_and_trip(tmp_path, task_type="bug_security", tier="LOW", agent="fix-loop:m",
+                                   consecutive_failures=5, n_completed=5, n_resolved=0)
+    (trip,) = rankings.load_routing_circuit(tmp_path)
+    assert (trip["severity"], trip["consecutive_failures"]) == ("LOW", 5)
+    groups = rankings.compute_rankings(tmp_path)["groups"]
+    assert {g["severity"]: g["ranked_models"][0]["circuit_tripped"] for g in groups} == {"LOW": True, "MEDIUM": False}
+
+
+@pytest.mark.parametrize("count", ["n/a", {"n": 5}, "nan"])
+def test_an_unreadable_failure_count_does_not_hide_the_trip(tmp_path: Path, count: object) -> None:
+    _write_circuit(tmp_path, {"tripped": {"m": {"tripped": True, "consecutive_failures": count}}})
+    (trip,) = rankings.load_routing_circuit(tmp_path)
+    assert trip["model"] == "m" and trip["consecutive_failures"] == 0
+
+
+@pytest.mark.parametrize("bounds", [{"since": "last week"}, {"until": "2026-13-01"}])
+def test_a_date_that_cannot_be_read_is_refused_not_ignored(tmp_path: Path, bounds: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match="must be an ISO date"):
+        rankings.compute_rankings(tmp_path, **bounds)
 
 
 def test_scoped_circuit_trip_does_not_match_unscoped_query(tmp_path: Path) -> None:

@@ -643,6 +643,14 @@ def _lookup_autonomy(
     return rank, harms
 
 
+def _failure_count(entry: Mapping[str, Any]) -> int:
+    """The failures in a row that tripped a breaker: under ``metrics`` as ``task_routing`` writes it. 0 when unreadable."""
+    metrics = entry.get("metrics")
+    raw = entry.get("consecutive_failures") or entry.get("failures") or (
+        metrics.get("consecutive_failures") if isinstance(metrics, Mapping) else 0)
+    return int(_safe_float(raw))
+
+
 def load_routing_circuit(output_dir: str | Path) -> list[dict[str, Any]]:
     """Read ``<output_dir>/routing_circuit.json`` (read-only) and return normalized tripped circuit entries."""
     path = Path(output_dir) / "routing_circuit.json"
@@ -693,7 +701,7 @@ def load_routing_circuit(output_dir: str | Path) -> list[dict[str, Any]]:
         model = str(entry.get("model") or "").strip()
         agent = str(entry.get("agent") or "").strip()
         task_type = str(entry.get("task_type") or "").strip().lower()
-        severity = str(entry.get("severity") or "").strip().upper()
+        severity = str(entry.get("severity") or entry.get("tier") or "").strip().upper()  # task_routing writes "tier"
         if not model and not agent and key:
             parts = key.split("|")
             if len(parts) == 3 and parts[0] in TASK_TYPES:
@@ -715,7 +723,7 @@ def load_routing_circuit(output_dir: str | Path) -> list[dict[str, Any]]:
                 "severity": severity,
                 "reason": str(entry.get("reason") or entry.get("error") or "circuit breaker tripped"),
                 "tripped_at": str(entry.get("tripped_at") or entry.get("since") or ""),
-                "consecutive_failures": int(entry.get("consecutive_failures") or entry.get("failures") or 0),
+                "consecutive_failures": _failure_count(entry),
             }
         )
     return tripped
@@ -833,6 +841,9 @@ def compute_rankings(
         raise ValueError(f"min_sample must be >= 1, got {min_sample}")
     if min_confident_n < 1:
         raise ValueError(f"min_confident_n must be >= 1, got {min_confident_n}")
+    for bound, given in (("since", since), ("until", until)):
+        if given and _parse_ts(given) is None:  # ignored, it would rank every run as if in the window
+            raise ValueError(f"{bound} must be an ISO date or time, such as 2026-12-01, got {given!r}")
 
     out_path = Path(output_dir)
     index = _load_pack_index(out_path)
