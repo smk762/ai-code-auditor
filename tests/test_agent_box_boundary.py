@@ -19,8 +19,11 @@ INSIDE = {"ensure_infra", "egress_hosts", "isolated_network", "prepare", "comman
 ALLOWED = {
     # the live isolation check starts boxes of its own to try to get out of them, with no credential in them
     "auditor/agent_box_probe.py": {"command", "box_env", "Box"},
-    # `ai-audit agent-box setup` and `check`, which a person runs: the network and proxy, by the module's own allowlist
-    "cli.py": {"ensure_infra", "egress_hosts"},
+    # `ai-audit agent-box setup` and `check`, which a person runs: the network and proxy, by the module's own allowlist,
+    # and whether the agent App's token can be minted
+    "cli.py": {"ensure_infra", "egress_hosts", "push_token", "bot_identity"},
+    # the offline fixer eval's own network, to its model proxy only
+    "scripts/fixer_eval_run.py": {"isolated_network"},
 }
 
 
