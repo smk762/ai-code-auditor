@@ -1279,18 +1279,29 @@ def get_work_next(
     repo: str = Query(..., min_length=1, max_length=200),
     severity: str = Query(default="all", max_length=20, description="critical, high, medium, low or all"),
     skip: str = Query(default="", max_length=40000, description="comma-separated pack ids this session passed over"),
+    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
 ) -> JSONResponse:
     """The next pack an interactive agent should take in *repo* (``clear_packs.next_pack``): the most severe one the
     nightly loop would pick, not in a fixed comparison sample still waiting for its arm, with its brief and how many
     are left per severity, or ``none`` with why. Read-only, no auth: it claims nothing (the claim route's
-    compare-and-set decides who gets a pack)."""
-    from auditor import clear_packs
+    compare-and-set decides who gets a pack). An agent token, when one is sent, only names the asker, so the packs
+    it gave up itself are held back; a token that is refused names nobody, and the answer is the one anyone gets.
+    ``skip_dropped`` is how many ids of *skip* were past ``clear_packs.MAX_SKIP`` and ignored."""
+    from auditor import agent_tokens, clear_packs
 
-    ids = [i for i in skip.split(",") if i.strip()][:clear_packs.MAX_SKIP]
+    given = [i for i in skip.split(",") if i.strip()]
+    ids = given[:clear_packs.MAX_SKIP]
     try:
-        res = clear_packs.next_pack(_output_dir(), repo.strip(), severity=severity, skip=ids)
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused:
+        grant = None
+    try:
+        res = clear_packs.next_pack(_output_dir(), repo.strip(), severity=severity, skip=ids,
+                                    agent=grant.agent if grant else "")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if len(given) > len(ids):
+        res["skip_dropped"] = len(given) - len(ids)
     if res.get("pack"):
         res["brief"] = bytes(get_agent_pack_brief(res["pack"]["id"]).body).decode("utf-8")
     return JSONResponse(res)

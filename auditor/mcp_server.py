@@ -266,8 +266,9 @@ async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical
                      skip: list[str] | None = None) -> dict[str, Any]:
     """The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop
     would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back
-    (a fixed comparison sample's packs, stale claims, your skip list). none says why there is nothing to take. It
-    claims nothing: claim it with pack_set_status, and on a 409 ask again with the pack in skip."""
+    (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list). none
+    says why there is nothing to take. It claims nothing: claim it with pack_set_status, and on a 409 ask again with
+    the pack in skip."""
     return (await _call(ctx, "GET", "/audit/work/next", params={
         "repo": repo, "severity": severity, "skip": ",".join(skip or [])})).json()
 
