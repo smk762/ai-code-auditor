@@ -1066,6 +1066,24 @@ def test_record_routing_outcome_chronological_sorting_and_undated_pre_reset_filt
     assert st_after.metrics["consecutive_failures"] == 1
 
 
+def test_a_reset_while_an_outcome_is_recorded_is_not_undone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _routing_cfg()
+    failures = [_standby_outcome(f"p-{i}", started_at=f"2026-12-20T01:0{i}:00+00:00", is_error=True) for i in range(4)]
+    before = [pack_loop.record_routing_outcome(tmp_path, o, routing_cfg=cfg) for o in failures[:3]][-1]
+    assert before is not None and before.tripped
+    real = task_routing.get_circuit_state
+
+    def read_then_reset(out: Path, **unit: str) -> task_routing.CircuitState:
+        state = real(out, **unit)
+        task_routing.human_reset_breaker(out, **unit, actor_reason="the provider's outage is over")
+        return state
+
+    with monkeypatch.context() as m:
+        m.setattr(task_routing, "get_circuit_state", read_then_reset)
+        after = pack_loop.record_routing_outcome(tmp_path, failures[3], routing_cfg=cfg)
+    assert after is not None and not after.tripped and len(after.reset_history) == 1
+
+
 def test_exclusive_first_and_outage_hand_over_honor_task_routing_and_circuit_breakers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
