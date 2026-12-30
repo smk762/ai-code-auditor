@@ -435,7 +435,21 @@ def test_a_compare_github_refuses_still_sizes_a_stacked_pr(monkeypatch: pytest.M
 # ── the measure ──────────────────────────────────────────────────────────────
 
 
-def test_interval_is_invalidated_by_one_zero_control_draw(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_interval_is_invalidated_by_one_zero_control_draw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A zero control resample invalidates the interval exposed in the report."""
+    audited_first = _pr(AUDITED)
+    audited = [audited_first, _pr(AUDITED, audited_first + 1)]
+    control_first = _pr(CONTROL)
+    control = [control_first, _pr(CONTROL, control_first + 1)]
+    for pr in audited:
+        _run(tmp_path, pr)
+        _merged(tmp_path, pr, medium=1)
+    for i, pr in enumerate(control):
+        _run(tmp_path, pr, review=_never)
+        _merged(tmp_path, pr, medium=i)
+
     class ScriptedRandom:
         def __init__(self, _seed: int) -> None:
             self.calls = 0
@@ -448,10 +462,8 @@ def test_interval_is_invalidated_by_one_zero_control_draw(monkeypatch: pytest.Mo
             return [population[0 if self.calls == 2 else -1]] * k
 
     monkeypatch.setattr(pr_audit.random, "Random", ScriptedRandom)
-    audited = [(100, 1), (100, 1)]
-    control = [(100, 0), (100, 1)]
-
-    assert pr_audit._interval(audited, control, draws=100) is None
+    got = pr_audit.report(tmp_path)
+    assert got["change_low"] is None and got["change_high"] is None
 
 
 def _merged(out: Path, pr: int, medium: int, low: int = 0) -> None:
