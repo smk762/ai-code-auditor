@@ -416,6 +416,8 @@ only here. This is fix session {attempt} of at most {max_fixes} for this PR. The
 Tests: run only the failing test(s) the log names, once after your fix, and the tests of a file you resolved in a
 merge. Never the whole suite or a directory of tests: CI runs it. Never re-run a test with nothing changed.
 
+""" + untrusted.NOTE + """
+
 {detail}
 """
 
@@ -501,7 +503,9 @@ head before it merges (it touches a sensitive path, the merge policy or the work
   never on the PR): FINDINGS: [{{"file": "<path>", "lines": "<12 or 12-30>", "severity": "<LOW|MEDIUM|HIGH|CRITICAL,
   after your re-check>", "status": "<fixed|open|not_real>", "what": "<the bug in a few words>"}}] (FINDINGS: [] when
   there are none), all on that one line.
-- End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence."""
+- End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence.
+
+""" + untrusted.NOTE
 
 
 
@@ -2736,6 +2740,22 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
     return untrusted.NOTE + "\n\n" + untrusted.block(text or "(no failed check found)")
 
 
+def _ci_fix_prompt_detail(detail: str) -> str:
+    """Ensure CI failure *detail* interpolated into :data:`CI_FIX` is wrapped in an untrusted fence without
+    duplicating :data:`untrusted.NOTE`."""
+    text = str(detail or "").strip()
+    if not text:
+        return ""
+    if text.startswith(untrusted.NOTE):
+        text = text[len(untrusted.NOTE):].lstrip()
+        if not text:
+            return ""
+    fence_open = f"{untrusted.FENCE}{untrusted.LABEL}\n"
+    if text.startswith(fence_open):
+        return text
+    return untrusted.block(text)
+
+
 def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
     """The PRs the loop follows: ``prs.json``, plus any PR on a run's line that isn't in it yet."""
     d = out / REPORT_DIR
@@ -3687,7 +3707,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             counter = COUNTERS.get(r.state, "fixes")
             prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
                                    attempt=p.get(counter) or 1,
-                                   max_fixes=MAX_CONFLICTS if counter == "conflicts" else max_fixes, problem=problem, detail=detail)
+                                   max_fixes=MAX_CONFLICTS if counter == "conflicts" else max_fixes, problem=problem,
+                                   detail=_ci_fix_prompt_detail(detail))
         if output_dir is not None and r.state in pre_escalation.IN_FAMILY_RETRYABLE_STATES:
             consult = pre_escalation.get_consult(output_dir, r.url)
             if consult is not None and consult.verdict == "retry_in_family" and (consult.diagnosis or consult.fix_hint):
