@@ -41,7 +41,6 @@ scripts/repo_readiness.py: scripts = tomllib.loads(pyproject.read_text()).get("p
 tests/test_git_ops_packs.py: assert (copy / "a.py").read_text() == "a = 2\n"
 tests/test_git_ops_packs.py: assert (copy / "a.py").read_text() == "a = 2\n"
 tests/test_proc.py: return "\nState:\tZ" not in status.read_text()  # a zombie is dead, just not reaped
-tests/test_profile.py: items = (yaml.safe_load((d / f).read_text(encoding="utf-8")) or {}).get(key) or []
 tests/test_scanners_batch4.py: stat = Path(f"/proc/{pid}/stat").read_text()
 tests/test_validate_fs.py: r = subprocess.run([sys.executable, "-I", netns._SELF, "--keep-net", "--ro", str(unreadable / "x" / ".."),
 wiki/refresh.py: r = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)

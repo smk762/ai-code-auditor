@@ -645,7 +645,7 @@ def _profile_terms(root: Path | None) -> set[str]:
         for f, key in (("ecosystem.yaml", "repos"), ("repo_mirrors.yaml", "mirrors")):
             try:
                 items = (yaml.safe_load((d / f).read_text(encoding="utf-8")) or {}).get(key) or []
-            except (OSError, yaml.YAMLError, AttributeError):
+            except (OSError, UnicodeDecodeError, yaml.YAMLError, AttributeError):
                 continue
             for item in items:
                 if isinstance(item, dict):
