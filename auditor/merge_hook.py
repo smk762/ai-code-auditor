@@ -30,7 +30,7 @@ import time
 import uuid
 from collections import Counter, deque
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -119,6 +119,7 @@ class MergeEvent:
     received_at: float = field(default_factory=time.time)
     force: bool = False  # skip debounce when True
     sync_mirror: bool = True
+    retry: bool = False  # set by the scheduler: the repo's pending unaudited merge, sent again
 
     def coalesce(self, other: "MergeEvent") -> "MergeEvent":
         """Keep earliest non-zero ``before`` and latest ``after`` across a burst."""
@@ -891,6 +892,19 @@ class MergeHookScheduler:
         pending = merge_state.load_state(path).get("pending")
         return dict(pending) if isinstance(pending, dict) else {}
 
+    def _retries_pending(self, event: MergeEvent) -> bool:
+        """Whether *event* is the poll sending the repo's unaudited merge again. Told by its range, the one recorded
+        as pending: a retry that comes through the API carries no other mark."""
+        from auditor import merge_state
+
+        try:
+            entry = merge_state.pending_for(self.state_path or merge_state.merge_poll_state_path(), event.repo.strip())
+        except OSError as exc:
+            logger.warning("merge state unreadable; %s queued as a new merge: %s", event.repo, exc)
+            return False
+        return bool(entry and event.after and str(entry.get("after") or "") == event.after
+                    and str(entry.get("before") or "") == event.before)
+
     def enqueue(self, event: MergeEvent) -> dict[str, Any]:
         if not merge_hook_enabled() and not event.force:
             return {"accepted": False, "reason": "merge hook disabled", "repo": event.repo}
@@ -900,9 +914,17 @@ class MergeHookScheduler:
             return {"accepted": False, "reason": "empty repo", "repo": repo}
 
         delay = 0 if event.force else merge_debounce_s()
+        is_retry = self._retries_pending(event)  # a file read: not under the scheduler's lock
         with self._lock:
             existing = self._pending.get(repo)
-            merged = existing.coalesce(event) if existing else event
+            if existing is not None and is_retry and not existing.retry:
+                # The queued merge covers the pending one itself (run_merge_refresh). Coalesced as the latest push,
+                # the retry would move ``after`` back to the older merge, and the queued one would never be audited.
+                merged = replace(existing, force=existing.force or event.force,
+                                 sync_mirror=existing.sync_mirror and event.sync_mirror)
+            else:
+                merged = existing.coalesce(event) if existing else event
+                merged.retry = is_retry  # beside a queued push it is that push; beside an older retry, the newer one
             merged.repo = repo
             self._pending[repo] = merged
             run_at = time.time() + delay
