@@ -117,7 +117,7 @@ def test_the_status_line_is_read_whole_when_the_response_arrives_in_pieces():
         with socket.create_connection(listener.getsockname(), timeout=5) as s:
             s.sendall(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
             got = _read_to_close(s)
-    assert got.split(b"\r\n", 1)[0].split()[1:2] == [b"502"], got
+    assert got == b"HTTP/1.0 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n", got  # every piece, not the first line
 
 
 @pytest.mark.parametrize("never_sent", ["ConnectError", "ConnectTimeout", "PoolTimeout"])
