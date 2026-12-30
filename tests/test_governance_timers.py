@@ -139,3 +139,18 @@ def test_merge_bot_timer_runs_every_20_minutes_and_matches_agents_config() -> No
     standing = standing_agents.get("merge-bot")
     assert standing.every_hours == pytest.approx(1 / 3, abs=1e-3)
     assert standing.grace_hours == 2.0
+
+
+def test_install_overnight_timers_runs_without_USER_exported(tmp_path: Path) -> None:
+    # cron and some service shells don't export USER; under set -u the installer must not abort before its work
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    for name in ("systemctl", "loginctl"):
+        stub = fake_bin / name
+        stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    env = {k: v for k, v in os.environ.items() if k != "USER"}
+    env |= {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}", "XDG_CONFIG_HOME": str(tmp_path / "xdg")}
+    res = subprocess.run(["bash", str(INSTALLER)], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+    assert "unbound variable" not in res.stderr

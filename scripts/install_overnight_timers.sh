@@ -84,7 +84,7 @@ if [[ -n "$PROFILE" ]]; then
   systemctl --user daemon-reload
   if [[ "$ENABLE" == 1 ]]; then
     systemctl --user enable --now "ai-audit-profile@$PROFILE.timer"
-    loginctl enable-linger "$USER" >/dev/null 2>&1 || true
+    loginctl enable-linger "${USER:-$(id -un)}" >/dev/null 2>&1 || true
     systemctl --user list-timers --all | grep "ai-audit-profile@$PROFILE" || true
   else
     echo "Installed ai-audit-profile@$PROFILE.timer at $AT, not enabled:"
@@ -100,7 +100,7 @@ if [[ "$DAY_LOOP" == 1 ]]; then
   systemctl --user daemon-reload
   if [[ "$ENABLE" == 1 ]]; then
     systemctl --user enable --now ai-audit-pack-loop-day.timer
-    loginctl enable-linger "$USER" >/dev/null 2>&1 || true
+    loginctl enable-linger "${USER:-$(id -un)}" >/dev/null 2>&1 || true
     systemctl --user list-timers --all | grep ai-audit-pack-loop-day || true
   else
     echo "Installed ai-audit-pack-loop-day.timer, not enabled:"
@@ -141,7 +141,7 @@ if [[ "$CREW" == 1 ]]; then
     systemctl --user enable --now ai-audit-merge-bot.timer
     systemctl --user enable --now ai-audit-issues-audit-bot.timer
     systemctl --user enable --now ai-audit-landing-queue.timer
-    loginctl enable-linger "$USER" >/dev/null 2>&1 || true
+    loginctl enable-linger "${USER:-$(id -un)}" >/dev/null 2>&1 || true
     systemctl --user list-timers --all | grep -E 'ai-audit-((conflict-resolution|red-ci|review|merge|issues-audit)-bot|landing-queue)' || true
   else
     echo "Installed the cleanup crew's timers, not enabled:"
@@ -165,7 +165,7 @@ if [[ "$GOV_CREW" == 1 ]]; then
     systemctl --user enable --now ai-audit-eval-bot.timer
     systemctl --user enable --now ai-audit-chancellor.timer
     systemctl --user enable --now ai-audit-dependency-sweeper.timer
-    loginctl enable-linger "$USER" >/dev/null 2>&1 || true
+    loginctl enable-linger "${USER:-$(id -un)}" >/dev/null 2>&1 || true
     systemctl --user list-timers --all | grep -E 'ai-audit-(eval-bot|chancellor|dependency-sweeper)' || true
   else
     echo "Installed the governance crew's timers, not enabled:"
@@ -224,7 +224,7 @@ systemctl --user enable --now \
   ai-audit-provider-usage.timer \
   ai-audit-pr-state.timer \
   ai-audit-session-usage.timer
-loginctl enable-linger "$USER" >/dev/null 2>&1 || true
+loginctl enable-linger "${USER:-$(id -un)}" >/dev/null 2>&1 || true
 
 echo "Installed overnight + hourly merge-poll timers:"
 systemctl --user list-timers --all | grep ai-audit || true
