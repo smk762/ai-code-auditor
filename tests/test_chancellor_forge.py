@@ -184,9 +184,7 @@ def test_a_first_read_over_budget_says_so_and_the_next_goes_on_from_there(
 ) -> None:
     prs = github.repos["smk762/a"] = [_node(n, merged=n) for n in range(1, 29)]
     monkeypatch.setattr(chancellor_forge, "PAGE_MAX_CALLS", 6)
-    loads = 0
-    while True:
-        loads += 1
+    for loads in range(1, 6):  # bounded: a read that never resumes must fail, not hang
         github.asked.clear()
         try:
             got = GhForgeClient(repos=("a",), store=tmp_path).list_merged_prs()
@@ -195,7 +193,9 @@ def test_a_first_read_over_budget_says_so_and_the_next_goes_on_from_there(
             assert "not all read yet" in str(exc) and len(github.asked) == 6
             if loads == 1:  # merged while the first read was unfinished
                 prs.append(_node(50, merged=0))
-    assert loads <= 5 and {p.number for p in got} == {*range(1, 29), 50}
+    else:
+        pytest.fail("the merged window was not read whole in 5 loads")
+    assert {p.number for p in got} == {*range(1, 29), 50}
     chancellor_forge.forget()
     github.repos["smk762/a"] = [_node(n, merged=1) for n in range(1, 60)]
     assert len(GhForgeClient(repos=("a",), patient=True).list_merged_prs()) == 59
