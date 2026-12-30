@@ -207,6 +207,12 @@ def test_proof_is_what_the_evidence_bar_resolved_on_this_exact_diff() -> None:
     assert set(stale) == {pr_labels.NEEDS_EVIDENCE, pr_labels.EVIDENCE_STALE}
 
 
+def test_matched_given_as_a_one_shot_iterator_covers_every_pack() -> None:
+    ids = [PACK, "pack-demo-ffffffffff"]
+    packs = [pr_labels.PackEvidence(i, status="resolved", kind="repro") for i in ids]
+    assert pr_labels.evidence(packs, matched=iter(ids)) == {}
+
+
 def test_a_pack_file_is_read_for_its_evidence(tmp_path: Path) -> None:
     _pack(tmp_path, status="unverified", kind="none", finding_class="fail_open",
           attempts=[{"outcome": "resolved"}, {"outcome": "failed", "reason": "E boom", "tool": "pytest"}])
