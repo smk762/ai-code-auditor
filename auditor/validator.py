@@ -2140,12 +2140,15 @@ def validate_patch_tree(
             skipped_reason=reason[:1000], tests=tests, base_failures=base_failures,
         )
     if failed:
-        share = _OUTPUT_LIMIT // len(failed)  # each failed project's part, its "== label" line included
+        labels = [f"== {lbl}\n" for lbl, _ in failed]
+        shares = _shares([len(r.raw_output) for _, r in failed],
+                         max(_OUTPUT_LIMIT - sum(map(len, labels)) - len(failed), 0))
         return ValidationResult(
             passed=False, tool=tool, duration_ms=duration,
             errors=[e for _, r in failed for e in r.errors],
-            raw_output="\n".join(f"== {lbl}\n{_fit(r.raw_output, max(80, share - len(lbl) - 5))}"
-                                 for lbl, r in failed)[-_OUTPUT_LIMIT:], tests=tests,
+            raw_output="\n".join(f"{lbl}{_fit(r.raw_output, n) if n else ''}"
+                                 for lbl, (_, r), n in zip(labels, failed, shares, strict=True))[-_OUTPUT_LIMIT:],
+            tests=tests,
             base_failures=base_failures, stopped_first=any(r.stopped_first for _, r in failed),
             timed_out=any(r.timed_out for _, r in failed),
         )
@@ -2424,16 +2427,32 @@ def _test_files(root: Path, ids: list[str] | set[str]) -> list[str]:
 _NEW_FAILURES = "new failures from this patch: "
 
 
+# The lines a failing run opens with that say what the patch broke: pytest's, and npm's ("-- web npm run typecheck",
+# then "new typecheck errors from this patch: ...").
+_VERDICT_RE = re.compile(r"(?:(?:-- .* npm run .*|new [\w:.-]+(?: errors)? from this patch: .*)\n)+")
+
+
 def _fit(text: str, limit: int) -> str:
-    """The end of *text* in *limit* characters. A first line that names the patch's new failures stays, in at most half
-    of them: it is the verdict, and :func:`_refused_first` reads it."""
+    """The end of *text* in *limit* characters. The opening lines that name what the patch broke stay, in at most half
+    of them: they are the verdict, and :func:`_refused_first` reads pytest's."""
     if len(text) <= limit:
         return text
-    head, _, rest = text.partition("\n")
-    if not head.startswith(_NEW_FAILURES):
+    m = _VERDICT_RE.match(text)
+    if m is None:
         return text[-limit:]
-    head = head[:limit // 2] + "\n"
-    return head + rest[-(limit - len(head)):]
+    head = m[0][:-1][:limit // 2] + "\n"
+    return head + text[m.end():][-max(limit - len(head), 1):]
+
+
+def _shares(lengths: list[int], limit: int) -> list[int]:
+    """How much of *limit* each text of these *lengths* gets: all it needs, or an equal part of what the shorter ones
+    leave."""
+    out = [0] * len(lengths)
+    left = limit
+    for done, i in enumerate(sorted(range(len(lengths)), key=lengths.__getitem__)):
+        out[i] = min(lengths[i], left // (len(lengths) - done))
+        left -= out[i]
+    return out
 
 
 def _against_base(
@@ -2651,17 +2670,11 @@ def _against_base(
                             tests=res.tests, base_failures={label: lists} if lists else {})
 
 
-_SUMMARY_TOTALS_RE = re.compile(r"\b\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)\b")
-
-
 def _complete_run(res: ValidationResult) -> bool:
     """Whether *res* is a whole pytest run worth keeping: it finished with pytest's summary line, and its
     output lists every failure that line counts. A timeout, a crash or a cut-off tail is not."""
     out = res.raw_output
-    last = next((ln for ln in reversed(out.splitlines()) if re.search(r"\bin [\d.]+s\b", ln)), "")
-    if not last or not _SUMMARY_TOTALS_RE.search(last):
-        return False
-    if res.timed_out:
+    if res.timed_out or not _summary_line(out):
         return False
     return _reported_failures(out) <= len(_failure_lines(out))
 

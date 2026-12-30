@@ -134,6 +134,42 @@ def test_a_full_output_still_opens_with_the_new_failures(tmp_path: Path, monkeyp
     assert res.raw_output.endswith(end)
 
 
+def _py_and_npm(tmp_path: Path, monkeypatch, *, py: str, npm: str) -> str:
+    """The stored output when a patch breaks a pytest project (which prints *py*) and an npm one (*npm*)."""
+    from auditor import validate_node
+    from auditor.config import RepoConfig
+
+    trees = {name: tmp_path / name for name in ("patched", "base")}
+    for name, tree in trees.items():
+        _write(tree, {"pyproject.toml": "[project]\nname = 'x'\n", "app.py": f"V = {name!r}\n", "web/a.ts": "1\n"})
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda *a, **k: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "_run_project_tests",
+                        lambda where, *a, **k: ("ran", _failing("1 passed in 1.00s\n" if where == trees["base"] else py)))
+    node = ValidationResult(passed=False, tool=validate_node.TOOL, duration_ms=1, errors=["x"], raw_output=npm)
+    monkeypatch.setattr(validate_node, "validate_node_projects",
+                        lambda *a, **k: validate_node.NodeOutcome(ran=[("web", node)]))
+    return validator.validate_patch_tree(
+        RepoConfig(name="x", path=str(trees["patched"])), trees["patched"], ["app.py", "web/a.ts"],
+        cache_dir=tmp_path / "cache", base_tree=lambda: trees["base"]).raw_output
+
+
+_NPM_HEAD = "-- web npm run typecheck\nnew typecheck errors from this patch: src/a.ts TS2322\n"
+
+
+def test_outputs_that_fit_together_are_stored_whole(tmp_path: Path, monkeypatch) -> None:
+    py = "FAILED tests/test_a.py::test_v - boom\n1 failed in 1.10s\n"
+    npm = _NPM_HEAD + "src/a.ts(1,1): error TS2322: the cause\n" + "y" * 6500
+    out = _py_and_npm(tmp_path, monkeypatch, py=py, npm=npm)
+    assert py in out and npm in out
+
+
+def test_a_long_npm_output_still_says_what_the_patch_broke(tmp_path: Path, monkeypatch) -> None:
+    py = "x" * 7900 + "\nFAILED tests/test_a.py::test_v - boom\n1 failed in 1.10s\n"
+    out = _py_and_npm(tmp_path, monkeypatch, py=py, npm=_NPM_HEAD + "y" * 7900 + "\nlast line\n")
+    assert len(out) <= 8000 and "== web\n" + _NPM_HEAD in out and out.endswith("last line\n")
+    assert out.startswith("== .\nnew failures from this patch: tests/test_a.py::test_v\n") and "1 failed in 1.10s" in out
+
+
 def test_non_utf8_tool_output_does_not_crash(tmp_path: Path) -> None:  # fab90fed3c
     code = "import sys; sys.stdout.buffer.write(b'caf\\xe9 \\xff\\n'); sys.stderr.buffer.write(b'\\xfe'); sys.exit(1)"
     res = validator._exec([sys.executable, "-c", code], cwd=tmp_path, tool="lint_only", timeout_s=30)
