@@ -226,11 +226,17 @@ def repos_by_name() -> dict[str, Any]:
     return {r.name: r for r in load_ecosystem_config().repos if r.enabled}
 
 
-def numbered(text: str) -> str:
+def code_lines(text: str) -> list[str]:
+    """*text*'s lines as git, grep and an editor count them. ``splitlines`` also breaks at a form feed, \\u2028 and a
+    few more, so every line after one would get another number than the one cited."""
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if lines and lines[-1] == "":
         lines.pop()
-    return "\n".join(f"{i:>5}| {line}" for i, line in enumerate(lines, 1))
+    return lines
+
+
+def numbered(text: str) -> str:
+    return "\n".join(f"{i:>5}| {line}" for i, line in enumerate(code_lines(text), 1))
 
 
 def rel(path: Path, root: Path) -> str:
@@ -315,7 +321,7 @@ def structure_block(repo) -> str:
         if len(text) > MAX_FILE_CHARS:
             continue
         s = file_structure(f, text)
-        if not (s["imports"] or s["exports"] or s["top_level"]):
+        if not (s["imports"] or s.get("lazy_imports") or s["exports"] or s["top_level"]):
             continue
         facts.append(f"\n### {rel(f, root)}")
         if s["imports"]:
@@ -388,7 +394,7 @@ def stage_notes(repo_names: list[str], concurrency: int) -> dict:
             r["error"] = "parse: note is not a JSON object"
             return job, r
         try:
-            note.update(path=rp, lines=len(text.splitlines()))
+            note.update(path=rp, lines=len(code_lines(text)))
             _write_atomic(out, json.dumps(note, indent=1))
         except Exception as exc:  # noqa: BLE001 — one bad file is an error, not the end of the stage
             r["error"] = f"{type(exc).__name__}: {exc}"
@@ -448,7 +454,7 @@ def load_notes(repo) -> list[dict]:
                 # Notes are UTF-8 JSON. A locale encoding would misread a cache file; a bad byte
                 # raises UnicodeDecodeError (a ValueError) and is skipped with the other malformed notes.
                 note = json.loads(p.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):  # RecursionError: a deeply nested document
                 note = None
             if not _complete_note(note):
                 # Truncated, unreadable, or incomplete (null, a list, {}, missing fields): one
@@ -518,7 +524,7 @@ def check_citations(md: str, repo) -> dict:
                 # One unreadable or unparsable cited file makes only its own citations invalid;
                 # it must not abort the check for the rest of the document.
                 try:
-                    text_cache[path] = f.read_text(encoding="utf-8", errors="replace").splitlines()
+                    text_cache[path] = code_lines(f.read_text(encoding="utf-8", errors="replace"))
                     units_cache[path] = [(u.start_line, u.end_line)
                                          for u in extract_code_units(repo.name, f)]
                 except (OSError, UnicodeError, ValueError, SyntaxError, RecursionError, tokenize.TokenError):
@@ -559,7 +565,7 @@ def cited_code(md: str, repo, pad: int = 3, cap_chars: int = 120_000) -> str:
             parts.append(f"\n===== {path} (FILE DOES NOT EXIST) =====")
             continue
         # screened whole, before any lines are picked
-        lines = secret_screen.screen_text(f.read_text(encoding="utf-8", errors="replace"), cache=False).text.splitlines()
+        lines = code_lines(secret_screen.screen_text(f.read_text(encoding="utf-8", errors="replace"), cache=False).text)
         merged: list[list[int]] = []
         for a, b in sorted(set(rs)):
             if not 1 <= a <= b <= len(lines):

@@ -64,6 +64,21 @@ def _run(out: Path, ask, views: dict[str, dict] | None = None, **kw) -> pr_scann
                          **{"now": NOW, "files_fn": lambda _u: None, **kw})
 
 
+def test_a_pr_handed_to_the_landing_queue_is_no_merge_and_no_refusal(out: Path) -> None:
+    """dev didn't move, so the repo's next PR is asked about in the same pass; the reason isn't called a refusal."""
+    _follow(out, (1, "a"), (2, "a"))
+    server = Server({1: YES, 2: YES})
+    queued = {"merged": False, "outcome": "queued", "codes": [], "reasons": ["handed to the landing queue"]}
+
+    def ask(method: str, path: str, body: dict | None, agent: str) -> dict:
+        got = server(method, path, body, agent)
+        return got if method == "GET" else queued
+
+    rep = _run(out, ask)
+    assert [n for _, n, _ in server.asked] == [1, 2] and rep.merged == []
+    assert rep.left[_url(1, "a")] == "handed to the landing queue" and pr_lease.leases(out) == {}
+
+
 def test_it_asks_for_a_merge_only_where_the_server_says_yes_and_as_the_prs_own_agent(out: Path) -> None:
     _follow(out, (1, "a"), (2, "b"), (3, "c"), (4, "d"))
     no = {"would_merge": False, "agent": GROK, "reasons": ["rank pr for LOW, not merge"]}

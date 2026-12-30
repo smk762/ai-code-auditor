@@ -244,8 +244,8 @@ def test_a_bare_string_entry_is_the_rule_or_glob_it_names(monkeypatch: pytest.Mo
     assert static_tools.semgrep_excludes() == (["a.b.c", "d.e.f"], ["suite-rules/fixtures"])
     cmd = static_tools.semgrep_command("semgrep", ["/repo"])
     assert "--exclude-rule=a.b.c" in cmd and "--exclude-rule=d.e.f" in cmd and "--exclude=suite-rules/fixtures" in cmd
-    assert static_tools.semgrep_exclude_reasons() == {"a.b.c": "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES",
-                                                     "d.e.f": "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES"}
+    assert static_tools.semgrep_exclude_reasons() == {"a.b.c": "excluded by semgrep exclude config (no reason given)",
+                                                     "d.e.f": "excluded by semgrep exclude config (no reason given)"}
     monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "x.y.z")
     assert static_tools.semgrep_excludes() == (["x.y.z"], ["suite-rules/fixtures"])
 

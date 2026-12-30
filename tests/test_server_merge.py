@@ -13,7 +13,7 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import (action_log, agent_tokens, audit_api, autonomy, merge_enforcement, merge_grants, merge_trust,
+from auditor import (action_log, agent_tokens, audit_api, autonomy, landing_entries, merge_enforcement, merge_grants, merge_trust,
                      repo_readiness, server_merge, suspension, trust_policy, watchdog)
 
 REAL_LOAD_CONFIG = autonomy.load_config  # the fixture replaces it; the policy-file tests need the real loader
@@ -133,6 +133,7 @@ class FakeHub:
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A PR in repo demo whose exact diff CC's token validated, CC at merge in every tier, the ceiling at merge, CI
     green, the repo's CI a merge signal and the merge identity set. Each test breaks one thing."""
+    assert not landing_entries.takes("demo")  # the route merges here itself; tests/test_landing_by_rank.py has the queue
     hub = FakeHub()
     w = {"hub": hub, "diff": FIX, "title": "Fix x", "draft": False, "head": HEAD, "out": tmp_path,
          "signal": repo_readiness.MergeSignal(True, "CI runs the tests and is green on dev")}
@@ -1036,7 +1037,7 @@ def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> N
 
 @pytest.mark.parametrize("path", ["auditor/server_merge.py", "auditor/merge_grants.py", "auditor/repo_readiness.py",
                                   "auditor/agent_tokens.py", "auditor/github_auth.py",
-                                  "config/models.yaml", "auditor/model_registry.py",
+                                  "config/models.yaml", "auditor/model_registry.py", "config/limits.yaml",
                                   "auditor/merge_app.py", "auditor/merge_enforcement.py"])
 def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str) -> None:
     assert autonomy.policy_reason([path])
@@ -1615,7 +1616,7 @@ def test_a_change_that_cant_be_pinned_to_the_head_refuses(world, pinned, monkeyp
         monkeypatch.setattr(world["hub"], "change_at", boom)
     else:
         world["hub"].change = pinned
-    _refused(world, "diff_not_head")
+    _refused(world, "diff_unreadable" if isinstance(pinned, Exception) else "diff_not_head")
 
 
 def test_a_binary_files_blob_must_be_the_heads_too() -> None:

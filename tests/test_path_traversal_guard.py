@@ -264,3 +264,19 @@ def test_extract_tar_commit_falls_back_across_filesystems(tmp_path, monkeypatch)
     with tarfile.open(fileobj=buf) as t:
         extract_tar(t, dest)
     assert (dest / "sub" / "a.txt").read_text() == "hi"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can look into any directory")
+def test_an_entry_that_cannot_be_checked_is_refused_as_a_tar_error(tmp_path: Path, monkeypatch) -> None:
+    """A directory that can be listed but not searched: callers catch ``TarError``, not a bare ``PermissionError``."""
+    with _tar(tarfile.TarInfo("shut/a.txt")) as tar:
+        unpack = tar.extractall
+
+        def unpack_and_shut(path, **kw) -> None:
+            unpack(path, **kw)
+            (Path(path) / "shut").chmod(0o400)  # the data filter never leaves one, whatever the archive says
+
+        monkeypatch.setattr(tar, "extractall", unpack_and_shut)
+        with pytest.raises(tarfile.ExtractError, match="can't check .*a.txt"):
+            extract_tar(tar, tmp_path / "out")
+    assert list(tmp_path.iterdir()) == []  # nothing unpacked, nothing left behind

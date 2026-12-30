@@ -364,6 +364,9 @@ def test_a_base_suite_that_finished_is_not_noted_as_timed_out(tmp_path: Path, mo
 def test_only_a_run_killed_at_its_limit_is_marked_timed_out(tmp_path: Path, monkeypatch, limit_s: int, body: str) -> None:
     (tmp_path / "test_a.py").write_text(f"def test_x():\n    {body}\n", encoding="utf-8")
     killed = limit_s == 3
+    # Both runs under the same policy: set before the first one, not between the two.
+    monkeypatch.setenv(netns.MODE_ENV, netns.ALLOW)
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)
     _, res = validator._run_project_tests(tmp_path, Path(sys.executable), limit_s)
     mod, tools = tmp_path / "mod", tmp_path / "bin"  # a Go module, tested by a stand-in for go
     mod.mkdir()
@@ -372,8 +375,6 @@ def test_only_a_run_killed_at_its_limit_is_marked_timed_out(tmp_path: Path, monk
     (tools / "go").write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
     (tools / "go").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv(netns.MODE_ENV, netns.ALLOW)
-    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)
     ran = validator.validate_repo(RepoConfig(name="m", path=str(mod)), path_override=mod, timeout_s=limit_s)
     assert ran.tool == "go_test"
     for got in (res, ran):
