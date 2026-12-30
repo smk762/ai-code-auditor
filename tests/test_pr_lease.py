@@ -55,3 +55,9 @@ def test_a_naive_until_is_held_as_utc_and_does_not_crash(tmp_path: Path) -> None
     _write(tmp_path, "not-a-timestamp")
     assert pr_lease.leases(tmp_path, now=NOW) == {}
     assert pr_lease.claim(tmp_path, URL, OTHER, now=NOW)["agent"] == OTHER
+
+
+def test_a_non_ascii_token_is_refused_and_the_lease_still_releases_with_the_right_one(tmp_path: Path) -> None:
+    lease = pr_lease.claim(tmp_path, URL, HELD_BY, now=NOW)
+    assert pr_lease.release(tmp_path, URL, HELD_BY, "tökén-ünïcode") is False
+    assert pr_lease.release(tmp_path, URL, HELD_BY, lease["token"]) is True
