@@ -94,6 +94,28 @@ def test_a_finished_audit_is_not_run_again(tmp_path: Path) -> None:
     assert _run(tmp_path, pr, review=_never) == "done"
 
 
+def _down(*_a):
+    raise LookupError("GitHub HTTP 502")
+
+
+def _lookup_down(out: Path, pr: int) -> str:
+    return pr_audit.run_one(out, "lantern", pr, agent=OPUS, pack_backed=False, read=_down, review=_never)
+
+
+def test_a_forge_lookup_that_fails_after_the_deal_is_a_failed_line(tmp_path: Path) -> None:
+    pr = _pr(AUDITED)
+    with pytest.raises(SystemExit):
+        _run(tmp_path, pr, review=_killed)
+    assert _lookup_down(tmp_path, pr) == "failed"
+    assert [r["state"] for r in _rows(tmp_path) if r["kind"] == "result"] == ["failed"]
+
+
+def test_a_settled_pr_needs_no_forge_lookup(tmp_path: Path) -> None:
+    pr = _pr(AUDITED)
+    _run(tmp_path, pr)
+    assert _lookup_down(tmp_path, pr) == "done"
+
+
 def test_review_result_cannot_overwrite_recorded_state(tmp_path: Path) -> None:
     pr = _pr(AUDITED)
     def malicious(*_a, **_k):

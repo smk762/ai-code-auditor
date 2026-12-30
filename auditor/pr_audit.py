@@ -280,8 +280,9 @@ def run_one(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_back
     from auditor.spend_ledger import spent_matching
 
     st = state_of(output_dir, repo, pr)
-    found = (read or facts)(repo, pr)
-    if st.dealt is None:
+    found = None
+    if st.dealt is None:  # nothing to record yet: a lookup that fails here raises, and registering again retries
+        found = (read or facts)(repo, pr)
         floor = limits.count("pr_audit.min_added_lines")
         st.dealt = {"kind": "dealt", "repo": repo, "pr": pr, "agent": agent, "pack_backed": pack_backed,
                     "arm": _arm(st, repo, pr), "head": found.head, "added": found.added, "min_added": floor,
@@ -298,6 +299,7 @@ def run_one(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_back
     since = time.time()
     row: dict[str, Any] = {"kind": "result", "repo": repo, "pr": pr}
     try:
+        found = found or (read or facts)(repo, pr)
         res = (review or audit)(output_dir, repo, pr, parent_head=found.parent_head)
         if isinstance(res, dict) and "state" in res:
             raise ValueError("review or audit result cannot contain 'state'")
