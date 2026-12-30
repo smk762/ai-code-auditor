@@ -305,3 +305,38 @@ def test_work_next_treats_a_symlink_chain_past_the_stack_as_unusable(tmp_path, m
     assert got.status_code == 200
     body = got.json()
     assert body["pack"] is None and body["known"] is True and "no mirror" in body["none"]
+
+
+def test_a_pack_the_asking_agent_gave_up_is_held_back_from_it_alone(tmp_path, mirrored, monkeypatch) -> None:
+    """A long run can't carry every pack it released in skip (a URL cuts the list short, and MAX_SKIP caps it): the
+    server holds back what the asker's own token left stop feedback on. Anyone else is still offered it."""
+    from auditor import agent_tokens, pack_feedback
+
+    _no_samples(monkeypatch)
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKENS", str(tmp_path / "agent-tokens.json"))
+    haiku, sonnet = "claude-code:claude-haiku-5.5", "claude-code:claude-sonnet-5.6"
+    mine, theirs = agent_tokens.add(haiku, "work"), agent_tokens.add(sonnet, "work")
+    c = _client(tmp_path, monkeypatch)
+    ask = lambda tok="", **q: c.get("/audit/work/next", params={"repo": REPO, **q},
+                                    headers={"X-API-Token": tok} if tok else {}).json()
+    pack_feedback.record(tmp_path, "pack-crit", category="other", agent=haiku,
+                         message="real, but the fix changes a decision rule: released for a person")
+    pack_feedback.record(tmp_path, "pack-high-a", category="root_example", agent=haiku, copied_from="auditor/x.py:3",
+                         message="copies the pattern in auditor/x.py; this copy still needs its fix")
+    got = ask(mine)
+    assert got["pack"]["id"] == "pack-high-a"  # a report beside a fix is no give-up
+    assert got["held_back"] == {clear_packs.GAVE_UP: 1} and got["remaining"]["total"] == 5
+    for other in (ask(theirs), ask(), ask("not-a-token")):  # another agent, nobody, a token the server doesn't know
+        assert other["pack"]["id"] == "pack-crit" and other["held_back"] == {}
+    # the name in the feedback is the token's: a request can't hold a pack back from another agent by claiming its name
+    assert clear_packs.gave_up(tmp_path, "pack-crit", "") is False
+
+
+def test_skip_ids_past_the_cap_are_counted_not_dropped_in_silence(tmp_path, mirrored, monkeypatch) -> None:
+    _no_samples(monkeypatch)
+    c = _client(tmp_path, monkeypatch)
+    ids = [f"pack-none-{i}" for i in range(clear_packs.MAX_SKIP)] + ["pack-crit"]
+    got = c.get("/audit/work/next", params={"repo": REPO, "skip": ",".join(ids)}).json()
+    assert got["skip_dropped"] == 1 and got["pack"]["id"] == "pack-crit"  # the 201st id was ignored, and it says so
+    assert "skip_dropped" not in c.get("/audit/work/next", params={"repo": REPO, "skip": "pack-crit"}).json()
+    assert f"at most {clear_packs.MAX_SKIP} ids" in clear_packs.instructions("https://audit.example")["prompt"]
