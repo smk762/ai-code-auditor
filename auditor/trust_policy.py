@@ -271,7 +271,7 @@ def _tokens() -> dict[str, Any]:
         "max_scope_by_model": [{"model": m, "max_scope": s,
                                 "source": f"{_limits_files()}: tokens.max_scope_by_model"}
                                for m, s in sorted(limits.max_scope_by_model().items())],
-        "unlisted_model": f"A model not listed may hold any scope (up to {agent_tokens.SCOPES[-1]}).",
+        "unlisted_model": f"A model not listed may hold at most {agent_tokens.UNLISTED_MODEL_SCOPE}.",
     }
 
 

@@ -385,12 +385,19 @@ def _model_key(model: str) -> str:
     return model.strip().lower().replace(".", "-")
 
 
+# A new or misspelt model id gets no more than this: ``admin`` takes its own line in tokens.max_scope_by_model
+UNLISTED_MODEL_SCOPE = "work"
+
+
 def max_scope(agent: str) -> str:
-    """The highest scope ``tokens.max_scope_by_model`` (config/limits.yaml) lets *agent*'s model hold."""
+    """The highest scope ``tokens.max_scope_by_model`` (config/limits.yaml) lets *agent*'s model hold: for a model it
+    doesn't list, :data:`UNLISTED_MODEL_SCOPE`. An id that names no model (a person, a tool,
+    the host's jobs, which :func:`add` keeps to ``work``) has no cap here."""
     from auditor import limits
 
     policy = {_model_key(m): s for m, s in limits.max_scope_by_model().items()}
-    return policy.get(_model_key(model_of(agent)), SCOPES[-1])
+    model = "" if is_job(agent) else _model_key(model_of(agent))
+    return policy.get(model, UNLISTED_MODEL_SCOPE) if model else SCOPES[-1]
 
 
 def check_scope(agent: str, scope: str) -> None:

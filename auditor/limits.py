@@ -17,7 +17,7 @@ these settings from the environment any more.
   and a profile's own cap is ``budget_usd`` in its ``profile.yaml``.
 - **Scope policy** (``tokens.max_scope_by_model``, #512): the one mapping of names to words, not numbers. Each key is
   a model (``claude-haiku-5.5``), each value the highest agent-token scope it may hold (``read``, ``work`` or
-  ``admin``); a model not listed may hold any. :func:`max_scope_by_model` reads it.
+  ``admin``); a model not listed may hold at most ``work``. :func:`max_scope_by_model` reads it.
 - **Outside models' shares** are not limits: which agent works which pack is a hash-split comparison in
   ``config/comparisons.yaml`` (``auditor/comparisons.py``, #546 task 6). A ``pack_loop.outside`` key left here
   stops the load with a LimitsError that says where it moved; their night and monthly budgets stay here.
