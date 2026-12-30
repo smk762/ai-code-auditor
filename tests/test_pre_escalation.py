@@ -1869,7 +1869,8 @@ def test_a_tier_up_never_closes_a_pr_whose_url_it_cannot_place(tmp_path, url) ->
     assert not ok and "not the loop's to close" in why
 
 
-@pytest.mark.parametrize("content", ['{"packs": {"pack-demo-1": {"reason": "x"', "[]"])
+@pytest.mark.parametrize("content", ['{"packs": {"pack-demo-1": {"reason": "x"', "[]", '{"packs": ["pack-demo-1"]}',
+                                     '{"packs": {}, "consults": null}'])
 def test_a_damaged_escalation_store_is_kept_and_raises_no_pack(tmp_path, content) -> None:
     """Read as empty, it let a pack be raised twice, and the next write destroyed what it held."""
     _seed_pack(tmp_path, PACK_LOW)
@@ -1901,6 +1902,55 @@ def test_an_unreadable_escalation_store_is_left_alone_and_buys_no_consult(tmp_pa
         pre_escalation.record_pack_escalation(tmp_path, pre_escalation.PackEscalation(
             pack_id="pack-demo-2", escalated_from_agent="a", escalated_from_model="m", closed_pr_url=_url(1), reason="r"))
     assert store.read_text(encoding="utf-8") == before
+
+
+def _break_store(monkeypatch, out: Path, how: str) -> None:
+    """From here on, the escalation record can't be read, or can't be written."""
+    name = "read_text_lenient" if how == "read" else "atomic_write_text"
+    real, store = getattr(pre_escalation, name), out / pre_escalation.ESCALATION_FILE
+
+    def broken(path, *a, **kw):
+        if Path(path) == store:
+            raise OSError(5, "Input/output error")
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(pre_escalation, name, broken)
+
+
+@pytest.mark.parametrize("how", ["read", "write"])
+def test_a_pack_whose_escalation_cannot_be_saved_after_the_close_still_goes_back_to_open(tmp_path, monkeypatch, how) -> None:
+    """Its PR is gone by then, so a pack left as it was would wait on nothing."""
+    _seed_pack(tmp_path, PACK_LOW, status="claimed")
+
+    def close(_body: str) -> bool:
+        _break_store(monkeypatch, tmp_path, how)
+        return True
+
+    got = _tier_up(tmp_path, ["open", "closed"], close=close)
+    assert (got.action, got.escalations, got.not_requeued) == ("tier_up", (), ())
+    assert "no escalation records were written" in got.reason
+    assert (agent_pack.load_pack(tmp_path, PACK_LOW) or {})["status"] == "open"
+
+
+@pytest.mark.parametrize("how", ["read", "write"])
+@pytest.mark.parametrize("reply", [{"verdict": "retry_in_family", "diagnosis": "d", "fix_hint": "h"}, None])
+def test_a_consult_that_cannot_be_saved_goes_to_a_person_and_is_not_bought_twice(tmp_path, monkeypatch, how, reply) -> None:
+    calls: list[str] = []
+
+    def senior(model: str, _prompt: str) -> Any:
+        calls.append(model)
+        _break_store(monkeypatch, tmp_path, how)
+        return reply
+
+    def ask() -> pre_escalation.PreEscalationDecision:
+        return pre_escalation.evaluate_pre_escalation(
+            tmp_path, pr_url=_url(91), head=HEAD_SHA, state="red", reason="still red", author="claude-code:claude-haiku-5.5",
+            model="claude-haiku-5-5", pack_ids=[PACK_LOW], routing_cfg=_routing_cfg(), senior_llm_fn=senior)
+
+    got = ask()
+    assert got.action == "escalate_human" and got.diagnosis == ("d" if reply else "")
+    monkeypatch.undo()
+    assert ask().action == "escalate_human" and len(calls) == 1
 
 
 def test_a_pack_that_could_not_be_reopened_is_named(tmp_path, monkeypatch) -> None:

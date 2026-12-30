@@ -22,7 +22,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -226,8 +226,8 @@ def _store_locked(path: Path) -> Iterator[None]:
 
 
 def _read_store_strict(path: Path) -> dict[str, dict[str, Any]]:
-    """The store, empty when there is none yet. OSError when it can't be read, ValueError when it isn't a JSON object:
-    what it held is then unknown, which is not "nothing"."""
+    """The store, empty when there is none yet. OSError when it can't be read, ValueError when it isn't the JSON
+    this module writes: what it held is then unknown, which is not "nothing"."""
     try:
         raw = read_text_lenient(path)
     except FileNotFoundError:
@@ -235,10 +235,9 @@ def _read_store_strict(path: Path) -> dict[str, dict[str, Any]]:
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("not a JSON object")
-    packs_raw = data.get("packs")
-    consults_raw = data.get("consults")
-    packs: dict[str, Any] = dict(packs_raw) if isinstance(packs_raw, dict) else {}
-    consults: dict[str, Any] = dict(consults_raw) if isinstance(consults_raw, dict) else {}
+    packs, consults = data.get("packs", {}), data.get("consults", {})
+    if not isinstance(packs, dict) or not isinstance(consults, dict):
+        raise ValueError("its packs or consults are not a JSON object")
     return {"packs": packs, "consults": consults}
 
 
@@ -352,18 +351,25 @@ def _claim_consult(output_dir: str | Path, pr_url: str) -> bool:
 
 
 def _release_consult_claim(output_dir: str | Path, pr_url: str) -> None:
-    """Release an in-flight pending claim for *pr_url* after a failed or empty consult."""
+    """Release an in-flight pending claim for *pr_url* after a failed or empty consult. A failure is logged: the claim
+    then stays, and the PR goes to a person without a consult."""
     path = _store_path(output_dir)
-    with _store_locked(path):
-        store = _read_store_for_update(path)
-        entry = store["consults"].get(pr_url)
-        if isinstance(entry, Mapping) and entry.get("status") == "pending":
-            store["consults"].pop(pr_url, None)
-            _write_store_unlocked(path, store)
+    try:
+        with _store_locked(path):
+            store = _read_store_for_update(path)
+            entry = store["consults"].get(pr_url)
+            if isinstance(entry, Mapping) and entry.get("status") == "pending":
+                store["consults"].pop(pr_url, None)
+                _write_store_unlocked(path, store)
+    except OSError as exc:
+        logger.warning("pre-escalation: could not release the consult claim on %s in %s: %s", pr_url, path, exc)
 
 
 def record_consult(output_dir: str | Path, consult: SeniorConsult) -> SeniorConsult:
-    """Atomically persist *consult* in ``<output_dir>/pack_escalations.json`` with redacted diagnosis/hint."""
+    """Atomically persist *consult* in ``<output_dir>/pack_escalations.json`` with redacted diagnosis/hint.
+
+    One that can't be saved is logged and returned as ``escalate_human``: it is paid for, so its diagnosis is kept, but
+    a retry nobody recorded could be granted again."""
     path = _store_path(output_dir)
     safe_diagnosis = secret_screen.redact(consult.diagnosis, where=f"senior diagnosis {consult.pr_url}")
     safe_hint = secret_screen.redact(consult.fix_hint, where=f"senior fix_hint {consult.pr_url}") if consult.fix_hint else ""
@@ -377,12 +383,16 @@ def record_consult(output_dir: str | Path, consult: SeniorConsult) -> SeniorCons
         cost_usd=round(float(consult.cost_usd), 6),
         at=consult.at or utc_now_iso(),
     )
-    with _store_locked(path):
-        store = _read_store_for_update(path)
-        payload = asdict(stamped)
-        payload.pop("pr_url", None)
-        store["consults"][stamped.pr_url] = payload
-        _write_store_unlocked(path, store)
+    try:
+        with _store_locked(path):
+            store = _read_store_for_update(path)
+            payload = asdict(stamped)
+            payload.pop("pr_url", None)
+            store["consults"][stamped.pr_url] = payload
+            _write_store_unlocked(path, store)
+    except OSError as exc:
+        logger.error("pre-escalation: could not save the consult on %s in %s: %s", stamped.pr_url, path, exc)
+        return replace(stamped, verdict="escalate_human")
     return stamped
 
 
@@ -544,7 +554,8 @@ def execute_tier_up(
 ) -> list[PackEscalation] | None:
     """Close the PR via *close_pr_fn*, then record ``HIGH`` tier escalations and reset local packs to ``open``.
 
-    Returns ``None`` (without mutating state) if *close_pr_fn* fails to close the PR on GitHub.
+    Returns ``None`` (without mutating state) if *close_pr_fn* fails to close the PR on GitHub. A pack whose escalation
+    can't be saved is set back to ``open`` all the same, since its PR is gone, and is left out of the list.
     """
     cleaned_packs = [str(pid).strip() for pid in pack_ids if str(pid).strip()]
     if not cleaned_packs:
@@ -558,20 +569,23 @@ def execute_tier_up(
     note = f"Escalated to HIGH tier after {author or model} exhausted retries on {pr_url}"
     recorded: list[PackEscalation] = []
     for pid in cleaned_packs:
-        esc = record_pack_escalation(
-            output_dir,
-            PackEscalation(
-                pack_id=pid,
-                escalated_from_agent=author,
-                escalated_from_model=model,
-                closed_pr_url=pr_url,
-                reason=reason[:300],
-                min_severity="HIGH",
-                escalated_at=escalated_at,
-            ),
-        )
+        try:
+            recorded.append(record_pack_escalation(
+                output_dir,
+                PackEscalation(
+                    pack_id=pid,
+                    escalated_from_agent=author,
+                    escalated_from_model=model,
+                    closed_pr_url=pr_url,
+                    reason=reason[:300],
+                    min_severity="HIGH",
+                    escalated_at=escalated_at,
+                ),
+            ))
+        except OSError as exc:
+            logger.error("pre-escalation: %s goes back to open without its HIGH tier, which could not be saved: %s",
+                         pid, exc)
         _reset_pack_open(output_dir, pid, note)
-        recorded.append(esc)
     return recorded
 
 
@@ -990,8 +1004,8 @@ def evaluate_pre_escalation(
                 )
                 from auditor import agent_pack
 
-                stuck = tuple(e.pack_id for e in recorded
-                              if (agent_pack.load_pack(output_dir, e.pack_id) or {}).get("status") != "open")
+                stuck = tuple(pid for pid in (str(p).strip() for p in pack_ids)
+                              if pid and (agent_pack.load_pack(output_dir, pid) or {}).get("status") != "open")
                 if stuck:
                     detail += f"; NOT set back to open: {', '.join(stuck)}"
                 return PreEscalationDecision(
