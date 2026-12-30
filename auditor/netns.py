@@ -74,8 +74,7 @@ CONFIG_FILE = "validate_network.yaml"
 SYSTEM_RO = ("/usr", "/lib", "/lib32", "/lib64", "/libx32", "/bin", "/sbin", "/etc", "/opt", "/proc", "/sys")
 # Writable by every confined run: the devices any program may expect, terminals and shared memory (multiprocessing's
 # semaphores). Never /dev itself: it also holds whatever hardware the container was given, such as the GPU.
-SYSTEM_RW = ("/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/ptmx", "/dev/pts",
-             "/dev/shm")
+SYSTEM_RW = tuple(f"/dev/{name}" for name in ("null", "zero", "full", "random", "urandom", "tty", "ptmx", "pts", "shm"))
 
 # Landlock (uapi/linux/landlock.h). The syscall numbers are the same on every architecture.
 _SYS_LL_CREATE, _SYS_LL_ADD_RULE, _SYS_LL_RESTRICT = 444, 445, 446
