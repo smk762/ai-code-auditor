@@ -643,5 +643,7 @@ def test_the_drop_is_said_on_the_pr_and_no_label_is_touched(world, monkeypatch) 
     world.pr(1)
     world.ask(1)
     world.hub.prs[1]["labels"].append("needs-human")
+    labels_before = list(world.hub.prs[1]["labels"])
     landing_queue.run(world.out, cfg=ON, hub=world.hub, now=world.now)
     assert len(calls) == 1 and calls[0][0] == "comment" and landing_queue.LABEL not in calls[0][1]
+    assert world.hub.prs[1]["labels"] == labels_before  # read from the forge's own PR, not only the calls it saw
