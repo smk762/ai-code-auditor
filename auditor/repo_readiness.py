@@ -1553,7 +1553,8 @@ def merge_signal(result: dict[str, Any] | None) -> MergeSignal:
     """:func:`ci_merge_signal` on one repo's readiness result: every check in :data:`MERGE_SIGNAL_CHECKS`
     passed (CI exists, runs the tests, and is green on dev). An unknown or missing check is a no."""
     if not isinstance(result, dict) or not result.get("checks"):
-        return MergeSignal(False, str((result or {}).get("reason") or "no readiness result for this repo"))
+        reason = result.get("reason") if isinstance(result, dict) else None
+        return MergeSignal(False, str(reason or "no readiness result for this repo"))
     by_id = {c.get("id"): c for c in result["checks"] if isinstance(c, dict)}
     sha = str(result.get("dev_sha") or "")
     for cid in MERGE_SIGNAL_CHECKS:
