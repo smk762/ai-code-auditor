@@ -82,13 +82,14 @@ def band(lines: int | None) -> str | None:
 def parent(commits: Sequence[str], candidates: Mapping[int, str], *, own: int, own_head: str) -> tuple[int, str] | None:
     """The PR this one is stacked on: of *candidates* (number -> head sha), the one whose head is the latest of
     *commits* (this PR's commit shas, oldest first). Never this PR, nor one with the same head (the same branch
-    under two PRs adds nothing of its own)."""
+    under two PRs adds nothing of its own). Two candidates on one head tie: the lower PR number is the parent, whatever
+    order *candidates* lists them in."""
     at = {sha: i for i, sha in enumerate(commits)}
     best: tuple[int, int, str] | None = None
     for number, head in candidates.items():
         if number == own or not head or head == own_head or head not in at:
             continue
-        if best is None or at[head] > best[0]:
+        if best is None or (at[head], -number) > (best[0], -best[1]):
             best = (at[head], number, head)
     return (best[1], best[2]) if best else None
 
