@@ -1446,6 +1446,16 @@ def ephemeral_venv_cache() -> Iterator[Path]:
         validate_cache.remove_scratch(tmp)  # whatever modes build code left: nothing evicts it later
 
 
+@contextlib.contextmanager
+def _removed_on_failure(venv: Path) -> Iterator[None]:
+    """Remove *venv* when its build fails, before whatever lock the caller holds on it is let go."""
+    try:
+        yield
+    except (subprocess.SubprocessError, OSError):
+        shutil.rmtree(venv, ignore_errors=True)
+        raise
+
+
 def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None) -> tuple[Path | None, str]:
     """Python of a venv holding *root*'s declared deps plus pytest; built once per deps hash.
 
@@ -1539,6 +1549,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                                        UV_CACHE_DIR=str(scratch / "uv-cache"),
                                        UV_PYTHON_DOWNLOADS="automatic", UV_NO_CONFIG="1", **own))
 
+        locked = venv  # the env this lock is for: the fallback below names another, and removes that one itself
         wire_token = tripwire.set_active(build_wire)
         try:
             new_venv()
@@ -1581,16 +1592,15 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 # import beside a CPU torch. The env is built again as it was before the CPU step existed.
                 logger.warning("%s: %s came from the usual index beside a CPU torch; building with the default "
                                "builds instead", venv.name, ", ".join(cuda_built))
-                cpu_venv = venv
                 shutil.rmtree(venv)
                 # That rebuild has no CPU step, so it is the env the same lines build with no torch-cpu line.
                 # Marking the CPU-keyed directory ready would hand a CUDA torch to every later caller of that key.
-                validate_cache._building(cpu_venv).unlink(missing_ok=True)
+                validate_cache._building(venv).unlink(missing_ok=True)
                 key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
                 venv = cache_dir / f"{validate_cache.ENV_PREFIX}-{key}"
                 python = venv / "bin" / "python"
                 # cpu_pins is non-empty on this path, so this lock is not the one already held.
-                with open(cache_dir / f".{venv.name}.lock", "w") as plain_lock:
+                with open(cache_dir / f".{venv.name}.lock", "w") as plain_lock, _removed_on_failure(venv):
                     fcntl.flock(plain_lock, fcntl.LOCK_EX)
                     starts = _interpreter_starts(python) if validate_cache.is_ready(venv) else False
                     if starts:
@@ -1627,10 +1637,10 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
             else:
                 validate_cache.mark_ready(venv, key)
         except subprocess.CalledProcessError as exc:
-            shutil.rmtree(venv, ignore_errors=True)
+            shutil.rmtree(locked, ignore_errors=True)
             return None, (without_passed_retries(exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
         except (subprocess.TimeoutExpired, OSError) as exc:
-            shutil.rmtree(venv, ignore_errors=True)
+            shutil.rmtree(locked, ignore_errors=True)
             return None, str(exc)
         finally:
             tripwire.reset_active(wire_token)
@@ -1889,10 +1899,17 @@ _SKIP_RE = re.compile(r"^SKIPPED \[(\d+)\] (\S+?)(?::\d+)?: (.*)\n?", re.M)
 _TOP_SKIPS = 10
 
 
+def _summary_line(output: str) -> str:
+    """pytest's final summary line (``3 failed, 1 passed in 2.01s``) in *output*, or "". A line without a count is not
+    it: what a run prints after the summary, its stderr included, can say ``in 0.2s`` too."""
+    return next((ln for ln in reversed(output.splitlines())
+                 if re.search(r"\bin [\d.]+s\b", ln) and _COUNT_RE.search(ln)), "")
+
+
 def pytest_counts(output: str) -> dict[str, Any]:
     """What pytest's final summary line counts, and what the run skipped, by reason and by test file
     (``-rs``). {} when the output has no summary line: unknown, never zero."""
-    last = next((ln for ln in reversed(output.splitlines()) if re.search(r"\bin [\d.]+s\b", ln) and _COUNT_RE.search(ln)), "")
+    last = _summary_line(output)
     if not last:
         return {}
     out: dict[str, Any] = {k: 0 for k in ("passed", "failed", "skipped", "xfailed", "xpassed", "errors")}
@@ -1941,8 +1958,7 @@ _SUMMARY_COUNT_RE = re.compile(r"\b(\d+) (failed|errors?)\b")
 
 def _reported_failures(output: str) -> int:
     """Failed plus errored tests on pytest's final summary line (``3 failed, 1 error in 2s``), 0 if none."""
-    last = next((ln for ln in reversed(output.splitlines()) if re.search(r"\bin [\d.]+s\b", ln)), "")
-    return sum(int(n) for n, _ in _SUMMARY_COUNT_RE.findall(last))
+    return sum(int(n) for n, _ in _SUMMARY_COUNT_RE.findall(_summary_line(output)))
 
 
 def _has_project(root: Path) -> bool:
@@ -2124,10 +2140,12 @@ def validate_patch_tree(
             skipped_reason=reason[:1000], tests=tests, base_failures=base_failures,
         )
     if failed:
+        share = _OUTPUT_LIMIT // len(failed)  # each failed project's part, its "== label" line included
         return ValidationResult(
             passed=False, tool=tool, duration_ms=duration,
             errors=[e for _, r in failed for e in r.errors],
-            raw_output="\n".join(f"== {lbl}\n{r.raw_output}" for lbl, r in failed)[-_OUTPUT_LIMIT:], tests=tests,
+            raw_output="\n".join(f"== {lbl}\n{_fit(r.raw_output, max(80, share - len(lbl) - 5))}"
+                                 for lbl, r in failed)[-_OUTPUT_LIMIT:], tests=tests,
             base_failures=base_failures, stopped_first=any(r.stopped_first for _, r in failed),
             timed_out=any(r.timed_out for _, r in failed),
         )
@@ -2406,6 +2424,18 @@ def _test_files(root: Path, ids: list[str] | set[str]) -> list[str]:
 _NEW_FAILURES = "new failures from this patch: "
 
 
+def _fit(text: str, limit: int) -> str:
+    """The end of *text* in *limit* characters. A first line that names the patch's new failures stays, in at most half
+    of them: it is the verdict, and :func:`_refused_first` reads it."""
+    if len(text) <= limit:
+        return text
+    head, _, rest = text.partition("\n")
+    if not head.startswith(_NEW_FAILURES):
+        return text[-limit:]
+    head = head[:limit // 2] + "\n"
+    return head + rest[-(limit - len(head)):]
+
+
 def _against_base(
     root: Path, tree: Path, base_tree: "Callable[[], Path | None]", python: Path, timeout_s: int,
     res: ValidationResult, label: str, notes: list[str], only: list[str] | None = None,
@@ -2603,7 +2633,7 @@ def _against_base(
                 leaning -= cleared
                 flaky, new = sorted({*flaky, *cleared}), sorted(set(new) - cleared)
     if new:
-        res.raw_output = (f"{_NEW_FAILURES}{', '.join(new)}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
+        res.raw_output = _fit(f"{_NEW_FAILURES}{', '.join(new)}\n{res.raw_output}", _OUTPUT_LIMIT)
         return res
     both = patched & already
     errored = sorted(both & set(_ERRORED_ID_RE.findall(res.raw_output)) & set(_ERRORED_ID_RE.findall(base_res.raw_output)))

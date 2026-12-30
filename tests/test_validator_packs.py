@@ -102,6 +102,38 @@ def test_truncated_failure_list_never_becomes_a_pass(tmp_path: Path, monkeypatch
     assert res.passed
 
 
+def _judged(tmp_path: Path, monkeypatch, *, patched: str, base: str) -> ValidationResult:
+    """validate_patch_tree's result when the patched tree's tests print *patched* and the base tree's *base*."""
+    from auditor.config import RepoConfig
+
+    trees = {name: tmp_path / name for name in ("patched", "base")}
+    for name, tree in trees.items():
+        _write(tree, {"pyproject.toml": "[project]\nname = 'x'\n", "app.py": f"V = {name!r}\n"})
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda *a, **k: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "_run_project_tests",
+                        lambda where, *a, **k: ("ran", _failing(base if where == trees["base"] else patched)))
+    return validator.validate_patch_tree(RepoConfig(name="x", path=str(trees["patched"])), trees["patched"], ["app.py"],
+                                         cache_dir=tmp_path / "cache", base_tree=lambda: trees["base"])
+
+
+def test_a_line_after_the_summary_never_hides_the_failures_it_counts(tmp_path: Path, monkeypatch) -> None:
+    # stderr is stored after pytest's summary: "in 0.20s" there was read as a summary that counts no failure
+    old = "FAILED tests/test_a.py::test_old - boom\n"
+    base = f"{old}1 failed, 42 passed in 1.10s\n"
+    assert _judged(tmp_path, monkeypatch, patched=base, base=base).passed   # the one failure is the base's too
+    cut = f"{old}40 failed, 3 passed in 1.20s\nworker closed in 0.20s\n"
+    assert not _judged(tmp_path, monkeypatch, patched=cut, base=base).passed
+
+
+def test_a_full_output_still_opens_with_the_new_failures(tmp_path: Path, monkeypatch) -> None:
+    end = "\nFAILED tests/test_a.py::test_v - boom\n1 failed in 1.10s\n"
+    full = "x" * (8000 - len(end)) + end   # as much output as is stored
+    res = _judged(tmp_path, monkeypatch, patched=full, base="1 passed in 1.00s\n")
+    assert not res.passed and len(res.raw_output) <= 8000
+    assert res.raw_output.startswith("== .\nnew failures from this patch: tests/test_a.py::test_v\n")
+    assert res.raw_output.endswith(end)
+
+
 def test_non_utf8_tool_output_does_not_crash(tmp_path: Path) -> None:  # fab90fed3c
     code = "import sys; sys.stdout.buffer.write(b'caf\\xe9 \\xff\\n'); sys.stderr.buffer.write(b'\\xfe'); sys.exit(1)"
     res = validator._exec([sys.executable, "-c", code], cwd=tmp_path, tool="lint_only", timeout_s=30)
