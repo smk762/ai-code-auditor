@@ -72,6 +72,7 @@ AUDIT_API = "auditor/audit_api.py"  # every route: only what its autonomy routes
 # on belongs in MERGE_POLICY instead.
 NOT_A_DECIDER = {
     # reads or carries data; the gate judges it
+    "auditor/pack_loop.py": "what the agent box's boundary test checks, not a part of the check",
     "auditor/bombadil.py": "a source name the trust metrics leave out of the scans",
     "auditor/contracts.py": "the shape of a parsed diff",
     "auditor/db.py": "the findings tables",
@@ -254,6 +255,30 @@ def test_what_the_images_are_built_from_is_protected() -> None:
         assert (ROOT / path).is_file(), path
         assert autonomy.policy_reason([path]), path
         assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
+
+
+def test_what_sets_the_web_images_routes_and_the_agent_boxs_reach_is_protected() -> None:
+    """What the web image's build runs and writes its nginx routes from, and what decides which hosts a boxed session
+    reaches: the proxy's allowlist, the config that names the hosts, and the module that makes the box."""
+    for path, user in (("web/package.json", "web/Dockerfile"), ("web/package-lock.json", "web/Dockerfile"),
+                       ("web/scripts/nginx-routes.mjs", "web/Dockerfile"), ("web/routes.mjs", "web/scripts/nginx-routes.mjs"),
+                       ("web/scripts/csp.mjs", "web/package.json"),
+                       ("docker/agent-box/proxy-entry.sh", "docker/agent-box/proxy.Dockerfile"),
+                       ("config/agent_box.yaml", "auditor/agent_box.py")):
+        used = (ROOT / user).read_text(encoding="utf-8")
+        assert Path(path).name in used, f"{path} is no longer used by {user}: take it off the list"
+    for path in ("web/package.json", "web/package-lock.json", "web/routes.mjs", "web/scripts/nginx-routes.mjs",
+                 "web/scripts/csp.mjs", "docker/agent-box/proxy-entry.sh", "config/agent_box.yaml", "auditor/agent_box.py"):
+        assert (ROOT / path).is_file(), path
+        assert autonomy.policy_reason([path]), path
+        assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
+
+
+def test_every_config_next_build_would_run_is_protected() -> None:
+    """Next takes the first of these names it finds, so a new ``next.config.js`` would win over the one there is."""
+    assert (ROOT / "web/next.config.ts").is_file()
+    for ending in ("js", "mjs", "ts", "mts"):
+        assert autonomy.policy_reason([f"web/next.config.{ending}"]), ending
 
 
 def test_what_picks_the_repo_the_policy_file_and_devs_tip_is_protected() -> None:
