@@ -240,6 +240,22 @@ def test_the_image_and_compose_helper_files_are_protected() -> None:
         assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
 
 
+def test_what_the_images_are_built_from_is_protected() -> None:
+    """The API's locked dependencies and geo tools, the web image with the proxy rules that reach the API, and the agent
+    box with its egress proxy: each sets what runs beside the merge credential or what an agent's session can reach."""
+    built = {"Dockerfile": ("uv.lock", "docker/geo/geo-linux-64.lock", "docker/geo/proj-grids.sha256", "docker/geo/wrap.sh"),
+             "web/Dockerfile": ("web/nginx.conf", "web/nginx-headers.conf", "web/nginx-proxy.conf")}
+    for image, inputs in built.items():
+        used = (ROOT / image).read_text(encoding="utf-8")
+        for path in inputs:
+            assert path.removeprefix("web/") in used, f"{path} is no longer used by {image}: take it off the list"
+    images = ("web/Dockerfile", "docker/agent-box/Dockerfile", "docker/agent-box/proxy.Dockerfile")
+    for path in (*images, *(p for inputs in built.values() for p in inputs)):
+        assert (ROOT / path).is_file(), path
+        assert autonomy.policy_reason([path]), path
+        assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
+
+
 def test_what_picks_the_repo_the_policy_file_and_devs_tip_is_protected() -> None:
     """The mirror config (no import shows it) names the GitHub repo a grant's repo is; ``profile`` picks the policy file
     autonomy opens; ``validate_base`` says whether dev was fetched, and ``trust_recompute`` can't tell otherwise."""
