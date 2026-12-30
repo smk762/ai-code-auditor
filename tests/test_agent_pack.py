@@ -906,6 +906,25 @@ def test_one_wontfix_note_on_many_packs_is_refused_as_a_bulk_close(tmp_path: Pat
     assert len(log.read_text().splitlines()) == 1  # expired lines are dropped on the next write
 
 
+@pytest.mark.parametrize("empty", ["", "  \n "])
+def test_a_wontfix_without_a_note_counts_as_one_shared_note(tmp_path: Path, monkeypatch, empty: str):
+    from auditor import agent_pack as ap
+
+    monkeypatch.setattr(ap, "BULK_WONTFIX_MAX", 2)
+    for i in range(4):
+        write_pack(_mk_pack(f"pack-{i}"), tmp_path)
+    rebuild_index(tmp_path)
+    for i in range(2):
+        assert ap.update_pack_status(tmp_path, f"pack-{i}", "wontfix", empty)["status"] == "wontfix"
+    with pytest.raises(ap.BulkWontfixRefused, match="without a note closed 2 other packs"):
+        ap.update_pack_status(tmp_path, "pack-2", "wontfix", empty)
+    assert load_pack(tmp_path, "pack-2")["status"] == "open"
+    assert ap.update_pack_status(tmp_path, "pack-2", "wontfix", "line 40 already checks the scheme")
+    reason = "checked each of these against dev by hand"
+    got = ap.update_pack_status(tmp_path, "pack-3", "wontfix", empty, override_reason=reason)
+    assert got["status_note"] == ap.OVERRIDE_PREFIX + reason
+
+
 def test_a_naive_wontfix_log_timestamp_counts_as_utc_and_does_not_abort_the_scan(tmp_path: Path, monkeypatch):
     """A stored ``at`` without a UTC offset used to raise TypeError against the aware window, aborting
     every later bulk-wontfix check. The line never aged out, because it could not be compared. Treat
