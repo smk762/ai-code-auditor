@@ -151,6 +151,11 @@ def _parse_ts(value: Any) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
+def _has_git(path: Path) -> bool:
+    """False too for a directory that can't be entered, where ``Path.exists`` raises before Python 3.14."""
+    return os.path.exists(path / ".git")
+
+
 def _rate(num: int, den: int) -> float | None:
     return round(num / den, 4) if den else None
 
@@ -338,7 +343,7 @@ def attach_code_times(scans: list[Scan], mirror_paths: dict[str, Path]) -> None:
     cache: dict[tuple[str, datetime], datetime | None] = {}
     for s in scans:
         path = mirror_paths.get(s.repo)
-        if s.code_at is not None or path is None or not (path / ".git").exists():
+        if s.code_at is not None or path is None or not _has_git(path):
             continue
         key = (s.repo, s.at)
         if key not in cache:
@@ -1112,7 +1117,7 @@ def mirror_git_log(mirror_paths: dict[str, Path], dev_tips: dict[str, tuple[Path
                 raise RuntimeError(r.stderr.strip()[:200])
         else:
             path = mirror_paths.get(repo)
-            if not path or not (path / ".git").exists():
+            if not path or not _has_git(path):
                 raise FileNotFoundError(f"no mirror for {repo}")
             for ref in ("origin/dev", "HEAD"):
                 r = subprocess.run(["git", "log", ref, *fmt],
@@ -1267,6 +1272,9 @@ class MirrorCommits:
         except subprocess.TimeoutExpired:  # a slow mirror degrades like a missing ref, not a crash
             logger.warning("git %s timed out in %s", args[0] if args else "", self.path)
             return subprocess.CompletedProcess(["git", *args], 124, "", "timeout")
+        except OSError as exc:  # a path that is gone or can't be entered: this mirror is unread, the others aren't
+            logger.warning("git %s could not run in %s: %s", args[0] if args else "", self.path, exc)
+            return subprocess.CompletedProcess(["git", *args], 126, "", str(exc))
 
     def commits(self, since: str) -> list[dict[str, Any]] | None:
         """The ref's commits since *since*, or None when they couldn't be read (no ref, git failed or timed out)."""
@@ -1362,7 +1370,7 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
 def mirror_pack_commits(mirror_paths: dict[str, Path], *, since: str) -> tuple[dict[str, list[dict]], Callable]:
     """Each mirror's commits since *since*, and what a merge brought in. A mirror that couldn't be read has no key, which
     :func:`lost_inputs` tells from one read with no commit."""
-    mirrors = {r: MirrorCommits(p) for r, p in mirror_paths.items() if (p / ".git").exists()}
+    mirrors = {r: MirrorCommits(p) for r, p in mirror_paths.items() if _has_git(p)}
     commits = {r: got for r, m in mirrors.items() if (got := m.commits(since)) is not None}
     return commits, lambda repo, c: mirrors[repo].merged_by(c) if repo in mirrors else []
 
@@ -1566,7 +1574,7 @@ def mirror_fingerprints(mirrors: dict[str, Path], cache: dict[str, dict[str, Any
                 return kept
             # kept before context_fingerprint was: read it again, or use it as it is when the mirror can't say
         path = mirrors.get(str(pr.get("repo") or ""))
-        if not sha or path is None or not (path / ".git").exists():
+        if not sha or path is None or not _has_git(path):
             return kept
         return merged_fingerprints(path, sha) or kept
     return fp
@@ -1727,6 +1735,14 @@ def credited(row: dict[str, Any]) -> str:
     return parse_agent(str(row.get("agent") or "")) or UNKNOWN_AGENT
 
 
+def _latest_events(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each pack's latest resolution by ``at``, not its last row in *events*. Callers do not pre-sort:
+    ``resolution_events`` follows history order, and a store may group by pack or insert newest first.
+    Untimed rows sort first so a timed one wins; equal stamps keep input order (stable sort)."""
+    untimed = datetime.min.replace(tzinfo=UTC)
+    return {e["pack_id"]: e for e in sorted(events, key=lambda e: _parse_ts(e.get("at")) or untimed)}
+
+
 def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: dict[str, str],
                  pr_rows: list[dict[str, Any]], *, window: int = SCOPE_WINDOW_PRS) -> dict[str, Any]:
     """The trust metrics per (repo, finding class, agent): what trust-gated autonomy (#61) promotes on.
@@ -1737,9 +1753,7 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
     resolutions (of those a later scan observed), ``no_tests`` resolutions (lint only), and
     ``unproven`` packs: resolved without validate_patch evidence, or on a waiver."""
     by_id = {p.id: p for p in packs}
-    last_event: dict[str, dict[str, Any]] = {}
-    for e in events:
-        last_event[e["pack_id"]] = e
+    last_event = _latest_events(events)
     scoped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in pr_rows:
         if not (r.get("mature") and r.get("observed")):
@@ -1806,13 +1820,7 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
     from auditor import risk
 
     by_id = {p.id: p for p in packs}
-    last_event: dict[str, dict[str, Any]] = {}
-    # Latest resolution per pack by ``at``, not the last row in *events*. Callers do not pre-sort:
-    # ``resolution_events`` follows history order, and a store may group by pack or insert newest first.
-    # Untimed rows sort first so a timed one wins; equal stamps keep input order (stable sort).
-    untimed = datetime.min.replace(tzinfo=UTC)
-    for e in sorted(events, key=lambda e: _parse_ts(e.get("at")) or untimed):
-        last_event[e["pack_id"]] = e
+    last_event = _latest_events(events)
     units: dict[str, dict[str, Any]] = {}
 
     def tier_of(pid: str) -> str:
@@ -2159,9 +2167,9 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     read_at: dict[str, datetime | None] = {}
     try:
         since = now_ - timedelta(days=lookback_days())
-        history = {r: h for r, p in paths.items() if (p / ".git").exists() and (h := dev_history(p)) is not None}
+        history = {r: h for r, p in paths.items() if _has_git(p) and (h := dev_history(p)) is not None}
         changes = {r: MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
-                   if (p / ".git").exists()}
+                   if _has_git(p)}
         read_at = review_read_times(packs, history, audits)
         landed = dev_landings(packs, history, prs, since=since, changes=changes)
     except Exception as exc:  # without history, recurrence dates fixes by resolution
@@ -2314,7 +2322,7 @@ def _last_history_at(path: Path) -> str | None:
 
 
 def _rollback_history(path: Path, existed: bool, prev_size: int) -> None:
-    """Undo a history row appended for a ``trust.json`` replace that failed."""
+    """Undo a history row whose append, or whose ``trust.json`` replace, failed."""
     try:
         if existed:
             with path.open("r+b") as fh:
@@ -2361,19 +2369,18 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     history_path = out / HISTORY_NAME
     history_existed = history_path.is_file()
     prev_size = history_path.stat().st_size if history_existed else 0
-    appended = False
-    if not (headline_at and history_existed and _last_history_at(history_path) == headline_at):
-        with history_path.open("a", encoding="utf-8") as fh:
-            fh.write(headline_line)
-            fh.flush()
-            os.fsync(fh.fileno())  # durable before the rename below, or a power loss keeps the report and drops its row
-        appended = True
-    # replace trust.json last so a failure in the queues or history leaves the previous report live;
-    # if the replace itself fails, roll back the history row so history stays in step with trust.json
+    append = not (headline_at and history_existed and _last_history_at(history_path) == headline_at)
+    # replace trust.json last so a failure in the queues or history leaves the previous report live; if the append or
+    # the replace fails, roll back the history row, half-written or whole, so history stays in step with trust.json
     try:
+        if append:
+            with history_path.open("a", encoding="utf-8") as fh:
+                fh.write(headline_line)
+                fh.flush()
+                os.fsync(fh.fileno())  # durable before the rename below, or a power loss keeps the report and drops its row
         atomic_write_text(out / REPORT_NAME, report_text)
     except BaseException:
-        if appended:
+        if append:
             _rollback_history(history_path, history_existed, prev_size)
         raise
     from auditor import work

@@ -770,6 +770,30 @@ def test_a_timeout_on_dev_does_not_read_the_checked_out_branch_instead(tmp_path:
     assert tm.MirrorCommits(tmp_path / "x").commits("2000-01-01") is None
 
 
+def test_a_mirror_that_cannot_be_opened_does_not_cost_the_others_theirs(tmp_path: Path, monkeypatch) -> None:
+    for name in ("good", "gone", "shut"):
+        _dev_with_a_pack_commit(tmp_path / name)
+    paths = {name: tmp_path / name for name in ("good", "gone", "shut")}
+    real_run, real_stat = subprocess.run, os.stat
+
+    def run(cmd, **kw):
+        if Path(kw["cwd"]).name == "gone":  # removed between the check and the read
+            raise FileNotFoundError(2, "No such file or directory", str(kw["cwd"]))
+        return real_run(cmd, **kw)
+
+    def stat(path, *a, **kw):
+        if str(path).startswith(str(tmp_path / "shut")):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_stat(path, *a, **kw)
+
+    monkeypatch.setattr(tm.subprocess, "run", run)
+    monkeypatch.setattr(os, "stat", stat)
+    commits, merged_by = tm.mirror_pack_commits(paths, since="2000-01-01")
+    assert set(commits) == {"good"} and commits["good"]
+    assert merged_by("gone", {"parents": ["a", "b"]}) == [] == merged_by("shut", {"parents": ["a", "b"]})
+    assert tm.MirrorCommits(tmp_path / "gone").commits("2000-01-01") is None
+
+
 def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, memdb, monkeypatch) -> None:
     """A findings DB that still returns some scans, but under half the last report, is not a measurement.
 
@@ -1165,6 +1189,12 @@ def test_unit_metric_keeps_the_latest_event_by_time_not_input_order() -> None:
     for events in (from_history, store_order):
         got = tm.unit_metric(packs, events, {}, [row])["cursor/LOW"]["prs"][0]
         assert got["unproven"] == ["p-waiver"], events
+
+    lint = "validate_patch passed (repo=a, tool=lint_only, evidence=test_only)"
+    packs = [newest_proven, view("p-lint", resolutions(lint, proven)), newest_waiver]
+    scoped = {**row, "mature": True, "verified_packs": [p.id for p in packs]}
+    [scope] = tm.scope_metric(packs, tm.resolution_events(packs), {}, [scoped]).values()
+    assert (scope["packs"], scope["unproven"], scope["no_tests"]) == (3, 1, 1)  # the waiver; the lint-only run
 
     def prior_packs(one: tm.PackView, events: list[dict]) -> int:
         prior_row = {"url": "u2", "repo": "a", "number": 2, "merged_at": "2026-11-03T00:00:00+00:00",
