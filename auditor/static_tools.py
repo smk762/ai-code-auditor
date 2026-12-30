@@ -226,7 +226,7 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
 # The bandit rules the finding classes map (config/finding_classes.yaml), less those :data:`BANDIT_LEFT_OUT` lists.
 # Measured on the 33 mirrors (tests excluded): about 130 findings, against about 6,400 in ai-code-auditor alone with
 # bandit's defaults.
-DEFAULT_BANDIT_TESTS = "B106,B108,B113,B602"
+DEFAULT_BANDIT_TESTS = "B106,B108,B113,B602,B614"
 # Each mapped bandit test the scans leave out, with why: bandit's counterpart of config/semgrep_exclude.yaml. Pack GC
 # closes open packs from a test listed here that isn't run (``rule_excluded``), and the pack loop skips them, so a test
 # goes in here only with its packs' record, never to quieten a scan. Changing it is a guard change: record it with

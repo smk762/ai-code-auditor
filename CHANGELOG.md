@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `torch.load` without `weights_only=True` is reported again:** semgrep's rule for it is left out because it also
+  flags the safe calls, and nothing replaced it. The scans now run bandit's B614, which tells them apart.
 - **The fix loop can edit large files:** `replace_in_file` refused any file over 200,000 bytes, so outside models gave up on
   real findings in `cli.py` and `auditor/audit_api.py`. The limit now applies to the text one call writes, not to the file
   an edit lands in.
