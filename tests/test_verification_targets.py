@@ -720,6 +720,16 @@ def test_a_switch_beside_a_write_or_a_returned_state_is_still_a_target(case: str
     assert [(t["symbol"], t["kind"]) for t in r["targets"]] == [(symbol, vt.STATE_MACHINE)]
 
 
+def test_a_cpp_method_under_nested_scopes_is_read_and_its_scopes_are_no_return_type() -> None:
+    body = " {\n  switch (state) {\n    case Idle:\n      %s\n    default: break;\n  }\n%s}\n"
+    moves = "void app::net::Conn::fire(int ev)" + body % ("state = Open;\n      break;", "")
+    assert _score("core/conn.cpp", moves, "app::net::Conn.fire") >= vt.MIN_SCORE
+    # JobState is a scope here, not what the method returns: it only reads the state
+    reads = "const char* app::JobState::Label::text(State state)" + body % ('return "idle";', '  return "?";\n')
+    assert "switch_on_state" in _signals("core/label.cpp", reads, "app::JobState::Label.text")
+    assert _score("core/label.cpp", reads, "app::JobState::Label.text") < vt.MIN_SCORE
+
+
 def test_a_switch_that_reads_a_transition_table_is_still_a_target() -> None:
     src = ("TRANSITIONS = {\"new\": [\"paid\"], \"paid\": []}\n\n\ndef allowed(order, to):\n    match order.status:\n"
            "        case \"void\":\n            return False\n    return to in TRANSITIONS[order.status]\n")
