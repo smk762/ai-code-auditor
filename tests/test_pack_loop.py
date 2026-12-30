@@ -742,6 +742,19 @@ def test_a_boxed_clones_head_is_read_as_a_file_and_only_a_commit_id_counts(tmp_p
     assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
 
 
+@pytest.mark.parametrize("level", [".git", ".git/refs", ".git/refs/heads", ".git/refs/heads/fix"])
+def test_a_boxed_clones_head_is_not_read_through_a_symlinked_directory(tmp_path, level):
+    wt = tmp_path / "wt"
+    ref = wt / ".git" / "refs" / "heads" / "fix" / "x"
+    ref.parent.mkdir(parents=True)
+    ref.write_text("a" * 40 + "\n")
+    assert pack_loop.boxed_head(wt, "fix/x") == "a" * 40
+    (wt / level).rename(tmp_path / "elsewhere")
+    (wt / level).symlink_to(tmp_path / "elsewhere")
+    assert ref.read_text().strip() == "a" * 40  # the path still leads to a commit id
+    assert pack_loop.boxed_head(wt, "fix/x") == ""
+
+
 def _review_status(state="FAILURE"):
     return {"__typename": "StatusContext", "context": "pre-merge review", "state": state}
 
