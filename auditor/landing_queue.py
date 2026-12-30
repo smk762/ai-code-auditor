@@ -26,7 +26,8 @@ approval is the person's answer to it, unless it was put on after the approval a
 labelled.
 
 **By merge rank.** With ``by_rank`` on, the merge route hands a PR it would merge to this queue instead
-(``server_merge._hand_over``, the only caller of :func:`enter`): an entry for one commit and the agent decide credits, in
+(``server_merge._hand_over``, the only caller of ``landing_entries.enter``): an entry for one commit and the agent decide
+credits, in
 ``reports/landing_by_rank.json``. That file has a lock of its own, held for a write only, so the route never waits for a
 pass. No person approved such a PR, so the route's own conditions are asked again (``server_merge.recheck``) before each
 build and before it lands, and every hold counts whenever it was put on. An entry the route would now refuse is dropped, one
@@ -49,32 +50,24 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
-import os
 import statistics
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-import yaml
-
-from auditor import check_runs, fsutil, pr_labels, server_merge
+from auditor import check_runs, fsutil, landing_entries, pr_labels, server_merge
+from auditor.landing_entries import HOLDS, NOT_BY_RANK, PARKED, Config, load_config, when
 from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
 LABEL = pr_labels.APPROVED_TO_LAND
-ENTRIES_NAME, ENTRIES_LOCK = "landing_by_rank.json", "landing_by_rank.lock"
-HOLDS = frozenset({pr_labels.NEEDS_HUMAN, pr_labels.HUMAN_ONLY, pr_labels.TEST_FAILING})  # put on after the approval
-PARKED = frozenset({pr_labels.WAITING_FOR_PR, pr_labels.BLOCKED_BY_DEV})  # whenever put on, until they are off
-NOT_BY_RANK = HOLDS | PARKED
-CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "landing_queue.yaml"
 STATE_NAME, LOG_NAME, LOCK_NAME = "landing_queue.json", "landing_queue.jsonl", "landing_queue.lock"
 BRANCH, BUILD_BRANCH = "landing/", "landing-build/"  # CI runs on a push to the first; the second is work in progress
 PUSH_WORKFLOW = "Tests"  # runs on every push to a PR and on no label or edit, so its newest run dates the push
@@ -93,7 +86,6 @@ _PASSING = frozenset({"mergeable_unknown", "ci_not_green", "pr_unreadable", "hol
 _SOON = _PASSING | {"dev_red", "no_merge_signal"}
 RANK_WAIT = timedelta(hours=24)
 FOR_GOOD = frozenset({"fails_ci", "conflict", "code_owned", "too_many_files", "empty", "github_refuses"})
-KEEP_LEFT = timedelta(days=30)
 
 QUEUE_QUERY = """
 query($owner: String!, $name: String!, $label: String!) {
@@ -120,28 +112,6 @@ query($owner: String!, $name: String!, $label: String!) {
   }
 }
 """
-
-
-@dataclass(frozen=True)
-class Config:
-    enabled: bool
-    repos: tuple[str, ...]
-    approvers: frozenset[str]  # lowercased
-    max_batch: int
-    ci_timeout: timedelta
-    workflows: frozenset[str]
-    by_rank: bool = False  # the merge route hands its PRs over
-
-
-def load_config(path: Path = CONFIG_PATH) -> Config:
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    cfg = Config(enabled=raw["enabled"] is True, repos=tuple(map(str, raw["repos"])),
-                 approvers=frozenset(str(a).lower() for a in raw["approvers"]), max_batch=int(raw["max_batch"]),
-                 ci_timeout=timedelta(minutes=float(raw["ci_timeout_minutes"])),
-                 workflows=frozenset(map(str, raw["workflows"])), by_rank=raw.get("by_rank") is True)
-    if not cfg.workflows or cfg.max_batch < 1:
-        raise ValueError(f"{path.name}: a batch needs at least one PR and one workflow that tests it")
-    return cfg
 
 
 class Conflict(Exception):
@@ -204,10 +174,6 @@ def owned(codeowners: str, path: str) -> bool:
     return hit
 
 
-def _when(value: Any) -> datetime:
-    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-
-
 @dataclass
 class _Pr:
     """An open PR with the label, or one queued by rank (*agent* is whose). *verdict* is "" for one that may land,
@@ -236,29 +202,29 @@ class _Pr:
 def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
     """The PR and whether its label is an approval of the commit it has now."""
     p = _Pr(int(node["number"]), str(node["headRefOid"]), str(node["title"]))
-    events = sorted((e for e in node["timelineItems"]["nodes"] if e), key=lambda e: _when(e["createdAt"]))
+    events = sorted((e for e in node["timelineItems"]["nodes"] if e), key=lambda e: when(e["createdAt"]))
     mine = [e for e in events if (e.get("label") or {}).get("name", "").lower() == LABEL]
     if not mine:
         p.verdict, p.code, p.why = _WAITS, "unreadable", "GitHub doesn't show who put the label on"
         return p
     actor = mine[-1].get("actor") or {}
     p.approved_at, p.by = str(mine[-1]["createdAt"]), str(actor.get("login") or "")
-    at = _when(p.approved_at)
+    at = when(p.approved_at)
     if actor.get("__typename") != "User" or p.by.lower() not in cfg.approvers:
         p.verdict, p.code, p.why = _LEAVES, "not_an_approver", "the label was put on by someone whose approval doesn't count"
         return p
     if node.get("isCrossRepository") is not False:
         p.verdict, p.code, p.why = _LEAVES, "fork", "it comes from a fork"
         return p
-    if any(_when(e["createdAt"]) >= at for e in node["retargets"]["nodes"]):
+    if any(when(e["createdAt"]) >= at for e in node["retargets"]["nodes"]):
         p.verdict, p.code, p.why = _LEAVES, "retargeted", "its base branch changed after it was approved"
         return p
-    if any(_when(e["createdAt"]) >= at for e in node["forced"]["nodes"]):
+    if any(when(e["createdAt"]) >= at for e in node["forced"]["nodes"]):
         p.verdict, p.code, p.why = _LEAVES, "pushed_since", "it changed after it was approved"
         return p
     on_now = {str(x["name"]).lower() for x in node["labels"]["nodes"]}
     commit = node["commits"]["nodes"][0]["commit"]
-    runs = [_when(s["createdAt"]) for s in commit["checkSuites"]["nodes"]
+    runs = [when(s["createdAt"]) for s in commit["checkSuites"]["nodes"]
             if (s.get("branch") or {}).get("name") == node["headRefName"]
             and (s.get("workflowRun") or {}).get("event") == "pull_request"
             and ((s["workflowRun"].get("workflow") or {}).get("name")) == PUSH_WORKFLOW] \
@@ -267,7 +233,7 @@ def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
         p.verdict, p.code, p.why = _WAITS, "no_ci", "CI hasn't started on its newest commit"
     elif max(runs) >= at:
         p.verdict, p.code, p.why = _LEAVES, "pushed_since", "it changed after it was approved"
-    elif any((e.get("label") or {}).get("name", "").lower() in HOLDS & on_now and _when(e["createdAt"]) > at for e in events):
+    elif any((e.get("label") or {}).get("name", "").lower() in HOLDS & on_now and when(e["createdAt"]) > at for e in events):
         p.verdict, p.code, p.why = _WAITS, "held", "it was marked for a person, or its tests failed, after it was approved"
     elif parked := sorted(PARKED & on_now):
         p.verdict, p.code, p.why = _WAITS, "parked", (
@@ -338,14 +304,10 @@ def _ci(hub: Any, slug: str, sha: str, cfg: Config) -> tuple[str, list[str]]:
     return ("green" if cfg.workflows <= passed else "pending"), []
 
 
-def _out(output_dir: str | Path | None) -> Path:
-    return Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
-
-
 def read_state(output_dir: str | Path | None = None) -> dict[str, Any]:
     """Every repo's state; {} before the first pass. Raises when the file is there and can't be read."""
     try:
-        text = (_out(output_dir) / STATE_NAME).read_bytes()
+        text = (landing_entries.out_dir(output_dir) / STATE_NAME).read_bytes()
     except FileNotFoundError:
         return {}
     return dict(json.loads(text))
@@ -353,7 +315,7 @@ def read_state(output_dir: str | Path | None = None) -> dict[str, Any]:
 
 def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
     try:
-        lines = read_text_lenient(_out(output_dir) / LOG_NAME).splitlines()
+        lines = read_text_lenient(landing_entries.out_dir(output_dir) / LOG_NAME).splitlines()
     except FileNotFoundError:
         return []
     rows = []
@@ -363,73 +325,6 @@ def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
         except (TypeError, ValueError):  # a line a crash cut short: the numbers do without it
             logger.warning("landing queue: a line of %s can't be read", LOG_NAME)
     return rows
-
-
-def takes(repo: str) -> bool:
-    """Whether the merge route hands *repo*'s PRs to the queue. Raises when the config can't be read."""
-    from auditor import profile
-
-    if profile.active() is not None:
-        return False
-    cfg = load_config()
-    return cfg.enabled and cfg.by_rank and repo in cfg.repos
-
-
-def _entries(out: Path) -> dict[str, Any]:
-    """``{repo: {"queued": {PR: entry}, "left": {commit: {pr, code, why, at}}}}``. Raises when it can't be read."""
-    try:
-        return dict(json.loads((out / ENTRIES_NAME).read_bytes()))
-    except FileNotFoundError:
-        return {}
-
-
-@contextmanager
-def _editing(repo: str, output_dir: str | Path | None) -> Iterator[dict[str, Any]]:
-    """*repo*'s part of the entry file, saved when the block ends. Its lock is held for that long only."""
-    out = _out(output_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    with (out / ENTRIES_LOCK).open("w", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        whole = _entries(out)
-        before = json.dumps(whole, sort_keys=True)
-        yield whole.setdefault(repo, {"queued": {}, "left": {}})
-        if json.dumps(whole, sort_keys=True) != before:
-            fsutil.atomic_write_text(out / ENTRIES_NAME, json.dumps(whole, indent=1, sort_keys=True))
-
-
-def read_entries(output_dir: str | Path | None = None) -> dict[str, dict[str, Any]]:
-    """The PRs queued by rank: repo → PR number → its commit, title, agent and when it was queued."""
-    return {repo: got["queued"] for repo, got in _entries(_out(output_dir)).items()}
-
-
-def turned_away(repo: str, head: str, output_dir: str | Path | None = None) -> str:
-    """Why this commit left the queue for good, or ""."""
-    return str(_entries(_out(output_dir)).get(repo, {}).get("left", {}).get(head, {}).get("why", ""))
-
-
-def enter(repo: str, pr: int, head: str, *, title: str, agent: str, output_dir: str | Path | None, now: datetime) -> str:
-    """Queue *pr* at *head* for *agent*, for the merge route, which checked it. The same commit asked for again keeps
-    its place. Why it isn't taken when this commit left for good, else ""."""
-    if not head or not agent:
-        raise ValueError("an entry names a commit and an agent")
-    with _editing(repo, output_dir) as mine:
-        if head in mine["left"]:
-            return str(mine["left"][head]["why"])
-        old = mine["queued"].get(str(pr), {})
-        if (old.get("head"), old.get("agent")) != (head, agent):
-            mine["queued"][str(pr)] = {"head": head, "title": title, "agent": agent,
-                                       "at": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
-    return ""
-
-
-def _drop(repo: str, p: _Pr, output_dir: Path, now: datetime, *, for_good: bool = False) -> None:
-    """End the entry for *p*'s commit; one the route wrote meanwhile for a newer commit stays."""
-    with _editing(repo, output_dir) as mine:
-        if mine["queued"].get(str(p.number), {}).get("head") == p.head:
-            del mine["queued"][str(p.number)]
-        if for_good:
-            mine["left"] = {h: x for h, x in mine["left"].items() if now - _when(x["at"]) < KEEP_LEFT}
-            mine["left"][p.head] = {"pr": p.number, "code": p.code, "why": p.why, "at": now.isoformat(timespec="seconds")}
 
 
 class _Pass:
@@ -455,7 +350,8 @@ class _Pass:
         """Take *p* out of the queue: recorded first, so a label that can't be taken off doesn't bring it back."""
         p.verdict, p.code, p.why = _LEAVES, code, why
         if self.cfg.by_rank and (p.by_rank or code in FOR_GOOD):  # or its agent would bring a PR a person queued back
-            _drop(self.repo, p, self.out, self.now, for_good=code in FOR_GOOD)
+            landing_entries.drop(self.repo, p.number, p.head, output_dir=self.out, now=self.now,
+                                 for_good=why if code in FOR_GOOD else "")
         if p.by_rank and code == "not_open":  # merged or closed: nobody needs telling
             return
         if not p.by_rank:
@@ -501,7 +397,7 @@ class _Pass:
                 ready += not p.verdict
             elif not p.verdict:
                 p.verdict, p.code, p.why = _WAITS, "next", "its turn comes after this batch"
-            if p.by_rank and p.verdict == _WAITS and p.code != "next" and self.now - _when(p.approved_at) > RANK_WAIT:
+            if p.by_rank and p.verdict == _WAITS and p.code != "next" and self.now - when(p.approved_at) > RANK_WAIT:
                 p.verdict = _LEAVES
         for p in list(self.prs.values()):
             if p.verdict == _LEAVES:
@@ -510,10 +406,10 @@ class _Pass:
     def ranked(self) -> list[_Pr]:
         """The PRs the merge route queued that this repo's state doesn't say landed."""
         found = [_Pr(int(n), e["head"], e["title"], e["at"], e["agent"], agent=e["agent"])
-                 for n, e in read_entries(self.out).get(self.repo, {}).items()]
+                 for n, e in landing_entries.read_entries(self.out).get(self.repo, {}).items()]
         for p in found:
             if p.head in self.st["landed"]:
-                _drop(self.repo, p, self.out, self.now)
+                landing_entries.drop(self.repo, p.number, p.head, output_dir=self.out, now=self.now)
         return [p for p in found if p.head not in self.st["landed"]]
 
     def discard(self, event: str, *, again: bool, **facts: Any) -> None:
@@ -546,7 +442,7 @@ class _Pass:
             self.discard("dev_moved", again=True)
             return True
         verdict, red = _ci(self.hub, self.slug, batch["sha"], self.cfg)
-        late = self.now - _when(batch["at"]) > self.cfg.ci_timeout
+        late = self.now - when(batch["at"]) > self.cfg.ci_timeout
         if verdict == "pending" and not late:
             return False
         self.read()
@@ -730,9 +626,9 @@ class _Pass:
             self.st["landed"] = [*self.st["landed"], m["head"]][-100:]
             self.save()
             self.log("landed", batch=batch["id"], pr=m["pr"], merge_sha=sha, approved_at=p.approved_at,
-                     minutes=round((self.now - _when(p.approved_at)).total_seconds() / 60, 1), by_rank=p.by_rank)
+                     minutes=round((self.now - when(p.approved_at)).total_seconds() / 60, 1), by_rank=p.by_rank)
             if self.cfg.by_rank:
-                _drop(self.repo, p, self.out, self.now)
+                landing_entries.drop(self.repo, p.number, p.head, output_dir=self.out, now=self.now)
             landed.append(m["pr"])
             tree, parents = self.hub.commit(self.slug, sha)
             if parents[:1] != [expect]:
@@ -803,7 +699,7 @@ def run(output_dir: str | Path | None = None, *, cfg: Config | None = None, hub:
     from auditor import profile
 
     profile.refuse("the landing queue (it merges the suite's PRs on GitHub)")
-    cfg, now, out = cfg or load_config(), now or datetime.now(UTC), _out(output_dir)
+    cfg, now, out = cfg or load_config(), now or datetime.now(UTC), landing_entries.out_dir(output_dir)
     if not cfg.enabled:
         return {"stopped": "the landing queue is off (config/landing_queue.yaml)", "repos": {}}
     out.mkdir(parents=True, exist_ok=True)
@@ -833,7 +729,7 @@ def summary(rows: Iterable[dict[str, Any]], *, now: datetime | None = None, days
     batches that landed, failed or were built again, and why PRs left. ``by_label`` and ``by_rank`` split the landings by
     who queued them: a person, or the merge route."""
     since = (now or datetime.now(UTC)) - timedelta(days=days)
-    rows = [r for r in rows if _when(r["at"]) >= since]
+    rows = [r for r in rows if when(r["at"]) >= since]
     count = {e: sum(r["event"] == e for r in rows) for e in
              ("built", "batch_landed", "batch_stopped", "refused", "red", "dev_red", "dev_moved", "changed", "ci_timeout")}
     landed = [r for r in rows if r["event"] == "landed"]
@@ -855,7 +751,8 @@ def status(output_dir: str | Path | None = None) -> dict[str, Any]:
     """What is queued, what is being tested, and the trial's numbers, as the last pass left them."""
     cfg = load_config()
     return {"enabled": cfg.enabled, "label": LABEL, "by_rank": cfg.by_rank,
-            "queued_by_rank": read_entries(output_dir), "repos": read_state(output_dir), "summary": summary(read_log(output_dir))}
+            "queued_by_rank": landing_entries.read_entries(output_dir), "repos": read_state(output_dir),
+            "summary": summary(read_log(output_dir))}
 
 
 def ask_server(base: str, *, status: bool = False) -> dict[str, Any]:

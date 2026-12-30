@@ -257,7 +257,7 @@ def merge_decision() -> str:
     in_order("auditor/autonomy.py", "_unit_rank", ["_override(cfg", "cfg.ceiling"])
     in_order("auditor/server_merge.py", "_decide", ["autonomy.decide_pr(", "_grants_for(", "_with_grants(",
                                                       "WORKFLOWS_DIR", "if not d.may_merge"])
-    in_order("auditor/server_merge.py", "_run", ["_policy(", "repo_credential(", "_conditions(", "landing_queue.takes(",
+    in_order("auditor/server_merge.py", "_run", ["_policy(", "repo_credential(", "_conditions(", "landing_entries.takes(",
                                                    "_hand_over(", "_merge_now("])
     in_order("auditor/server_merge.py", "_conditions", ["_decide(", "check_pull(", "_pinned(", "_signal(", "check_holds("])
     return """```mermaid

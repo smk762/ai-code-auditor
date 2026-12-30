@@ -25,6 +25,7 @@ guard_seeds.yaml @smk762
 /auditor/merge_grants.py @smk762
 /auditor/authority_log.py @smk762
 /auditor/landing_queue.py @smk762
+/auditor/landing_entries.py @smk762
 /config/landing_queue.yaml @smk762
 /auditor/fsutil.py @smk762
 /auditor/server_tag.py @smk762

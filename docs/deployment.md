@@ -282,8 +282,8 @@ server's own GitHub identity when decide (or a person's merge grant) allows it, 
 the repo's CI is a merge signal and no person holds the PR (the `needs-human` label, a review requesting changes, an
 unresolved review thread). The trust policy page (`/ui/trust/policy`) lists every condition. In a repo the
 landing queue takes by rank (`config/landing_queue.yaml`: `by_rank`) the route hands the PR to the queue instead, which
-asks the same conditions again and merges it with the same identity. Two things make it the only automated way into
-`dev`, and both are the owner's to set up: nothing in this repo changes a GitHub setting.
+asks the same conditions again and merges it with the same identity. Two things make it
+the only automated way into `dev`, and both are the owner's to set up: nothing in this repo changes a GitHub setting.
 They do not make it the only way in: the owner's bypass and the cases listed under "What is not the route" below
 are outside it.
 

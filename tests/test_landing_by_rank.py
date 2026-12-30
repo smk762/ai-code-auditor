@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import (agent_tokens, audit_api, autonomy, landing_queue, merge_grants, merge_trust, pr_labels, profile,
+from auditor import (agent_tokens, audit_api, autonomy, landing_entries, landing_queue, merge_grants, merge_trust, pr_labels, profile,
                      repo_readiness, server_merge, suspension)
 from tests.test_landing_queue import CFG, T0, FakeGitHub, _label
 
@@ -103,13 +103,13 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
         @property
         def entries(self) -> dict:
-            return landing_queue.read_entries(self.out).get("demo", {})
+            return landing_entries.read_entries(self.out).get("demo", {})
 
         def events(self, name: str) -> list[dict]:
             return [r for r in landing_queue.read_log(self.out) if r["event"] == name]
 
     w = World()
-    monkeypatch.setattr(landing_queue, "load_config", lambda *a: w.queue)
+    monkeypatch.setattr(landing_entries, "load_config", lambda *a: w.queue)
     monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: w.policy)
     monkeypatch.setattr(merge_trust, "fetch_pr", lambda repo, n: {
         "title": f"Change {n}", "draft": w.hub.prs[n]["draft"], "head": w.hub.prs[n]["head"], "messages": [],
@@ -155,12 +155,12 @@ def test_where_the_queue_doesnt_take_them_the_route_merges_as_before(world, off:
     world.queue = replace(ON, **off)
     world.pr(1)
     assert world.ask(1).outcome == "merged" and world.hub.dev == ("c1",)
-    assert not (world.out / landing_queue.ENTRIES_NAME).exists()
+    assert not (world.out / landing_entries.ENTRIES_NAME).exists()
 
 
 def test_in_a_profile_the_route_never_uses_the_suites_queue(world, monkeypatch) -> None:
     monkeypatch.setattr(profile, "active", lambda: object())
-    assert landing_queue.takes("demo") is False
+    assert landing_entries.takes("demo") is False
 
 
 def test_with_the_ceiling_at_pr_and_no_grant_nothing_reaches_the_queue(world) -> None:
@@ -170,7 +170,7 @@ def test_with_the_ceiling_at_pr_and_no_grant_nothing_reaches_the_queue(world) ->
     world.hub.pr(2)
     got = world.ask(1)
     assert (got.outcome, got.codes) == ("refused", ["decide"]) and world.entries == {}
-    assert not (world.out / landing_queue.ENTRIES_NAME).exists()
+    assert not (world.out / landing_entries.ENTRIES_NAME).exists()
     world.run(2)
     assert world.hub.dev == ("c2",)
     landed = server_merge.read_log(world.out)[-1]
@@ -189,7 +189,7 @@ def test_another_agent_or_a_refused_pr_gets_no_entry(world) -> None:
     assert world.entries == {}
 
 
-@pytest.mark.parametrize("label", sorted(landing_queue.PARKED | {pr_labels.TEST_FAILING}))
+@pytest.mark.parametrize("label", sorted(landing_entries.PARKED | {pr_labels.TEST_FAILING}))
 def test_a_parked_pr_isnt_queued(world, label: str) -> None:
     world.pr(1, labels=[label])
     assert world.ask(1).codes == ["parked"] and world.entries == {}
@@ -228,7 +228,7 @@ def test_an_entry_the_route_writes_while_a_pass_runs_isnt_lost_and_doesnt_wait_f
 
 def test_a_route_that_cant_read_the_queue_refuses(world, monkeypatch) -> None:
     world.pr(1)
-    (world.out / landing_queue.ENTRIES_NAME).write_text("{")
+    (world.out / landing_entries.ENTRIES_NAME).write_text("{")
     assert world.ask(1).codes == ["internal_error"] and world.hub.dev == ()
 
 

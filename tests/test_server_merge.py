@@ -13,7 +13,7 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import (action_log, agent_tokens, audit_api, autonomy, landing_queue, merge_enforcement, merge_grants, merge_trust,
+from auditor import (action_log, agent_tokens, audit_api, autonomy, landing_entries, merge_enforcement, merge_grants, merge_trust,
                      repo_readiness, server_merge, suspension, trust_policy, watchdog)
 
 REAL_LOAD_CONFIG = autonomy.load_config  # the fixture replaces it; the policy-file tests need the real loader
@@ -133,7 +133,7 @@ class FakeHub:
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A PR in repo demo whose exact diff CC's token validated, CC at merge in every tier, the ceiling at merge, CI
     green, the repo's CI a merge signal and the merge identity set. Each test breaks one thing."""
-    assert not landing_queue.takes("demo")  # the route merges here itself; tests/test_landing_by_rank.py has the queue
+    assert not landing_entries.takes("demo")  # the route merges here itself; tests/test_landing_by_rank.py has the queue
     hub = FakeHub()
     w = {"hub": hub, "diff": FIX, "title": "Fix x", "draft": False, "head": HEAD, "out": tmp_path,
          "signal": repo_readiness.MergeSignal(True, "CI runs the tests and is green on dev")}

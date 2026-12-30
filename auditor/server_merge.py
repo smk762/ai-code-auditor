@@ -43,7 +43,7 @@ of these holds, all checked at call time on the PR's current head:
    rest still counts. A bot's review or thread holds nothing: pre-merge review has its own status check. An author
    GitHub no longer names counts as a person. A list GitHub cut short, or any answer not read whole, refuses.
 
-Where the landing queue takes a repo's PRs by rank (``landing_queue.takes``), a PR every condition holds for is handed to
+Where the landing queue takes a repo's PRs by rank (``landing_entries.takes``), a PR every condition holds for is handed to
 it instead of being merged (:func:`_hand_over`, outcome ``queued``): it is tested with the others on current ``dev``, and
 the queue asks these conditions again (:func:`recheck`) before the test and before it lands.
 
@@ -78,7 +78,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
-from auditor import check_runs
+from auditor import check_runs, landing_entries
 from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -884,8 +884,6 @@ def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: An
     (:data:`NOT_PREVIEWED`): ``would_merge`` true means every other condition holds, and the route still checks
     those. ``lands`` is ``queue`` where the route hands the PR to the landing queue, else ``merge``. Nothing is logged: it
     is a read. Never raises."""
-    from auditor import landing_queue
-
     o, lands = Outcome(repo=repo, pr=0), "merge"
     try:
         now = now or datetime.now(UTC)
@@ -894,9 +892,9 @@ def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: An
             _decide(o, repo, o.pr, output_dir=output_dir, cfg=cfg, fetch=cached_fetch(fetch), now=now, as_credited=True)
             if "pr_unreadable" not in o.codes:
                 _signal(o, repo, output_dir, now)
-            if not o.codes and landing_queue.takes(repo):
+            if not o.codes and landing_entries.takes(repo):
                 lands = "queue"
-                _left_queue(o, landing_queue.turned_away(repo, o.head, output_dir))
+                _left_queue(o, landing_entries.turned_away(repo, o.head, output_dir))
     except Exception as exc:  # a preview that can't be worked out says it wouldn't merge
         logger.exception("merge route preview: %s#%s", repo, pr)
         o.refuse("internal_error", f"the merge route's answer couldn't be worked out ({type(exc).__name__})")
@@ -910,8 +908,6 @@ def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: An
 
 def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: MergeHub | None,
          fetch: Callable[[str, int], dict[str, Any]] | None, cfg: Any, now: datetime) -> None:
-    from auditor import landing_queue
-
     if not o.agent:
         o.refuse("no_agent_token", "the merge route merges for an agent: send your own AI_AUDIT_AGENT_TOKEN as "
                                    "X-API-Token (a person merges on GitHub, not here)")
@@ -931,7 +927,7 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     if o.codes:
         return
     title = str(once(repo, pr).get("title") or f"PR #{pr}")
-    if landing_queue.takes(repo):
+    if landing_entries.takes(repo):
         _hand_over(o, title, output_dir, now)
     else:
         _merge_now(o, hub, slug, title)
@@ -977,12 +973,10 @@ def _left_queue(o: Outcome, why: str) -> None:
 
 def _hand_over(o: Outcome, title: str, output_dir: str | Path | None, now: datetime) -> None:
     """Give the PR, at the head just checked, to the landing queue. Nothing merges here."""
-    from auditor import landing_queue
-
-    if held := sorted(o.labels & landing_queue.NOT_BY_RANK):
+    if held := sorted(o.labels & landing_entries.NOT_BY_RANK):
         o.refuse("parked", f"the PR is labelled {held[0]}: it isn't queued until that label is off")
         return
-    _left_queue(o, landing_queue.enter(o.repo, o.pr, o.head, title=title, agent=o.agent, output_dir=output_dir, now=now))
+    _left_queue(o, landing_entries.enter(o.repo, o.pr, o.head, title=title, agent=o.agent, output_dir=output_dir, now=now))
     if not o.codes:
         o.outcome = "queued"
         o.reasons.append("handed to the landing queue: the server tests this commit with other PRs on current dev, checks "
