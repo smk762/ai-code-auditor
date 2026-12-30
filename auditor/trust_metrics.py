@@ -1290,6 +1290,8 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
                     continue
                 members = [t] + [by_sha[s] for s in merged_by(repo, t) if s in by_sha]
                 for m in members:
+                    if m["message"].lstrip().lower().startswith("revert"):
+                        continue  # taking a revert back out restores its fix, whose trailer it may repeat
                     for i in pack_ids(m["message"]):
                         reverted.setdefault(i, {"repo": repo, "revert": c["sha"], "of": t["sha"]})
     mature = [i for i, f in fixes.items() if (at := _parse_ts(f["at"])) and now - at >= timedelta(days=window_days)]

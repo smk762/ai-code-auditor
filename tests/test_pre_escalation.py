@@ -1867,3 +1867,14 @@ def test_a_pack_that_could_not_be_reopened_is_named(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(agent_pack, "update_pack_status", refuse)
     got = _tier_up(tmp_path, ["open", "closed"])
     assert got.action == "tier_up" and got.not_requeued == (PACK_LOW,) and PACK_LOW in got.reason
+
+
+def test_a_pinned_model_is_read_whether_the_pin_is_an_object_or_a_mapping() -> None:
+    from types import SimpleNamespace
+
+    pin = {"model": "claude-opus-5-5", "effort": "low"}
+    for shape in (pin, SimpleNamespace(**pin)):
+        cfg = SimpleNamespace(pinned={"chancellor": shape})
+        assert pre_escalation.pinned_senior_model(cfg) == ("claude-opus-5-5", "low")
+    default = (pre_escalation.DEFAULT_SENIOR_MODEL, pre_escalation.DEFAULT_SENIOR_EFFORT)
+    assert pre_escalation.pinned_senior_model(SimpleNamespace(pinned={"chancellor": None})) == default
