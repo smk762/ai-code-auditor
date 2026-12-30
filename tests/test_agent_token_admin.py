@@ -148,7 +148,8 @@ def test_a_model_the_scope_policy_does_not_list_never_gets_admin(api: TestClient
     assert _issue(api, tool="person", model="", scope="admin", confirm_admin=True)["scope"] == "admin"  # no model
 
 
-@pytest.mark.parametrize("agent", ["claude-opus-5.5", "claude-haiku-5-5", "gpt-9", "Claude-Opus-5.5:"])
+@pytest.mark.parametrize("agent", ["claude-opus-5.5", "claude-haiku-5-5", "gpt-9", "Claude-Opus-5.5:", "glm-5.3",
+                                   "us.anthropic.claude-haiku-5-5"])
 def test_a_model_id_given_as_the_tool_is_under_the_scope_policy(set_limits, agent: str) -> None:
     set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "read"}})
     cap = "read" if "haiku" in agent else "work"

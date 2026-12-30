@@ -393,14 +393,17 @@ def _capped_model(agent: str) -> str:
     """The model whose cap *agent* is under, "" for an id that names none. A model id given where the tool goes
     (``claude-opus-5.5``) is that model; a listed model's tool (``claude-code``) is a tool, whatever it starts with."""
     from auditor.providers import model_vendor_of
+    from auditor.trailers import canonical_model
 
     if is_job(agent):
         return ""
     if model := _model_key(model_of(agent)):
         return model
-    tool = _model_key(agent.partition(":")[0])
-    tools = {aid.partition(":")[0] for _, aid, _ in LISTED_MODELS}
-    return tool if tool not in tools and model_vendor_of(tool) else ""
+    tool = canonical_model(agent.partition(":")[0])
+    if tool in {aid.partition(":")[0] for _, aid, _ in LISTED_MODELS}:
+        return ""
+    # a priced model may be one whose maker providers.py has no name for (glm-5.3)
+    return _model_key(tool) if model_vendor_of(tool) or tool in {canonical_model(m) for m in REGISTRY.prices} else ""
 
 
 def max_scope(agent: str) -> str:
