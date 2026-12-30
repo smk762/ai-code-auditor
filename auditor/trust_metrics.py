@@ -763,14 +763,18 @@ def review_read_times(packs: Iterable[PackView], history: dict[str, DevHistory],
     661 runs whose commit is recorded: the same commit for 627, and at most 2.3 hours late for the rest.
 
     Only a repo in *history* is answered for: with its mirror unreadable nothing was looked up, and calling its packs
-    undatable would drop every return they show."""
+    undatable would drop every return they show. A run whose recorded commit the mirror doesn't have yet is left out
+    too, so its packs are dated by when they were detected until the mirror syncs."""
     after = {(str(r.get("run_id")), str(r.get("repo"))): str(r.get("after") or "") for r in audits}
     tips: dict[str, list[datetime]] = {}
     out: dict[str, datetime | None] = {}
     for p in packs:
         if p.kind != "diff_audit" or (h := history.get(p.repo)) is None:
             continue
-        at = h.arrival.get(after.get((p.run_id, p.repo), ""))
+        sha = after.get((p.run_id, p.repo), "")
+        at = h.arrival.get(sha)
+        if at is None and sha:
+            continue  # newer than the mirror's last sync: dev's tip here is older than the code it read
         started = re.fullmatch(rf"merge-{re.escape(p.repo)}-(\d{{10}})(?:-[0-9a-f]+)?", p.run_id)
         if at is None and started:
             if p.repo not in tips:
@@ -865,10 +869,11 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
 
     # A wontfix pack dismisses its own id whenever it is the evidence. Its scan key dismisses a later
     # re-report only when this pack was seen after the resolution: an earlier duplicate shares the title
-    # and must not turn a real regression into a dispute.
+    # and must not turn a real regression into a dispute. One whose code can't be dated goes by when it was detected.
     wontfix_ids = {q.id for q in packs if q.status == "wontfix" and q.is_finding}
     wontfix_scans = [(("scan", q.repo, q.path, q.title), seen)
-                     for q in packs if q.status == "wontfix" and q.is_finding and (seen := pack_seen(q))]
+                     for q in packs if q.status == "wontfix" and q.is_finding
+                     and (seen := pack_seen(q) or q.detected_at)]
 
     for p in packs:
         if not p.is_finding or p.status != "resolved" or not p.path:

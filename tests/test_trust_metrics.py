@@ -918,10 +918,14 @@ def test_a_merge_review_is_dated_by_the_commit_it_read() -> None:
              pack("older-than-dev", kind="diff_audit", detected=3, run=f"merge-x-{start - 86400}"),
              pack("by-hand", kind="diff_audit", detected=3, run="diff-x-20261201"),
              pack("scan", detected=3, run="nightly-1"),
-             pack("no-mirror", kind="diff_audit", detected=3, run=f"merge-y-{start}", repo="y")]
-    got = tm.review_read_times(packs, {"x": h}, [{"run_id": f"merge-x-{start}-0a1b2c3d", "repo": "x", "after": "old"}])
+             pack("no-mirror", kind="diff_audit", detected=3, run=f"merge-y-{start}", repo="y"),
+             pack("not-synced", kind="diff_audit", detected=3, run=f"merge-x-{start}-4e5f6a7b")]
+    got = tm.review_read_times(packs, {"x": h}, [
+        {"run_id": f"merge-x-{start}-0a1b2c3d", "repo": "x", "after": "old"},
+        {"run_id": f"merge-x-{start}-4e5f6a7b", "repo": "x", "after": "newer-than-the-mirror"}])
     assert got == {"logged": T0 - timedelta(hours=5), "before-the-log": T0 - timedelta(hours=1),
-                   "older-than-dev": None, "by-hand": None}  # "no-mirror" is not answered for: nothing was looked up
+                   "older-than-dev": None, "by-hand": None}
+    # "no-mirror" and "not-synced" are not answered for: the mirror can't say, and its tip is older than the code read
 
 
 def _fixed_then_reviewed() -> list[tm.PackView]:
@@ -948,6 +952,15 @@ def test_an_undatable_rereport_is_reported_and_in_no_rate() -> None:
     # a mirror that couldn't be read answers for no pack: the returns stay in, dated by their run
     m = tm.recurrence_metric(packs, [scan("s2", 20)], read_at={})
     assert (m["regressed"], m["undated"], m["run_dated"]) == (2, 0, 2)
+
+
+def test_an_undatable_rereport_closed_wontfix_still_disputes_the_later_scan() -> None:
+    title = "Timeout missing on outbound call"
+    packs = [pack("a", title=title, status="resolved", history=[("resolved", 10, PYTEST)]),
+             pack("a2", title=title, kind="diff_audit", detected=12, run="diff-x-1", status="wontfix",
+                  history=[("wontfix", 13, "false positive")])]
+    m = tm.recurrence_metric(packs, [scan("s2", 20, [("app.py", title, 10)])], read_at={"a2": None})
+    assert (m["observed"], m["regressed"], m["disputed"]) == (1, 0, 1)
 
 
 def test_a_rereport_closed_wontfix_is_a_dispute_not_a_regression() -> None:
