@@ -502,9 +502,7 @@ def test_autonomy_and_trust_modules_never_import_rankings_or_eval_bot() -> None:
     """Spend never moves rank: autonomy and trust modules must never import rankings or eval_bot."""
     auditor_dir = REPO_ROOT / "auditor"
     for name in ("autonomy.py", "trust_metrics.py", "trust_policy.py", "trust_status.py"):
-        path = auditor_dir / name
-        if not path.is_file():
-            continue
+        path = auditor_dir / name  # one that was moved fails here: name its new place, or it goes unchecked
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
