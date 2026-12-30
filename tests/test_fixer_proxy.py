@@ -120,6 +120,45 @@ def test_the_status_line_is_read_whole_when_the_response_arrives_in_pieces():
     assert got.split(b"\r\n", 1)[0].split()[1:2] == [b"502"], got
 
 
+@pytest.mark.parametrize("lost", ["ReadTimeout", "ReadError", "RemoteProtocolError"])
+def test_a_request_upstream_never_answered_stays_charged(meter, lost):
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    import httpx
+
+    class _Silent:
+        def stream(self, *a, **kw):
+            raise getattr(httpx, lost)("the request went out, no status came back")
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, MODEL, "k", _Silent(), "access-key"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        got = httpx.post(f"http://127.0.0.1:{srv.server_address[1]}/run/r1/v1/messages", timeout=5,
+                         headers={"x-api-key": "access-key"},
+                         json={"model": MODEL, "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert got.status_code == 502
+    rows = list(meter.ledger.rows_since(0))
+    assert len(rows) == 1 and rows[0][-1] > 0, rows  # its whole reservation, as the usage is unknown
+
+
+@pytest.mark.parametrize("usage", [None, {"input_tokens": 1000, "output_tokens": 10}])
+def test_a_failed_ledger_write_keeps_the_reservation(meter, monkeypatch, usage):
+    def full(*_a, **_kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(meter.ledger, "record_usage", full)
+    monkeypatch.setattr(meter.ledger, "record_manual", full)
+    token = meter.reserve("a", 0.5)
+    with pytest.raises(OSError, match="disk full"):
+        meter.settle(token, MODEL, usage)
+    with pytest.raises(fp.Refused, match="run budget"):  # spent and not recorded: it still counts
+        meter.reserve("a", 0.2)
+
+
 @pytest.mark.parametrize("never_sent", ["ConnectError", "ConnectTimeout", "PoolTimeout"])
 def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter, never_sent):
     import socket
