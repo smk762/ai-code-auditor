@@ -64,6 +64,24 @@ def test_double_star_ruleset_covers_nested_refs(monkeypatch) -> None:
     assert merge_enforcement.ref_matches("~ALL", "refs/heads/feature/x")
 
 
+def test_negated_class_starting_with_dash_is_not_a_range() -> None:
+    """``[!-x]`` excludes only ``-`` and ``x``. The ``/`` no class matches must not join the body's leading ``-`` into
+    the range ``/`` to ``x``: the class then matched almost no letter or digit, a ruleset whose include uses it
+    was read as not covering the tags, and the tag gate called them unprotected."""
+    covered = merge_enforcement.check_tags("demo", "owner/demo", _hub(("refs/tags/[!-x]*",)))
+    assert covered["status"] == "restricted", covered
+    assert merge_enforcement.ref_matches("refs/tags/[!-z]", "refs/tags/a")
+    assert merge_enforcement.ref_matches("refs/tags/[!-z]", "refs/tags/0")
+    assert not merge_enforcement.ref_matches("refs/tags/[!-z]", "refs/tags/z")
+    assert not merge_enforcement.ref_matches("refs/tags/[!-z]", "refs/tags/-")
+    assert not merge_enforcement.ref_matches("refs/tags/[!-z]", "refs/tags//")
+    # a trailing ``-`` is literal as well, and a range inside a negated class is still a range
+    assert merge_enforcement.ref_matches("refs/tags/[!z-]", "refs/tags/a")
+    assert not merge_enforcement.ref_matches("refs/tags/[!z-]", "refs/tags/-")
+    assert not merge_enforcement.ref_matches("refs/tags/v[!0-9]", "refs/tags/v5")
+    assert not merge_enforcement.ref_matches("refs/tags/v[!0-9]", "refs/tags/v/")
+
+
 def test_github_read_hub_refuses_oversized_response(monkeypatch) -> None:
     import io
 

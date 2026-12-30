@@ -313,7 +313,9 @@ def ref_matches(pattern: str, ref: str) -> bool:
             body = pattern[i + 1:j]
             neg = body[:1] in ("!", "^")
             body = "".join("\\" + c if c in "\\[]^" else c for c in (body[1:] if neg else body))
-            parts.append(f"[^/{body}]" if neg else f"(?!/)[{body}]")
+            # The ``/`` a class never matches is a lookahead, not a member: written into a negated class
+            # (``[^/...]``) it made a range with a body's leading ``-``, so ``[!-z]`` excluded ``/`` to ``z``.
+            parts.append(f"(?!/)[^{body}]" if neg else f"(?!/)[{body}]")
             i = j + 1
         elif pattern[i] == "*":
             parts.append("[^/]*")
