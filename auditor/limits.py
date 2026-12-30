@@ -16,8 +16,8 @@ these settings from the environment any more.
 - **This host's spend caps**: ``~/.config/ai-code-auditor/limits/limits.yaml`` (``AI_AUDIT_LOCAL_LIMITS`` names another
   path), laid over the shared file key by key. What a host spends is its owner's business, so the checked-in file holds
   only the code defaults for ``spend``. The local file may set nothing but ``spend``: every other key, the token scope
-  policy above all, still changes by a reviewed PR. No such file is normal (the defaults apply); one that is there and
-  can't be read or is bad is a ``LimitsError``.
+  policy above all, still changes by a reviewed PR. No such file is normal (the defaults apply), but one the variable
+  names is warned about; one that is there and can't be read or is bad is a ``LimitsError``.
 - **Profiles** (``auditor/profile.py``): a profile's own ``limits.yaml`` is laid over both, key by key.
   It may not set ``spend.total_usd``, ``spend.reset_day`` or ``spend.providers``: those bound the one shared bill,
   and a profile's own cap is ``budget_usd`` in its ``profile.yaml``.
@@ -290,6 +290,9 @@ def _read(path: Path, *, profile_copy: bool = False, local: bool = False) -> dic
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         if local:
+            if os.getenv(LOCAL_ENV, "").strip():  # named on purpose, so missing is a mistake: a container without the mount
+                logger.warning("%s names %s, which isn't there: this host's spend caps are not applied (a container "
+                               "needs it mounted at that path)", LOCAL_ENV, path)
             return None
         logger.warning("can't read %s (FileNotFoundError): using the code defaults in auditor/limits.py", path)
         return None

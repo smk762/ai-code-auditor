@@ -90,10 +90,20 @@ def test_a_bad_local_file_is_refused_not_passed_over(tmp_path: Path, monkeypatch
         limits.load()
 
 
-def test_without_a_local_file_the_defaults_apply_quietly(caplog) -> None:
+def test_without_a_local_file_the_defaults_apply_quietly(tmp_path: Path, monkeypatch, caplog) -> None:
+    monkeypatch.delenv(limits.LOCAL_ENV)
+    monkeypatch.setenv("AI_AUDIT_HOST_HOME", str(tmp_path))
     with caplog.at_level(logging.WARNING, logger="auditor.limits"):
         assert limits.usd("spend.total_usd") == 190.0
-    assert "no-local-limits.yaml" not in caplog.text and "no such file" in limits.source()
+    assert str(tmp_path) not in caplog.text and "no such file" in limits.source()
+
+
+def test_a_local_file_named_but_missing_is_warned_about(tmp_path: Path, monkeypatch, caplog) -> None:
+    """A path set in .env reaches the API's container too, where only the default directory is mounted."""
+    monkeypatch.setenv(limits.LOCAL_ENV, str(tmp_path / "elsewhere.yaml"))
+    with caplog.at_level(logging.WARNING, logger="auditor.limits"):
+        assert limits.usd("spend.total_usd") == 190.0
+    assert limits.LOCAL_ENV in caplog.text and "elsewhere.yaml" in caplog.text
 
 
 def test_compose_mounts_the_local_files_directory_read_only() -> None:
