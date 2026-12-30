@@ -32,6 +32,9 @@ branch (``prepare(start=...)``, #954); a PR a box opened never gets a host sessi
 plan billing can't run boxed, so such a PR goes to a person. With the box on, a plan-billed session doesn't run at all:
 not on a pack, nor on a PR a host session opened (:data:`pack_loop.PLAN_NEEDS_HOST`, #1143). Turn it on with
 ``enabled: true`` in ``config/agent_box.yaml`` or ``AI_AUDIT_AGENT_BOX=1`` (``ai-audit pack-loop --box``).
+
+This module, which waits for a person's merge, decides box or host (:func:`session_command`) and what a box reaches
+(:func:`open_box`); ``pack_loop`` starts what it is given. ``tests/test_agent_box_boundary.py`` holds that line.
 """
 from __future__ import annotations
 
@@ -45,6 +48,7 @@ import shutil
 import subprocess
 import urllib.parse
 import uuid
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -52,7 +56,7 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from auditor import merge_app
+from auditor import agent_tokens, merge_app
 
 logger = logging.getLogger(__name__)
 
@@ -425,6 +429,54 @@ def write_session_files(box: Box, *, agent_token: str, base_url: str, blank: tup
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(body, fh, indent=1)
     return "/box-cfg/settings.json", "/box-cfg/mcp.json"
+
+
+def open_box(repo: str, checkout: str | Path, pack_id: str, branch: str, *, lock: AbstractContextManager[Any],
+             start: str = "") -> Box:
+    """A box for one session on *repo*: the network and the proxy with its allowlist up, then the clone
+    (:func:`prepare`), made while *lock* is held, as it fetches in the working checkout."""
+    from auditor.merge_trust import github_slug
+
+    cfg = load_config()
+    ensure_infra(cfg, egress_hosts(cfg), unattended=True)
+    slug = github_slug(repo)
+    if not slug:
+        raise BoxRefused(f"{repo} has no GitHub mirror to push to")
+    with lock:
+        return prepare(checkout, pack_id, slug, branch, cfg, identity=bot_identity(slug), start=start)
+
+
+def session_command(box: Box | None, binary: str, args: list[str], *, token: str, billing: str, settings: str | Path,
+                    host_env: Mapping[str, str], extra: Mapping[str, str]) -> tuple[list[str], dict[str, str]]:
+    """What starts a Claude session, and its environment: the one place that says box or host. Without a *box* it is
+    *binary* on the host with *settings* and *host_env*, refused while the box is on (:func:`wanted`). With one it is the
+    ``docker run`` and the docker client's env: the host's PATH and docker settings, plus the box's own variables,
+    which ``-e NAME`` passes on by name. *extra*: what the box gets beside those."""
+    if box is None:
+        if wanted():
+            raise BoxRefused("the box is on, so no Claude session runs on the host")
+        return [binary, *args, "--settings", str(settings)], dict(host_env)
+    if billing != "api":
+        raise BoxRefused("plan billing would need the owner's claude.ai login in the box: box sessions bill the API key")
+    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if not api_key:
+        raise BoxRefused("ANTHROPIC_API_KEY is unset: a box session bills the API key")
+    base = os.getenv(BASE_URL_VAR, "").strip()
+    claude_bin = shutil.which(binary)
+    if not claude_bin:
+        raise BoxRefused(f"{binary!r} isn't on PATH: the box mounts the host's claude binary")
+    cfg = load_config()
+    gh_token = push_token(box.slug)
+    settings_path, mcp_path = write_session_files(box, agent_token=token, base_url=base,
+                                                  blank=tuple(agent_tokens.SHARED_SECRET_VARS))
+    benv = box_env(cfg, gh_token=gh_token, agent_token=token, api_key=api_key, base_url=base, extra=extra)
+    argv = command(box, cfg, [*args, "--settings", settings_path, "--mcp-config", mcp_path, "--strict-mcp-config"],
+                   sorted(benv), claude_bin=claude_bin)
+    host = {k: v for k, v in os.environ.items() if k in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT")}
+    # benv's HOME is the box's: without this the client would look for its config (the current context, so the
+    # daemon ensure_infra used) under /home/agent and fall back to the default socket
+    host.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
+    return argv, {**host, **benv}
 
 
 def box_env(cfg: BoxConfig, *, gh_token: str, agent_token: str, api_key: str, base_url: str,

@@ -106,7 +106,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that is neither protected nor reviewed. A repo's `Dockerfile` and compose files wait too: this repo's say what the API
   runs with. So do the seccomp profile, install script and semgrep files those two use,
   `uv.lock`, the geo files, the web image with its packages, routes and build scripts, and the agent box with its
-  images, proxy and config. Each path is matched in every repo.
+  images, proxy, config and checks. Each path is matched in every repo.
+- **Box or host is decided in one file that waits for a person:** `auditor/agent_box.py` now also sets up each session's
+  box and gives the pack loop the command to start, and it refuses a Claude session on the host while the box is on.
 - **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
   one validation per PR.
 

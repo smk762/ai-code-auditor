@@ -73,6 +73,11 @@ MERGE_POLICY: tuple[str, ...] = (
     # what the web image's build runs and makes nginx's routes from, and what decides the hosts a boxed session reaches
     "web/package.json", "web/package-lock.json", "web/routes.mjs", "web/scripts/nginx-routes.mjs", "web/scripts/csp.mjs",
     "docker/agent-box/proxy-entry.sh", "config/agent_box.yaml", "auditor/agent_box.py",
+    # next build runs the first of these it finds, before the build scripts
+    "web/next.config.js", "web/next.config.mjs", "web/next.config.ts", "web/next.config.mts",
+    # the live check that the box still holds, and the tests that the loop starts a session no way but the box module's
+    "auditor/agent_box_probe.py", "auditor/agent_box_probe_inner.py",
+    "tests/test_agent_box_boundary.py", "tests/test_agent_launcher_guard.py", "tests/repo_files.py",
     # which GitHub repo a merge or a tag acts on, from the name its grant covers (merge_trust.github_slug)
     "auditor/merge_poll.py", "conductor/mirrors.py", "config/repo_mirrors.yaml",
     # which directory reverts and readiness are read from, and which commit in it says that CI runs the tests

@@ -1835,31 +1835,16 @@ install either: write the test, and let validate_patch run it. It has the enviro
 def make_box(pick: Pick) -> agent_box.Box:
     """A box for *pick* (:mod:`auditor.agent_box`): the network and proxy up, then a fresh clone on the branch
     :func:`make_worktree` would have made. Raises ``BoxRefused`` (an ``OSError``-free refusal) with the reason."""
-    from auditor.merge_trust import github_slug
-
-    cfg = agent_box.load_config()
-    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), unattended=True)
-    slug = github_slug(pick.repo)
-    if not slug:
-        raise agent_box.BoxRefused(f"{pick.repo} has no GitHub mirror to push to")
     branch = BRANCH_PREFIX + safe_name(pick.id.removeprefix("pack-")[:60], label="pack id")
-    with repo_git_lock(Path(pick.checkout)):  # prepare fetches in the checkout, as make_worktree does
-        return agent_box.prepare(pick.checkout, pick.id, slug, branch, cfg, identity=agent_box.bot_identity(slug))
+    # it fetches in the checkout, as make_worktree does
+    return agent_box.open_box(pick.repo, pick.checkout, pick.id, branch, lock=repo_git_lock(Path(pick.checkout)))
 
 
 def make_pr_box(repo: str, checkout: str, pack_id: str, branch: str) -> agent_box.Box:
     """A box on a PR's own *branch*, for its CI fix or review session (#954): a fresh clone of ``origin/<branch>``,
     pushing back to it."""
-    from auditor.merge_trust import github_slug
-
-    cfg = agent_box.load_config()
-    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), unattended=True)
-    slug = github_slug(repo)
-    if not slug:
-        raise agent_box.BoxRefused(f"{repo} has no GitHub mirror to push to")
-    with repo_git_lock(Path(checkout)):  # prepare fetches in the checkout, as branch_worktree does
-        return agent_box.prepare(checkout, pack_id, slug, branch, cfg, identity=agent_box.bot_identity(slug),
-                                 start=branch)
+    # it fetches in the checkout, as branch_worktree does
+    return agent_box.open_box(repo, checkout, pack_id, branch, lock=repo_git_lock(Path(checkout)), start=branch)
 
 
 WORKTREE_LEFT = "worktree_left"  # the pre-flight reason's code
@@ -2197,35 +2182,6 @@ def session_settings(agent: str) -> tuple[str, Path]:
     return token, path
 
 
-def box_command(box: agent_box.Box, binary: str, args: list[str], *, token: str,
-                 billing: str) -> tuple[list[str], dict[str, str]]:
-    """The ``docker run`` for a boxed session and the docker client's env: the host's PATH and docker settings,
-    plus the box's own variables, which ``-e NAME`` passes on by name (:mod:`auditor.agent_box`)."""
-    if billing != "api":
-        raise agent_box.BoxRefused("plan billing would need the owner's claude.ai login in the box: box sessions "
-                                   "bill the API key")
-    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    if not api_key:
-        raise agent_box.BoxRefused("ANTHROPIC_API_KEY is unset: a box session bills the API key")
-    base = os.getenv(agent_box.BASE_URL_VAR, "").strip()
-    claude_bin = shutil.which(binary)
-    if not claude_bin:
-        raise agent_box.BoxRefused(f"{binary!r} isn't on PATH: the box mounts the host's claude binary")
-    cfg = agent_box.load_config()
-    gh_token = agent_box.push_token(box.slug)
-    settings_path, mcp_path = agent_box.write_session_files(box, agent_token=token, base_url=base,
-                                                            blank=tuple(SHARED_SECRET_VARS))
-    benv = agent_box.box_env(cfg, gh_token=gh_token, agent_token=token, api_key=api_key, base_url=base,
-                             extra={CACHE_TTL_VAR: os.getenv(CACHE_TTL_VAR) or CACHE_TTL})
-    argv = agent_box.command(box, cfg, [*args, "--settings", settings_path, "--mcp-config", mcp_path,
-                                        "--strict-mcp-config"], sorted(benv), claude_bin=claude_bin)
-    host = {k: v for k, v in os.environ.items() if k in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT")}
-    # benv's HOME is the box's: without this the client would look for its config (the current context, so the
-    # daemon ensure_infra used) under /home/agent and fall back to the default socket
-    host.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
-    return argv, {**host, **benv}
-
-
 def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model: str = MODEL,
                 timeout_s: int = 5400, note: str = "", billing: str = "api",
                 box: agent_box.Box | None = None) -> dict[str, Any]:
@@ -2235,7 +2191,8 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
 
     The session signs as Claude Code's agent for *model* (:func:`agent_for`, harness ``claude-code``, whoever made
     or hosts the model) and authenticates with that agent's own work-scoped token, never the shared one
-    (:func:`session_settings`); with no token to give it, it doesn't start."""
+    (:func:`session_settings`); with no token to give it, it doesn't start. Nor does it with no *box* while the box is
+    on: :func:`agent_box.session_command` gives the command, and refuses that one."""
     note = note or f"session:{cwd.name}"
     agent = agent_for(model, CLAUDE_CODE_TOOL)
     try:
@@ -2248,16 +2205,15 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
     sha = {"token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN]}
     args = ["-p", prompt, "--output-format", "json", "--model", model, "--effort", EFFORT, "--permission-mode", "auto",
             "--max-budget-usd", f"{budget_usd:.2f}"]
-    if box is None:
-        cmd, env = [binary, *args, "--settings", str(settings)], session_env(billing=billing, agent_token=token)
-    else:
-        try:
-            cmd, env = box_command(box, binary, args, token=token, billing=billing)
-        except (agent_box.BoxRefused, OSError, ValueError, yaml.YAMLError) as exc:
-            # nothing has started yet, whatever went wrong: the caller may discard the clone
-            why = str(exc) if isinstance(exc, agent_box.BoxRefused) else f"{type(exc).__name__}: {exc}"
-            return {**_unpriced(f"agent box: {why}"[:500], ran=False, budget_usd=budget_usd, model=model, note=note,
-                                billing=billing, agent=agent), **sha, "box_refused": True, "box_fault": True}
+    host_env = session_env(billing=billing, agent_token=token)
+    try:
+        cmd, env = agent_box.session_command(box, binary, args, token=token, billing=billing, settings=settings,
+                                             host_env=host_env, extra={CACHE_TTL_VAR: host_env[CACHE_TTL_VAR]})
+    except (agent_box.BoxRefused, OSError, ValueError, yaml.YAMLError) as exc:
+        # nothing has started yet, whatever went wrong: the caller may discard the clone
+        why = str(exc) if isinstance(exc, agent_box.BoxRefused) else f"{type(exc).__name__}: {exc}"
+        return {**_unpriced(f"agent box: {why}"[:500], ran=False, budget_usd=budget_usd, model=model, note=note,
+                            billing=billing, agent=agent), **sha, "box_refused": True, "box_fault": True}
     try:
         proc = _run_group(cmd, cwd=box.dir if box else cwd, timeout_s=timeout_s, env=env)
     except subprocess.TimeoutExpired:
