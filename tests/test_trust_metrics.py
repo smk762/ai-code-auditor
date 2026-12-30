@@ -963,6 +963,37 @@ def test_an_undatable_rereport_closed_wontfix_still_disputes_the_later_scan() ->
     assert (m["observed"], m["regressed"], m["disputed"]) == (1, 0, 1)
 
 
+def test_every_fix_in_the_recent_rate_has_had_the_same_week_to_fail() -> None:
+    day, now = 24, T0 + timedelta(days=40)
+
+    def fixed(name: str, on: float, back: float | None) -> list[tm.PackView]:
+        path, title = f"/m/x/{name}.py", "Timeout missing on outbound call"
+        out = [pack(name, title=title, path=path, status="resolved", history=[("resolved", on * day, PYTEST)])]
+        if back is not None:
+            out.append(pack(f"{name}2", title=title, path=path, detected=back * day, run="r9", recurrence_of=name))
+        return out
+
+    packs = [*fixed("held", 30, None), *fixed("failed", 30, 32), *fixed("failed-late", 27, 38),
+             *fixed("too-new", 36, 37), *fixed("older", 15, 16)]
+    m = tm.recurrence_metric(packs, [scan("s", 39 * day)], now=now)
+    assert (m["observed"], m["regressed"]) == (5, 4)
+    assert m["recent"] == {"days": 14, "settle_days": 7, "observed": 3, "regressed": 1, "rate": 0.3333}
+    assert m["recent_30"] == {"days": 30, "settle_days": 7, "observed": 4, "regressed": 2, "rate": 0.5}
+
+
+def test_marking_a_pack_resolved_again_does_not_hide_a_return() -> None:
+    """The fix at hour 10 came back at 20; a second "resolved" at 30 is not a second fix. Reopened in between, it is."""
+    title = "Timeout missing on outbound call"
+
+    def back(*history) -> int:
+        packs = [pack("a", title=title, status="resolved", history=list(history)),
+                 pack("a2", title=title, detected=20, run="r9", recurrence_of="a")]
+        return tm.recurrence_metric(packs, [scan("s", 40)])["regressed"]
+
+    assert back(("resolved", 10, PYTEST), ("resolved", 30, PYTEST)) == 1
+    assert back(("resolved", 10, PYTEST), ("open", 22, "came back"), ("resolved", 30, PYTEST)) == 0
+
+
 def test_a_rereport_closed_wontfix_is_a_dispute_not_a_regression() -> None:
     """The scanner said it came back and whoever closed the re-report said it didn't: a disagreement."""
     fixed = [("resolved", 2, PYTEST)]

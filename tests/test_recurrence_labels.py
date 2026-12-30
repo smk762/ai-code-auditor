@@ -274,7 +274,7 @@ def _pv(pid: str, *, title: str, path: str = "a.py", resolved: int | None = None
                     history=hist)
 
 
-def _matched_round(tmp_path: Path, monkeypatch) -> dict[str, Any]:
+def _matched_round(tmp_path: Path, monkeypatch, times: dict[str, str] | None = None) -> dict[str, Any]:
     from auditor import agent_pack
 
     packs = [_pv("old1", title="Token leaks in logs", resolved=2), _pv("new1", title="Token leaks in logs", detected=5,
@@ -285,8 +285,10 @@ def _matched_round(tmp_path: Path, monkeypatch) -> dict[str, Any]:
     entries = [{"id": p.id, "repo": p.repo, "file_path": p.path, "title": p.title, "status": p.status} for p in packs]
     monkeypatch.setattr(agent_pack, "_index_entries", lambda _out: entries)
     monkeypatch.setattr(agent_pack, "load_pack", lambda _out, _pid: {})
-    came_back = {"old1": {"kind": "regressed", "source": "pack", "later": "new1"},
-                 "old3": {"kind": "regressed", "source": "scan", "later": ""}}
+    now = datetime.now(UTC)
+    soon = {"fixed_at": (now - timedelta(days=20)).isoformat(), "at": (now - timedelta(days=18)).isoformat()}
+    came_back = {"old1": {"kind": "regressed", "source": "pack", "later": "new1", **soon, **(times or {})},
+                 "old3": {"kind": "regressed", "source": "scan", "later": "", **soon}}
     report = {"recurrence": {"observed": 100, "regressed": 6, "rate": 0.06}}
     return rl.build_matched(tmp_path, report_=report, came_back=came_back, packs=packs)
 
@@ -307,6 +309,17 @@ def test_the_matched_round_mixes_counted_pairs_with_unlinked_ones_and_hides_whic
     assert r["matched_labelled"] == 1 and r["control_labels"] == {"same_issue": 1}
     assert r["same_issue"]["corrected_rate"] == 0.0 and r["same_area"]["corrected_rate"] == 0.06
     assert r["status"] == "insufficient"
+
+
+def test_the_matched_round_samples_what_the_gate_counts_over_the_last_month(tmp_path: Path, monkeypatch) -> None:
+    now = datetime.now(UTC)
+
+    def pairs(fixed: int, back: int) -> set[str]:
+        times = {"fixed_at": (now - timedelta(days=fixed)).isoformat(), "at": (now - timedelta(days=back)).isoformat()}
+        return {it["pair_id"] for it in _matched_round(tmp_path, monkeypatch, times)["items"] if it["matched"]}
+
+    assert pairs(29, 25) == {"old1>new1"}
+    assert pairs(40, 38) == pairs(29, 15) == pairs(3, 2) == set()  # too old, came back late, too new to count
 
 
 def test_matched_round_endpoints(client, tmp_path: Path, monkeypatch) -> None:
