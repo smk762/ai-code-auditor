@@ -96,7 +96,7 @@ def test_last_nights_classes_shortfall_warns_the_day_before_once_per_run(tmp_pat
     assert "2026-12-09 17:30 UTC" in c.detail and "in 30h" in c.detail  # a day ahead, with UTC and local time
     assert "~$2.48, the most of its last 2 run(s): $2.48 on 2026-12-05" in c.detail  # the estimate and its basis
     assert "has $1.50 left, $0.98 short" in c.detail
-    assert "Raise spend.lanes.classes_usd in ~/.config/ai-code-auditor/limits/limits.yaml to at least $6.00" in c.next_step
+    assert f"Raise spend.lanes.classes_usd in {limits.spend_file()} to at least $6.00" in c.next_step
     assert c.alert_key == _iso(BATCH_NEXT)
     # A notice: sent once for this run, not every hour, and again for the next night's run if still short.
     sent: list[dict] = []

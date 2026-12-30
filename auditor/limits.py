@@ -18,6 +18,9 @@ these settings from the environment any more.
   only the code defaults for ``spend``. The local file may set nothing but ``spend``: every other key, the token scope
   policy above all, still changes by a reviewed PR. No such file is normal (the defaults apply), but one the variable
   names is warned about; one that is there and can't be read or is bad is a ``LimitsError``.
+- **Standing agents' caps** (``agents.yaml`` beside the local file: ``<agent id>: <USD over its term>``): the same rule
+  for each job's ``spend_cap_usd`` in ``config/agents.yaml``, which holds only :data:`AGENT_CAP_DEFAULT` for a job that
+  may spend and 0 for one that may not (:func:`agent_spend_caps`). A profile's jobs are its own file's.
 - **Profiles** (``auditor/profile.py``): a profile's own ``limits.yaml`` is laid over both, key by key.
   It may not set ``spend.total_usd``, ``spend.reset_day`` or ``spend.providers``: those bound the one shared bill,
   and a profile's own cap is ``budget_usd`` in its ``profile.yaml``.
@@ -39,12 +42,14 @@ import logging
 import math
 import os
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from auditor import yamlio
 from auditor.profile import REPO_ROOT, active, config_path, host_path
 from auditor.providers import BY_ID, MAKERS, PACK_LOOP
 
@@ -55,6 +60,8 @@ SHARED = REPO_ROOT / "config" / FILENAME
 LOCAL_ENV = "AI_AUDIT_LOCAL_LIMITS"  # a path, never a limit
 LOCAL_DEFAULT = "~/.config/ai-code-auditor/limits/limits.yaml"  # a directory of its own: compose mounts it
 LOCAL_ONLY = "spend."  # all the local file may set
+AGENT_CAPS_FILE = "agents.yaml"  # beside the local file: this host's cap of each standing agent
+AGENT_CAP_DEFAULT = 10.0  # USD over its term: the checked-in cap of every standing agent that may spend
 
 # Providers with their own cap. Anthropic has none of its own: spend.total_usd is its cap (it mirrors the
 # Console workspace limit, and counts Anthropic and manual entries only). A hosted platform (Vertex, Bedrock…) is an
@@ -232,6 +239,51 @@ def local_path() -> Path:
         return Path("/", LOCAL_DEFAULT.removeprefix("~/"))
 
 
+def spend_file() -> str:
+    """The file to name when telling a person to change a spend cap: the one read here, ``~`` left as it is."""
+    return os.getenv(LOCAL_ENV, "").strip() or LOCAL_DEFAULT
+
+
+def agent_caps_path() -> Path:
+    """This host's own caps of the standing agents, outside git; it need not exist."""
+    return local_path().with_name(AGENT_CAPS_FILE)
+
+
+def agent_spend_caps(checked_in: Mapping[str, float]) -> dict[str, float]:
+    """*checked_in* (each standing agent's ``spend_cap_usd``) with this host's own caps over it. No file, or no line for
+    an agent, leaves its checked-in cap, never none; a file that is there and can't be read or is bad is a
+    ``LimitsError``. A line can't raise a cap of 0: that says the job may make no paid call, which a PR decides."""
+    caps = dict(checked_in)
+    if active() is not None:  # a profile's jobs, and their caps, are in its own agents.yaml
+        return caps
+    path = agent_caps_path()
+    try:
+        raw = yamlio.safe_load_unique(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise LimitsError(f"{path}: can't read: it links to a file that isn't there") from None
+        return caps
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise LimitsError(f"{path}: can't read: {exc}") from exc
+    if raw is None:
+        return caps
+    if not isinstance(raw, dict):
+        raise LimitsError(f"{path}: must be a mapping of agent id to USD, got {type(raw).__name__}")
+    for aid, usd_cap in raw.items():
+        if isinstance(usd_cap, bool) or not isinstance(usd_cap, (int, float)) or not 0 <= usd_cap < math.inf:
+            raise LimitsError(f"{path}: {aid} must be a number of 0 or more, got {usd_cap!r}")
+        if aid not in caps:  # a job since removed, or a typo, whose job then has its checked-in cap
+            if (note := f"{path}:{aid}") not in _warned:
+                _warned.add(note)
+                logger.warning("%s: no standing agent %r in config/agents.yaml: its cap is ignored", path, aid)
+        elif usd_cap and not caps[aid]:
+            raise LimitsError(f"{path}: {aid} may make no paid call (spend_cap_usd: 0 in config/agents.yaml): "
+                              "change that in a PR")
+        else:
+            caps[aid] = float(usd_cap)
+    return caps
+
+
 def paths() -> list[Path]:
     """The files read, in order, a later one overriding: the shared file, this host's spend caps, then the active
     profile's own copy."""
@@ -263,6 +315,8 @@ def _check(key: str, value: Any, where: Path) -> Any:
     if key == MOVED_TAG:
         raise LimitsError(f"{where}: {key} moved to config/autonomy.yaml (tag.trust_max_age_hours, merge policy, "
                           "#825): move the line there, where a change waits for a person")
+    if key not in SPEC and any(k.startswith(f"{key}.") for k in SPEC):
+        raise LimitsError(f"{where}: {key} is a section, got {value!r}: set the keys under it, or leave the section out")
     if key not in SPEC:
         raise LimitsError(f"{where}: unknown key {key!r} (the keys are in auditor/limits.py SPEC)")
     kind, _ = SPEC[key]
@@ -309,7 +363,8 @@ def _read(path: Path, *, profile_copy: bool = False, local: bool = False) -> dic
     except UnicodeDecodeError as exc:
         raise LimitsError(f"{path}: not UTF-8 text: {exc}") from exc
     try:
-        raw = yaml.safe_load(text)
+        # the local file has no review or CI: a second `spend:` block would drop every cap in the first without a word
+        raw = yamlio.safe_load_unique(text) if local else yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise LimitsError(f"{path}: not valid YAML: {exc}") from exc
     values = {k: _check(k, v, path) for k, v in _flatten(raw or {}, path).items()}
@@ -337,8 +392,8 @@ def _stamp(files: list[Path]) -> tuple:
         try:
             st = p.stat()
             out.append((str(p), st.st_mtime_ns, st.st_size))
-        except OSError:
-            out.append((str(p), None, None))
+        except OSError:  # a broken link is not "no file": _read refuses it, so it must not match a cached "no file"
+            out.append((str(p), -1 if p.is_symlink() else None, None))
     return tuple(out)
 
 
@@ -348,8 +403,9 @@ def _warn_retired() -> None:
             continue
         _warned.add(name)
         key = RETIRED_ENV.get(name, "spend.lanes / spend.providers")
-        logger.warning("%s is set but ignored: the setting is %s in config/limits.yaml (#501); remove it from "
-                       "the environment", name, key)
+        where = spend_file() if key.startswith("spend.") else "config/limits.yaml"
+        logger.warning("%s is set but ignored: the setting is %s in %s (#501); remove it from the environment", name,
+                       key, where)
 
 
 def load() -> dict[str, Any]:

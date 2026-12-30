@@ -80,7 +80,8 @@ def test_a_profiles_file_is_laid_over_the_local_one(tmp_path: Path, monkeypatch)
 
 
 def test_a_bad_local_file_is_refused_not_passed_over(tmp_path: Path, monkeypatch) -> None:
-    for text in ("spend:\n  total_usd: lots\n", "spend:\n  totl_usd: 5\n", "spend: [\n"):
+    for text in ("spend:\n  total_usd: lots\n", "spend:\n  totl_usd: 5\n", "spend: [\n",
+                 "spend:\n  total_usd: 5\nspend:\n  reset_day: 2\n"):  # plain YAML keeps the second block only
         _local(tmp_path, text, monkeypatch)
         with pytest.raises(limits.LimitsError):
             limits.load()
@@ -111,6 +112,16 @@ def test_a_local_file_that_is_a_broken_link_is_refused(tmp_path: Path, monkeypat
     link = tmp_path / "limits.yaml"
     link.symlink_to(tmp_path / "dotfiles" / "limits.yaml")
     monkeypatch.setenv(limits.LOCAL_ENV, str(link))
+    with pytest.raises(limits.LimitsError, match="links to a file"):
+        limits.load()
+
+
+def test_a_broken_link_made_after_a_read_without_the_file_is_refused(tmp_path: Path, monkeypatch) -> None:
+    """A running API read "no file" and cached the defaults; the link must not pass for that."""
+    link = tmp_path / "limits.yaml"
+    monkeypatch.setenv(limits.LOCAL_ENV, str(link))
+    assert limits.usd("spend.total_usd") == 190.0
+    link.symlink_to(tmp_path / "gone.yaml")
     with pytest.raises(limits.LimitsError, match="links to a file"):
         limits.load()
 
@@ -229,7 +240,8 @@ def test_a_missing_key_takes_its_default_and_null_means_uncapped(tmp_path: Path,
     ("dedupe:\n  ast_min: true\n", "must be a number"),
     ("spend:\n  reset_day: 31\n", "at most 28"),
     ("- 5\n", "must be a mapping"),
-    ("spend: 5\n", "unknown key 'spend'"),
+    ("spend: 5\n", "spend is a section, got 5"),
+    ("spend:\n  lanes:\n", "spend.lanes is a section, got None"),  # every key under it commented out
     ("spend: [\n", "not valid YAML"),
 ])
 def test_a_bad_value_is_a_config_error_at_load(tmp_path: Path, monkeypatch, text: str, says: str) -> None:
@@ -291,7 +303,7 @@ def test_a_retired_variable_is_ignored_with_a_warning_naming_it_not_its_value(mo
         assert limits.usd("spend.total_usd") == 190.0
         limits.load()
     assert caplog.text.count("AI_AUDIT_BUDGET_TOTAL_USD is set but ignored") == 1
-    assert "spend.total_usd in config/limits.yaml" in caplog.text
+    assert f"spend.total_usd in {limits.spend_file()}" in caplog.text  # never the checked-in file: the repo is public
     assert "AI_AUDIT_BUDGET_SOMELANE_USD is set but ignored" in caplog.text
     assert "424242" not in caplog.text
 

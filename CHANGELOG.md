@@ -106,6 +106,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Spend caps moved out of git:** `config/limits.yaml` now holds only the default `spend` values. Before upgrading, put
+  your own in `~/.config/ai-code-auditor/limits/limits.yaml` ([docs/cost-control.md](docs/cost-control.md)). Without
+  that file the default caps apply, and the nightly pack loop skips its run, since its default night budget is null.
+- **Each standing agent's spend cap too:** `config/agents.yaml` now holds $10 for an agent that may spend and 0 for one
+  that may not. Put your own in `~/.config/ai-code-auditor/limits/agents.yaml`.
+- **`config/limits.yaml` waits for a person's merge:** it holds the highest token scope each model may have.
 - **The conflict, red-CI and review bots run until 31 January 2027** (was 31 December). Their spend caps are unchanged,
   so a bot stops earlier if it reaches its cap.
 - **More files wait for a person's merge:** the list was missing modules the merge decision reads (whether CI is green,

@@ -30,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
 from auditor import agent_box, limits
 from auditor import fixer_eval_stats as stats
+from auditor.env_loader import load_env_file
 from auditor.fixer_eval import (
     ARMS,
     FixerResult,
@@ -149,6 +150,7 @@ def network() -> None:
 
 def up(args: argparse.Namespace, models: str) -> None:
     network()
+    limits.load()  # refuses a broken link or a bad file here: left out below, the proxy would run on the default caps
     subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
     # The proxy's spend caps are the host's: config/limits.yaml in the mounted checkout (/src), and the host's own
     # limits file, by its directory, so an edit saved by a rename is read too.
@@ -366,6 +368,7 @@ def main(argv: list[str] | None = None) -> None:
             print("Not run: pass --yes to run and pay for it.")
         return
     if args.up:
+        load_env_file()  # .env may name the host's limits file (AI_AUDIT_LOCAL_LIMITS); nothing else here reads it
         up(args, ",".join(sorted({f.split(":")[0] for f in fixers})))
     else:
         network()
