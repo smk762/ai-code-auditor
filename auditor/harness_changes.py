@@ -257,6 +257,13 @@ def _when(value: str | datetime | None, what: str) -> datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
+def _finite(reading: dict[str, Any] | None, what: str) -> None:
+    """Refuse a typed-in NaN or infinity: NaN compares False with everything, so :func:`verdict` would call it steady."""
+    value = (reading or {}).get("value")
+    if value is not None and not math.isfinite(value):
+        raise HarnessChangeError(f"{what} must be a number")
+
+
 def _spend_query(*, at: datetime, judge_after: datetime, lanes: list[str] | None, note_prefix: str,
                  since: str | datetime | None, until: str | datetime | None,
                  usd: float | None) -> dict[str, Any] | None:
@@ -366,6 +373,7 @@ def add(output_dir: str | Path | None, *, component: str, change: str, rationale
     if metric.startswith(MANUAL):
         if better not in ("up", "down"):
             raise HarnessChangeError("a manual metric needs --better up or down")
+        _finite(before, "--before")
         reading = {k: (before or {}).get(k) for k in ("value", "n", "min_n")}
         name = metric.removeprefix(MANUAL)
         if name in harness_metrics.METRICS:
@@ -516,6 +524,7 @@ def _observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, 
     if change["metric"].startswith(MANUAL):
         if after is None:
             raise HarnessChangeError("a manual metric is observed with --value, --n and --min-n")
+        _finite(after, "--value")
     else:
         if after is not None:
             # a gate metric's value is the gate's reading: never one a caller types in, whatever source or flag it names
