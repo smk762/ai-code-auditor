@@ -311,10 +311,12 @@ def test_a_header_behind_a_prefix_with_no_key_after_it_is_not_a_hit() -> None:
 
 def test_many_headers_behind_long_prefixes_are_screened_quickly() -> None:
     import time
-    text = (":1-2" * 300 + PEM.splitlines()[0] + "\n") * 200
+    # bare header lines (no key body, so no finding) then one real key: the key must still be found, fast
+    text = (":1-2" * 300 + PEM.splitlines()[0] + "\n") * 200 + PEM + "\n"
     start = time.perf_counter()
-    secret_screen.screen_text(text, cache=False)
+    screened = secret_screen.screen_text(text, cache=False)
     assert time.perf_counter() - start < 5
+    assert PEM not in screened.text and len(screened.hits) >= 1
 
 
 def test_a_long_line_of_double_slashes_is_screened_in_linear_time() -> None:
