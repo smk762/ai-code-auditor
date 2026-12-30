@@ -71,7 +71,7 @@ def gh_api(path: str, jq: str) -> list[dict[str, Any]]:
     """``gh api`` with every page read. The loop's services have a gh login and no token in their env."""
     text = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], capture_output=True, encoding="utf-8",
                           errors="replace", timeout=60, check=True).stdout
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
+    return [json.loads(line) for line in text.split("\n") if line.strip()]  # not splitlines: it also breaks at U+0085 inside a string
 
 
 def when(value: Any) -> datetime | None:
