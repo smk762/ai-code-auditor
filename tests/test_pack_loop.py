@@ -988,6 +988,13 @@ def test_claude_only_gives_the_outside_providers_no_budget(monkeypatch, tmp_path
 def test_only_the_nightly_run_takes_an_interrupt_as_a_request_to_stop(monkeypatch, tmp_path):
     assert _cli_pack_loop(monkeypatch, tmp_path, "--budget-usd", "5")["stopping"] is None
     assert _cli_pack_loop(monkeypatch, tmp_path, "--nightly", "--budget-usd", "5")["stopping"]() is False
+    # the nightly wiring above is what makes an interrupt a request: here one really arrives, inside the handler
+    import cli
+
+    with cli.stop_on_interrupt() as stopping:
+        assert stopping() is False
+        signal.raise_signal(signal.SIGINT)
+        assert stopping() is True
 
 
 def test_a_ci_pass_asked_to_stop_waits_for_no_check_and_starts_no_session(tmp_path):
