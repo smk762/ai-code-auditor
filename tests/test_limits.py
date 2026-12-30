@@ -35,21 +35,99 @@ def _write(tmp_path: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 # ── the checked-in file ──────────────────────────────────────────────────────
 
-def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) -> None:
+def test_the_checked_in_file_loads_with_the_suites_tuned_values(real_file) -> None:
     v = limits.load()
-    assert v["spend.total_usd"] == 800 and v["spend.reset_day"] == 1
-    assert v["spend.lanes.audit_batch_usd"] == 375 and v["spend.lanes.wiki_usd"] == 150
-    assert v["spend.lanes.prose_rules_usd"] == 15
-    assert v["spend.lanes.pack_loop_usd"] == 950
-    assert v["spend.lanes.classes_usd"] == 25 and v["spend.lanes.hunter_loop_usd"] == 25
-    assert limits.pack_loop_night_usd() == {"anthropic": 10.0, "gemini": 20.0, "xai": 50.0, "openai": None,
-                                            "openrouter": 3.0}
     assert limits.night_packs_per_severity()["openrouter"] == 80  # low-openrouter-1's sample, nightly
     assert v["validate.max_concurrent"] == 8
     assert v["wiki.min_interval_days"] == 28 and v["wiki.internal_min_interval_days"] == 56
     assert (v["dedupe.ast_min"], v["dedupe.embed_min"], v["dedupe.sig_min"]) == (0.72, 0.78, 0.60)
-    assert limits.provider_caps() == {"gemini": 250.0, "xai": 850.0, "openai": 10.0,
-                                     "vertex": 0.0, "bedrock": 0.0, "azure": 0.0, "openrouter": 25.0}
+
+
+def test_the_checked_in_spend_caps_are_the_code_defaults(real_file) -> None:
+    """The repo is public: what a host spends goes in its own file outside git, never here."""
+    own = {k: v for k, v in limits.load().items() if k.startswith("spend.") and v != limits.SPEC[k][1]}
+    assert own == {}, f"set these in {limits.LOCAL_DEFAULT} instead: {', '.join(own)}"
+
+
+def _local(tmp_path: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Path:
+    p = tmp_path / "local.yaml"
+    p.write_text(text, encoding="utf-8")
+    monkeypatch.setenv(limits.LOCAL_ENV, str(p))
+    return p
+
+
+def test_the_local_file_overrides_spend_only(tmp_path: Path, monkeypatch) -> None:
+    _write(tmp_path, "spend:\n  total_usd: 100\n  lanes:\n    audit_usd: 7\n", monkeypatch)
+    p = _local(tmp_path, "spend:\n  total_usd: 300\n  pack_loop_night_usd:\n    xai: 4\n", monkeypatch)
+    assert limits.usd("spend.total_usd") == 300 and limits.usd("spend.lanes.audit_usd") == 7
+    assert limits.pack_loop_night_usd()["xai"] == 4
+    assert str(p) in limits.source()
+    p.write_text("spend:\n  total_usd: 3000\n", encoding="utf-8")  # an edit applies on the next read
+    assert limits.usd("spend.total_usd") == 3000
+    for text in ("tokens:\n  max_scope_by_model:\n    m: admin\n", "validate:\n  max_concurrent: 2\n"):
+        _local(tmp_path, text, monkeypatch)
+        with pytest.raises(limits.LimitsError, match="spend caps only"):
+            limits.load()
+
+
+def test_a_profiles_file_is_laid_over_the_local_one(tmp_path: Path, monkeypatch) -> None:
+    _write(tmp_path, "{}\n", monkeypatch)
+    _local(tmp_path, "spend:\n  total_usd: 300\n  lanes:\n    audit_usd: 9\n", monkeypatch)
+    own = tmp_path / "profile-limits.yaml"
+    own.write_text("spend:\n  lanes:\n    audit_usd: 1\n", encoding="utf-8")
+    monkeypatch.setattr(limits, "config_path", lambda name, default: own)
+    assert limits.usd("spend.lanes.audit_usd") == 1 and limits.usd("spend.total_usd") == 300
+
+
+def test_a_bad_local_file_is_refused_not_passed_over(tmp_path: Path, monkeypatch) -> None:
+    for text in ("spend:\n  total_usd: lots\n", "spend:\n  totl_usd: 5\n", "spend: [\n"):
+        _local(tmp_path, text, monkeypatch)
+        with pytest.raises(limits.LimitsError):
+            limits.load()
+    (tmp_path / "dir").mkdir()
+    monkeypatch.setenv(limits.LOCAL_ENV, str(tmp_path / "dir"))
+    with pytest.raises(limits.LimitsError, match="can't read"):
+        limits.load()
+
+
+def test_without_a_local_file_the_defaults_apply_quietly(tmp_path: Path, monkeypatch, caplog) -> None:
+    monkeypatch.delenv(limits.LOCAL_ENV)
+    monkeypatch.setenv("AI_AUDIT_HOST_HOME", str(tmp_path))
+    with caplog.at_level(logging.WARNING, logger="auditor.limits"):
+        assert limits.usd("spend.total_usd") == 190.0
+    assert str(tmp_path) not in caplog.text and "no such file" in limits.source()
+
+
+def test_a_process_without_a_home_still_reads_its_limits(monkeypatch) -> None:
+    """A bare `docker run` of the image: no passwd entry, HOME=/ and no AI_AUDIT_HOST_HOME."""
+    monkeypatch.delenv(limits.LOCAL_ENV)
+    monkeypatch.delenv("AI_AUDIT_HOST_HOME", raising=False)
+    monkeypatch.setenv("HOME", "/")
+    assert limits.usd("spend.total_usd") == 190.0
+
+
+def test_a_local_file_that_is_a_broken_link_is_refused(tmp_path: Path, monkeypatch) -> None:
+    """A link out of the mounted directory (a dotfiles checkout) dangles in the API's container."""
+    link = tmp_path / "limits.yaml"
+    link.symlink_to(tmp_path / "dotfiles" / "limits.yaml")
+    monkeypatch.setenv(limits.LOCAL_ENV, str(link))
+    with pytest.raises(limits.LimitsError, match="links to a file"):
+        limits.load()
+
+
+def test_a_local_file_named_but_missing_is_warned_about(tmp_path: Path, monkeypatch, caplog) -> None:
+    """A path set in .env reaches the API's container too, where only the default directory is mounted."""
+    monkeypatch.setenv(limits.LOCAL_ENV, str(tmp_path / "elsewhere.yaml"))
+    with caplog.at_level(logging.WARNING, logger="auditor.limits"):
+        assert limits.usd("spend.total_usd") == 190.0
+    assert limits.LOCAL_ENV in caplog.text and "elsewhere.yaml" in caplog.text
+
+
+def test_compose_mounts_the_local_files_directory_read_only() -> None:
+    """Without the mount the API runs on the defaults while the host's timers run on the owner's caps."""
+    base = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["x-auditor-base"]
+    d = os.path.dirname(limits.LOCAL_DEFAULT).replace("~", "${HOME}")
+    assert f"{d}:{d}:ro" in base["volumes"]
 
 
 # A quoted YAML scalar, single or double quoted. Its text is replaced before a '#' is looked for, so a '#' inside a

@@ -866,7 +866,7 @@ def _build_parser() -> argparse.ArgumentParser:
                            "has left); required unless --dry-run or --nightly")
     crun.add_argument("--nightly", action="store_true",
                       help="Before the nightly loop (ai-audit-pack-loop.service): the Claude budget is "
-                           "spend.compare_night_usd in config/limits.yaml (null: no Claude session)")
+                           "spend.compare_night_usd in ~/.config/ai-code-auditor/limits/limits.yaml (null: no Claude session)")
     crun.add_argument("--until", default="", help="Start no session after this local time (HH:MM): the hard stop")
     crun.add_argument("--window-minutes", type=_positive_int, default=None,
                       help="Start no session more than this many minutes after the run starts (--nightly: "
@@ -902,7 +902,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--dry-run", action="store_true", help="List the packs it would work, most severe first; spends nothing")
     pl.add_argument("--nightly", action="store_true",
                     help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
-                         "from config/limits.yaml (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
+                         "from the limits, `ai-audit budget` (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
                          "pack_loop.night_packs_per_severity, pack_loop.hand_over_packs_per_severity, and for Claude's "
                          "MEDIUM and LOW packs spend.pack_loop_below_high_night_usd) unless given here; a null night budget skips the run. To "
                          "stop it early: systemctl --user kill --kill-whom=main -s INT ai-audit-pack-loop.service "
@@ -1708,7 +1708,7 @@ def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
                 raise SystemExit(f"pack-loop: {model}: {why}")
         elif provider != "anthropic" and not budgets.get(provider):
             raise SystemExit(f"pack-loop: {model}: no night budget for {provider or 'its provider'} "
-                             "(spend.pack_loop_night_usd in config/limits.yaml)")
+                             "(spend.pack_loop_night_usd in ~/.config/ai-code-auditor/limits/limits.yaml)")
     return assign
 
 
@@ -1749,7 +1749,7 @@ def _work_packs(args, out: str) -> str:
         # `ai-audit compare run` (a comparison's fixed sample) shares tonight's budgets: take off what it spent
         night = comparison_sample.night_budgets(out, anthropic=args.budget_usd)
         if night.get("anthropic") is None:
-            why = "skipped: spend.pack_loop_night_usd.anthropic is null in config/limits.yaml"
+            why = "skipped: spend.pack_loop_night_usd.anthropic is null (set it in ~/.config/ai-code-auditor/limits/limits.yaml)"
             print(f"pack-loop: {why}")
             return why
         if (ran := comparison_sample.spent_tonight(out)):
@@ -1853,7 +1853,7 @@ def _run_pr_scanner(args, out: str) -> None:
 
     day = limits.usd("spend.pr_scanner_day_usd")
     if day is None:
-        print("pr-scanner: skipped: spend.pr_scanner_day_usd is null in config/limits.yaml")
+        print("pr-scanner: skipped: spend.pr_scanner_day_usd is null (set it in ~/.config/ai-code-auditor/limits/limits.yaml)")
         return
     if not args.dry_run and not public_base_url():
         raise SystemExit("pr-scanner: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")

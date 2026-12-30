@@ -260,7 +260,7 @@ In a profile:
   Activation points `AI_AUDIT_AUTONOMY_CONFIG` at that file; outside a profile the variable is honoured only when it
   names the checkout's `config/autonomy.yaml`, and any other path refuses every merge, tag and trust recompute.
 - Spend is tagged with the profile in the shared ledger. Its lanes are its own, it stops at `budget_usd`, and it
-  still counts toward `spend.total_usd` in `config/limits.yaml`. `ai-audit --profile <name> budget` shows it, and the default
+  still counts toward the host's `spend.total_usd` ([cost control](cost-control.md)). `ai-audit --profile <name> budget` shows it, and the default
   `ai-audit budget` lists every profile's total.
 
 A nightly timer per profile runs `repo-run --sync-mirrors --batch` from the template units

@@ -276,7 +276,8 @@ def _tokens() -> dict[str, Any]:
 
 
 def _limits_files() -> str:
-    """The limits files read, relative to the working directory where they are under it."""
+    """The limits files that can set a token scope (the host's spend file can't), relative to the working directory
+    where they are under it."""
     from auditor import limits
 
     def rel(p: Path) -> str:
@@ -285,7 +286,7 @@ def _limits_files() -> str:
         except ValueError:
             return str(p)
 
-    return " + ".join(rel(p) for p in limits.paths())
+    return " + ".join(rel(p) for p in limits.paths() if p != limits.local_path())
 
 
 def _routed_rules(row: Callable[[str, tuple[str, ...], str, str], dict[str, Any]]) -> list[dict[str, Any]]:
