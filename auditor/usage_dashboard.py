@@ -349,6 +349,16 @@ def _lanes_sentence(names: list[str], one: str, many: str) -> str:
     return f"The {', '.join(spoken[:-1])} and {spoken[-1]} lanes {many}."
 
 
+def _credit_text(short: list[dict[str, Any]], *, dates: bool) -> str:
+    """The accounts whose credit runs out, for the summary: one phrase per date, or one for them all without *dates*."""
+    if len(short) == 1 and dates:
+        return f"; {short[0]['label']} credit runs out ~{short[0]['run_out']['date']}"
+    by_date: dict[str, list[str]] = defaultdict(list)
+    for a in short:
+        by_date[f" ~{a['run_out']['date']}" if dates else ""].append(a["label"])
+    return "".join(f"; credit runs out{when}: {', '.join(names)}" for when, names in by_date.items())
+
+
 def usage_status(data: dict[str, Any]) -> dict[str, str]:
     """``summary``, ``spoken`` and ``severity`` for the budget month in ``usage_data``'s output."""
     m = data["month"]
@@ -382,8 +392,12 @@ def usage_status(data: dict[str, Any]) -> dict[str, str]:
         lanes = f"; at lane cap: {', '.join(at_cap)}"
     elif near:
         lanes = f"; near lane cap: {', '.join(near)}"
-    credit = "".join(f"; {a['label']} credit runs out ~{a['run_out']['date']}" for a in short)
-    summary = f"{head}, projected ${projected:.2f}; resets in {_days(days_left)}{lanes}{credit}"
+    head = f"{head}, projected ${projected:.2f}; resets in {_days(days_left)}"
+    credit = _credit_text(short, dates=True)
+    if len(head + credit) > SUMMARY_MAX:
+        credit = _credit_text(short, dates=False)
+    # the lane list is the open-ended part, so it comes last: what is cut is the end of it, never which credit runs out
+    summary = f"{head}{credit}{lanes}"
     if len(summary) > SUMMARY_MAX:
         summary = summary[:SUMMARY_MAX - 3].rstrip() + "..."
 

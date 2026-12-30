@@ -130,6 +130,26 @@ def test_usage_json_carries_a_status_line(monkeypatch: pytest.MonkeyPatch, set_l
     assert "month" in d and "lanes" in d  # additive: existing fields untouched
 
 
+def _short(label: str, date: str) -> dict:
+    return {"label": label, "run_out": {"date": date, "days": 1, "warn": True}}
+
+
+@pytest.mark.parametrize("dates", [("2026-12-30",) * 3, ("2026-12-29", "2026-12-30", "2026-12-31")])
+def test_a_long_summary_still_names_every_account_whose_credit_runs_out(dates: tuple[str, ...]) -> None:
+    """pack-ai-code-auditor-ae935492cb: the credit text came after the lanes and was cut first, so a warning could
+    show without its reason (on 2026-12-30 it lost two of three accounts)."""
+    from auditor.usage_dashboard import usage_status
+
+    labels = ("Anthropic (Claude)", "Google Gemini", "xAI (Grok)")
+    data = _status_input(657.04, 800, 692.10, 2, [("audit", 27.5, 30), ("hunter_loop", 24.8, 25)])
+    data["accounts"] = [_short(label, d) for label, d in zip(labels, dates, strict=True)]
+    got = usage_status(data)
+    assert got["severity"] == "warning" and len(got["summary"]) <= 200
+    assert "credit runs out" in got["summary"] and all(label in got["summary"] for label in labels)
+    # when they all run out on one day there is room for it
+    assert ("~2026-12-30" in got["summary"]) is (len(set(dates)) == 1)
+
+
 @pytest.mark.parametrize("args, severity", [
     ((10, 100, 50), "info"),
     ((10, 100, 85), "notice"),
