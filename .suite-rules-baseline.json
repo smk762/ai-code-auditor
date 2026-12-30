@@ -133,12 +133,6 @@
    "count": 1
   },
   {
-   "rule": "credential-plain-http",
-   "path": "semantic/embedding_index.py",
-   "text": "headers[\"Authorization\"] = f\"Bearer {self.api_key}\"",
-   "count": 1
-  },
-  {
    "rule": "dockerfile-user-copy",
    "path": "tests/test_dockerfile_user.py",
    "text": "elif len(parts) == 2 and parts[0].upper() == \"USER\":",
