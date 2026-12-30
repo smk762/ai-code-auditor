@@ -428,7 +428,7 @@ def semgrep_exclude_reasons(path: Path | None = None) -> dict[str, str]:
             return why[rule]
         if config_error:
             return "excluded by semgrep exclude config (config unreadable)"
-        return "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES"
+        return "excluded by semgrep exclude config (no reason given)"  # a listed rule with a blank reason
     return {r: reason(r) for r in rules}
 
 
