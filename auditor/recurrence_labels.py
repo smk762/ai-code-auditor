@@ -398,9 +398,18 @@ def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, contr
 
     entries = {e["id"]: e for e in _index_entries(output_dir)}
     rng = random.Random(seed)
-    matched = sorted((pid, c["later"]) for pid, c in came_back.items()
-                     if c.get("kind") == "regressed" and c.get("later") and pid in entries and c["later"] in entries
-                     and recent(tm._parse_ts(c.get("fixed_at")), tm._parse_ts(c.get("first_at"))))
+
+    def counted(c: dict[str, Any]) -> str:
+        """The later pack that made the gate count this return: the earliest, or, where only a scan finding came
+        first, the best match if it came back within the week too. "" when there is none to show."""
+        fixed = tm._parse_ts(c.get("fixed_at"))
+        for later, at in (("first_later", "first_at"), ("later", "at")):
+            if c.get(later) and recent(fixed, tm._parse_ts(c.get(at))):
+                return str(c[later])
+        return ""
+
+    matched = sorted((pid, shown) for pid, c in came_back.items()
+                     if c.get("kind") == "regressed" and pid in entries and (shown := counted(c)) in entries)
     picked = rng.sample(matched, min(sample, len(matched)))
     by_file: dict[tuple[str, str], list[Any]] = {}
     for q in packs:

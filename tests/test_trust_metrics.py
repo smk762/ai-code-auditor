@@ -1020,6 +1020,9 @@ def test_a_fix_that_came_back_within_its_week_fails_whatever_better_evidence_fol
         return m["recent"]["regressed"], m["recent"]["observed"]
 
     assert recent(early) == recent(early, linked) == (1, 1)
+    back: dict = {}
+    tm.recurrence_metric([fix, early, linked], [scan("s", 479, [("app.py", f"{title} here", 10)])], came_back=back, now=now)
+    assert (back["a"]["later"], back["a"]["first_later"]) == ("linked", "early")
     assert recent(linked) == recent(dismissed, linked) == (0, 1)  # back after the week; a dismissed report shows nothing
 
 
