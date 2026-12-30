@@ -420,21 +420,26 @@ def _capped_model(agent: str) -> str:
 
 def max_scope(agent: str) -> str:
     """The highest scope ``tokens.max_scope_by_model`` (config/limits.yaml) lets *agent*'s model hold: for a model it
-    doesn't list, and for an agent's tool with no model (``claude-code``), :data:`UNLISTED_MODEL_SCOPE`. Any other
-    id that names no model (a person, the host's jobs, which :func:`add` keeps to ``work``) has no cap here."""
+    doesn't list, :data:`UNLISTED_MODEL_SCOPE`. An agent's tool with no model (``claude-code``) gets no more than that
+    even with a line of its own there: the line would cover every model run in it. Any other id that names no model
+    (a person, the host's jobs, which :func:`add` keeps to ``work``) has no cap here."""
     from auditor import limits
 
     policy = {_model_key(m): s for m, s in limits.max_scope_by_model().items()}
     model = _capped_model(agent)
-    return policy.get(model, UNLISTED_MODEL_SCOPE) if model else SCOPES[-1]
+    if not model:
+        return SCOPES[-1]
+    cap = policy.get(model, UNLISTED_MODEL_SCOPE)
+    return min(cap, UNLISTED_MODEL_SCOPE, key=SCOPES.index) if model in agent_tools() else cap
 
 
 def check_scope(agent: str, scope: str) -> None:
     """ValueError when *scope* is above what the policy lets *agent*'s model hold."""
     cap = max_scope(agent)
     if SCOPES.index(scope) > SCOPES.index(cap):
-        raise ValueError(f"{agent} may hold at most {cap!r} (tokens.max_scope_by_model in config/limits.yaml), "
-                         f"not {scope!r}")
+        why = ("an agent's tool with no model: name the model too" if _capped_model(agent) in agent_tools()
+               else "tokens.max_scope_by_model in config/limits.yaml")
+        raise ValueError(f"{agent} may hold at most {cap!r} ({why}), not {scope!r}")
 
 
 def unlisted(agent: str) -> bool:

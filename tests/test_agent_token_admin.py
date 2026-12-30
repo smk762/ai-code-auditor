@@ -158,13 +158,18 @@ def test_a_model_id_given_as_the_tool_is_under_the_scope_policy(set_limits, agen
     assert agent_tokens.listing() == []
 
 
-def test_an_agents_tool_without_a_model_never_gets_admin(api: TestClient) -> None:
-    """Agents run as these tools, so the id alone was a way round the model caps. A person's own id is not one."""
+def test_an_agents_tool_without_a_model_never_gets_admin(api: TestClient, set_limits) -> None:
+    """Agents run as these tools, so the id alone was a way round the model caps, as was a policy line naming the
+    tool. A person's own id is not one."""
+    set_limits({"tokens.max_scope_by_model": {"claude-code": "admin", "cursor": "admin"}})
     for tool in ("claude-code", "cursor", "codex", "antigravity", "fix-loop", " Claude-Code "):
         r = api.post("/audit/agents/tokens", headers=_h(SHARED),
                      json={"tool": tool, "model": "", "scope": "admin", "confirm_admin": True})
         assert r.status_code == 422 and "at most 'work'" in r.json()["detail"], tool
+        assert "name the model too" in r.json()["detail"], tool  # not the policy file: a line there can't lift it
     assert agent_tokens.listing() == []
+    set_limits({"tokens.max_scope_by_model": {"cursor": "read"}})
+    assert agent_tokens.max_scope("cursor") == "read"  # a line may still lower it
     assert {aid.partition(":")[0] for _, aid, _ in agent_tokens.LISTED_MODELS} <= agent_tokens.agent_tools()
     assert _issue(api, tool="person", model="", scope="admin", confirm_admin=True)["scope"] == "admin"
 
