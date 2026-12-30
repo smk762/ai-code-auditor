@@ -649,3 +649,13 @@ def test_messages_after_cutoff_are_not_counted(host: Host) -> None:
     host.collect(now=NOW)
     assert host.usage() == [(A, "2026-12-21", "main", 2, 30), (A, "2026-12-22", "main", 1, 30)]
 
+
+
+def test_an_existing_store_an_older_version_left_looser_is_tightened_to_0600(host: Host) -> None:
+    """The mode in os.open applies only on creation: a store left 0644 must be made private on the next collection."""
+    host.write(A, said("m1", o=1))
+    host.db.parent.mkdir(parents=True, exist_ok=True)
+    host.db.touch()
+    os.chmod(host.db, 0o644)
+    assert host.collect()["ok"]
+    assert os.stat(host.db).st_mode & 0o777 == 0o600
