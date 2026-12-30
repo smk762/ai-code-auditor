@@ -101,12 +101,17 @@ def _write_new_file(dest: Path, data: bytes) -> None:
     """Create ``dest`` and write ``data``. ``O_NOFOLLOW|O_EXCL`` so a planted symlink is not followed."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    written = False
     try:
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view):]
+        written = True
     finally:
         os.close(fd)
+        if not written:
+            # O_EXCL made this file ours: a part-written one must not stay and fail every later write with FileExistsError
+            dest.unlink(missing_ok=True)
 
 
 def _snapshot_bundle(bundle: Path) -> tempfile.TemporaryDirectory[str]:
