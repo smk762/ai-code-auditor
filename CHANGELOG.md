@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`validate_patch`:** a confined run may open only the standard devices (null, zero, full, random, urandom, terminals,
+  shared memory), no longer everything under `/dev`. A test that needs the GPU now finds none, as on a CI runner.
 - **The fix loop can edit large files:** `replace_in_file` refused any file over 200,000 bytes, so outside models gave up on
   real findings in `cli.py` and `auditor/audit_api.py`. The limit now applies to the text one call writes, not to the file
   an edit lands in.

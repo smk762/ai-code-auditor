@@ -35,7 +35,7 @@ that needs no mount (Docker's AppArmor profile refuses mounts even in a user nam
 seccomp profile lets through. After the namespace is set up, it allows reading the system
 directories (:data:`SYSTEM_RO`), the install prefix of each tool the run uses (its interpreter or
 venv, node and npm, :func:`fs_paths`) and the project's linked ``node_modules``, plus writing to
-``/dev``, the tree under test, the run's own TMPDIR and decoy HOME (:mod:`auditor.tripwire`), and
+the standard devices (:data:`SYSTEM_RW`), the tree under test, the run's own TMPDIR and decoy HOME (:mod:`auditor.tripwire`), and
 nothing else. The auditor's checkout, the real HOME, the mirrors and ``reports/`` are out of reach;
 ``open`` on them fails with ``EACCES``. Landlock doesn't govern ``stat``: a test
 can still see that a path exists, not what is in it. A project allowed the network
@@ -70,9 +70,12 @@ FS_MODE_ENV = "AI_AUDIT_VALIDATE_FS"
 ISOLATE, ALLOW = "isolate", "allow"
 CONFIG_FILE = "validate_network.yaml"
 
-# Readable by every confined run; /dev is writable too (/dev/null, /dev/shm, a tty).
+# Readable by every confined run.
 SYSTEM_RO = ("/usr", "/lib", "/lib32", "/lib64", "/libx32", "/bin", "/sbin", "/etc", "/opt", "/proc", "/sys")
-SYSTEM_RW = ("/dev",)
+# Writable by every confined run: the devices any program may expect, terminals and shared memory (multiprocessing's
+# semaphores). Never /dev itself: it also holds whatever hardware the container was given, such as the GPU.
+SYSTEM_RW = ("/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/ptmx", "/dev/pts",
+             "/dev/shm")
 
 # Landlock (uapi/linux/landlock.h). The syscall numbers are the same on every architecture.
 _SYS_LL_CREATE, _SYS_LL_ADD_RULE, _SYS_LL_RESTRICT = 444, 445, 446
@@ -375,7 +378,7 @@ def fs_paths(root: Path, cmd: list[str]) -> tuple[list[str], list[str]]:
 
 def install_wrap(cmd: list[str], *, rw: list[Path], ro: list[Path] = ()) -> tuple[list[str], str]:
     """*cmd* (a dependency install: it needs the package index) wrapped to keep the network but confine files:
-    readable the system directories, the install prefix of ``cmd[0]`` and *ro*; writable ``/dev``, *rw* and,
+    readable the system directories, the install prefix of ``cmd[0]`` and *ro*; writable :data:`SYSTEM_RW`, *rw* and,
     under a tripwire, the active one's decoy HOME and TMPDIR (for an env's build, its own: ``Tripwire.at``). Never the
     system temp dir, where trees are exported: without a tripwire the caller passes a private HOME/TMPDIR in *rw* and
     points the env at it. Not the tree under test, not HOME, not the auditor's checkout: a package's build code (an
