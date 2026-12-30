@@ -162,6 +162,29 @@ def test_merge_poll_local_waits_for_retries_alone(monkeypatch: pytest.MonkeyPatc
     assert json.loads(capsys.readouterr().out)["retried"] == [{"repo": "r", "accepted": True}]
 
 
+@pytest.mark.parametrize(("flags", "closes"), [([], True), (["--local"], True), (["--schedule"], False)])
+def test_merge_poll_closes_obsolete_packs_when_it_audits_here(monkeypatch: pytest.MonkeyPatch, capsys, flags: list[str],
+                                                             closes: bool) -> None:
+    """The worker of this process has pack GC before a merge reaches it. With --schedule the API's worker does it."""
+    import cli
+    from auditor import merge_hook, merge_poll, pack_gc
+
+    worker, at_poll = SimpleNamespace(after_audit=None, wait_idle=lambda *a, **k: True), []
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "merge-poll", "--no-pr-intel", *flags])
+    monkeypatch.setattr(cli, "load_ecosystem_config",
+                        lambda: SimpleNamespace(auth_mode=False, auth_code_env="X", repos=[], output_dir="/x"))
+    monkeypatch.setattr(cli, "require_auth", lambda *a, **k: None)
+    monkeypatch.setattr(merge_hook, "get_scheduler", lambda: worker)
+
+    def poll(**_k: Any) -> merge_poll.PollResult:
+        at_poll.append(worker.after_audit)
+        return merge_poll.PollResult(polled_at="t", branch="dev")
+
+    monkeypatch.setattr(merge_poll, "poll_dev_tips", poll)
+    cli.main()
+    assert at_poll == [pack_gc.after_merge if closes else None]
+
+
 # Range start -------------------------------------------------------------------------------------------------
 
 def test_a_shaless_start_is_the_last_audited_merge_when_it_is_later(world) -> None:

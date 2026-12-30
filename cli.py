@@ -4511,7 +4511,11 @@ def main() -> None:
         # --schedule: detect changes here, POST each into audit-api worker.
         # --local / default: enqueue into this process and wait for it to drain.
         dispatch = None
-        if args.schedule:
+        if not args.schedule:  # this process's worker closes the packs a merge made obsolete, as the API's does
+            from auditor import pack_gc
+
+            get_scheduler().after_audit = pack_gc.after_merge
+        else:
             def dispatch(event):  # closure over args.api_base and the accepted login
                 return _post_merge_refresh(
                     args.api_base,
