@@ -30,8 +30,14 @@ export const nextUnit = (units: Unit[], now = Date.now()): Unit | undefined =>
 /** A job's own "more" link: a useful report page on this site, never an address from outside it.
  * The runs list is the journal behind the timers themselves, not a report page for a job, so a
  * generic link to it would only make the results column misleading. */
-export const sitePath = (link: string | null | undefined): string | null =>
-  /^\/(?![/\\])/.test(link ?? "") && link !== "/ui/runs" ? link ?? null : null;
+export function sitePath(link: string | null | undefined): string | null {
+  if (!link || link === "/ui/runs" || !/^\/(?![/\\])/.test(link)) return null;
+  try {
+    return new URL(link, "https://site.invalid").origin === "https://site.invalid" ? link : null;
+  } catch {
+    return null;
+  }
+}
 
 /** A job has no page of its own: its address is the list with it open. */
 export const jobUrl = (unit: string) => `/ui/timers?open=${encodeURIComponent(unit)}`;
