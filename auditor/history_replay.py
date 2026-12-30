@@ -351,25 +351,38 @@ def replay(runs: list[ReplayRun], real: list[dict[str, Any]], scratch: Path) -> 
     stats: Counter = Counter()
     final: dict[tuple[str, int], str] = {}
     ei = si = 0
+    def _advance_to(limit: Any | None) -> None:
+        nonlocal ei, si
+        while True:
+            next_ev = events[ei]["at"] if ei < len(events) and (limit is None or events[ei]["at"] < limit) else None
+            next_sd = seeds[si][0] if si < len(seeds) and (limit is None or seeds[si][0] < limit) else None
+            if next_ev is None and next_sd is None:
+                break
+            if next_sd is not None and (next_ev is None or next_sd <= next_ev):
+                born = []
+                while si < len(seeds) and (limit is None or seeds[si][0] < limit) and (
+                    next_ev is None or seeds[si][0] <= next_ev
+                ):
+                    born.append(seeds[si][1])
+                    si += 1
+                _write_seeds(scratch, born)
+            else:
+                due = []
+                while ei < len(events) and (limit is None or events[ei]["at"] < limit) and (
+                    next_sd is None or events[ei]["at"] < next_sd
+                ):
+                    due.append(events[ei])
+                    ei += 1
+                _apply_events(scratch, due, stats)
+
     for run in runs:
-        due = []
-        while ei < len(events) and events[ei]["at"] < run.at:
-            due.append(events[ei])
-            ei += 1
-        # seeds born before this run's events go in first, so an event on a seed finds it
-        born = []
-        while si < len(seeds) and seeds[si][0] < run.at:
-            born.append(seeds[si][1])
-            si += 1
-        _write_seeds(scratch, born)
-        _apply_events(scratch, due, stats)
+        _advance_to(run.at)
         findings = [finding_from_row(f) for f in run.findings]
         packs = emit_packs_from_findings(findings, output_dir=scratch, kind=EMIT_KIND, run_id=run.run_id,
                                          ingest_rag=False)
         for i, pack in enumerate(packs):
             final[(run.run_id, i)] = pack.work_item_id
-    _write_seeds(scratch, [p for _b, p in seeds[si:]])
-    _apply_events(scratch, events[ei:], stats)
+    _advance_to(None)
     return {"final": final, "events": {**dict(stats), "system_changes_not_applied": dict(skipped)},
             "seeds": len(seeds)}
 
