@@ -187,7 +187,16 @@ def _routing_tasks(config_dir: Path) -> Mapping[Any, Any]:
     if not isinstance(raw, dict):
         return {}
     # Support structured containers (`routes`, `cells`, `tasks`) or top-level task_type mappings.
-    container = raw.get("routes") or raw.get("cells") or raw.get("tasks") or raw
+    container = None
+    for key in ("routes", "cells", "tasks"):
+        val = raw.get(key)
+        if isinstance(val, dict):
+            container = val
+            break
+        elif val is not None:
+            logger.warning("eval_bot: routing.yaml key %r is not a dict (%s), ignoring", key, type(val).__name__)
+    if container is None:
+        container = raw
     return container if isinstance(container, dict) else {}
 
 
