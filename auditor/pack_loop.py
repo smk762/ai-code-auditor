@@ -2571,6 +2571,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.token_sha = str(res.get("token_sha") or "")
         if outside:  # the fix loop counts its own tokens and validations: there is no Claude Code transcript
             o.started = bool(o.turns)  # it asked for its first turn: past its token and its claim
+            pr_unknown = pr_unknown and o.started  # refused before that, it can't have opened a PR
             o.tokens, o.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
             o.prompt_sha, o.transcript = str(res.get("prompt_sha") or ""), str(res.get("transcript") or "")
             o.served_models = list(res.get("served_models") or [])
@@ -2601,8 +2602,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                     # Released, the pack would go to a second agent beside a PR that may be open. recover() asks again
                     # for an empty worktree; any other claim is taken back once it is stale.
                     freed = False
-                    o.error = (o.error + "; " if o.error else "") + \
-                        "GitHub couldn't say whether the session opened a PR: claim kept"
+                    o.error = (o.error + "; " if o.error else "") + error_signatures.PR_UNKNOWN
                     logger.warning("pack-loop: %s: %s", pick.id, o.error)
                 elif now_status in CLAIMED:
                     why = o.subtype or (o.error and "error") or "no result"
