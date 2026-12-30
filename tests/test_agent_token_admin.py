@@ -166,6 +166,25 @@ def test_a_dated_snapshot_never_holds_more_than_its_model(set_limits, listed: st
         assert agent_tokens.max_scope(agent) == cap, agent
 
 
+@pytest.mark.parametrize("line, model", [("anthropic/claude-haiku-5.5", "claude-haiku-5.5"),
+                                         ("us.anthropic.claude-haiku-5-5", "claude-haiku-5.5"),
+                                         ("glm-5.3:free", "glm-5.3:free")])
+def test_a_scope_policy_line_counts_however_it_spells_the_model(api: TestClient, set_limits, line: str,
+                                                                model: str) -> None:
+    """A line spelt as config/models.yaml or a host has it matched no agent id, so its cap was never applied."""
+    set_limits({"tokens.max_scope_by_model": {line: "read"}})
+    r = api.post("/audit/agents/tokens", headers=_h(SHARED),
+                 json={"model": model, "scope": "admin", "confirm_admin": True})
+    assert r.status_code == 422 and "at most 'read'" in r.json()["detail"]
+    set_limits({"tokens.max_scope_by_model": {line: "admin"}})
+    assert _issue(api, model=model, scope="admin", confirm_admin=True)["scope"] == "admin"
+
+
+def test_two_lines_for_one_model_give_the_lower_cap(set_limits) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "read", "claude-haiku-5-5": "admin"}})
+    assert agent_tokens.max_scope("claude-code:claude-haiku-5.5") == "read"
+
+
 def test_a_work_token_is_issued_only_to_a_listed_model(api: TestClient, monkeypatch) -> None:
     """#933: agents were told only LISTED_MODELS may work packs, while any id could still be given a token."""
     monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)

@@ -414,8 +414,12 @@ def max_scope(agent: str) -> str:
     An id that names no model (a person, a tool, the host's jobs, which :func:`add` keeps to ``work``) has no cap
     here."""
     from auditor import limits
+    from auditor.trailers import canonical_model
 
-    policy = {_model_key(m): s for m, s in limits.max_scope_by_model().items()}
+    policy: dict[str, str] = {}
+    for m, s in limits.max_scope_by_model().items():
+        key = _model_key(canonical_model(m))  # as an agent id names it: a line may be anthropic/… or glm-5.3:free
+        policy[key] = min(policy.get(key, s), s, key=SCOPES.index)  # two spellings of one model: the lower cap
     model = _capped_model(agent)
     if not model:
         return SCOPES[-1]
