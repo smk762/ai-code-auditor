@@ -66,6 +66,31 @@ def test_token_routes_are_admin_only(api: TestClient) -> None:
 
 # ── shown once ───────────────────────────────────────────────────────────────
 
+def test_a_store_no_one_can_read_refuses_agents_and_not_the_person_who_has_to_fix_it(api: TestClient) -> None:
+    admin = agent_tokens.add("person", "admin")
+    with agent_tokens.path().open("a") as fh:
+        fh.write("- oops\n")
+    calls = [("POST", "/audit/usage/credit"), ("POST", "/audit/autonomy/grants")]  # _require_person_auth, _require_person
+    for method, url in calls:
+        assert api.request(method, url, json={}, headers=_h(SHARED)).status_code == 422, url  # past auth, no body
+        assert api.request(method, url, json={}, headers=_h(admin)).status_code == 401, url
+    listed = api.get("/audit/agents/tokens.json", headers=_h(SHARED))
+    assert listed.status_code == 503 and "unreadable" in listed.json()["detail"]
+    assert api.get("/audit/agents/tokens.json", headers=_h(admin)).status_code == 401
+
+
+@pytest.mark.parametrize("content", ["tokens:\n- oops-secret\n", "tokens: [oops-secret"], ids=["an entry", "not YAML"])
+def test_the_cli_list_names_the_file_to_fix_and_quotes_none_of_it(content: str, monkeypatch) -> None:
+    import cli
+
+    agent_tokens.path().parent.mkdir(parents=True, exist_ok=True)
+    agent_tokens.path().write_text(content)
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "agent-token", "list"])
+    with pytest.raises(SystemExit) as refused:
+        cli.main()
+    assert str(agent_tokens.path()) in str(refused.value) and "oops-secret" not in str(refused.value)
+
+
 def test_the_token_is_shown_once_and_never_in_the_list_log_or_store(api: TestClient) -> None:
     res = _issue(api, label="box-1", note="first opus on box-1")
     tok = res["token"]

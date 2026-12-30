@@ -260,7 +260,9 @@ def _parse(p: Path) -> list[dict[str, Any]]:
     data = yaml.safe_load(p.read_text(encoding="utf-8"))
     if data is None:  # an empty file
         return []
-    rows = (data.get("tokens") if data.get("tokens") is not None else []) if isinstance(data, dict) else None
+    rows = None
+    if isinstance(data, dict) and ("tokens" in data or not data):  # another key alone is a misspelt `tokens:`
+        rows = [] if data.get("tokens") is None else data["tokens"]
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
         raise ValueError(f"agent token file {p} is malformed: want `tokens:` with a list of mappings; fix it by hand")
     return rows

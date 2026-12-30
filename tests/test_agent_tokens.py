@@ -213,8 +213,9 @@ def test_agent_tokens_alone_turn_auth_on(tmp_path: Path, monkeypatch) -> None:
 
 @pytest.mark.parametrize("content", [
     b"\xff\xfe", b"- x\n", b"just text\n", b"tokens: {a: 1}\n", b"tokens: [oops]\n",
-    b"tokens:\n- {agent: cursor, scope: work}\n- oops\n",
-], ids=["not utf-8", "a list", "a string", "tokens is a mapping", "no entry is a mapping", "one entry is not"])
+    b"tokens:\n- {agent: cursor, scope: work}\n- oops\n", b"token:\n- {agent: cursor, scope: work}\n",
+], ids=["not utf-8", "a list", "a string", "tokens is a mapping", "no entry is a mapping", "one entry is not",
+        "a misspelt key"])
 def test_a_malformed_token_file_keeps_auth_on_and_is_never_written_over(content: bytes) -> None:
     """A store that isn't `tokens:` with a list of mappings refuses every agent token, as an unreadable one does; it
     doesn't count as "no tokens", and an edit leaves it for a person instead of dropping what it can't read."""
