@@ -1685,7 +1685,7 @@ def _assignment(value: str) -> tuple[str, str]:
 def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
     """``pack-loop --assign``'s packs, each with its model, or an exit that says what is wrong: a run that starts
     works every pair it was given, so nothing that could be told beforehand is left to be passed over in it."""
-    from auditor import local_models
+    from auditor import limits, local_models
     from auditor.providers import LOCAL, is_free_variant, provider_of
 
     given = getattr(args, "assign", None) or []
@@ -1708,7 +1708,7 @@ def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
                 raise SystemExit(f"pack-loop: {model}: {why}")
         elif provider != "anthropic" and not budgets.get(provider):
             raise SystemExit(f"pack-loop: {model}: no night budget for {provider or 'its provider'} "
-                             "(spend.pack_loop_night_usd in ~/.config/ai-code-auditor/limits/limits.yaml)")
+                             f"(spend.pack_loop_night_usd in {limits.spend_file()})")
     return assign
 
 
@@ -1749,7 +1749,7 @@ def _work_packs(args, out: str) -> str:
         # `ai-audit compare run` (a comparison's fixed sample) shares tonight's budgets: take off what it spent
         night = comparison_sample.night_budgets(out, anthropic=args.budget_usd)
         if night.get("anthropic") is None:
-            why = "skipped: spend.pack_loop_night_usd.anthropic is null (set it in ~/.config/ai-code-auditor/limits/limits.yaml)"
+            why = f"skipped: spend.pack_loop_night_usd.anthropic is null (set it in {limits.spend_file()})"
             print(f"pack-loop: {why}")
             return why
         if (ran := comparison_sample.spent_tonight(out)):
@@ -1853,7 +1853,7 @@ def _run_pr_scanner(args, out: str) -> None:
 
     day = limits.usd("spend.pr_scanner_day_usd")
     if day is None:
-        print("pr-scanner: skipped: spend.pr_scanner_day_usd is null (set it in ~/.config/ai-code-auditor/limits/limits.yaml)")
+        print(f"pr-scanner: skipped: spend.pr_scanner_day_usd is null (set it in {limits.spend_file()})")
         return
     if not args.dry_run and not public_base_url():
         raise SystemExit("pr-scanner: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")

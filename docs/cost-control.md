@@ -8,7 +8,9 @@ How paid model calls are priced, capped and recorded. Run any paid command with 
 - **Lanes and caps.** Spend is split into lanes, each with a monthly cap, under an overall Anthropic cap and a cap per
   outside provider (xAI, Gemini, OpenAI). Your own caps go in `~/.config/ai-code-auditor/limits/limits.yaml`, outside
   git: the layout of `config/limits.yaml`, with only the `spend` keys you change (create the directory before
-  `docker compose up`, which mounts it). An edit applies on the next read, with no rebuild. `config/limits.yaml`
+  `docker compose up`, which mounts it). An edit applies on the next read, with no rebuild. A standing
+  agent's cap over its whole term goes in `agent_caps.yaml` beside that file, one `<agent id>: <USD>` a line; without one it
+  is the $10 in `config/agents.yaml`, and an agent at 0 there can't be raised. `config/limits.yaml`
   documents every cap at its default and holds every other limit and threshold; the code defaults are in `auditor/limits.py` (the total $190, `audit` 15, `audit_batch` 100,
   `conductor` 80, `wiki` 30, `classes` 5, each provider 10; the lane caps add up to more than the total, which
   wins). `null` means no cap. No environment variable sets a limit; the one exception is `AI_AUDIT_FREE_TIER_PROVIDERS`, below, which exempts a provider from its cap.

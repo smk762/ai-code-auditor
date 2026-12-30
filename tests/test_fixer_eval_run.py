@@ -71,6 +71,16 @@ def test_the_proxy_reads_the_hosts_own_spend_caps(monkeypatch: pytest.MonkeyPatc
     assert (f"{limits.LOCAL_ENV}=/limits/limits.yaml" in run) is there
 
 
+def test_up_refuses_a_broken_link_to_the_hosts_spend_caps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    link = tmp_path / "limits.yaml"
+    link.symlink_to(tmp_path / "gone.yaml")
+    monkeypatch.setenv(limits.LOCAL_ENV, str(link))
+    calls = _docker(monkeypatch, tmp_path, running="true\n")
+    with pytest.raises(limits.LimitsError, match="links to a file"):
+        fr.up(_args(tmp_path), "claude-opus-5-5")
+    assert not any(c[:2] == ["docker", "run"] for c in calls)
+
+
 def test_up_refuses_a_network_with_a_host_address(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     calls: list[list[str]] = []
 
@@ -99,11 +109,14 @@ def test_a_paid_run_refuses_a_network_with_a_host_address(monkeypatch: pytest.Mo
     monkeypatch.setattr(fr.subprocess, "run", fake_run)
     monkeypatch.setattr(fr, "load_tasks", lambda _path: [])
     monkeypatch.setattr(fr, "pilot_per_run", lambda *_a: [0.1])
+    loaded: list[str] = []
+    monkeypatch.setattr(fr, "load_env_file", lambda: loaded.append("env"))
     with pytest.raises(SystemExit, match="gives the host an address"):
         fr.main(["--tasks", str(tmp_path), "--out", str(tmp_path / "o"), "--claude", "/bin/true", "--yes", *flags])
     # Same hole as up(): docker network rm is argv[1] == "network", which this allowlist would accept.
     assert {tuple(c[:3]) if c[1:2] == ["network"] else tuple(c[:2]) for c in calls} == {
         ("docker", "version"), ("docker", "network", "inspect")} and not (tmp_path / "o").exists()
+    assert loaded == (["env"] if flags else [])  # --up mounts the limits file that .env may name
 
 
 def test_a_network_docker_could_not_make_is_reported_with_dockers_reason(monkeypatch: pytest.MonkeyPatch) -> None:
