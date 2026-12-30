@@ -1812,14 +1812,40 @@ def test_the_ci_pass_records_a_pr_that_merged_under_its_tier_up_as_merged(tmp_pa
         "fixes": pack_loop.MAX_CI_FIXES, "state": "red", "needs_human": False}}), encoding="utf-8")
     monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: pytest.fail("a merged PR needs nobody"))
     closed: list[str] = []
+    merged: list[str] = []  # a merge that landed while the close was sent: only this sets MERGED
+
+    def close(u, *_a):
+        closed.append(u)  # GitHub answers a close with CLOSED ...
+        merged.append(u)  # ... unless the PR had merged first
+        return True
+
     res = pack_loop.ci_pass(
         out, binary="claude", per_pack_usd=3.0, budget_left=lambda *_a: 10.0,
-        view=lambda _u: _red_view(state="MERGED" if closed else "OPEN"),
-        fixer=lambda *_a, **_k: pytest.fail("no session"), close_pr=lambda u, *_a: closed.append(u) or True,
+        view=lambda _u: _red_view(state="MERGED" if merged else "CLOSED" if closed else "OPEN"),
+        fixer=lambda *_a, **_k: pytest.fail("no session"), close_pr=close,
         routing_cfg=_routing_cfg(), sync=lambda _r: "")
     assert [(r.action, r.state) for r in res] == [("left", "merged")]
     assert json.loads((out / "pack_loop" / "prs.json").read_text())[_url(91)]["state"] == "merged"
     assert (agent_pack.load_pack(out, PACK_LOW) or {})["status"] == "resolved"
+
+
+def test_a_pr_closed_without_merging_is_recorded_closed_not_merged(tmp_path, monkeypatch) -> None:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    _seed_pack(out, PACK_LOW, status="resolved")
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({_url(91): {
+        "pack_id": PACK_LOW, "repo": "demo", "checkout": str(tmp_path), "model": "claude-haiku-5-5",
+        "fixes": pack_loop.MAX_CI_FIXES, "state": "red", "needs_human": False}}), encoding="utf-8")
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: pytest.fail("a closed PR needs nobody"))
+    closed: list[str] = []
+    res = pack_loop.ci_pass(
+        out, binary="claude", per_pack_usd=3.0, budget_left=lambda *_a: 10.0,
+        view=lambda _u: _red_view(state="CLOSED" if closed else "OPEN"),
+        fixer=lambda *_a, **_k: pytest.fail("no session"), close_pr=lambda u, *_a: closed.append(u) or True,
+        routing_cfg=_routing_cfg(), sync=lambda _r: "")
+    assert closed == [_url(91)]
+    assert all(r.state != "merged" for r in res)
+    assert json.loads((out / "pack_loop" / "prs.json").read_text())[_url(91)]["state"] == "closed"
 
 
 @pytest.mark.parametrize("state, result", [("merged", "ended"), ("closed", "ended"), ("", "ended")])
