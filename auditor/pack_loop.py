@@ -3614,15 +3614,21 @@ def _worktree_head(wt: Path) -> str:
 
 def boxed_head(wt: Path, branch: str) -> str:
     """The commit *branch* is at in a box's clone, read as a file and never by git; "" when that file holds no
-    commit id. No symlink is followed, and a pipe doesn't block."""
+    commit id. No symlink is followed at any level of the path (``O_NOFOLLOW`` alone guards only the last: a session
+    could point ``.git/refs`` elsewhere), and a pipe doesn't block."""
+    *dirs, name = (".git", "refs", "heads", *branch.split("/"))
+    fds: list[int] = []
     try:
-        fd = os.open(wt / ".git" / "refs" / "heads" / branch, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            got = os.read(fd, 100).strip()
-        finally:
-            os.close(fd)
+        fds.append(os.open(wt, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY))
+        for part in dirs:
+            fds.append(os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=fds[-1]))
+        fds.append(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fds[-1]))
+        got = os.read(fds[-1], 100).strip()
     except OSError:
         return ""
+    finally:
+        for fd in fds:
+            os.close(fd)
     return got.decode("ascii") if re.fullmatch(rb"[0-9a-f]{40}", got) else ""
 
 
