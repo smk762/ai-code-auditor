@@ -1,6 +1,7 @@
 """The pre-push hook (scripts/pre_push.py): CI's quick static checks, before the push."""
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
@@ -58,6 +59,21 @@ def test_a_failure_stops_the_push_and_a_check_that_cant_run_does_not(monkeypatch
         raise FileNotFoundError("lint.yml")
     monkeypatch.setattr(pre_push, "check_commit", broken)
     assert pre_push.main(["--check"]) == 0 and "CI will" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fails, breaks", [(HEAD, OTHER), (OTHER, HEAD)])  # the failure comes first, then last
+def test_a_commit_that_cant_be_checked_hides_no_other_commits_failure(monkeypatch, capsys, fails: str, breaks: str) -> None:
+    def check_commit(root, sha):
+        if sha == breaks:
+            raise subprocess.CalledProcessError(128, "git clone")
+        assert sha == fails
+        return [("ruff", "x.py:1: F401")]
+    monkeypatch.setattr(pre_push, "check_commit", check_commit)
+    lines = [f"refs/heads/{n} {sha} refs/heads/{n} {ZERO}" for n, sha in (("x", HEAD), ("y", OTHER))]
+    monkeypatch.setattr("sys.stdin", io.StringIO("\n".join(lines)))
+    assert pre_push.main([]) == 1
+    err = capsys.readouterr().err
+    assert "F401" in err and "not pushed" in err and "couldn't set the checks up" in err
 
 
 def test_the_checks_never_see_gits_own_variables(monkeypatch) -> None:
