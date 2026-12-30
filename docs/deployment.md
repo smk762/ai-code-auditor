@@ -398,8 +398,9 @@ services check reports it as down. The same holds for `RAG_CHAT_API_KEY` and rag
 repair are refused before anything is sent. It holds for `AI_AUDIT_PUBLIC_BASE_URL` too: at an unlisted plain-http
 address of another host, `ai-audit revalidate` is refused, and `ai-audit merge-poll` exits 1 when it could send none of
 the merges it found, which the watchdog's jobs check reports. The merges are kept, and sent by the next poll after the
-address is https or listed. The merge bot, the pack loop and some other commands don't check the address yet (#1148),
-so give it as https.
+address is https or listed. The pack loop, `compare run`, the PR scanner and the merge bot
+refuse to start at such an address. Clients of other services (GitHub, model providers, the embedder) don't all use
+this check yet (#1148), and an agent you start yourself sends its token wherever it is told, so give addresses as https.
 
 Merge-triggered refreshes are in [the webhook notes](../contrib/github/merge-refresh-webhook.md), and the repair loop in
 [the repair quick start](repair-quickstart.md).

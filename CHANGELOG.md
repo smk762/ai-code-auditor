@@ -138,10 +138,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **BREAKING: the calls below no longer send a credential over plain `http://` to another host** unless
-  `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it. The other commands don't check the address yet (#1148), so prefer `https://`.
+  `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it. Some clients of GitHub, model providers and the embedder don't check yet (#1148), so
+  prefer `https://`.
   v0.3.0's `.env.example` set `AI_AUDIT_PUBLIC_BASE_URL=http://<AGENT_HOST>:8765`, so an install that kept that line is
   affected. At an unlisted plain-http address these stop: the merge refreshes `ai-audit merge-poll` and `merge-refresh`
-  schedule and the calls of `ai-audit revalidate` (a token set), a status webhook with a token (skipped), search and
+  schedule, the calls of `ai-audit revalidate` (a token set), the pack loop, `ai-audit compare run`, the PR scanner and
+  the merge bot (they refuse to start), a status webhook with a token (skipped), search and
   repair with a `RAG_CHAT_API_KEY`, and an LLM endpoint on the LAN with an API key. This machine (`localhost`,
   `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or, if you trust that network, list
   its `host:port` (comma-separated) in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, in the suite file or `.env`. `merge-poll` now exits

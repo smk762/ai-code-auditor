@@ -37,7 +37,6 @@ import subprocess
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,7 +44,7 @@ from typing import Any
 
 import yaml
 
-from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
+from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_credential, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
                      standing_agents, suspension, unblock)
 from auditor.textio import read_text_lenient
 from auditor.trailers import CLAUDE_CODE_TOOL, parse_agent
@@ -72,16 +71,16 @@ class Unanswered(Exception):
 
 
 def api(base: str) -> Api:
-    """The audit API at *base*. A 409 is the merge route's refusal, an answer like any other."""
+    """The audit API at *base*. A 409 is the merge route's refusal, an answer like any other. An agent's token is
+    not sent over plain http to an unlisted host (``http_credential.CredentialRefused``, a ValueError)."""
     if urllib.parse.urlsplit(base).scheme not in ("http", "https"):
         raise ValueError("the audit API base must be http(s)")
 
     def call(method: str, path: str, body: dict[str, Any] | None, agent: str) -> dict[str, Any]:
-        headers = {"Content-Type": "application/json", **action_log.origin_headers("merge-bot")}
-        if agent:
-            headers["X-API-Token"] = agent_tokens.session_token(agent)
-        req = urllib.request.Request(base.rstrip("/") + path, method=method, headers=headers,
-                                     data=None if body is None else json.dumps(body).encode())
+        req = http_credential.request(
+            base.rstrip("/") + path, method=method, data=None if body is None else json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", **action_log.origin_headers("merge-bot")},
+            credential=("X-API-Token", agent_tokens.session_token(agent)) if agent else None, what="the agent's token")
         try:
             with http_open.urlopen(req, timeout=TIMEOUT_S) as r:
                 got = json.loads(r.read().decode("utf-8", "replace"))
