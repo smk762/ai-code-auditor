@@ -264,29 +264,34 @@ def test_labelling_minutes_count_only_this_queues_labels(tmp_path: Path) -> None
 # --- the matched round: the matcher's own pairs -------------------------------------------------------------------
 
 def _pv(pid: str, *, title: str, path: str = "a.py", resolved: int | None = None, detected: int = 1,
-        run: str = "r1"):
+        run: str = "r1", t0: datetime = datetime(2026, 12, 1, tzinfo=UTC)):
     from auditor.trust_metrics import PackView
 
-    t0 = datetime(2026, 12, 1, tzinfo=UTC)
     hist = [{"status": "resolved", "at": (t0 + timedelta(days=resolved)).isoformat()}] if resolved is not None else []
     return PackView(id=pid, kind="bug", repo="r1", path=path, line=10, title=title,
                     status="resolved" if resolved is not None else "open", detected_at=t0 + timedelta(days=detected), run_id=run,
                     history=hist)
 
 
-def _matched_round(tmp_path: Path, monkeypatch) -> dict[str, Any]:
+def _matched_round(tmp_path: Path, monkeypatch, times: dict[str, str] | None = None) -> dict[str, Any]:
     from auditor import agent_pack
 
-    packs = [_pv("old1", title="Token leaks in logs", resolved=2), _pv("new1", title="Token leaks in logs", detected=5,
-                                                                        run="r2"),
-             _pv("old2", title="Cache never expires", resolved=2),
-             _pv("new2", title="Upload size is unbounded", detected=4, run="r2"),
-             _pv("old3", title="Scan only", resolved=2)]
+    now = datetime.now(UTC)
+    t0 = now - timedelta(days=22)
+    packs = [_pv("old1", title="Token leaks in logs", resolved=2, t0=t0),
+             _pv("new1", title="Token leaks in logs", detected=5, run="r2", t0=t0),
+             _pv("old2", title="Cache never expires", resolved=2, t0=t0),
+             _pv("new2", title="Upload size is unbounded", detected=4, run="r2", t0=t0),
+             # a control follows the window too: its dates would tell it apart from the pairs the matcher links
+             _pv("old4", title="Cache never expires", path="b.py", resolved=2, t0=now - timedelta(days=60)),
+             _pv("new4", title="Upload size is unbounded", path="b.py", detected=4, run="r2", t0=now - timedelta(days=60)),
+             _pv("old3", title="Scan only", resolved=2, t0=t0)]
     entries = [{"id": p.id, "repo": p.repo, "file_path": p.path, "title": p.title, "status": p.status} for p in packs]
     monkeypatch.setattr(agent_pack, "_index_entries", lambda _out: entries)
     monkeypatch.setattr(agent_pack, "load_pack", lambda _out, _pid: {})
-    came_back = {"old1": {"kind": "regressed", "source": "pack", "later": "new1"},
-                 "old3": {"kind": "regressed", "source": "scan", "later": ""}}
+    soon = {"fixed_at": (now - timedelta(days=20)).isoformat(), "first_at": (now - timedelta(days=18)).isoformat()}
+    came_back = {"old1": {"kind": "regressed", "source": "pack", "later": "new1", **soon, **(times or {})},
+                 "old3": {"kind": "regressed", "source": "scan", "later": "", **soon}}
     report = {"recurrence": {"observed": 100, "regressed": 6, "rate": 0.06}}
     return rl.build_matched(tmp_path, report_=report, came_back=came_back, packs=packs)
 
@@ -307,6 +312,17 @@ def test_the_matched_round_mixes_counted_pairs_with_unlinked_ones_and_hides_whic
     assert r["matched_labelled"] == 1 and r["control_labels"] == {"same_issue": 1}
     assert r["same_issue"]["corrected_rate"] == 0.0 and r["same_area"]["corrected_rate"] == 0.06
     assert r["status"] == "insufficient"
+
+
+def test_the_matched_round_samples_what_the_gate_counts_over_the_last_month(tmp_path: Path, monkeypatch) -> None:
+    now = datetime.now(UTC)
+
+    def pairs(fixed: int, back: int) -> set[str]:
+        times = {"fixed_at": (now - timedelta(days=fixed)).isoformat(), "first_at": (now - timedelta(days=back)).isoformat()}
+        return {it["pair_id"] for it in _matched_round(tmp_path, monkeypatch, times)["items"] if it["matched"]}
+
+    assert pairs(29, 25) == {"old1>new1"}
+    assert pairs(40, 38) == pairs(29, 15) == pairs(3, 2) == set()  # too old, came back late, too new to count
 
 
 def test_matched_round_endpoints(client, tmp_path: Path, monkeypatch) -> None:
