@@ -47,6 +47,8 @@ ROOT = Path(__file__).resolve().parents[1]
 NOTE = "hunter_eval"
 EXCERPT_LINES = 30  # lines either side of a cited line shown to the judge
 MAX_JUDGED_PER_ARM = 10
+# Held for a judge call until its cost is known: 40k tokens in and its full 16k out on the judge's model is about this.
+JUDGE_RESERVE_USD = 0.6
 
 
 def eligible_repos() -> list[tuple[str, Path]]:
@@ -337,9 +339,9 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
     task_of = {t.id: t for t in tasks}
     judgements: dict[str, dict[str, Any]] = {}
     # A judge call has no known cost until it returns.  Reserve a conservative amount while it is in flight,
-    # so concurrent workers cannot all pass the ledger check against the same uncommitted spend.
-    judge_reservation = 2.0
-    budget_lock = threading.Lock()
+    # so concurrent workers cannot all pass the ledger check against the same uncommitted spend. A task that fits
+    # what is spent but not what is reserved waits for a call to finish: only real spend skips it.
+    budget_lock = threading.Condition()
     reserved_usd = 0.0
 
     def judge(tid: str) -> None:
@@ -347,11 +349,12 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
         reserved = False
         try:  # the budget read too: a ledger error must not end the pass and lose the paid judgements
             with budget_lock:
-                spent = run_spent(db, since, run_id)
-                if spent + reserved_usd + judge_reservation >= args.max_usd:
-                    judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
-                    return
-                reserved_usd += judge_reservation
+                while (spent := run_spent(db, since, run_id)) + reserved_usd + JUDGE_RESERVE_USD >= args.max_usd:
+                    if spent + JUDGE_RESERVE_USD >= args.max_usd or reserved_usd <= 0:
+                        judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
+                        return
+                    budget_lock.wait()
+                reserved_usd += JUDGE_RESERVE_USD
                 reserved = True
             judgements[tid] = judge_task(client, task_of[tid], by_task.get(tid) or {}, args.seed)
         except Exception as exc:  # noqa: BLE001 - one task's failure must not discard every other judgement
@@ -359,7 +362,8 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
         finally:
             if reserved:
                 with budget_lock:
-                    reserved_usd -= judge_reservation
+                    reserved_usd = max(0.0, reserved_usd - JUDGE_RESERVE_USD)
+                    budget_lock.notify_all()
 
     with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
         # every task, not only the ones with rows: a task that produced no row must still show up as
