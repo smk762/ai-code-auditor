@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A merge grant that ends while the landing queue is at work stops counting then (#2660):** the queue compared it with the
+  time its run began, so it counted for the minutes that were left of the run.
+- **A blank `CLAUDE_CODE_PROMPT_CACHE_TTL` counts as unset:** a session in the agent box lost the one-hour prompt cache.
+  A value other than `5m` or `1h` now refuses the boxed session.
 - **Pack loop:** packs another session claimed or closed while the loop ran no longer end a provider's night. The
   hand-off's refusal counted as a session without a decision, and a few in a row stopped a provider that was working.
   Such a pack no longer uses up a place under the run's caps either.

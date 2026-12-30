@@ -551,6 +551,7 @@ def test_sessions_get_a_one_hour_prompt_cache_unless_the_host_set_one(tmp_path, 
     """#417: a validate_patch wait outlasts a 5-minute cache; the host's own setting wins."""
     assert pack_loop.session_env({"PATH": "/bin"}) == {"PATH": "/bin", "CLAUDE_CODE_PROMPT_CACHE_TTL": "1h"}
     assert pack_loop.session_env({"CLAUDE_CODE_PROMPT_CACHE_TTL": "5m"})["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "5m"
+    assert pack_loop.session_env({"CLAUDE_CODE_PROMPT_CACHE_TTL": " "})["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h", "set but blank"
     seen = {}
 
     def run(cmd, **kw):

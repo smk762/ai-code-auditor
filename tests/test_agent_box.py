@@ -781,7 +781,7 @@ def test_the_boxed_docker_client_keeps_the_hosts_docker_config(tmp_path, monkeyp
     monkeypatch.setenv(agent_box.BASE_URL_VAR, "https://h.dev")
     monkeypatch.setattr(agent_box, "push_token", lambda _slug: "ghs_x")
     _argv, env = agent_box.session_command(box, "sh", ["-p", "x"], token="aat_x", billing="api", settings="s.json",
-                                           host_env={}, extra={})
+                                           host_env={}, cache_ttl="1h")
     assert env["HOME"] == agent_box.BOX_HOME  # the box's, passed on by name
     assert env["DOCKER_CONFIG"] == str(Path.home() / ".docker")  # the client still finds the host's context
 
