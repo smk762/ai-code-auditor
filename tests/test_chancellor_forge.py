@@ -99,16 +99,38 @@ def test_the_digest_reads_github_where_there_is_no_gh(tmp_path: Path, github: Gi
 
 
 def test_a_second_load_within_the_ttl_asks_github_nothing(tmp_path: Path, github: GitHub) -> None:
-    for _ in range(2):
+    def load() -> int:
         client = GhForgeClient(repos=("a", "b"), store=tmp_path)
         client.list_open_prs()
         client.list_merged_prs()
-        asked = len(github.asked)
-    assert len(github.asked) == asked and asked <= 4
+        return len(github.asked)
+
+    first = load()
+    assert 0 < first <= 4
+    assert load() == first
 
 
 def test_repo_order_is_kept(github: GitHub) -> None:
     assert [p.repo for p in GhForgeClient(repos=("b", "a")).list_open_prs()] == ["b"] + ["a"] * 5
+
+
+def test_a_repo_payload_without_its_pull_requests_is_unread_alone(github: GitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-68f58347d4: a repo whose payload had no pullRequests raised KeyError, and the error path
+    then read a name never set, so the whole open listing died instead of marking that one repo unread."""
+    answer = github.answer
+
+    def without_a_pulls(token: str, query: str, v: dict[str, Any]) -> dict[str, Any]:
+        out = answer(token, query, v)
+        for alias, body in out.items():
+            if v.get(f"n{alias[1:]}") == "a" and isinstance(body, dict):
+                body.pop("pullRequests", None)
+        return out
+
+    monkeypatch.setattr(github, "answer", without_a_pulls)
+    with pytest.raises(FeedUnread) as got:
+        GhForgeClient(repos=("a", "b")).list_open_prs()
+    assert list(got.value.reasons) == ["smk762/a"]
+    assert {p.repo for p in got.value.records} == {"b"}
 
 
 @pytest.mark.parametrize(("exc", "reason"), [
@@ -197,9 +219,7 @@ def test_a_first_read_over_budget_says_so_and_the_next_goes_on_from_there(
 ) -> None:
     prs = github.repos["smk762/a"] = [_node(n, merged=n) for n in range(1, 29)]
     monkeypatch.setattr(chancellor_forge, "PAGE_MAX_CALLS", 6)
-    loads = 0
-    while True:
-        loads += 1
+    for loads in range(1, 6):  # bounded: a read that never resumes must fail, not hang
         github.asked.clear()
         try:
             got = GhForgeClient(repos=("a",), store=tmp_path).list_merged_prs()
@@ -208,7 +228,9 @@ def test_a_first_read_over_budget_says_so_and_the_next_goes_on_from_there(
             assert "not all read yet" in str(exc) and len(github.asked) == 6
             if loads == 1:  # merged while the first read was unfinished
                 prs.append(_node(50, merged=0))
-    assert loads <= 5 and {p.number for p in got} == {*range(1, 29), 50}
+    else:
+        pytest.fail("the merged window was not read whole in 5 loads")
+    assert {p.number for p in got} == {*range(1, 29), 50}
     chancellor_forge.forget()
     github.repos["smk762/a"] = [_node(n, merged=1) for n in range(1, 60)]
     assert len(GhForgeClient(repos=("a",), patient=True).list_merged_prs()) == 59

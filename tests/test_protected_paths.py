@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import re
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -304,7 +305,7 @@ def test_what_the_images_are_built_from_is_protected() -> None:
         used = (ROOT / image).read_text(encoding="utf-8")
         for path in inputs:
             assert path.removeprefix("web/") in used, f"{path} is no longer used by {image}: take it off the list"
-    images = ("web/Dockerfile", "docker/agent-box/Dockerfile", "docker/agent-box/proxy.Dockerfile")
+    images = ("Dockerfile", "web/Dockerfile", "docker/agent-box/Dockerfile", "docker/agent-box/proxy.Dockerfile")
     for path in (*images, *(p for inputs in built.values() for p in inputs)):
         assert (ROOT / path).is_file(), path
         assert autonomy.policy_reason([path]), path
@@ -320,7 +321,9 @@ def test_what_sets_the_web_images_routes_and_the_agent_boxs_reach_is_protected()
                        ("docker/agent-box/proxy-entry.sh", "docker/agent-box/proxy.Dockerfile"),
                        ("config/agent_box.yaml", "auditor/agent_box.py")):
         used = (ROOT / user).read_text(encoding="utf-8")
-        assert Path(path).name in used, f"{path} is no longer used by {user}: take it off the list"
+        # the name as a reference, not inside a longer name: "routes.mjs" is inside "nginx-routes.mjs"
+        assert re.search(rf"(?<![\w-]){re.escape(Path(path).name)}(?![\w-])", used), \
+            f"{path} is no longer used by {user}: take it off the list"
     for path in ("web/package.json", "web/package-lock.json", "web/routes.mjs", "web/scripts/nginx-routes.mjs",
                  "web/scripts/csp.mjs", "docker/agent-box/proxy-entry.sh", "config/agent_box.yaml", "auditor/agent_box.py"):
         assert (ROOT / path).is_file(), path

@@ -284,6 +284,8 @@ def test_the_prompts_command_is_quoted_for_the_shell(setup):
     _, task, _ = setup
     task.project = "my app; touch pwned $(id)"
     line = next(x for x in fe.prompt(task, "A0", python="/my envs/py").splitlines() if "-m pytest" in x)
+    # as shlex.quote writes it: double quotes split into the same words, and a shell still expands $(id) in them
+    assert line.strip().startswith(f"cd {shlex.quote(task.project)} && ")
     argv = shlex.split(line)
     assert argv[:3] == ["cd", task.project, "&&"] and argv[4:7] == ["/my envs/py", "-m", "pytest"]
 
@@ -546,6 +548,24 @@ def test_a_non_ascii_path_is_named_by_its_repo_path(tmp_path):
     assert "diff --git a/pkg/café.py b/pkg/café.py" in patch and str(tmp_path) not in patch, patch
     fe.apply_patch(base, patch)
     assert (base / "pkg/café.py").read_text(encoding="utf-8") == "x = 2\n"
+
+
+@pytest.mark.parametrize("setting", ["diff.noprefix=true", "diff.mnemonicPrefix=true", "diff.srcPrefix=x/",
+                                     "diff.external=true"])
+def test_the_patch_does_not_depend_on_the_users_git_config(tmp_path, monkeypatch, setting):
+    """pack-ai-code-auditor-6cda905590: under these settings the header kept the scratch paths, or the patch was empty."""
+    key, value = setting.split("=")
+    config = tmp_path / "gitconfig"
+    subprocess.run(["git", "config", "-f", str(config), key, value], check=True)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    base, tree = tmp_path / "b", tmp_path / "t"
+    for d, text in ((base, "x = 1\n"), (tree, "x = 2\n")):
+        d.mkdir()
+        (d / "calc.py").write_text(text)
+    patch = fe.diff_trees(base, tree)
+    assert patch.startswith("diff --git a/calc.py b/calc.py\n") and str(tmp_path) not in patch, patch
+    fe.apply_patch(base, patch)
+    assert (base / "calc.py").read_text() == "x = 2\n"
 
 
 @pytest.mark.parametrize("name", ['say "hi".py', "back\\slash.py", "tab\there.py"])

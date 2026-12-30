@@ -698,13 +698,15 @@ def test_a_second_pass_at_the_same_time_does_nothing(world) -> None:
 
 def test_the_configs_workflows_are_those_that_run_on_a_batch() -> None:
     on_batches = set()
-    for f in (ROOT / ".github/workflows").glob("*.yml"):
+    flows = (ROOT / ".github/workflows").glob("*.yml"), (ROOT / ".github/workflows").glob("*.yaml")  # GitHub reads both
+    for f in (f for batch in flows for f in batch):
         flow = yaml.safe_load(f.read_text(encoding="utf-8"))
         push = (flow.get("on") or flow.get(True) or {}).get("push") or {}
         branches = push.get("branches") or []
         assert not any(b.startswith(landing_queue.BUILD_BRANCH) for b in branches)
         if landing_queue.BRANCH + "**" in branches:
-            assert "paths" not in push, f"{f.name}: a filtered run would leave the batch waiting"
+            filtered = {"paths", "paths-ignore", "branches-ignore"} & set(push)
+            assert not filtered, f"{f.name}: a filtered run would leave the batch waiting ({sorted(filtered)})"
             on_batches.add(flow["name"])
     assert landing_queue.load_config().workflows == on_batches
     assert not landing_queue.BUILD_BRANCH.startswith(landing_queue.BRANCH)

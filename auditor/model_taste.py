@@ -261,9 +261,11 @@ def report(output_dir: str | Path) -> list[dict[str, Any]]:
         outcomes: dict[str, int] = {}
         for r in res:
             outcomes[r["outcome"]] = outcomes.get(r["outcome"], 0) + 1
+        # a session written before the seconds figure existed has none: leave it out, don't count it as 0
+        timed = [r["seconds"] for r in res if "seconds" in r]
         rows.append({"model": res[0]["model"], "sessions": len(res), "outcomes": outcomes,
                      "mean_turns": round(sum(r["turns"] for r in res) / len(res), 1),
-                     "mean_seconds": round(sum(r.get("seconds", 0) for r in res) / len(res), 1),
+                     "mean_seconds": round(sum(timed) / len(timed), 1) if timed else None,
                      "tool_errors": sum(r["errors"] for r in res),
                      "same_files": sum(1 for r in res if r["files"]["both"]),
                      "usd": round(sum(r["usd"] for r in res), 4),

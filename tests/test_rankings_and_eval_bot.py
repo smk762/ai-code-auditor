@@ -502,9 +502,7 @@ def test_autonomy_and_trust_modules_never_import_rankings_or_eval_bot() -> None:
     """Spend never moves rank: autonomy and trust modules must never import rankings or eval_bot."""
     auditor_dir = REPO_ROOT / "auditor"
     for name in ("autonomy.py", "trust_metrics.py", "trust_policy.py", "trust_status.py"):
-        path = auditor_dir / name
-        if not path.is_file():
-            continue
+        path = auditor_dir / name  # one that was moved fails here: name its new place, or it goes unchecked
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -1191,7 +1189,7 @@ def test_the_cheapest_model_keeps_its_share_whatever_part_of_its_cost_is_ci(tmp_
 
 
 def test_a_failed_pack_is_priced_with_its_escalation(tmp_path: Path) -> None:
-    """Per resolve the challenger is cheaper ($0.056 v $0.062). Its extra failures, finished at HIGH for $1, make it
+    """Per resolve the challenger is cheaper ($0.00056 v $0.00062). Its extra failures, finished at HIGH for $1, make it
     the dearer one a pack."""
     config = _routing(tmp_path, {"LOW": ["steady"], "HIGH": ["senior"]})
     out = tmp_path / "out"

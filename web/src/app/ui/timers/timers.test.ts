@@ -20,7 +20,7 @@ test("the next run is the soonest still to come, in hours and minutes", () => {
 
 test("a job's link is followed only within this site", () => {
   expect(sitePath("/ui/night")).toBe("/ui/night");
-  for (const bad of ["//elsewhere.example/x", "https://elsewhere.example", "javascript:alert(1)", "", null]) expect(sitePath(bad)).toBeNull();
+  for (const bad of ["//elsewhere.example/x", "/\\elsewhere.example/x", "https://elsewhere.example", "javascript:alert(1)", "", null]) expect(sitePath(bad)).toBeNull();
 });
 
 test("a schedule is put in words only for the plain forms, and left as written for any other", () => {

@@ -1923,6 +1923,28 @@ def test_a_pack_that_could_not_be_reopened_is_named(tmp_path, monkeypatch) -> No
     assert got.action == "tier_up" and got.not_requeued == (PACK_LOW,) and PACK_LOW in got.reason
 
 
+def test_frontier_models_rejects_non_finite_and_boolean_shares() -> None:
+    def frontier(arms: list[dict[str, Any]]) -> frozenset[str]:
+        return pre_escalation.frontier_models({"tasks": {
+            "task": {
+                "HIGH": {"regular_share": arms},
+                "LOW": {"regular_share": [{"model": "example/model", "share_pct": 20}]},
+            },
+        }})
+
+    model = "example/model"
+    assert model in frontier([
+        {"model": model, "share_pct": float("nan")},
+        {"model": model, "share_pct": 30},
+    ])
+    assert model in frontier([
+        {"model": model, "share_pct": 30},
+        {"model": model, "share_pct": float("nan")},
+    ])
+    assert model not in frontier([{ "model": model, "share_pct": float("inf")}])
+    assert model not in frontier([{ "model": model, "share_pct": True}])
+
+
 def test_a_pinned_model_is_read_whether_the_pin_is_an_object_or_a_mapping() -> None:
     from types import SimpleNamespace
 
@@ -1932,3 +1954,4 @@ def test_a_pinned_model_is_read_whether_the_pin_is_an_object_or_a_mapping() -> N
         assert pre_escalation.pinned_senior_model(cfg) == ("claude-opus-5-5", "low")
     default = (pre_escalation.DEFAULT_SENIOR_MODEL, pre_escalation.DEFAULT_SENIOR_EFFORT)
     assert pre_escalation.pinned_senior_model(SimpleNamespace(pinned={"chancellor": None})) == default
+

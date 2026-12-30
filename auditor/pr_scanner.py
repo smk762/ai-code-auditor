@@ -123,11 +123,12 @@ def bot(name: str, path: Path | None = None) -> Bot:
         raise ValueError(f"{legacy_name}: missing from {cfg_path.name}") from exc
     if rt is None:
         raise ValueError(f"{legacy_name}: {cfg_path.name} must define a runtime mapping")
-    if rt.retry_minutes is None or rt.max_sessions is None or not 1 <= rt.max_sessions <= 2:
+    retry, sessions = rt.retry_minutes, rt.max_sessions
+    if retry is None or not isinstance(sessions, int) or isinstance(sessions, bool) or not 1 <= sessions <= 2:
         raise ValueError(
             f"{legacy_name}: retry_minutes must be a whole number from 1, and max_sessions 1 or 2 (the unit's timeout)"
         )
-    return Bot(legacy_name, BOTS[legacy_name], rt.enabled, timedelta(minutes=rt.retry_minutes), rt.max_sessions)
+    return Bot(legacy_name, BOTS[legacy_name], rt.enabled, timedelta(minutes=retry), sessions)
 
 
 REGISTERED_WHY = "a registered PR: its author takes it at GET /audit/work/unblock"

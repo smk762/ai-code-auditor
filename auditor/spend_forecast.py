@@ -207,24 +207,27 @@ def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, 
         if not runs:
             out[lane] = Estimate(lane, None, basis="no history: no finished run in the journal window")
             continue
+        # A budgeted provider's key is always there (None/0: it runs no session, so $0); an account the budgets
+        # don't name (a hosted platform: vertex, bedrock) has no night budget to bound it, so it stays whole.
+        nights = limits.pack_loop_night_usd() if lane == "pack_loop" else {}
         per: list[tuple[float, dict[str, float], float]] = []
+        over: set[float] = set()  # the runs a night budget cuts, by start
         for a, b in runs:
             acc: dict[str, float] = {}
             for ts, ln, model, usd, prof in rows:
                 if ln == lane and a <= ts < b and prof == profile:
                     acc[account_of(model)] = acc.get(account_of(model), 0.0) + usd
-            per.append((sum(acc.values()), acc, a))
+            # cut before the most is picked: a run over today's budgets may cost less under them than another
+            capped = {k: min(v, nights[k] or 0.0) if k in nights else v for k, v in acc.items()}
+            if capped != acc:
+                over.add(a)
+            per.append((sum(capped.values()), capped, a))
         top, acc, at = max(per, key=lambda x: (x[0], x[2]))
         day = datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%d")
         basis = (f"the most of its last {len(runs)} run(s): ${top:.2f} on {day}" if len(runs) > 1
                  else f"its only run in the journal window: ${top:.2f} on {day}")
         if lane == "pack_loop":
-            # A budgeted provider's key is always there (None/0: it runs no session, so $0); an account the budgets
-            # don't name (a hosted platform: vertex, bedrock) has no night budget to bound it, so it stays whole.
-            nights = limits.pack_loop_night_usd()
-            capped = {k: min(v, nights[k] or 0.0) if k in nights else v for k, v in acc.items()}
-            if capped != acc:
-                acc, top = capped, sum(capped.values())
+            if at in over:
                 basis += ", capped at each provider's spend.pack_loop_night_usd"
             # whole, on top of the runs before it: its first nights are in no history yet
             if (job.unit == "ai-audit-pack-loop" and nights["anthropic"] is not None

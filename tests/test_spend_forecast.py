@@ -417,6 +417,18 @@ def test_a_provider_whose_night_budget_is_none_is_forecast_at_zero(tmp_path: Pat
     assert loop["stages"][0]["expected_usd"] == 19.0  # a budget over the history leaves it whole
 
 
+def test_the_heaviest_run_is_picked_after_the_night_budgets_cut_each(lim) -> None:
+    """After a budget is lowered, the run that spent most can cost less under it than another run."""
+    lim(pack_loop_night_usd={"anthropic": 10, "xai": 2, "gemini": 5, "openai": None})
+    job = next(j for j in spend_forecast.JOBS if j.unit == "ai-audit-pack-loop-day")
+    old, late = (_t(1), _t(1, 3)), (_t(2), _t(2, 3))
+    unit = _unit(job.unit, runs=[old, late])
+    rows = [(old[0] + 60, "pack_loop", "grok-4.7", 12.0, ""), (late[0] + 60, "pack_loop", "claude-opus-5-5", 5.0, "")]
+    est = spend_forecast.estimates(job, unit, rows)["pack_loop"]
+    assert (est.usd, est.by_account) == (5.0, {"anthropic": 5.0})
+    assert "$5.00" in est.basis and "capped" not in est.basis  # the run named is the one that costs it
+
+
 def test_an_account_the_night_budgets_do_not_name_is_left_uncapped(tmp_path: Path, lim) -> None:
     """spend.pack_loop_night_usd names no cloud platform; such an account's pack-loop spend (vertex, bedrock) is
     bounded by no night budget, so it is forecast whole, never capped to $0 for a key the config can't have."""
