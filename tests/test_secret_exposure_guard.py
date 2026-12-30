@@ -9,8 +9,7 @@ the credential on the first request and on a redirect to the same scheme, host a
 else: as a key of a dict, stored under its name, or passed to ``add_header``, ``add_unredirected_header`` or
 ``setdefault``. Reading one (``headers.get("Authorization")``) or naming one in text is not a hit.
 
-A comment waives nothing here. The call sites not moved yet, and the few that write the header somewhere that is no
-request, are listed in ``ALLOWED`` with their count and the reason; a stale entry fails, so the list only shrinks.
+A comment waives nothing here. The call sites not moved yet are listed in ``ALLOWED`` with their count and the reason; a stale entry fails, so the list only shrinks.
 
 The suite rule recorded on the class pack is argus-ci's ``token-compare`` (a secret compared with ``==``), run over
 this repo by the suite-rules workflow and never copied here; the baseline grandfathers none of its hits.
@@ -45,21 +44,15 @@ _SETTERS = {"add_header", "add_unredirected_header", "setdefault"}
 _NOT_MOVED = "a call site not moved to auditor.http_credential yet (#1148)"
 # path → (hits, why). A stale entry fails, so the list only shrinks.
 ALLOWED: dict[str, tuple[int, str]] = {
-    "auditor/agent_box.py": (1, "no request: the boxed session's MCP config file, which names the header its client "
-                                "sends to the audit API"),
-    "auditor/awaiting_evidence.py": (1, _NOT_MOVED),
     "auditor/bombadil.py": (1, _NOT_MOVED),
     "auditor/fixer_proxy.py": (1, _NOT_MOVED),
     "auditor/llm_client.py": (2, _NOT_MOVED),
-    "auditor/merge_bot.py": (1, _NOT_MOVED),
     "auditor/outside_models.py": (3, _NOT_MOVED),
-    "auditor/pack_loop.py": (1, _NOT_MOVED),
     "auditor/pr_intel.py": (1, _NOT_MOVED),
     "auditor/service_checks.py": (1, _NOT_MOVED),
     "auditor/topology_public.py": (1, _NOT_MOVED),
     "conductor/llm.py": (2, _NOT_MOVED),
     "scripts/check_pack_awareness.py": (1, _NOT_MOVED),
-    "semantic/embedding_index.py": (1, _NOT_MOVED),
 }
 
 

@@ -56,7 +56,7 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from auditor import agent_tokens, merge_app
+from auditor import agent_tokens, http_credential, merge_app
 
 logger = logging.getLogger(__name__)
 
@@ -420,10 +420,15 @@ def prepare(checkout: str | Path, pack_id: str, slug: str, branch: str, cfg: Box
 
 def write_session_files(box: Box, *, agent_token: str, base_url: str, blank: tuple[str, ...]) -> tuple[str, str]:
     """The box's ``--settings`` and ``--mcp-config`` files (0600, mounted read-only at ``/box-cfg``): the agent
-    token as the MCP header and env, the shared secrets blank. Returns their paths inside the box."""
+    token as the MCP header and env, the shared secrets blank. Returns their paths inside the box. BoxRefused, with
+    nothing written, for an audit API address the token may not be sent to (``auditor/http_credential.py``)."""
     settings = {"env": {"AI_AUDIT_AGENT_TOKEN": agent_token, **dict.fromkeys(blank, "")}}
-    mcp = {"mcpServers": {"ai-audit": {"type": "http", "url": base_url.rstrip("/") + "/mcp",
-                                       "headers": {"X-API-Token": agent_token}}}}
+    url = base_url.rstrip("/") + "/mcp"
+    try:
+        headers = http_credential.with_header(url, "X-API-Token", agent_token, what="the agent token")
+    except http_credential.CredentialRefused as exc:
+        raise BoxRefused(str(exc)) from exc
+    mcp = {"mcpServers": {"ai-audit": {"type": "http", "url": url, "headers": headers}}}
     for fname, body in (("settings.json", settings), ("mcp.json", mcp)):
         p = box.cfg / fname
         fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

@@ -126,6 +126,49 @@ def test_the_scan_learns_at_its_health_check_that_its_key_is_not_sent(nothing_se
     assert nothing_sent == []
 
 
+def test_the_jobs_that_ask_the_audit_api_and_github_keep_their_token_from_a_plain_http_base(
+        nothing_sent: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor import awaiting_evidence, merge_bot, pack_loop
+
+    refused = "not sent over plain http to 192.0.2.10:8765"
+    monkeypatch.setattr("auditor.agent_tokens.session_token", lambda agent: "t0ken")
+    with pytest.raises(ValueError, match=refused):
+        pack_loop.Api(LAN, "t0ken").handoff("r", "p1")
+    with pytest.raises(ValueError, match=refused):
+        merge_bot.api(LAN)("POST", "/audit/autonomy/merge", {"pr": 1}, "claude-code:m")
+    with pytest.raises(ValueError, match=refused):
+        awaiting_evidence.GitHubHub(token="t0ken", api=LAN).comment("o/r", 3, "hi")
+    assert nothing_sent == []
+
+
+def test_the_embedder_keeps_its_key_from_a_plain_http_endpoint_and_its_health_check_says_so(
+        nothing_sent: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outside_models_allowed: None) -> None:
+    from auditor.config import EmbedderProviderConfig
+    from auditor.contracts import CodeUnit
+    from semantic.embedding_index import EmbeddingIndex
+
+    monkeypatch.setenv("LAN_EMBED_KEY", "t0ken")
+    index = EmbeddingIndex(path=str(tmp_path / "idx.faiss"), provider_config=EmbedderProviderConfig(
+        provider="openai-compatible", model="m", dim=4, endpoint="http://192.0.2.10:8000/v1/embeddings",
+        api_key_env="LAN_EMBED_KEY"))
+    ok, why = index.health_check()
+    assert not ok and "192.0.2.10:8000" in why and "t0ken" not in why
+    with pytest.raises(ValueError, match="not sent over plain http to 192.0.2.10:8000"):
+        index.rebuild([CodeUnit("u1", "svc", "svc/m.py", "f", "function", "python", 1, 3,
+                                raw_text="body", raw_text_hash="h")])
+    assert nothing_sent == []
+
+
+def test_a_box_session_gets_no_config_that_sends_its_token_over_plain_http(tmp_path: Path) -> None:
+    from auditor import agent_box
+
+    box = agent_box.Box(name="n", dir=tmp_path, branch="b", slug="o/r")
+    box.cfg.mkdir()
+    with pytest.raises(agent_box.BoxRefused, match="not sent over plain http to 192.0.2.10:8765"):
+        agent_box.write_session_files(box, agent_token="t0ken", base_url=LAN, blank=())
+    assert list(box.cfg.iterdir()) == []
+
+
 @pytest.fixture
 def redirecting() -> Iterator[tuple[str, list[tuple[str, bool]]]]:
     """Two servers on this machine, so two origins. The first sends a path under ``/same`` to its own ``/second``
@@ -170,16 +213,22 @@ def redirecting() -> Iterator[tuple[str, list[tuple[str, bool]]]]:
 def test_a_redirect_gets_no_token_from_the_clients(redirecting: tuple[str, list[tuple[str, bool]]],
                                                    monkeypatch: pytest.MonkeyPatch) -> None:
     import cli
-    from auditor import fix_loop, merge_app, merge_enforcement
+    from auditor import awaiting_evidence, fix_loop, merge_app, merge_bot, merge_enforcement, pack_loop
 
     base, seen = redirecting
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "t0ken")
+    monkeypatch.setattr("auditor.agent_tokens.session_token", lambda agent: "t0ken")
     merge_app.GitHubAppHub(api=base).request("GET", "/app", bearer="t0ken")
     merge_enforcement.GitHubReadHub(token="t0ken", api=base).get("/repos/o/r")
     fix_loop.AgentApi(base, "t0ken", "s1")._open("GET", "/audit/packs/p1", None)
     cli._post_merge_refresh(base, {"repo": "r"})
+    pack_loop.Api(base, "t0ken").release("p1", "claimed", "n")
+    merge_bot.api(base)("GET", "/decide", None, "claude-code:m")
+    awaiting_evidence.GitHubHub(token="t0ken", api=base).comment("o/r", 3, "hi")
     assert seen == [("/app", True), ("/second", False), ("/repos/o/r", True), ("/second", False),
-                    ("/audit/packs/p1", True), ("/second", False), ("/audit/merge", True), ("/second", False)]
+                    ("/audit/packs/p1", True), ("/second", False), ("/audit/merge", True), ("/second", False),
+                    ("/audit/packs/p1/status", True), ("/second", False), ("/decide", True), ("/second", False),
+                    ("/repos/o/r/issues/3/comments", True), ("/second", False)]
 
 
 def test_a_redirect_on_the_same_origin_keeps_the_token(redirecting: tuple[str, list[tuple[str, bool]]]) -> None:

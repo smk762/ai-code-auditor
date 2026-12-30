@@ -266,7 +266,7 @@ def test_the_api_client_sends_the_agents_own_token_only_where_asked_and_reads_a_
 
     monkeypatch.setattr("auditor.http_open.urlopen", urlopen)
     monkeypatch.setattr("auditor.agent_tokens.session_token", lambda agent: f"tok-{agent}")
-    call = merge_bot.api("http://audit.example")
+    call = merge_bot.api("https://audit.example")
     assert call("GET", "/x", None, "") == {"route": {}}
     assert call("POST", "/y", {"a": 1}, GROK) == {"merged": False, "reasons": ["r"]}
     assert [r.get_header("X-api-token") for r in sent] == [None, f"tok-{GROK}"]

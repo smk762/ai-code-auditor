@@ -9,7 +9,7 @@ from pathlib import Path
 
 import requests
 
-from auditor import model_scope
+from auditor import http_credential, model_scope
 from auditor.config import EmbedderProviderConfig, get_secret_from_env, load_embedder_provider_config
 from auditor.contracts import CodeUnit
 from auditor.retry import with_retries
@@ -256,10 +256,10 @@ class EmbeddingIndex:
         return [v / norm for v in vec]
 
     def _remote_openai_embedding(self, text: str) -> list[float]:
-        """One embedding request. HTTP and network errors are raised, so the caller can retry them."""
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+        """One embedding request. HTTP and network errors are raised, so the caller can retry them. An endpoint the
+        key may not be sent to raises ``CredentialRefused``, which no retry clears."""
+        headers = http_credential.with_bearer(self.provider_config.endpoint, self.api_key or "",
+                                              {"Content-Type": "application/json"}, what="the embedder API key")
         payload = {"model": self.provider_config.model, "input": text}
         resp = requests.post(self.provider_config.endpoint, headers=headers, json=payload, timeout=60)
         resp.raise_for_status()
@@ -279,6 +279,8 @@ class EmbeddingIndex:
             return False, "openai-compatible embedder has no endpoint: embedding with local hashes"
         try:
             sample = self._remote_openai_embedding("health-check")
+        except http_credential.CredentialRefused as exc:  # its words name the host and how to list it
+            return False, str(exc)
         except requests.RequestException:
             sample = []
         if sample and len(sample) < self.dim:
