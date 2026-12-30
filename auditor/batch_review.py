@@ -1195,6 +1195,8 @@ def _find_sent(client: Any, cache: ReviewCache, n: int, since: float) -> Any:
         for _ in range(_FIND_SENT_MAX_PAGES):
             data = list(page.data)
             listed += data
+            if getattr(page, "has_more", False) and not data:  # an empty page with more behind it: not a listing that ended
+                raise BatchMaybeSent("the API's batch listing came back empty before its end")
             if not getattr(page, "has_more", False) or not data or data[-1].created_at.timestamp() < since - 60:
                 break
             page = batches.list(limit=100, after_id=str(getattr(page, "last_id", None) or data[-1].id))
