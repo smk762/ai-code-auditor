@@ -586,3 +586,13 @@ def test_commits_and_branches_without_a_pr_in_the_primary_checkout_block(repo: P
     _commit(repo, "detached.py")
     det = st.hook(_stop(tmp_path, repo, {"command": "git commit -qm detached"}, session_id="det"), pr_lookup=no_pr)
     assert det and "detached HEAD were never pushed" in det["reason"]
+
+
+def test_a_dangling_symlink_is_uncommitted_work_not_a_stale_copy(repo: Path) -> None:
+    # pack-ai-code-auditor-682310939e: a present but dangling link reads as "" (gone), and a tip without the path reads
+    # "" too, so it was taken for a stale copy and dropped. Git holds the link itself, so it is work.
+    path = _wt(repo, "dangle")
+    (path / "link").symlink_to("nowhere")
+    wt = st.Worktree(path, "feat/dangle", _git(path, "rev-parse", "HEAD").strip())
+    items = st.check_worktree("proj", wt, base="dev", pr_lookup=no_pr)
+    assert [(i.kind, i.files) for i in items] == [("uncommitted", ["link"])]
