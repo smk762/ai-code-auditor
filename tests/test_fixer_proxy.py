@@ -155,7 +155,6 @@ def test_an_error_before_the_upstream_status_costs_nothing(meter, failure):
     # settled the reservation as if the request had reached the upstream.
     import socket
     import threading
-    import time
     from http.server import ThreadingHTTPServer
 
     attempted: list[str] = []
@@ -172,12 +171,7 @@ def test_an_error_before_the_upstream_status_costs_nothing(meter, failure):
         with socket.create_connection(srv.server_address, timeout=5) as s:
             s.sendall(f"POST /run/r1/v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: access-key\r\n"
                       f"Content-Length: {len(body)}\r\n\r\n{body}".encode())
-            deadline = time.monotonic() + 5
-            while meter._next == 0 and time.monotonic() < deadline:  # the reservation is made before the send
-                time.sleep(0.02)
-            while meter._open and time.monotonic() < deadline:  # settle pops the reservation
-                time.sleep(0.02)
-            time.sleep(0.5)  # settle records under its lock right after it pops: give the row time to land
+            _read_to_close(s)  # the handler settles, and so records, before the connection closes
     finally:
         srv.shutdown()
         srv.server_close()
