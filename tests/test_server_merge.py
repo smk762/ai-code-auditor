@@ -3,6 +3,7 @@ on the PR's current head, refuses with the reason otherwise, and logs every call
 throughout: no network, no real merge."""
 from __future__ import annotations
 
+import ast
 import json
 import re
 import urllib.error
@@ -268,11 +269,15 @@ def test_every_delenv_in_this_module_forgives_a_variable_that_is_already_gone() 
     """The refusals above remove the merge identity before the route reads it. ``monkeypatch.delenv`` raises on a
     variable that isn't there, so a delete without ``raising=False`` errors during setup the moment the fixture
     order or the shell changes: each one here says what to do when it has already gone."""
-    src = Path(__file__).read_text(encoding="utf-8")
-    needle = "delenv" + "("
-    offenders = [f"{n}: {line.strip()}" for n, line in enumerate(src.splitlines(), 1)
-                 if needle in line and "raising=" not in line]
-    assert offenders == [], "delenv without raising=False: " + "; ".join(offenders)
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    offenders = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != "delenv":
+            continue
+        raising = next((keyword.value for keyword in node.keywords if keyword.arg == "raising"), None)
+        if not isinstance(raising, ast.Constant) or raising.value is not False:
+            offenders.append(f"{node.lineno}: delenv must use raising=False")
+    assert offenders == [], ": ".join(offenders)
 
 
 def test_a_repo_without_a_github_mirror_is_refused(world) -> None:
