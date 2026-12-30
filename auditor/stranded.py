@@ -24,6 +24,7 @@ fetches, writes a mirror, or reads anything that gates packs or autonomy.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import logging
@@ -416,8 +417,9 @@ def _marks(item: Item, heads: dict[str, str]) -> list[str]:
 
 def _may_hold(payload: dict[str, Any], found: list[Item], heads: dict[str, str]) -> bool:
     """Count this hold against the session's limits; False when nothing in *found* is new or the session's holds are
-    used up. The count is written before the hold is given, and a count that can't be read or written means no
-    hold: a hold nobody counts can repeat."""
+    used up. The count is read, checked and written under one exclusive lock, so two stops that run at once can't both
+    pass the limits, and is written before the hold is given. A count that can't be read or written means no hold: a
+    hold nobody counts can repeat."""
     from auditor.fsutil import atomic_write_text
 
     session = str(payload.get("session_id") or payload.get("conversation_id") or payload.get("transcript_path"))
@@ -427,12 +429,17 @@ def _may_hold(payload: dict[str, Any], found: list[Item], heads: dict[str, str])
     file = folder / f"{hashlib.sha256(session.encode('utf-8', 'surrogateescape')).hexdigest()}.json"
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        held = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {"holds": 0, "marks": {}}
-        if held["holds"] >= SESSION_HOLDS or all(held["marks"].get(m, 0) >= same for m in marks):
-            return False
-        held["holds"] += 1
-        held["marks"].update({m: held["marks"].get(m, 0) + 1 for m in marks})
-        atomic_write_text(file, json.dumps(held))
+        with open(folder / ".holds.lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                held = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {"holds": 0, "marks": {}}
+                if held["holds"] >= SESSION_HOLDS or all(held["marks"].get(m, 0) >= same for m in marks):
+                    return False
+                held["holds"] += 1
+                held["marks"].update({m: held["marks"].get(m, 0) + 1 for m in marks})
+                atomic_write_text(file, json.dumps(held))
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         logger.warning("can't count this hold (%s); letting the stop through", exc)
         return False
