@@ -601,17 +601,15 @@ def mirror_landings(real: list[dict[str, Any]], output_dir: Path, since: datetim
     read only) and the cached agent PR list. None when that can't be read."""
     from auditor.repo_paths import mirror_paths
     from auditor.trust_metrics import (
-        MirrorCommits,
         fix_landings,
         load_prs_cache,
+        mirror_changes,
         pack_view,
     )
 
     try:
         paths = mirror_paths()
-        changes = {r: MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
-                   if (p / ".git").exists()}
-        return fix_landings([pack_view(p) for p in real], changes, load_prs_cache(output_dir), since=since)
+        return fix_landings([pack_view(p) for p in real], mirror_changes(paths, since=since), load_prs_cache(output_dir), since=since)
     except Exception as exc:  # without landings, fixes are dated by their resolution
         logger.warning("fix landing lookup failed: %s", exc, exc_info=True)
         return None

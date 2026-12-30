@@ -790,8 +790,36 @@ def test_a_mirror_that_cannot_be_opened_does_not_cost_the_others_theirs(tmp_path
     monkeypatch.setattr(os, "stat", stat)
     commits, merged_by = tm.mirror_pack_commits(paths, since="2000-01-01")
     assert set(commits) == {"good"} and commits["good"]
-    assert merged_by("gone", {"parents": ["a", "b"]}) == [] == merged_by("shut", {"parents": ["a", "b"]})
+    assert merged_by("shut", {"parents": ["a", "b"]}) == []  # never read, so none of its commits is asked about
+    with pytest.raises(OSError, match="could not run"):  # it had commits: "brought in nothing" would hide a revert
+        merged_by("gone", {"parents": ["a", "b"]})
+    assert set(tm.mirror_changes(paths, since=T0 - timedelta(days=9000))) == {"good"}
+    assert tm.merged_fingerprints(tmp_path / "gone", "a" * 40) is None
     assert tm.MirrorCommits(tmp_path / "gone").commits("2000-01-01") is None
+
+
+@pytest.mark.parametrize("failure", [OSError(24, "Too many open files"), subprocess.TimeoutExpired("git", 60)])
+def test_a_read_that_fails_part_way_does_not_hide_a_finding_that_came_back(failure, tmp_path: Path, monkeypatch) -> None:
+    """The mirror's commits are read, then the read of its file changes fails. "No changes" would mean the fix never
+    landed, and its return would not be counted."""
+    mirror = tmp_path / "x"
+    _dev_with_a_pack_commit(mirror)
+    issue = ("app.py", "Missing timeout on HTTP call", 10)
+    fixed = pack("a", path="/m/x/app.py", title=issue[1], status="resolved", history=[("resolved", 5, PYTEST)])
+    monkeypatch.setattr(tm, "load_packs", lambda _out: [fixed])
+    monkeypatch.setattr(tm, "load_scans", lambda _s: [scan("s3", 12, [issue])])
+    real = subprocess.run
+
+    def run(cmd, **kw):
+        if "--name-only" in cmd:
+            raise failure
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(tm.subprocess, "run", run)
+    report = tm.build(tmp_path, session=object(), mirrors_path=_mirrors_yaml(tmp_path / "m.yaml", "x"),
+                      now=T0 + timedelta(hours=24))
+    got = report["recurrence"]
+    assert (got["observed"], got["regressed"], got["unlanded"]) == (1, 1, 0)
 
 
 def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, memdb, monkeypatch) -> None:

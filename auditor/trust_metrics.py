@@ -1252,6 +1252,9 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
     }
 
 
+_GIT_NOT_RUN = 126  # the shell's "cannot execute": git never started
+
+
 class MirrorCommits:
     """Commits on a mirror's ``origin/dev`` (else HEAD), with parents, for pack-level attribution."""
 
@@ -1274,7 +1277,7 @@ class MirrorCommits:
             return subprocess.CompletedProcess(["git", *args], 124, "", "timeout")
         except OSError as exc:  # a path that is gone or can't be entered: this mirror is unread, the others aren't
             logger.warning("git %s could not run in %s: %s", args[0] if args else "", self.path, exc)
-            return subprocess.CompletedProcess(["git", *args], 126, "", str(exc))
+            return subprocess.CompletedProcess(["git", *args], _GIT_NOT_RUN, "", str(exc))
 
     def commits(self, since: str) -> list[dict[str, Any]] | None:
         """The ref's commits since *since*, or None when they couldn't be read (no ref, git failed or timed out)."""
@@ -1290,16 +1293,19 @@ class MirrorCommits:
                 out.append({"sha": parts[0], "parents": parts[1].split(), "date": parts[2], "message": parts[3]})
         return out
 
-    def path_changes(self, since: str) -> Changes:
+    def path_changes(self, since: str) -> Changes | None:
         """Commits on the ref's first-parent line since ``since``, oldest first, with the files each
-        changed against its first parent: when each change reached dev."""
+        changed against its first parent: when each change reached dev. None when they couldn't be read: "no change"
+        would say that no fix landed, and a finding that came back would go uncounted."""
         if not self.ref:
-            return []
+            return None
         # -z: names come NUL-separated and unquoted (no C-quoting of non-ASCII, quotes or newlines)
         r = self._git("log", self.ref, "--first-parent", "--diff-merges=first-parent", f"--since={since}",
                       "-z", "--name-only", "--format=%x1e%cI")
+        if r.returncode != 0:
+            return None
         out: Changes = []
-        for rec in r.stdout.split("\x1e") if r.returncode == 0 else []:
+        for rec in r.stdout.split("\x1e"):
             stamp, _, names = rec.partition("\0")
             if when := _parse_ts(stamp.strip()):
                 out.append((when, {n for n in names.lstrip("\n").split("\0") if n}))
@@ -1307,10 +1313,12 @@ class MirrorCommits:
 
     def merged_by(self, merge: dict[str, Any]) -> list[str]:
         """The commits a merge brought in: reachable from any non-first parent (octopus merges
-        too), not from the first."""
+        too), not from the first. Raises when git can't run: an empty answer would hide what a revert took out."""
         if len(merge["parents"]) < 2:
             return []
         r = self._git("rev-list", *merge["parents"][1:], f"^{merge['parents'][0]}")
+        if r.returncode == _GIT_NOT_RUN:
+            raise OSError(f"git rev-list could not run in {self.path}: {r.stderr}")
         return r.stdout.split() if r.returncode == 0 else []
 
 
@@ -1373,6 +1381,13 @@ def mirror_pack_commits(mirror_paths: dict[str, Path], *, since: str) -> tuple[d
     mirrors = {r: MirrorCommits(p) for r, p in mirror_paths.items() if _has_git(p)}
     commits = {r: got for r, m in mirrors.items() if (got := m.commits(since)) is not None}
     return commits, lambda repo, c: mirrors[repo].merged_by(c) if repo in mirrors else []
+
+
+def mirror_changes(mirror_paths: dict[str, Path], *, since: datetime) -> dict[str, Changes]:
+    """Each mirror's :meth:`MirrorCommits.path_changes`. A mirror that couldn't be read has no key, so its fixes are
+    dated by their resolution."""
+    return {r: got for r, p in mirror_paths.items()
+            if _has_git(p) and (got := MirrorCommits(p).path_changes(since.isoformat())) is not None}
 
 
 _PR_QUERY = """
@@ -1485,6 +1500,9 @@ def _git_out(path: Path, *args: str) -> str | None:
         r = subprocess.run(["git", *args], cwd=path, capture_output=True, timeout=60, check=False)
     except subprocess.TimeoutExpired:
         logger.warning("git %s timed out in %s", args[0] if args else "", path)
+        return None
+    except OSError as exc:  # as MirrorCommits._git: this mirror's PRs stay pending, the others keep their credit
+        logger.warning("git %s could not run in %s: %s", args[0] if args else "", path, exc)
         return None
     # decoded here, not by subprocess: its text mode turns a lone \r inside a line into a line break
     return r.stdout.decode("utf-8", "surrogateescape") if r.returncode == 0 else None
@@ -2167,9 +2185,9 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     read_at: dict[str, datetime | None] = {}
     try:
         since = now_ - timedelta(days=lookback_days())
-        history = {r: h for r, p in paths.items() if _has_git(p) and (h := dev_history(p)) is not None}
-        changes = {r: MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
-                   if _has_git(p)}
+        changes = mirror_changes(paths, since=since)
+        # a repo with only one of the two would have its untraced fixes left out of recurrence: it needs both
+        history = {r: h for r in changes if (h := dev_history(paths[r])) is not None}
         read_at = review_read_times(packs, history, audits)
         landed = dev_landings(packs, history, prs, since=since, changes=changes)
     except Exception as exc:  # without history, recurrence dates fixes by resolution

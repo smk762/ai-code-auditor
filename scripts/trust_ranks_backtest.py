@@ -85,9 +85,7 @@ def gather(out: Path, *, attribution: str = "trailer", use_db: bool = True, now:
             scans = tm.load_scans(s)
         tm.attach_code_times(scans, paths)
     since = now - timedelta(days=tm.lookback_days())
-    changes = {r: tm.MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
-               if (p / ".git").exists()}
-    landed = tm.fix_landings(packs, changes, prs, since=since)
+    landed = tm.fix_landings(packs, tm.mirror_changes(paths, since=since), prs, since=since)
     came_back: dict[str, dict[str, Any]] = {}
     tm.recurrence_metric(packs, scans, landed, came_back=came_back)
     verified = tm.attribute_prs(out, prs, paths) if attribution == "verified" else {}
