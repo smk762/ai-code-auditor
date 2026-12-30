@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A landing queue, on trial (#2660):** a person approves a PR with the `approved-to-land` label instead of merging it.
   The server tests up to 10 approved PRs together on current `dev`, merges them when CI passes, and halves a failed batch
-  to find the bad one. A push after the label, or a validation that fails, takes the approval away. A PR
+  to find the bad one. A push after the label, or a validation that fails, can't be finished or is refused, takes the approval away. A PR
   labelled `waiting-for-pr` or `blocked-by-dev` waits. PRs that change a code-owned file are still merged by hand. `config/landing_queue.yaml`, `ai-audit landing-queue`, `GET /audit/landing.json`.
 - **A pre-push hook** (`python scripts/pre_push.py --install`, once per clone): the lint workflow's ruff checks and the
   quick static tests run before a push, in about ten seconds. CI still runs everything.

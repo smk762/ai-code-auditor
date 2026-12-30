@@ -573,6 +573,9 @@ class _ClosableHub:
     def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None:
         self.label_calls.append((number, add, remove))
 
+    def drop_label(self, slug: str, number: int, name: str) -> bool:
+        return False
+
     def mark_ready(self, node_id: str) -> None:
         self.ready.append(node_id)
 
