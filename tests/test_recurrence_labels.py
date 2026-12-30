@@ -327,8 +327,8 @@ def test_the_matched_round_samples_what_the_gate_counts_over_the_last_month(tmp_
     assert pairs(40, 38) == pairs(29, 15) == pairs(3, 2) == set()  # too old, came back late, too new to count
 
 
-def test_the_matched_round_shows_the_return_that_counted(tmp_path: Path, monkeypatch) -> None:
-    """The gate counts a fix as failed by its earliest report, so that is the one to label, not a better match later."""
+def test_the_matched_round_shows_a_return_from_within_the_week(tmp_path: Path, monkeypatch) -> None:
+    """The best match when it came back within the gate's week; else the earliest, which is what the gate counted."""
     now = datetime.now(UTC)
     early, late = (now - timedelta(days=18)).isoformat(), (now - timedelta(days=9)).isoformat()
 
@@ -336,7 +336,8 @@ def test_the_matched_round_shows_the_return_that_counted(tmp_path: Path, monkeyp
         return {it["pair_id"] for it in _matched_round(tmp_path, monkeypatch, c)["items"] if it["matched"]}
 
     assert shown(later="new2", at=late, first_later="new1", first_at=early) == {"old1>new1"}
-    # only a scan finding came first: the best match stands in when it came back within the week too
+    assert shown(later="new1", at=(now - timedelta(days=15)).isoformat(), first_later="new2", first_at=early) == {"old1>new1"}
+    # only a scan finding came first: there is no earliest pack to fall back on
     assert shown(later="new1", at=early, first_later="", first_at=early) == {"old1>new1"}
     assert shown(later="new1", at=late, first_later="", first_at=early) == set()
 

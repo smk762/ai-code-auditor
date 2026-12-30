@@ -400,10 +400,11 @@ def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, contr
     rng = random.Random(seed)
 
     def counted(c: dict[str, Any]) -> str:
-        """The later pack that made the gate count this return: the earliest, or, where only a scan finding came
-        first, the best match if it came back within the week too. "" when there is none to show."""
+        """The later pack to judge this return by: the best match when it came back within the week the gate looks at,
+        else the earliest, which is what made the gate count it. A weak early match shown in place of a clear one would
+        read as "not the same defect" when it did come back in time. "" when there is no pack to show."""
         fixed = tm._parse_ts(c.get("fixed_at"))
-        for later, at in (("first_later", "first_at"), ("later", "at")):
+        for later, at in (("later", "at"), ("first_later", "first_at")):
             if c.get(later) and recent(fixed, tm._parse_ts(c.get(at))):
                 return str(c[later])
         return ""
