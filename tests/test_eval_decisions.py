@@ -355,3 +355,18 @@ def test_a_models_counsel_keeps_why_it_is_back_and_the_command_that_rejects_it(t
     assert WHY in card.why_needed and "from 32 to 64" in card.why_needed
     assert [o.id for o in card.options] == ["approve_proposal", "reject_proposal", "decide_later"]
     assert card.options[1].action.startswith(f"ai-audit chancellor reject {item} ")
+
+
+def test_an_unreadable_later_decision_has_its_proposal_asked_again(tmp_path: Path) -> None:
+    _run(tmp_path, PROMOTE, TRIP)
+    for p in (PROMOTE, TRIP):
+        eval_bot.reject(tmp_path, p["proposal_id"], reason=WHY, recorded_by="smk")
+    assert set(_status(tmp_path).values()) == {"rejected"}
+    eval_bot.reopen(tmp_path, PROMOTE["proposal_id"], recorded_by="smk")
+    log = tmp_path / eval_bot.DECISIONS_FILENAME
+    log.write_bytes(log.read_bytes()[:-12] + b"\n")  # the reopening, cut short after the id
+    got = _status(tmp_path)
+    assert got[PROMOTE["proposal_id"]] != "rejected" and got[TRIP["proposal_id"]] == "rejected"
+    with log.open("a") as fh:
+        fh.write('{"at": "2026-12\n')  # names no proposal: the others keep theirs
+    assert _status(tmp_path)[TRIP["proposal_id"]] == "rejected"
