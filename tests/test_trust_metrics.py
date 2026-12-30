@@ -994,6 +994,35 @@ def test_marking_a_pack_resolved_again_does_not_hide_a_return() -> None:
     assert back(("resolved", 10, PYTEST), ("open", 22, "came back"), ("resolved", 30, PYTEST)) == 0
 
 
+def test_marking_an_untraced_pack_resolved_again_does_not_move_its_landing() -> None:
+    """No commit names the pack, so its landing is the first change to its file after the fix, not after the re-mark."""
+    title = "Timeout missing on outbound call"
+    packs = [pack("a", title=title, status="resolved", history=[("resolved", 10, PYTEST), ("resolved", 30, "by hand")]),
+             pack("a2", title=title, detected=20, run="r9", recurrence_of="a")]
+    for later_change in ([], [(T0 + timedelta(hours=40), {"app.py"})]):
+        changes = {"x": [(T0 + timedelta(hours=12), {"app.py"}), *later_change]}
+        assert tm.fix_landings(packs, changes) == {"a": T0 + timedelta(hours=12)}
+        got = tm.dev_landings(packs, {"x": tm.DevHistory()}, changes=changes)
+        m = tm.recurrence_metric(packs, [scan("s", 50)], got.landed, untraced=got.untraced)
+        assert (m["regressed"], m["unlanded"]) == (1, 0)
+
+
+def test_a_fix_that_came_back_within_its_week_fails_whatever_better_evidence_follows() -> None:
+    title, now = "Timeout missing on outbound call", T0 + timedelta(days=20)
+    fix = pack("a", title=title, status="resolved", history=[("resolved", 240, PYTEST)])
+    early = pack("early", title=f"{title} here", detected=240 + 72, run="r8")
+    linked = pack("linked", title="Requests can hang", detected=240 + 220, run="r9", recurrence_of="a")
+    dismissed = pack("early", title=f"{title} here", detected=240 + 72, run="r8", status="wontfix",
+                     history=[("wontfix", 320, "false positive")])
+
+    def recent(*later: tm.PackView) -> tuple[int, int]:
+        m = tm.recurrence_metric([fix, *later], [scan("s", 479)], now=now)
+        return m["recent"]["regressed"], m["recent"]["observed"]
+
+    assert recent(early) == recent(early, linked) == (1, 1)
+    assert recent(linked) == recent(dismissed, linked) == (0, 1)  # back after the week; a dismissed report shows nothing
+
+
 def test_a_rereport_closed_wontfix_is_a_dispute_not_a_regression() -> None:
     """The scanner said it came back and whoever closed the re-report said it didn't: a disagreement."""
     fixed = [("resolved", 2, PYTEST)]

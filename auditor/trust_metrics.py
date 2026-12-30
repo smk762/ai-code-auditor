@@ -90,7 +90,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from pathlib import Path
 from typing import Any
 
@@ -191,15 +191,15 @@ class PackView:
         return None
 
 
+    def resolved_marks(self) -> list[dict[str, Any]]:
+        """The history's ``resolved`` entries since the pack was last anything else, newest first."""
+        return list(takewhile(lambda h: h.get("status") == "resolved", reversed(self.history)))
+
     def resolved_since(self) -> datetime | None:
         """When the pack was first resolved since it was last anything else. Marking it resolved again doesn't move
         it, so a return in between still counts; a reopened pack is dated by the fix that came after."""
-        at = None
-        for h in reversed(self.history):
-            if h.get("status") != "resolved":
-                break
-            at = _parse_ts(h.get("at")) or at
-        return at or self.last_resolved_at()
+        marks = [at for h in self.resolved_marks() if (at := _parse_ts(h.get("at")))]
+        return marks[-1] if marks else self.last_resolved_at()
 
 
 def pack_view(data: dict[str, Any]) -> PackView:
@@ -562,9 +562,10 @@ def gc_metric(packs: Iterable[PackView]) -> dict[str, Any]:
 
 
 def _patched(p: PackView) -> bool:
-    """Resolved with a validated patch, so the fix ships only when that patch reaches dev."""
-    note = next((str(h.get("note") or "") for h in reversed(p.history) if h.get("status") == "resolved"), "")
-    return note.startswith("validate_patch passed")
+    """Resolved with a validated patch, so the fix ships only when that patch reaches dev. A later mark by hand doesn't
+    change that."""
+    marks = p.resolved_marks() or [h for h in p.history if h.get("status") == "resolved"][-1:]
+    return any(str(h.get("note") or "").startswith("validate_patch passed") for h in marks)
 
 
 Changes = list[tuple[datetime, set[str]]]
@@ -590,7 +591,7 @@ def fix_landings(packs: Iterable[PackView], changes_by_repo: dict[str, Changes],
     for p in packs:
         if not p.is_finding or p.status != "resolved" or not p.path or not _patched(p):
             continue
-        t = p.last_resolved_at()
+        t = p.resolved_since()
         changes = changes_by_repo.get(p.repo)
         if t is None or changes is None or (since is not None and t < since):
             continue
@@ -742,7 +743,7 @@ def dev_landings(packs: Iterable[PackView], history: dict[str, DevHistory], prs:
     for p in packs_:
         if not p.is_finding or p.status != "resolved" or not p.path or not _patched(p):
             continue
-        t = p.last_resolved_at()
+        t = p.resolved_since()
         h = history.get(p.repo)
         if t is None or h is None or (since is not None and t < since):
             continue
@@ -864,8 +865,8 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     ``disputed`` (for ``scope_metric``). *came_back*, when given, gets each pack that came back: its ``kind``
     (``regressed`` or ``disputed``), the evidence's ``source`` (``link``: a later pack's ``recurrence_of``;
     ``pack``: a later pack in the same file with a matching title; ``scan``: a later scan's finding), ``at``,
-    when the code that showed it was committed (for the trust ranks, ``unit_metric``), ``fixed_at``, when the fix is
-    judged from, and ``later``, the later pack's id (empty for a scan finding), so a person can check the match."""
+    when the code that showed it was committed (for the trust ranks, ``unit_metric``), ``first_at``, the
+    same for the earliest evidence (``at`` is the best match's), ``fixed_at``, when the fix is judged from, and ``later``, the later pack's id (empty for a scan finding), so a person can check the match."""
     linked: dict[str, list[PackView]] = defaultdict(list)
     by_file: dict[tuple[str, str], list[PackView]] = defaultdict(list)
     for p in packs:
@@ -956,17 +957,26 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     assigned: dict[int, str] = {}
     source: dict[int, tuple[str, datetime, str]] = {}
     rereport_dismissed: set[int] = set()
-    used: set[tuple] = set()
+    used: dict[tuple, int] = {}  # which resolution each piece of evidence explains
+
+    def dismissed(i: int, keys: tuple[tuple, ...]) -> bool:
+        return (any(k[0] == "pack" and k[1] in wontfix_ids for k in keys)
+                or any(seen > resolved[i][1] and key in keys for key, seen in wontfix_scans))
+
     for _sc, i, keys, text, src, seen_at, later in sorted(cands, key=lambda c: -c[0]):
-        if i in assigned or used.intersection(keys):
+        if i in assigned or any(k in used for k in keys):
             continue
         assigned[i] = text
         source[i] = (src, seen_at, later)
-        used.update(keys)
-        resolved_at = resolved[i][1]
-        if (any(k[0] == "pack" and k[1] in wontfix_ids for k in keys)
-                or any(seen > resolved_at and key in keys for key, seen in wontfix_scans)):
+        used.update(dict.fromkeys(keys, i))
+        if dismissed(i, keys):
             rereport_dismissed.add(i)
+    # The best match says which later pack is the return; the earliest one says when it came back. Evidence that explains
+    # another resolution, or was dismissed, says nothing here.
+    first_seen = {i: at for i, (_src, at, _later) in source.items()}
+    for _sc, i, keys, _text, _src, seen_at, _later in cands:
+        if i in source and seen_at < first_seen[i] and all(used.get(k, i) == i for k in keys) and not dismissed(i, keys):
+            first_seen[i] = seen_at
 
     observed = regressed = disputed = disputed_rereports = reverted_n = 0
     estimated = estimated_regressed = 0  # dated by the file rule: no commit or PR names the pack
@@ -999,10 +1009,10 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         run_dated_regressed += soft and kind == "regressed"
         disputed_rereports += kind == "disputed" and not own
         outcomes[p.id] = kind
-        fixes.append((t, source[i][1] if kind == "regressed" else None))
+        fixes.append((t, first_seen[i] if kind == "regressed" else None))
         if came_back is not None:
             came_back[p.id] = {"kind": kind, "source": source[i][0], "at": source[i][1].isoformat(),
-                               "fixed_at": t.isoformat(), "later": source[i][2]}
+                               "first_at": first_seen[i].isoformat(), "fixed_at": t.isoformat(), "later": source[i][2]}
         if kind == "disputed":
             disputed += 1
         elif kind == "reverted":

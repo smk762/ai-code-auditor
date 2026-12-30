@@ -376,7 +376,7 @@ def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, contr
                   came_back: dict[str, dict[str, Any]] | None = None,
                   packs: list[Any] | None = None) -> dict[str, Any]:
     """Sample the pairs ``trust.regressed`` counts (a resolved pack and the later pack that matched it) and mix in
-    same-file pairs the matcher doesn't link, so a pair's presence doesn't give its answer away. The pairs come from
+    same-file pairs the matcher doesn't link, so a pair's presence doesn't give its answer away. Both kinds come from
     the gate's rule over the last ``trust_metrics.TREND_DAYS`` days, not its own shorter window: the share is applied to
     later weeks, and one week is a thin, uneven sample. Built from the
     trust report's own inputs (``trust_metrics.build``), unless *report_*, *came_back* and *packs* are given.
@@ -393,14 +393,14 @@ def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, contr
     rec = rec.get("recent_30") or rec
     built = datetime.now(UTC)
 
-    def recent(c: dict[str, Any]) -> bool:
-        fixed, seen = tm._parse_ts(c.get("fixed_at")), tm._parse_ts(c.get("at"))
+    def recent(fixed: datetime | None, seen: datetime | None) -> bool:
         return bool(fixed and seen and tm.fix_in_window(fixed, built, tm.TREND_DAYS) and tm.soon_back(fixed, seen))
 
     entries = {e["id"]: e for e in _index_entries(output_dir)}
     rng = random.Random(seed)
     matched = sorted((pid, c["later"]) for pid, c in came_back.items()
-                     if c.get("kind") == "regressed" and recent(c) and c.get("later") and pid in entries and c["later"] in entries)
+                     if c.get("kind") == "regressed" and c.get("later") and pid in entries and c["later"] in entries
+                     and recent(tm._parse_ts(c.get("fixed_at")), tm._parse_ts(c.get("first_at"))))
     picked = rng.sample(matched, min(sample, len(matched)))
     by_file: dict[tuple[str, str], list[Any]] = {}
     for q in packs:
@@ -412,7 +412,7 @@ def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, contr
         if t is None or p.id in came_back or p.id not in entries:
             continue
         later = [q for q in by_file.get((p.repo, p.path), []) if q.id != p.id and q.run_id != p.run_id
-                 and q.detected_at > t and q.id in entries and came_back_score(p.title, q.title, p.line, q.line) == 0]
+                 and q.detected_at > t and recent(t, q.detected_at) and q.id in entries and came_back_score(p.title, q.title, p.line, q.line) == 0]
         if later:
             pool.append((p.id, min(later, key=lambda q: q.detected_at).id))
     pool.sort()
