@@ -1,6 +1,7 @@
 """merge_bot (auditor/merge_bot.py): asks the server's merge route for green pack-loop PRs, and decides nothing itself."""
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import cli
 from auditor import http_credential, merge_bot, opened_prs, pr_lease, pr_scanner, standing_agents
 
 GROK, CURSOR = "fix-loop:grok-4.7", "cursor:grok-4.7"
@@ -266,8 +268,12 @@ def test_the_agents_token_never_crosses_the_network_in_the_clear(monkeypatch) ->
     monkeypatch.setattr("auditor.http_open.urlopen", lambda *_a, **_k: pytest.fail("sent"))
     monkeypatch.setattr("auditor.agent_tokens.session_token", lambda agent: f"tok-{agent}")
     with pytest.raises(http_credential.CredentialRefused) as refused:
-        merge_bot.api("http://audit.example")("POST", "/y", {"a": 1}, GROK)
+        merge_bot.api("http://audit.example")  # before a pass starts: no PR waiting to be validated loses a try to it
     assert "tok-" not in str(refused.value)
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://audit.example")
+    monkeypatch.setattr(merge_bot, "run", lambda *_a, **_k: pytest.fail("a pass started"))
+    with pytest.raises(SystemExit, match="use an https URL"):
+        cli._run_merge_bot(argparse.Namespace(dry_run=False), "reports")
 
 
 @pytest.mark.parametrize("code", [200, 409])
@@ -301,6 +307,17 @@ def test_a_lease_that_cannot_be_taken_is_no_merge_that_may_have_happened(out: Pa
     rep = _run(out, server)
     assert "no space left" in rep.left[_url(1, "a")] and _url(1, "a") not in rep.todo
     assert rep.merged == [_url(2, "a")]  # nothing was asked for the first, so its repo doesn't wait
+
+
+def test_a_pass_that_could_take_no_lease_failed_though_another_pr_was_refused(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"), (2, "a"))
+    monkeypatch.setattr(pr_lease, "claim", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("lock")))
+    rep = _run(out, Server({1: YES, 2: {"would_merge": False, "reasons": ["rank pr"]}}))
+    assert rep.merged == rep.todo == []
+    last = standing_agents.runs(standing_agents.get("merge-bot"), out)[-1]
+    assert last["outcome"] == "failed" and "lock" in last["note"]
+    _run(out, Server({}), now=NOW + timedelta(minutes=1))  # too soon to ask again: no quiet run after the failure
+    assert standing_agents.runs(standing_agents.get("merge-bot"), out)[-1] == last
 
 
 def test_a_merge_counts_though_its_lease_could_not_be_released(out: Path, monkeypatch) -> None:
