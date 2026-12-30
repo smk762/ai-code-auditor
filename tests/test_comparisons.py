@@ -543,6 +543,19 @@ def test_later_outcomes_use_the_ranks_definitions(tmp_path, set_comparisons):
     assert no_units["comparisons"][0]["arms"][0]["later"]["known"] is False
 
 
+def test_an_unanswered_pr_lookup_is_not_the_arms_error(tmp_path, set_comparisons):
+    from auditor.error_signatures import PR_UNKNOWN
+
+    set_comparisons(TRIAL_ONLY)
+    mine = _packs_of(SONNET_AGENT, 2)
+    _index(tmp_path, [_e(p, status="in_progress") for p in mine])
+    _write(tmp_path, [{**_session(p, "claude-sonnet-5-5", after="in_progress"), "error": error}
+                      for p, error in zip(mine, (PR_UNKNOWN, f"boom; {PR_UNKNOWN}"), strict=True)], [])
+    rep = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
+    sonnet = next(a for a in rep["comparisons"][0]["arms"] if a["agent"] == SONNET_AGENT)
+    assert (sonnet["outcomes"]["no_verdict"], sonnet["outcomes"]["error"]) == (1, 1)
+
+
 def test_a_pair_says_not_enough_data_until_both_arms_have_the_minimum_and_never_names_a_winner():
     def arm(agent: str, n: int, k: int) -> dict:
         return {"agent": agent, "attempted": n, "resolved": k, "resolve_rate": k / n if n else None}

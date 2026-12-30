@@ -63,6 +63,7 @@ from typing import Any
 
 from auditor import comparisons
 from auditor.comparisons import Arm, Comparison
+from auditor.error_signatures import without_pr_note
 from auditor.model_outage import worked_usd
 from auditor.providers import LOCAL, provider_of
 
@@ -341,7 +342,7 @@ def _outcome(row: dict[str, Any], now_status: str, credited: bool) -> str:
         return "resolved_not_credited"
     if after in STOOD_VERDICT:
         return "wontfix"
-    if row.get("is_error") or row.get("error") or str(row.get("subtype") or "").startswith("error"):
+    if row.get("is_error") or without_pr_note(str(row.get("error") or "")) or str(row.get("subtype") or "").startswith("error"):
         return "error"
     if after == "unverified":
         return "unverified"

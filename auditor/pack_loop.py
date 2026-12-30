@@ -130,7 +130,8 @@ severity instead), the
 night's ``budget_usd`` (it never starts a session whose cap would overrun it), the ``deadline``, or :data:`MAX_CONSECUTIVE_MISSES` sessions in a row that ended
 without a decision (an error, the session's cap, no RESULT line): that is the environment failing, where a pack
 the agent judged wrong or blocked is a result. A session that leaves its pack claimed without a PR has the claim
-released, and a worktree it left with no commits is removed. A run killed mid-session (a host restart) leaves both:
+released, and a worktree it left with no commits is removed; where GitHub can't say whether it opened one, both stay
+(an empty worktree is looked at again by the next run, any other claim is taken back once stale). A run killed mid-session (a host restart) leaves both:
 the next run cleans them up first (:func:`recover`).
 
 A session ends when its PR is open: it doesn't watch CI. The loop's **CI pass** (:func:`ci_pass`) does, at the start
@@ -2581,6 +2582,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.tools, o.breaches = session_metrics(path)
             o.served_models = sorted(_model_usage(res))
             o.transcript = session_archive.save_transcript(output_dir, path)
+        if (o.limited or o.refused or o.outage) and not any(o.tokens.values()) and (o.unanswered or not o.cost_usd):
+            pr_unknown = False  # its provider turned it away before any work: no PR to wait for
         o.result_line = _result_line(res.get("result") or "")
         if o.is_error:
             o.error = str(res.get("result") or "")[:500]
