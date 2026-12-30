@@ -976,7 +976,7 @@ def start_run() -> JSONResponse:
                 _active_run_id = None
         raise
 
-    return JSONResponse({"run_id": run_id})
+    return JSONResponse({"run_id": run_id}, status_code=202)
 
 
 @app.get("/audit/runs")
