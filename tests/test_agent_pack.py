@@ -959,8 +959,8 @@ def test_wontfix_log_rows_without_a_pack_do_not_count_as_another_pack(tmp_path: 
     log = next(p for p in (tmp_path / "agent_packs").iterdir() if p.name.endswith(".jsonl"))
     seed = _json.loads(log.read_text(encoding="utf-8").splitlines()[0])
     now = datetime.now(UTC).isoformat()
-    rows = [{**seed, "at": now, "pack": None}, {**seed, "at": now, "pack": ""},
-            {"at": now, "key": seed["key"]}]
+    rows = [seed, {**seed, "at": now, "pack": None}, {**seed, "at": now, "pack": ""},
+            {"at": now, "key": seed["key"]}]  # one real other pack: any junk row counted reaches the limit
     log.write_text("".join(_json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     resp = client.post("/audit/packs/pack-new/status", json={"status": "wontfix", "note": note})
     assert resp.status_code == 200, resp.text
