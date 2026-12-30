@@ -359,6 +359,13 @@ def _split_shell_commands(line: str) -> Iterator[tuple[str, list[str]]]:
     cur: list[str] = []
     skip_redir_target = False
     for tok in tokens:
+        if tok in ("<(", ">("):
+            if cur:
+                yield "cmd", cur
+                cur = []
+            skip_redir_target = False
+            yield "(", []
+            continue
         if set(tok) <= set(";&|()"):
             if cur:
                 yield "cmd", cur
