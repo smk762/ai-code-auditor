@@ -221,6 +221,8 @@ def load_architecture_rules(path: str | Path | None = None, *,
     by default every repo in ``config/ecosystem.yaml`` and ``config/repo_mirrors.yaml``."""
     path = path or config_path("architecture_rules.yaml")
     raw = _read_yaml(path)
+    if not isinstance(raw, dict):
+        raise ValueError("architecture_rules.yaml must be a mapping with rules as a list")
     rules = raw.get("rules", [])
     if not isinstance(rules, list):
         raise ValueError("architecture_rules.yaml must contain rules as a list")
