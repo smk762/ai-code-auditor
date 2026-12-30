@@ -348,7 +348,8 @@ def _deps(repo_path: str, sha: str, sub: str) -> set[str]:
         if not isinstance(pkg, dict):
             pkg = {}
         for key in ("dependencies", "peerDependencies", "optionalDependencies"):
-            out |= {f"js:{k}" for k in (pkg.get(key) or {}) if isinstance(pkg.get(key), dict)}
+            named = pkg.get(key)
+            out |= {f"js:{k}" for k in (named if isinstance(named, dict) else {})}
         bins = pkg.get("bin")
         if isinstance(bins, dict):
             out |= {f"cli:{k}" for k in bins}
