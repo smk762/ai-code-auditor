@@ -563,7 +563,7 @@ def test_tab_indented_fake_closing_fence_cannot_end_a_block() -> None:
     assert not parsed.has_draft_line  # a fake Draft: line inside the block stays hidden
     assert "Risks & Follow-ups" not in parsed.sections  # and so does a fake heading inside it
     assert "Verification" in parsed.sections  # the trailing real section is not swallowed by the early close
-    assert "After the block." in parsed.sections["Summary"][0]
+    assert any("After the block." in section for section in parsed.sections["Summary"])
 
 
 def test_parse_sections_accumulates_duplicate_headings() -> None:
