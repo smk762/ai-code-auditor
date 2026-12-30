@@ -638,7 +638,7 @@ def _lookup_autonomy(
     if not units:
         return "unknown", 0
 
-    candidates = [c for c in (str(agent or "").strip(), str(model or "").strip()) if c]
+    candidates = list(dict.fromkeys(c for c in (str(agent or "").strip(), str(model or "").strip()) if c))
     if not candidates:
         return "unknown", 0
     candidate_set = set(candidates)
@@ -650,13 +650,13 @@ def _lookup_autonomy(
                 if isinstance(direct, dict):
                     declared_ids = _declared_autonomy_ids(direct)
                     declared_tier = str(direct.get("tier") or "").strip().upper()
-                    if (not declared_ids or (declared_ids & candidate_set)) and (
+                    if (not declared_ids or ident in declared_ids) and (
                         not declared_tier or declared_tier == severity
                     ):
                         return str(direct.get("rank") or "unknown"), _extract_harm_count(direct)
-        for unit in units.values():
-            if (_declared_autonomy_ids(unit) & candidate_set) and str(unit.get("tier") or "").strip().upper() == severity:
-                return str(unit.get("rank") or "unknown"), _extract_harm_count(unit)
+            for unit in units.values():
+                if ident in _declared_autonomy_ids(unit) and str(unit.get("tier") or "").strip().upper() == severity:
+                    return str(unit.get("rank") or "unknown"), _extract_harm_count(unit)
 
     # Aggregate across tiers when severity is pooled (by="task") or no tier-specific match exists.
     matched = [unit for key, unit in units.items() if _autonomy_unit_matches(key, unit, candidate_set)]

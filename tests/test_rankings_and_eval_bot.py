@@ -1005,6 +1005,32 @@ def test_autonomy_lookup_respects_declared_agent_and_tier_on_direct_and_shared_m
     assert lookup(units, agent="any-agent", model="solo-model", severity=None) == ("pr", 2)
 
 
+def test_autonomy_lookup_prefers_agent_tier_match_over_model_fallback() -> None:
+    """Tier-specific lookup must resolve the agent's own unit before falling back to a model-only unit."""
+    lookup = getattr(rankings, "_" + "lookup_autonomy")
+
+    # Canonical model-only key must not shadow a non-canonical agent key for the same tier.
+    units_canonical_model = {
+        "shared-model/LOW": {"model": "shared-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "my-agent|low": {"agent": "my-agent", "model": "shared-model", "tier": "LOW", "rank": "report", "harm_events": 4},
+    }
+    assert lookup(units_canonical_model, agent="my-agent", model="shared-model", severity="LOW") == ("report", 4)
+
+    # Insertion order in the tier scan must not let a model-only unit shadow an agent-specific unit.
+    units_noncanonical = {
+        "u1": {"model": "shared-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "u2": {"agent": "my-agent", "model": "shared-model", "tier": "LOW", "rank": "report", "harm_events": 4},
+    }
+    assert lookup(units_noncanonical, agent="my-agent", model="shared-model", severity="LOW") == ("report", 4)
+
+    # A direct key under the agent name that actually declares the model id must not shadow the agent's own unit.
+    units_mismatched_direct = {
+        "my-agent/LOW": {"agent": "my-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "my-agent|low": {"agent": "my-agent", "tier": "LOW", "rank": "report", "harm_events": 5},
+    }
+    assert lookup(units_mismatched_direct, agent="my-agent", model="my-model", severity="LOW") == ("report", 5)
+
+
 def test_rankings_coerces_overflowing_integer_cost_to_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Extremely large JSON integer costs must not crash the public rankings entry point."""
     monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
