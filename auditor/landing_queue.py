@@ -28,11 +28,12 @@ labelled.
 **By merge rank.** With ``by_rank`` on, the merge route hands a PR it would merge to this queue instead
 (``server_merge._hand_over``, the only caller of ``landing_entries.enter``): an entry for one commit and the agent decide
 credits, in ``reports/landing_by_rank.json``. That file has a lock of its own, held for a write only, so the route never
-waits for a pass. No person approved such a PR, so the route's own conditions are asked again (``server_merge.recheck``) before each
-build and before it lands, and every hold counts whenever it was put on. An entry the route would now refuse is dropped, one
-whose commit changed is void, and one that only waits (its CI, a red ``dev``) is kept for :data:`RANK_WAIT`. A commit that
-left for a reason a second try won't change (:data:`FOR_GOOD`) isn't taken again. A person's approval of the same PR counts
-before its entry. No label is put on or taken off. Two PRs that change one file don't share a batch where the later came by
+waits for a pass. No person approved such a PR, so the route's own conditions are asked again (``server_merge.recheck``)
+before each build and just before it is merged (:meth:`_Pass.stopped`: one refused there ends the batch, as what was
+tested had it in), and every hold counts whenever it was put on. An entry the route would now refuse is dropped, one whose
+commit changed is void, and one that only waits (its CI, a red ``dev``) is kept for :data:`RANK_WAIT` from when that wait
+began. A commit that left for a reason a second try won't change (:data:`FOR_GOOD`) isn't taken again. A person's approval
+of the same PR counts before its entry. No label is put on or taken off. Two PRs that change one file don't share a batch where the later came by
 rank: the route compares the lines around a change with ``dev``, not with a PR ahead of it.
 
 **What it never lands.** A change to a file with a code owner, workflows among them: the owner merges those on GitHub.
@@ -80,10 +81,10 @@ ASK_TIMEOUT_S = 900  # a pass that lands ten PRs waits for GitHub between them
 _WAITS, _LEAVES = "waits", "leaves"
 # Why a PR may wait for a moment though nothing about it changed: a tested batch is kept until GitHub says.
 _PASSING = frozenset({"mergeable_unknown", "ci_not_green", "pr_unreadable", "holds_unreadable", "files_unreadable",
-                      "no_ci", "dev_unreadable", "dev_ci_unreadable", "internal_error"})
+                      "diff_unreadable", "no_ci", "dev_unreadable", "dev_ci_unreadable", "internal_error"})
 # The same for a PR queued by rank that isn't in a batch (in one, it would hold up the others).
 _SOON = _PASSING | {"dev_red", "no_merge_signal"}
-RANK_WAIT = timedelta(hours=24)
+RANK_WAIT = timedelta(hours=24)  # for one wait, from the pass that first saw it
 FOR_GOOD = frozenset({"fails_ci", "conflict", "code_owned", "too_many_files", "empty", "github_refuses"})
 
 QUEUE_QUERY = """
@@ -329,7 +330,7 @@ def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
 class _Pass:
     """One pass over one repo. *st* is its state: ``batch`` (being tested), ``groups`` (halves still to test, each a
     list of PR numbers), ``retried`` (heads that failed alone once), ``landed`` (heads merged lately, which GitHub may
-    still list as open), ``left`` (PR → the approval that was turned down), ``refused`` (head → merges GitHub refused), ``timed_out`` (heads of the last batch CI didn't finish) and
+    still list as open), ``left`` (PR → the approval that was turned down), ``refused`` (head → merges GitHub refused), ``timed_out`` (heads of the last batch CI didn't finish), ``waits`` (head queued by rank → when its wait began) and
     ``waiting`` (each the ``checks`` ``dev`` fails too and the ``approvals``, a head and its time, that wait for them)."""
 
     def __init__(self, repo: str, slug: str, st: dict[str, Any], *, cfg: Config, hub: Any, notify: Callable[..., None],
@@ -339,6 +340,7 @@ class _Pass:
         self.did: list[str] = []
         self.was_read = False
         self.prs: dict[int, _Pr] = {}
+        self.owners = ""  # CODEOWNERS, as :meth:`read` read it
 
     def log(self, event: str, **facts: Any) -> None:
         fsutil.append_line(self.out / LOG_NAME, json.dumps(
@@ -357,11 +359,11 @@ class _Pass:
             self.st["left"][str(p.number)] = p.approved_at
             self.save()
         self.log("left", pr=p.number, code=code, why=why, **({"by_rank": True} if p.by_rank else {}))
-        if p.by_rank and code == "pushed_since":  # its agent asks the route again for the new commit
-            return
+        if p.by_rank and code == "pushed_since" and str(p.number) in landing_entries.read_entries(self.out).get(self.repo, {}):
+            return  # the route queued the new commit meanwhile
         try:
             if p.by_rank:  # the route's reasons can quote a person's words, and the PR is public: the log has them
-                say = why if code in FOR_GOOD else f"the merge route would refuse it now ({code})"
+                say = why if code in FOR_GOOD | {"pushed_since"} else f"the merge route would refuse it now ({code})"
                 self.notify(self.slug, p.number, say, by_rank=True)
             else:
                 self.notify(self.slug, p.number, why)
@@ -381,7 +383,9 @@ class _Pass:
         for p in self.ranked() if self.cfg.by_rank else []:
             self.prs.setdefault(p.number, p)  # a person's approval counts before the entry
         self.prs = dict(sorted(self.prs.items(), key=lambda x: (x[1].approved_at, x[0])))
-        owners = self.hub.code_owners(self.slug)
+        owners = self.owners = self.hub.code_owners(self.slug)
+        waits = self.st["waits"]
+        self.st["waits"] = {}
         first = {m["pr"] for m in (self.st["batch"] or {}).get("members", [])} | {n for g in self.st["groups"] for n in g}
         ready = 0
         for p in sorted(self.prs.values(), key=lambda p: p.number not in first):
@@ -396,8 +400,10 @@ class _Pass:
                 ready += not p.verdict
             elif not p.verdict:
                 p.verdict, p.code, p.why = _WAITS, "next", "its turn comes after this batch"
-            if p.by_rank and p.verdict == _WAITS and p.code != "next" and self.now - when(p.approved_at) > RANK_WAIT:
-                p.verdict = _LEAVES
+            if p.by_rank and p.verdict == _WAITS and p.code != "next":
+                since = self.st["waits"][p.head] = waits.get(p.head) or self.now.isoformat(timespec="seconds")
+                if self.now - when(since) > RANK_WAIT:
+                    p.verdict = _LEAVES
         for p in list(self.prs.values()):
             if p.verdict == _LEAVES:
                 self.leave(p, p.code, p.why)
@@ -600,6 +606,18 @@ class _Pass:
             self.sleep(MERGE_WAIT_S)
         raise AssertionError("unreachable: the last try returns")
 
+    def stopped(self, p: _Pr) -> bool:
+        """Whether *p*, queued by rank and about to be merged, may not be any more: a hold, a suspension or a lost rank
+        counts up to its own merge, not only when the batch was read. It leaves, or waits for the next pass."""
+        _judge_rank(p, self.repo, self.slug, self.hub, self.owners, out=self.out, now=self.now)
+        if p.checked is not None and p.checked.codes == ["mergeable_unknown"] and p.verdict == _WAITS:
+            # GitHub works that out again after each merge of the batch, and :meth:`merge_one` waits for it
+            p.verdict = p.code = p.why = ""
+            p.checked.codes, p.checked.reasons = [], []
+        if p.verdict == _LEAVES:
+            self.leave(p, p.code, p.why)
+        return bool(p.verdict)
+
     def land(self, batch: dict[str, Any]) -> bool:
         """Merge the batch's PRs in the tested order. After a pass killed half way ``dev`` has moved, so the next one
         builds a batch of what is still open. ``dev`` is read once more just before the first merge: GitHub's call can't
@@ -611,8 +629,16 @@ class _Pass:
             return True
         self.st["timed_out"] = []
         for m in batch["members"]:
-            outcome, sha, problem = self.merge_one(m)
             p = self.prs[m["pr"]]
+            if p.by_rank and self.stopped(p):
+                if not landed and p.code in _PASSING:
+                    return False  # nothing moved: the tested batch is kept until GitHub says
+                if not landed:
+                    self.discard("changed", again=True, gone=[p.number])
+                    return True
+                outcome, problem = "stopped", f"#{p.number} may not land any more ({p.code})"
+                break
+            outcome, sha, problem = self.merge_one(m)
             o = p.checked or server_merge.Outcome(repo=self.repo, pr=m["pr"], head=m["head"], unit="landing-queue")
             o.outcome, o.merge_sha = outcome, sha
             if problem:
@@ -661,7 +687,7 @@ def _tell(slug: str, number: int, why: str, *, by_rank: bool = False) -> None:
 
 def _new() -> dict[str, Any]:
     return {"batch": None, "groups": [], "retried": [], "landed": [], "left": {}, "refused": {}, "timed_out": [],
-            "waiting": [], "queue": []}
+            "waits": {}, "waiting": [], "queue": []}
 
 
 def _repo(repo: str, state: dict[str, Any], *, cfg: Config, hub: Any, notify: Callable[..., None], save: Callable[[], None],
@@ -678,7 +704,7 @@ def _repo(repo: str, state: dict[str, Any], *, cfg: Config, hub: Any, notify: Ca
         if (token := server_merge.token_source(o, cred, slug)) is None:
             return {"failed": "; ".join(o.reasons)}
         hub = GitHubQueueHub(token)
-    st = state.setdefault(repo, _new())
+    st = state[repo] = {**_new(), **state.get(repo, {})}  # one saved by an older version may lack a key
     step = _Pass(repo, slug, st, cfg=cfg, hub=hub, notify=notify, save=save, out=out, now=now, sleep=sleep)
     for _ in range(STEPS):
         if not step.step():

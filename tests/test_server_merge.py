@@ -1616,7 +1616,7 @@ def test_a_change_that_cant_be_pinned_to_the_head_refuses(world, pinned, monkeyp
         monkeypatch.setattr(world["hub"], "change_at", boom)
     else:
         world["hub"].change = pinned
-    _refused(world, "diff_not_head")
+    _refused(world, "diff_unreadable" if isinstance(pinned, Exception) else "diff_not_head")
 
 
 def test_a_binary_files_blob_must_be_the_heads_too() -> None:

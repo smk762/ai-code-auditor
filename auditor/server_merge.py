@@ -45,7 +45,7 @@ of these holds, all checked at call time on the PR's current head:
 
 Where the landing queue takes a repo's PRs by rank (``landing_entries.takes``), a PR every condition holds for is handed to
 it instead of being merged (:func:`_hand_over`, outcome ``queued``): it is tested with the others on current ``dev``, and
-the queue asks these conditions again (:func:`recheck`) before the test and before it lands.
+the queue asks these conditions again (:func:`recheck`) before the test and just before it merges it.
 
 Otherwise the merge is GitHub's merge-commit method with ``sha`` set to the checked head, so a push after the checks
 makes GitHub refuse the merge (409) instead of merging unchecked commits. Anything not established is a refusal with
@@ -123,6 +123,7 @@ CONDITIONS: dict[str, str] = {
     "head_moved": "The PR's head on GitHub is the commit decide judged.",
     "diff_not_head": "The diff and file list decide judged are that head's: read again pinned to the head sha, they "
                      "make the same change.",
+    "diff_unreadable": "The PR's change can be read from GitHub again, pinned to the head sha.",
     "dev_moved_here": "The lines around the PR's changes are the same on dev now as where they were validated.",
     "dev_unreadable": "What dev changed since the PR branched can be read from GitHub, and where it changed the PR's "
                       "files, so can an up-to-date test merge.",
@@ -635,7 +636,7 @@ def _pinned(o: Outcome, hub: MergeHub, slug: str, judged: dict[str, Any]) -> Non
     try:
         now = hub.change_at(slug, BASE_BRANCH, o.head)
     except Exception as exc:  # noqa: BLE001 — a change that can't be pinned to the head isn't established
-        o.refuse("diff_not_head", f"the change at {o.head[:12]} couldn't be read: {type(exc).__name__}: {exc}")
+        o.refuse("diff_unreadable", f"the change at {o.head[:12]} couldn't be read: {type(exc).__name__}: {exc}")
         return
     then, pinned = str(judged.get("diff") or ""), str(now.get("diff") or "")
     try:
@@ -854,7 +855,7 @@ def cached_fetch(fetch: Callable[[str, int], dict[str, Any]] | None) -> Callable
 # rollup, dev's own CI, the holds) to say them.
 NOT_PREVIEWED: dict[str, str] = {
     code: CONDITIONS[code] for code in ("merge_credential_failed", "not_open", "base_not_dev", "head_moved",
-                                        "diff_not_head", "dev_moved_here", "dev_unreadable", "not_mergeable", "mergeable_unknown", "ci_not_green",
+                                        "diff_not_head", "diff_unreadable", "dev_moved_here", "dev_unreadable", "not_mergeable", "mergeable_unknown", "ci_not_green",
                                         "dev_red", "dev_ci_unreadable",
                                         "needs_human", "changes_requested", "open_thread", "holds_unreadable", "parked")}
 

@@ -331,9 +331,163 @@ def test_a_red_dev_or_running_ci_keeps_the_entry_and_a_day_of_it_doesnt(world) -
     world.pr(2)
     world.ask(2)
     world.hub.prs[2]["ci"] = "PENDING"
+    world.run()
     world.minute += 25 * 60
     world.run()
     assert world.entries == {} and world.told[-1][0] == 2
+
+
+def test_the_day_counts_from_when_the_wait_began_not_from_when_it_was_queued(world) -> None:
+    world.pr(1)
+    world.ask(1)
+    world.minute = 30 * 60  # queued long ago, behind others
+    world.hub.prs[1]["ci"] = "PENDING"
+    world.run()
+    assert "1" in world.entries and world.told == []
+    world.minute += 20 * 60
+    world.hub.prs[1]["ci"] = "SUCCESS"
+    world.run()  # a batch with it is built: that wait is over
+    world.hub.running = True
+    world.hub.prs[1]["ci"] = "PENDING"
+    world.minute += 10 * 60
+    world.run()
+    assert "1" in world.entries and world.told == [], "a new wait starts a new day"
+
+
+def test_a_state_saved_before_waits_were_kept_still_works(world) -> None:
+    old = {k: v for k, v in landing_queue._new().items() if k != "waits"}
+    (world.out / landing_queue.STATE_NAME).write_text(json.dumps({"demo": old}))
+    world.pr(1)
+    world.ask(1)
+    world.run(2)
+    assert world.hub.dev == ("c1",)
+
+
+@pytest.mark.parametrize("tested", [False, True], ids=["before-it-is-tested", "before-it-lands"])
+def test_one_failed_read_of_its_change_doesnt_drop_a_pr(world, monkeypatch, tested: bool) -> None:
+    world.pr(1)
+    world.ask(1)
+    if tested:
+        world.run()
+    real = world.hub.change_at
+
+    def fails_once(*a: object) -> dict:
+        monkeypatch.setattr(world.hub, "change_at", real)
+        raise OSError("GitHub answered 502")
+
+    monkeypatch.setattr(world.hub, "change_at", fails_once)
+    world.run()
+    assert "1" in world.entries and world.told == [] and world.hub.dev == ()
+    world.run(2)
+    assert world.hub.dev == ("c1",) and len(world.hub.ci_runs) == 1, "a tested batch is kept through it"
+
+
+def test_a_push_is_said_on_the_pr(world) -> None:
+    """Its agent is told not to ask again unless a comment says it left."""
+    world.pr(1)
+    world.ask(1)
+    world.push(1)
+    world.run()
+    assert world.entries == {} and [(n, kw) for n, _, kw in world.told] == [(1, {"by_rank": True})]
+    assert "changed after" in world.told[0][1]
+
+
+def test_a_push_the_route_already_queued_anew_is_not_said_to_have_left(world, monkeypatch) -> None:
+    world.pr(1)
+    world.ask(1)
+    real = world.hub.pull_state
+
+    def pushed_and_asked(slug: str, number: int) -> dict:
+        monkeypatch.setattr(world.hub, "pull_state", real)
+        world.push(1)
+        assert world.ask(1).outcome == "queued"
+        return real(slug, number)
+
+    monkeypatch.setattr(world.hub, "pull_state", pushed_and_asked)
+    world.run()
+    assert world.entries["1"]["head"] == "new" and world.told == []
+
+
+# ── while a batch lands ──────────────────────────────────────────────────────
+
+def _suspended(w) -> None:
+    suspension.suspend(agent=AGENT, reason="a test of a stop while a batch lands", output_dir=w.out)
+
+
+def _on_two(w, **kw: object) -> None:
+    w.hub.prs[2].update(kw)
+
+
+STOPS = {"needs_human": lambda w: w.hub.prs[2]["labels"].append("needs-human"), "decide": _demoted, "suspended": _suspended,
+         "changes_requested": lambda w: w.hub.prs[2]["reviews"].append("CHANGES_REQUESTED"),
+         "parked": lambda w: w.hub.prs[2]["labels"].append(pr_labels.WAITING_FOR_PR), "pushed_since": lambda w: w.push(2)}
+
+
+@pytest.mark.parametrize("name", STOPS)
+def test_a_stop_put_on_while_the_batch_lands_holds_the_prs_not_merged_yet(world, name: str) -> None:
+    for n in (1, 2, 3):
+        world.pr(n)
+        world.ask(n)
+    world.run()
+    world.hub.before_merge = lambda number: STOPS[name](world) if number == 1 else None
+    world.run()
+    assert world.hub.dev == ("c1",), "the batch stops there: what was tested had that PR in it"
+    assert "2" not in world.entries and world.events("batch_stopped")[0]["landed"] == [1]
+    assert [r["code"] for r in world.events("left") if r["pr"] == 2] == ["decide" if name == "suspended" else name]
+    world.hub.before_merge = lambda number: None
+    world.run(3)
+    assert "c2" not in world.hub.dev
+    assert ("c3" in world.hub.dev) is (name not in ("decide", "suspended")), "the others go on, tested again"
+
+
+def test_a_stop_after_the_batch_was_read_and_before_its_first_merge_lands_nothing(world, monkeypatch) -> None:
+    for n in (1, 2):
+        world.pr(n)
+        world.ask(n)
+    world.run()
+    real = landing_queue._Pass.land
+
+    def late(self, batch: dict) -> bool:
+        world.hub.prs[1]["labels"].append("needs-human")
+        return real(self, batch)
+
+    monkeypatch.setattr(landing_queue._Pass, "land", late)
+    world.run()
+    assert world.hub.dev == () and world.events("changed")[0]["gone"] == [1] and "1" not in world.entries
+    monkeypatch.setattr(landing_queue._Pass, "land", real)
+    world.run(2)
+    assert world.hub.dev == ("c2",)
+
+
+def test_a_pr_that_cant_be_read_while_the_batch_lands_isnt_merged_and_stays(world, monkeypatch) -> None:
+    for n in (1, 2):
+        world.pr(n)
+        world.ask(n)
+    world.run()
+    real = world.hub.holds
+
+    def boom(*a: object) -> dict:
+        raise OSError("GitHub answered 502")
+
+    world.hub.before_merge = lambda number: monkeypatch.setattr(world.hub, "holds", boom)
+    world.run()
+    assert world.hub.dev == ("c1",) and "2" in world.entries and world.told == []
+    world.hub.before_merge = lambda number: None
+    monkeypatch.setattr(world.hub, "holds", real)
+    world.run(3)
+    assert world.hub.dev == ("c1", "c2")
+
+
+def test_github_still_working_out_the_next_merge_doesnt_stop_the_batch(world) -> None:
+    """It works mergeability out again after every merge, and the merge call itself waits for it."""
+    for n in (1, 2):
+        world.pr(n)
+        world.ask(n)
+    world.run()
+    world.hub.before_merge = lambda number: _on_two(world, mergeable=None)
+    world.run()
+    assert world.hub.dev == ("c1", "c2") and world.events("batch_stopped") == []
+    assert [r["codes"] for r in server_merge.read_log(world.out) if r["outcome"] == "merged"] == [[], []]
 
 
 def test_a_closed_pr_goes_without_a_word(world) -> None:
