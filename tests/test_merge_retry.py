@@ -226,6 +226,48 @@ def test_a_pending_merge_gets_max_minus_one_retries(tmp_path: Path, monkeypatch:
     assert "minus one" in merge_state.merge_retry_max.__doc__
 
 
+def _queued(sched: MergeHookScheduler) -> tuple[str, str]:
+    entry = sched.status()["pending"]["r"]
+    return entry["before"], entry["after"]
+
+
+A, B, C, D = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+
+
+@pytest.mark.parametrize(("sent", "queued"), [
+    ([(B, C), (A, B)], (B, C)),            # the retry of A..B comes while B..C waits: C must still be audited
+    ([(A, B), (B, C), (A, B)], (A, C)),    # the retry was queued first, a push joined it, and it is sent again
+    ([(A, B), (B, C)], (A, C)),            # a push after a queued retry is the newer one, as before
+    ([(B, C), (C, D)], (B, D)),            # two pushes, as before
+    ([(B, C), (A, B), (C, D)], (B, D)),    # a push after an absorbed retry
+    ([(B, C), (C, B)], (B, B)),            # a push back to B (a rewrite) is no retry: its range isn't the pending one
+])
+def test_a_retry_never_takes_the_place_of_a_queued_newer_merge(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list[tuple[str, str]], queued: tuple[str, str]) -> None:
+    """The poll sends the pending A..B again through the API, where only its range tells it from a push. The queued
+    merge covers the pending one when it runs, so it keeps its own ``after``."""
+    monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    monkeypatch.setenv("AI_AUDIT_MERGE_DEBOUNCE_S", "600")  # nothing runs: only the queue is read
+    sched = MergeHookScheduler()
+    sched.state_path = tmp_path / "state.json"
+    merge_state.record_outcome(sched.state_path, "r", audited=False, before=A, after=B, covered=None, error="x")
+    for before, after in sent:
+        assert sched.enqueue(MergeEvent(repo="r", before=before, after=after))["accepted"] is True
+    assert _queued(sched) == queued
+
+
+def test_a_newer_retry_replaces_a_queued_older_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A..B waits as a retry when another refresh leaves A..C pending: its retry is the later merge, and is kept."""
+    monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    monkeypatch.setenv("AI_AUDIT_MERGE_DEBOUNCE_S", "600")
+    sched = MergeHookScheduler()
+    sched.state_path = tmp_path / "state.json"
+    for after in (B, C):
+        merge_state.record_outcome(sched.state_path, "r", audited=False, before=A, after=after, covered=None, error="x")
+        sched.enqueue(MergeEvent(repo="r", before=A, after=after))
+    assert _queued(sched) == (A, C)
+
+
 # Unknown merge commit ----------------------------------------------------------------------------------------
 
 def test_a_failure_that_never_learned_its_merge_commit_records_nothing(world) -> None:
