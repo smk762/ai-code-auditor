@@ -1166,6 +1166,12 @@ def test_unit_metric_keeps_the_latest_event_by_time_not_input_order() -> None:
         got = tm.unit_metric(packs, events, {}, [row])["cursor/LOW"]["prs"][0]
         assert got["unproven"] == ["p-waiver"], events
 
+    lint = "validate_patch passed (repo=a, tool=lint_only, evidence=test_only)"
+    packs = [newest_proven, view("p-lint", resolutions(lint, proven)), newest_waiver]
+    scoped = {**row, "mature": True, "verified_packs": [p.id for p in packs]}
+    [scope] = tm.scope_metric(packs, tm.resolution_events(packs), {}, [scoped]).values()
+    assert (scope["packs"], scope["unproven"], scope["no_tests"]) == (3, 1, 1)  # the waiver; the lint-only run
+
     def prior_packs(one: tm.PackView, events: list[dict]) -> int:
         prior_row = {"url": "u2", "repo": "a", "number": 2, "merged_at": "2026-11-03T00:00:00+00:00",
                      "observed": True, "attribution": "before_record", "pack_ids": [one.id],
