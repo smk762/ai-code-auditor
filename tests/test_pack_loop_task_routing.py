@@ -438,6 +438,8 @@ def test_record_routing_outcome_trips_on_consecutive_failures_and_is_downward_on
     )
     assert after_reset is not None and not after_reset.tripped
     assert after_reset.metrics["consecutive_failures"] == 1
+    # the resolved rows above would hold the streak at 1 by themselves: only the count shows the reset drops them
+    assert after_reset.metrics["n_completed"] == 1
 
 
 def test_record_routing_outcome_trips_on_low_resolve_rate_from_daily_log(tmp_path: Path) -> None:
