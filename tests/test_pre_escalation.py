@@ -29,6 +29,12 @@ BASE_SHA = "b" * 40
 HEAD_SHA = "a" * 40
 
 
+@pytest.fixture(autouse=True)
+def _demo_is_mirrored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``demo`` mirror is of ``SLUG``, as config/repo_mirrors.yaml would say."""
+    monkeypatch.setattr("auditor.merge_poll.list_poll_targets", lambda *_a: [("demo", SLUG)])
+
+
 def _url(n: int) -> str:
     return f"https://github.com/{SLUG}/pull/{n}"
 
@@ -1885,6 +1891,25 @@ def test_a_tier_up_never_closes_a_pr_an_interactive_agent_opened_or_one_with_no_
         pack = "pr-demo-90"
     got = _tier_up(tmp_path, ["open", "closed"], close=lambda _b: pytest.fail("not the loop's to close"), pack_id=pack)
     assert got.action == "escalate_human" and pre_escalation.get_pack_escalation(tmp_path, pack) is None
+
+
+@pytest.mark.parametrize("url, targets, action", [
+    # the registered PR is acme/demo#90; other/demo#90 is another repo's, so it is the loop's own
+    ("https://github.com/other/demo/pull/90", [("demo", SLUG), ("demo-fork", "other/demo")], "tier_up"),
+    ("https://github.com/other/demo/pull/90", [("demo", SLUG)], "escalate_human"),  # no mirror: nobody can say
+    (_url(90), [("demo", "Acme/Demo")], "escalate_human"),  # GitHub ignores case in an owner and a repo
+])
+def test_a_registered_pr_is_matched_by_owner_and_repo_not_by_the_bare_name(
+    tmp_path, monkeypatch, url, targets, action
+) -> None:
+    from auditor import opened_pr_log
+
+    monkeypatch.setattr("auditor.merge_poll.list_poll_targets", lambda *_a: targets)
+    _seed_pack(tmp_path, PACK_LOW)
+    opened_pr_log.path(tmp_path).write_text(json.dumps(
+        {"kind": "record", "agent": "claude-code:claude-haiku-5.5", "repo": "demo", "pr": 90, "head": HEAD_SHA,
+         "at": "2026-12-27T00:00:00+00:00", "pack_backed": True}) + "\n", encoding="utf-8")
+    assert _tier_up(tmp_path, ["open", "closed"], url=url).action == action
 
 
 def test_a_pack_that_could_not_be_reopened_is_named(tmp_path, monkeypatch) -> None:
