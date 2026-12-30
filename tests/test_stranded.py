@@ -6,6 +6,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -602,3 +603,23 @@ def test_commits_and_branches_without_a_pr_in_the_primary_checkout_block(repo: P
     _commit(repo, "detached.py")
     det = st.hook(_stop(tmp_path, repo, {"command": "git commit -qm detached"}, session_id="det"), pr_lookup=no_pr)
     assert det and "detached HEAD were never pushed" in det["reason"]
+
+
+def test_the_hold_count_is_read_and_written_under_one_exclusive_lock(repo: Path, tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two stops at once must not both read the same count: the count is taken under an exclusive lock, and it is
+    released after the write."""
+    import fcntl
+
+    calls: list[int] = []
+    real = fcntl.flock
+
+    def spy(fh: Any, op: int) -> None:
+        calls.append(op)
+        real(fh, op)
+    monkeypatch.setattr(fcntl, "flock", spy)
+    wt = _wt(repo, "locked")
+    _commit(wt, "fix.py")
+    cursor = _stop(tmp_path, repo, {"command": f"cd {wt}"}, session_id="s", loop_count=0)
+    assert st.hook(cursor, pr_lookup=open_pr)
+    assert calls[:2] == [fcntl.LOCK_EX, fcntl.LOCK_UN]
