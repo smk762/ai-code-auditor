@@ -202,6 +202,14 @@ class PackView:
         return marks[-1] if marks else self.last_resolved_at()
 
 
+def _line(value: Any) -> int:
+    """A finding's line as an int; a value that isn't one (an LLM's "42-45", "N/A") reads as no line, 0."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def pack_view(data: dict[str, Any]) -> PackView:
     repo = str((data.get("repo") or {}).get("name") or "")
     loc = data.get("location") or {}
@@ -214,7 +222,7 @@ def pack_view(data: dict[str, Any]) -> PackView:
         repo=repo,
         path=rel_path(repo, str(loc.get("file_path") or "")),
         path_anchored=anchored(repo, str(loc.get("file_path") or "")),
-        line=int(loc.get("line") or 0),
+        line=_line(loc.get("line")),
         title=str((data.get("narrative") or {}).get("title") or ""),
         description=str((data.get("narrative") or {}).get("description") or ""),
         severity=str((data.get("priority") or {}).get("severity") or "") if isinstance(data.get("priority"), dict) else "",

@@ -50,6 +50,12 @@ PYTEST = "validate_patch passed (repo=x, tool=pytest)"
 
 # ── false resolve / reopen ───────────────────────────────────────────────────
 
+@pytest.mark.parametrize(("line", "want"), [("42", 42), (42, 42), ("42-45", 0), ("12.5", 0), ("N/A", 0), ([7], 0), (None, 0)])
+def test_a_line_that_is_not_a_number_reads_as_no_line_and_does_not_fail_the_view(line: object, want: int) -> None:
+    view = tm.pack_view({"work_item_id": "w", "repo": {"name": "r"}, "location": {"file_path": "a.py", "line": line}})
+    assert view.line == want
+
+
 def test_false_resolve_counts_validator_tools_and_manual() -> None:
     packs = [
         pack("a", status="resolved", history=[("claimed", 1, ""), ("resolved", 2, LINT)]),
