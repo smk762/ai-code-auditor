@@ -284,6 +284,8 @@ def test_the_prompts_command_is_quoted_for_the_shell(setup):
     _, task, _ = setup
     task.project = "my app; touch pwned $(id)"
     line = next(x for x in fe.prompt(task, "A0", python="/my envs/py").splitlines() if "-m pytest" in x)
+    # as shlex.quote writes it: double quotes split into the same words, and a shell still expands $(id) in them
+    assert line.strip().startswith(f"cd {shlex.quote(task.project)} && ")
     argv = shlex.split(line)
     assert argv[:3] == ["cd", task.project, "&&"] and argv[4:7] == ["/my envs/py", "-m", "pytest"]
 
