@@ -465,11 +465,18 @@ def test_the_tier_is_the_highest_of_the_validated_packs(client, tmp_path: Path, 
     _validated(tmp_path)
     body = _ask(client)
     assert (body["unit"], body["may_merge"]) == (f"{CC}/LOW", True), body
+    # every run on this diff counts: the MEDIUM pack is neither the first nor the last of the three
     pack("pack-demo-2", "MEDIUM")
+    pack("pack-demo-3", "LOW")
     assert merge_trust.record(tmp_path, repo="demo", patch=FIX, agent=CC, base_sha="0123456789abcdef",
-                              packs=[{"id": "pack-demo-2", "class": ""}])
+                              packs=[{"id": "pack-demo-2", "class": ""}, {"id": "pack-demo-3", "class": ""}])
     body = _ask(client)
     assert (body["unit"], body["may_merge"]) == (f"{CC}/MEDIUM", False), body
+    # a pack with no file to read its severity from
+    assert merge_trust.record(tmp_path, repo="demo", patch=FIX, agent=CC, base_sha="0123456789abcdef",
+                              packs=[{"id": "pack-demo-gone", "class": ""}])
+    body = _ask(client)
+    assert (body["unit"], body["may_merge"]) == (f"{CC}/HIGH", False), body
 
 
 def test_a_pr_merges_only_where_the_agent_may_merge_in_every_tier_present(client, tmp_path: Path, merge_ceiling,
