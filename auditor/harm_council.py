@@ -197,7 +197,10 @@ def parse(text: str) -> dict[str, Any] | None:
             raw = got.get("confidence")
             conf = None
             if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-                f_raw = float(raw)
+                try:
+                    f_raw = float(raw)
+                except OverflowError:  # an integer too large for a float is no confidence, as NaN is none
+                    f_raw = math.nan
                 if math.isfinite(f_raw):
                     conf = min(1.0, max(0.0, f_raw))
             return {"label": got["label"], "confidence": conf, "reason": str(got.get("reason") or "")[:REASON_LIMIT]}
