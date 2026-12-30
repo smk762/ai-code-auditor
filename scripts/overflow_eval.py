@@ -310,7 +310,7 @@ def paid_judgements(out: Path) -> dict[str, dict]:
     """{unit: judgement} an earlier run paid for, reused when the findings shown to the judge are unchanged."""
     done: dict[str, dict] = {}
     if (out / "judgements.jsonl").exists():
-        for n, line in enumerate(read_text_lenient(out / "judgements.jsonl").splitlines(), 1):
+        for n, line in enumerate(read_text_lenient(out / "judgements.jsonl").split("\n"), 1):
             if not line.strip():
                 continue
             try:
