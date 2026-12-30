@@ -722,7 +722,7 @@ def _pip_requirement_args(toks: list[str]) -> list[str]:
                     break
                 if t[j] == "r":
                     if j + 1 < len(t):
-                        out.append(t[j + 1:].lstrip("="))
+                        out.append(t[j + 1:])  # ``-r=f`` is the file ``=f``, as optparse reads it
                     else:
                         out += toks[i + 1:i + 2]
                         step = 2
