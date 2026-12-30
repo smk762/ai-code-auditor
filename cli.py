@@ -1649,11 +1649,18 @@ def _run_agent_user(args) -> None:
 
 @contextlib.contextmanager
 def stop_on_interrupt():
-    """Within it, a first SIGINT only asks for a stop: yields whether one came. A second one interrupts as usual."""
+    """Within it, a first SIGINT only asks for a stop: yields whether one came. A second one interrupts as usual.
+
+    Only the main thread can set a signal handler: elsewhere no handler is installed and the flag stays unset.
+    A handler that Python did not install reads back as None, so it is restored as the default one.
+    """
     import signal
     import threading
 
     asked = threading.Event()
+    if threading.current_thread() is not threading.main_thread():
+        yield asked.is_set
+        return
 
     def ask(_sig, _frame) -> None:
         if asked.is_set():
@@ -1664,7 +1671,7 @@ def stop_on_interrupt():
     try:
         yield asked.is_set
     finally:
-        signal.signal(signal.SIGINT, before)
+        signal.signal(signal.SIGINT, signal.SIG_DFL if before is None else before)
 
 
 def _assignment(value: str) -> tuple[str, str]:
