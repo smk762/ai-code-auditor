@@ -157,6 +157,21 @@ def test_report_sums_results(env, tmp_path):
     assert row["model"] == MODEL and row["outcomes"] == {"gave_up": 1} and row["same_files"] == 0
 
 
+def test_a_session_without_a_seconds_figure_is_left_out_of_the_mean(env, tmp_path):
+    case = model_taste.cases(["r"], env)[0]
+    model_taste.replay(case, MODEL, output_dir=tmp_path, mirror=env,
+                       post=Router([_call("give_up", category="wrong_pack", message="the brief names no file")]))
+    timed = model_taste.result_path(tmp_path, MODEL, case.pack_id)
+    res = json.loads(timed.read_text())
+    res["seconds"] = 10.0
+    timed.write_text(json.dumps(res))
+    older = timed.with_name("older-session.json")
+    res.pop("seconds")
+    older.write_text(json.dumps(res))
+    (row,) = model_taste.report(tmp_path)
+    assert row["sessions"] == 2 and row["mean_seconds"] == 10.0
+
+
 def test_every_models_session_is_charged_on_its_own(env, tmp_path):
     from auditor.spend_ledger import get_ledger
 
