@@ -98,6 +98,23 @@ def test_without_a_local_file_the_defaults_apply_quietly(tmp_path: Path, monkeyp
     assert str(tmp_path) not in caplog.text and "no such file" in limits.source()
 
 
+def test_a_process_without_a_home_still_reads_its_limits(monkeypatch) -> None:
+    """A bare `docker run` of the image: no passwd entry, HOME=/ and no AI_AUDIT_HOST_HOME."""
+    monkeypatch.delenv(limits.LOCAL_ENV)
+    monkeypatch.delenv("AI_AUDIT_HOST_HOME", raising=False)
+    monkeypatch.setenv("HOME", "/")
+    assert limits.usd("spend.total_usd") == 190.0
+
+
+def test_a_local_file_that_is_a_broken_link_is_refused(tmp_path: Path, monkeypatch) -> None:
+    """A link out of the mounted directory (a dotfiles checkout) dangles in the API's container."""
+    link = tmp_path / "limits.yaml"
+    link.symlink_to(tmp_path / "dotfiles" / "limits.yaml")
+    monkeypatch.setenv(limits.LOCAL_ENV, str(link))
+    with pytest.raises(limits.LimitsError, match="links to a file"):
+        limits.load()
+
+
 def test_a_local_file_named_but_missing_is_warned_about(tmp_path: Path, monkeypatch, caplog) -> None:
     """A path set in .env reaches the API's container too, where only the default directory is mounted."""
     monkeypatch.setenv(limits.LOCAL_ENV, str(tmp_path / "elsewhere.yaml"))

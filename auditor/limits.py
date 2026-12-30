@@ -224,7 +224,12 @@ class LimitsError(ValueError):
 
 def local_path() -> Path:
     """This host's own spend caps, outside git; it need not exist."""
-    return Path(host_path(os.getenv(LOCAL_ENV, "").strip() or LOCAL_DEFAULT))
+    if named := os.getenv(LOCAL_ENV, "").strip():
+        return Path(host_path(named))
+    try:
+        return Path(host_path(LOCAL_DEFAULT))
+    except ValueError:  # no home (a bare `docker run`: HOME is "/"): no file there is normal, not a stop for every limit
+        return Path("/", LOCAL_DEFAULT.removeprefix("~/"))
 
 
 def paths() -> list[Path]:
@@ -290,6 +295,9 @@ def _read(path: Path, *, profile_copy: bool = False, local: bool = False) -> dic
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         if local:
+            if path.is_symlink():
+                raise LimitsError(f"{path}: can't read: it links to a file that isn't there (in a container only its "
+                                  "directory is mounted: use a plain file)") from None
             if os.getenv(LOCAL_ENV, "").strip():  # named on purpose, so missing is a mistake: a container without the mount
                 logger.warning("%s names %s, which isn't there: this host's spend caps are not applied (a container "
                                "needs it mounted at that path)", LOCAL_ENV, path)
