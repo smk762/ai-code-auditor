@@ -148,6 +148,15 @@ def test_a_model_the_scope_policy_does_not_list_never_gets_admin(api: TestClient
     assert _issue(api, tool="person", model="", scope="admin", confirm_admin=True)["scope"] == "admin"  # no model
 
 
+@pytest.mark.parametrize("agent", ["claude-opus-5.5", "claude-haiku-5-5", "gpt-9", "Claude-Opus-5.5:"])
+def test_a_model_id_given_as_the_tool_is_under_the_scope_policy(set_limits, agent: str) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "read"}})
+    cap = "read" if "haiku" in agent else "work"
+    with pytest.raises(ValueError, match=f"at most '{cap}'"):
+        agent_tokens.add(agent, "admin")
+    assert agent_tokens.listing() == []
+
+
 def test_a_work_token_is_issued_only_to_a_listed_model(api: TestClient, monkeypatch) -> None:
     """#933: agents were told only LISTED_MODELS may work packs, while any id could still be given a token."""
     monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)

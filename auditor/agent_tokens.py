@@ -389,6 +389,20 @@ def _model_key(model: str) -> str:
 UNLISTED_MODEL_SCOPE = "work"
 
 
+def _capped_model(agent: str) -> str:
+    """The model whose cap *agent* is under, "" for an id that names none. A model id given where the tool goes
+    (``claude-opus-5.5``) is that model; a listed model's tool (``claude-code``) is a tool, whatever it starts with."""
+    from auditor.providers import model_vendor_of
+
+    if is_job(agent):
+        return ""
+    if model := _model_key(model_of(agent)):
+        return model
+    tool = _model_key(agent.partition(":")[0])
+    tools = {aid.partition(":")[0] for _, aid, _ in LISTED_MODELS}
+    return tool if tool not in tools and model_vendor_of(tool) else ""
+
+
 def max_scope(agent: str) -> str:
     """The highest scope ``tokens.max_scope_by_model`` (config/limits.yaml) lets *agent*'s model hold: for a model it
     doesn't list, :data:`UNLISTED_MODEL_SCOPE`. An id that names no model (a person, a tool,
@@ -396,7 +410,7 @@ def max_scope(agent: str) -> str:
     from auditor import limits
 
     policy = {_model_key(m): s for m, s in limits.max_scope_by_model().items()}
-    model = "" if is_job(agent) else _model_key(model_of(agent))
+    model = _capped_model(agent)
     return policy.get(model, UNLISTED_MODEL_SCOPE) if model else SCOPES[-1]
 
 
