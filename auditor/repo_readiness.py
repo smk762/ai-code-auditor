@@ -1195,18 +1195,26 @@ def check_deps_pinned(tree: Tree, ctx: Ctx) -> Result:
         p = PurePosixPath(d)
         return any(str(q) in locks for q in (p, *p.parents))
 
-    py_locks, node_locks = dirs_with(_PY_LOCKS), dirs_with(_NODE_LOCKS)
+    def py_locked(d: str) -> bool:
+        """A Python lock beside *d*'s manifest, or one above it that names *d*: a workspace member or a path
+        dependency. Any other lock above holds what another project installs."""
+        p = PurePosixPath(d)
+        for q in (p, *p.parents):
+            for f in (str(q / name) for name in _PY_LOCKS if tree.has(str(q / name))):
+                if q == p or re.search(rf"""["'](?:\./)?{re.escape(str(p.relative_to(q)))}/?["']""", tree.text(f)):
+                    return True
+        return False
+
+    node_locks = dirs_with(_NODE_LOCKS)
     py_projects = dirs_with({"pyproject.toml", "setup.py", "setup.cfg"}) | {str(PurePosixPath(f).parent)
                                                                              for f in files if _REQ_RE.search(f)}
     node_projects = dirs_with({"package.json"})
     unpinned, unread, n = [], [], 0
     for d in sorted(py_projects):
         n += 1
-        if locked(d, py_locks):
-            continue
         reqs = [f for f in files if _REQ_RE.search(f) and str(PurePosixPath(f).parent) == d]
         try:
-            pinned = bool(reqs) and all(_requirements_file_pinned(tree, r) for r in reqs)
+            pinned = py_locked(d) or bool(reqs) and all(_requirements_file_pinned(tree, r) for r in reqs)
         except Unreadable as exc:
             unread.append(str(exc))
             continue
