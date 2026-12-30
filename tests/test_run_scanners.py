@@ -7,6 +7,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from conductor import scanners
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "security" / "run-scanners.sh"
 
@@ -88,6 +90,24 @@ def test_a_scanner_that_fails_without_output_leaves_no_clean_sarif(tmp_path: Pat
     assert "semgrep=2" in (out / "exit-codes.txt").read_text()
     for tool in ("gitleaks", "osv"):  # ran clean (osv 128: nothing to scan): the empty SARIF, not the stale one
         assert (out / f"{tool}.sarif").read_text().strip() == '{"version":"2.1.0","runs":[]}'
+
+
+def test_a_sarif_beside_a_failure_code_is_not_a_finished_scan(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-5451ae9d98: semgrep exits 2 on a broken rule and still writes a SARIF without results
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("semgrep", "gitleaks", "osv-scanner"):
+        exe = bin_dir / tool
+        exe.write_text((FAKE % tool).replace("exit 1\n", "exit 2\n") if tool == "semgrep" else FAKE % tool)
+        exe.chmod(0o755)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+    res = scanners.run_scanners(repo, tmp_path / "out")
+    assert "semgrep failed (exit 2)" in res.error
+    assert "gitleaks" not in res.error and "osv" not in res.error  # exit 1 is "found something", a finished scan
+    assert res.exit_codes["run-scanners"] == 1  # the script itself said the run failed
+    assert res.counts["semgrep"] == 1  # what it did find is kept
 
 
 def test_clean_scanners_exit_zero(tmp_path: Path) -> None:
