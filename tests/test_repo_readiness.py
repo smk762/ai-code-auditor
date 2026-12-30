@@ -713,6 +713,27 @@ def test_a_python_lock_above_a_project_covers_only_what_it_names(lock: dict, sta
         assert rr.check_deps_pinned(DictTree(pinned), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY)).status == PASS
 
 
+@pytest.mark.parametrize("lock", [
+    '[package.metadata]\nprovides-extras = ["docs"]\n',
+    '[[package]]\nname = "docs"\nsource = { registry = "https://pypi.org/simple" }\n',
+    '[[package]]\nname = "x"\ngroups = ["main", "docs"]\n',
+])
+def test_a_lock_that_uses_a_folders_name_for_something_else_does_not_cover_it(lock: str) -> None:
+    files = {"pyproject.toml": "", "uv.lock": lock, "docs/requirements.txt": "sphinx>=7\n"}
+    r = rr.check_deps_pinned(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == FAIL and "docs/ (python)" in r.detail
+
+
+@pytest.mark.parametrize("files", [
+    {"fn/requirements.txt": "a==1\n"},
+    {"fn/requirements.txt": "a>=1\n", "poetry.lock": '[package.source]\ntype = "directory"\nurl = "fn"\n'},
+])
+def test_an_unread_lock_above_does_not_hide_that_a_project_is_pinned(files: dict) -> None:
+    files = {"pyproject.toml": "", "uv.lock": None, **files}
+    r = rr.check_deps_pinned(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == PASS, r.detail
+
+
 # ── false failures fixed before they open packs (#545) ───────────────────────
 
 def test_ruff_run_by_ci_with_no_config_file_is_a_linter() -> None:
