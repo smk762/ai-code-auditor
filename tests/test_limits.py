@@ -160,6 +160,18 @@ def test_a_bad_value_is_a_config_error_at_load(tmp_path: Path, monkeypatch, text
         limits.load()
 
 
+@pytest.mark.parametrize("text", [
+    "validate.max_concurrent: 1\nvalidate:\n  max_concurrent: 2\n",
+    "validate:\n  max_concurrent: 2\nvalidate.max_concurrent: 1\n",
+    "spend.lanes:\n  audit_usd: 1\nspend:\n  lanes:\n    audit_usd: 2\n",
+])
+def test_a_limit_set_both_dotted_and_nested_is_refused_not_silently_overwritten(tmp_path: Path, monkeypatch,
+                                                                                 text: str) -> None:
+    _write(tmp_path, text, monkeypatch)
+    with pytest.raises(limits.LimitsError, match=r"(validate\.max_concurrent|spend\.lanes\.audit_usd) is set twice"):
+        limits.load()
+
+
 def test_a_moved_tag_limit_is_refused_naming_where_it_went(tmp_path: Path, monkeypatch) -> None:
     """#825: tag.trust_max_age_hours is merge policy now (config/autonomy.yaml). A line left here is refused, never
     read, and the error says where it went."""

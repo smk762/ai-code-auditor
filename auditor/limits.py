@@ -225,10 +225,10 @@ def _flatten(raw: Any, where: Path, prefix: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in raw.items():
         key = f"{prefix}{k}"
-        if isinstance(v, dict):
-            out.update(_flatten(v, where, key + "."))
-        else:
-            out[key] = v
+        flat = _flatten(v, where, key + ".") if isinstance(v, dict) else {key: v}
+        if twice := sorted(out.keys() & flat.keys()):  # a dotted key beside the nested one: neither is surely meant
+            raise LimitsError(f"{where}: {', '.join(twice)} is set twice, as a dotted key and nested: keep one")
+        out |= flat
     return out
 
 
