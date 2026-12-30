@@ -35,7 +35,7 @@ MERGE_POLICY: tuple[str, ...] = (
     # the server-side merge (#546 task 5): the route's gate and the grants it honours
     "auditor/server_merge.py", "auditor/merge_grants.py", "auditor/authority_log.py",
     # the landing queue (#2660): it merges what a person labelled, and its config says whose label counts
-    "auditor/landing_queue.py", "config/landing_queue.yaml",
+    "auditor/landing_queue.py", "auditor/landing_entries.py", "config/landing_queue.yaml",
     "auditor/fsutil.py",  # append_line: every row of the suspension and grant logs is written by it
     # the server-side tags (#608): the tag route's gate and the tag grants it honours
     "auditor/server_tag.py", "auditor/tag_grants.py",

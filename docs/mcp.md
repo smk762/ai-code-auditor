@@ -132,7 +132,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `merge_pr(repo, pr)`
 
-**Changes state (needs the token).** Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open, not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or every reason it refused; attribution says which agent your connection's token is. A refusal is the answer: don't work around it.
+**Changes state (needs the token).** Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open, not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, outcome queued (the landing queue tests it on dev and merges it: you're done, don't push to it or ask again), or every reason it refused; attribution says which agent your connection's token is. A refusal is the answer: don't work around it.
 
 ### `pack_feedback(pack_id, category, message, agent, copied_from, blocked_on)`
 
