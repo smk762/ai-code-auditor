@@ -234,6 +234,10 @@ class TokenRefused(Exception):
     """A known agent token that may not act: revoked, expired, or outside its scope."""
 
 
+class StoreUnreadable(TokenRefused):
+    """The token store is there and can't be read, so no agent token is known or accepted."""
+
+
 @dataclass(frozen=True)
 class Grant:
     agent: str
@@ -256,8 +260,12 @@ _cache: dict[str, Any] = {"key": None, "rows": []}
 def _parse(p: Path) -> list[dict[str, Any]]:
     """The store's rows. ValueError when the file isn't ``tokens:`` with a list of mappings: read as fewer rows (or
     none), a malformed file would turn auth off (:func:`configured`), and the next edit would write it back without
-    the entries it couldn't read. The message never quotes the file."""
-    data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    the entries it couldn't read. The message names the file and never quotes it."""
+    try:
+        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, ValueError) as exc:  # not YAML, not UTF-8, or an impossible date
+        # `from None`: these errors quote the file, and a traceback would show them
+        raise ValueError(f"agent token file {p} can't be read ({type(exc).__name__}); fix it by hand") from None
     if data is None:  # an empty file
         return []
     rows = None
@@ -275,16 +283,16 @@ def _load() -> list[dict[str, Any]]:
     except FileNotFoundError:
         return []
     except OSError as exc:  # there but unreadable (a directory it can't search): auth stays on, no token passes
-        raise TokenRefused(f"agent token file unreadable: {exc.__class__.__name__}") from exc
+        raise StoreUnreadable(f"agent token file unreadable: {exc.__class__.__name__}") from exc
     key = (str(p), st.st_mtime_ns, st.st_size)
     with _cache_lock:
         if _cache["key"] == key:
             return _cache["rows"]
     try:
         rows = _parse(p)
-    except (OSError, yaml.YAMLError, ValueError) as exc:  # ValueError: malformed, or not UTF-8
+    except (OSError, ValueError) as exc:
         # An unreadable file must not open the API: no agent token is accepted until it is fixed.
-        raise TokenRefused(f"agent token file unreadable: {exc.__class__.__name__}") from exc
+        raise StoreUnreadable(f"agent token file unreadable: {exc.__class__.__name__}") from exc
     with _cache_lock:
         _cache.update(key=key, rows=rows)
     return rows
@@ -310,12 +318,20 @@ def _when(v: Any) -> datetime | None:
 
 def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
     """The grant for *token*, None when it is no agent token. Raises TokenRefused when it is one that may not
-    act at all (revoked or expired)."""
+    act at all (revoked or expired), and StoreUnreadable for any token but the shared one when the store can't be
+    read: a broken store refuses agents, not the person who has to fix it."""
     if not token or not token.strip():
         return None
     h = digest(token)
     now = now or datetime.now(UTC)
-    for row in _load():
+    try:
+        rows = _load()
+    except StoreUnreadable:
+        shared = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
+        if shared and secrets.compare_digest(h, digest(shared)):
+            return None
+        raise
+    for row in rows:
         if not secrets.compare_digest(str(row.get("sha256") or ""), h):
             continue
         if _when(row.get("revoked")):

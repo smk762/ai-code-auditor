@@ -2599,8 +2599,6 @@ def _run_agent_token(args: argparse.Namespace) -> None:
                   f"working at {new['old_revoked_at']}. This is the only time the new token is shown", file=sys.stderr)
             return
         rows, old = agent_tokens.listing(), agent_tokens.unlisted_holders()
-    except yaml.YAMLError as exc:  # the type only: its message quotes the file
-        raise SystemExit(f"agent-token: {agent_tokens.path()} is not YAML ({type(exc).__name__}); fix it by hand") from None
     except ValueError as exc:
         raise SystemExit(f"agent-token: {exc}") from exc
     if args.json:

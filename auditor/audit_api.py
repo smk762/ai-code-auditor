@@ -441,15 +441,11 @@ _PERSON_ONLY = {"X-Person-Only": "1"}
 
 
 def _agent_grant(x_api_token: str | None) -> Grant | None:
-    """The grant of the agent token given, None when it is no agent's. The shared token is known before the store is
-    read, so a store no one can read refuses agents (401) and not the person who has to fix it."""
+    """The grant of the agent token given, None when it is no agent's; 401 for one that may not act."""
     from auditor import agent_tokens
 
-    given, shared = (x_api_token or "").strip(), os.getenv("AI_AUDIT_API_TOKEN", "").strip()
-    if shared and _secret_equal(given, shared):
-        return None
     try:
-        return agent_tokens.resolve(given)
+        return agent_tokens.resolve(x_api_token or "")
     except agent_tokens.TokenRefused as exc:
         action_log.refuse("token_refused")
         raise HTTPException(status_code=401, detail=str(exc)) from exc
