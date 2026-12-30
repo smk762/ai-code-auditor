@@ -753,6 +753,25 @@ def test_an_agent_box_refusing_sessions_is_one_alert_until_one_runs_there(tmp_pa
     assert add("07:00", "b", box="n", refused=True) == []  # the provider turned it away, so the box had started it
 
 
+def test_a_boxed_local_session_clears_the_box_alert_by_its_tokens(tmp_path: Path) -> None:
+    """A local model's session costs nothing, so its tokens are what says the box started it."""
+    d = tmp_path / "pack_loop"
+    d.mkdir()
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+
+    def add(at: str, **kw) -> list[str]:
+        row = {"started_at": f"2026-12-20T{at}:00+00:00", "repo": "a", "model": "ollama/qwen3.6:35b", "cost_usd": 0.0, **kw}
+        with (d / "ci-2026-12-20.jsonl").open("a") as fh:
+            fh.write(json.dumps(row) + "\n")
+        return list(_fails(watchdog.check_refusals(output_dir=tmp_path, now=now)))
+
+    no = {"box_refused": True, "error": "BoxRefused: docker network"}
+    add("01:00", **no)
+    assert add("02:00", **no) == ["refusals:box"]
+    assert add("03:00", box="n", tokens={"input": 0, "output": 0}) == ["refusals:box"]  # nothing says it started
+    assert add("04:00", box="n", tokens={"input": 900, "output": 40}) == []
+
+
 @pytest.mark.parametrize("last", [
     {"outage": "spending_cap", "ended_night": "spending_cap"},  # a pack's session
     {"url": "u/1"}])  # a PR's: its line names no outage
