@@ -105,7 +105,12 @@ REDEFINED: dict[str, tuple[tuple[datetime, str], ...]] = {
         (datetime(2026, 12, 31, tzinfo=UTC), "precision_family"),
     ),
     # #753: the same defect only
-    "trust.regressed": ((datetime(2026, 12, 12, 6, 29, tzinfo=UTC), "rate x its measured same-defect share"),),
+    "trust.regressed": (
+        (datetime(2026, 12, 12, 6, 29, tzinfo=UTC), "rate x its measured same-defect share"),
+        # Pack 2597140e05: a merge review's re-report is dated by the commit it read, not by when it ran. The time is a
+        # few days after this was written: a new-style reading taken before it is live only waits.
+        (datetime(2027, 1, 3, tzinfo=UTC), "rate by commit read x its measured same-defect share"),
+    ),
 }
 
 

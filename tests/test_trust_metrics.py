@@ -907,6 +907,49 @@ def test_what_came_back_on_a_pack_dated_by_its_run_is_counted_apart() -> None:
     assert m["rate"] == round(2 / 3, 4)  # in no rate: the run-dated return still counts
 
 
+def test_a_merge_review_is_dated_by_the_commit_it_read() -> None:
+    """By the commit the audit log names; before that log, by dev's tip when the run started."""
+    start = int(T0.timestamp())
+    h = tm.DevHistory(arrival={"old": T0 - timedelta(hours=5), "side": T0 - timedelta(hours=1),
+                               "tip": T0 - timedelta(hours=1), "next": T0 + timedelta(hours=1)},
+                      arrived_via={"old": "old", "side": "tip", "tip": "tip", "next": "next"})
+    packs = [pack("logged", kind="diff_audit", detected=3, run=f"merge-x-{start}-0a1b2c3d"),
+             pack("before-the-log", kind="diff_audit", detected=3, run=f"merge-x-{start}"),
+             pack("older-than-dev", kind="diff_audit", detected=3, run=f"merge-x-{start - 86400}"),
+             pack("by-hand", kind="diff_audit", detected=3, run="diff-x-20261201"),
+             pack("scan", detected=3, run="nightly-1"),
+             pack("no-mirror", kind="diff_audit", detected=3, run=f"merge-y-{start}", repo="y")]
+    got = tm.review_read_times(packs, {"x": h}, [{"run_id": f"merge-x-{start}-0a1b2c3d", "repo": "x", "after": "old"}])
+    assert got == {"logged": T0 - timedelta(hours=5), "before-the-log": T0 - timedelta(hours=1),
+                   "older-than-dev": None, "by-hand": None}  # "no-mirror" is not answered for: nothing was looked up
+
+
+def _fixed_then_reviewed() -> list[tm.PackView]:
+    return [pack("a", title="Timeout missing on outbound call", status="resolved", history=[("resolved", 10, PYTEST)]),
+            pack("a2", title="Timeout missing on outbound call here", kind="diff_audit", detected=12, run="merge-x-1")]
+
+
+def test_a_rereport_that_read_the_code_before_the_fix_is_not_a_return() -> None:
+    """The review finished two hours after the fix; what decides is whether the code it read had the fix."""
+    later = [scan("s2", 20)]
+    before = tm.recurrence_metric(_fixed_then_reviewed(), later, read_at={"a2": T0 + timedelta(hours=9)})
+    assert (before["observed"], before["regressed"], before["undated"], before["run_dated"]) == (1, 0, 0, 0)
+    after = tm.recurrence_metric(_fixed_then_reviewed(), later, read_at={"a2": T0 + timedelta(hours=11)})
+    assert (after["observed"], after["regressed"], after["undated"], after["run_dated"]) == (1, 1, 0, 0)
+
+
+def test_an_undatable_rereport_is_reported_and_in_no_rate() -> None:
+    packs = [*_fixed_then_reviewed(),
+             pack("b", title="Token compared with ==", path="/m/x/b.py", status="resolved", history=[("resolved", 10, PYTEST)]),
+             pack("b2", title="Secret equality check", path="/m/x/b.py", kind="diff_audit", detected=12, run="merge-x-1",
+                  recurrence_of="b")]
+    m = tm.recurrence_metric(packs, [scan("s2", 20)], read_at={"a2": None, "b2": None})
+    assert (m["observed"], m["regressed"], m["undated"], m["rate"]) == (2, 0, 2, 0.0)
+    # a mirror that couldn't be read answers for no pack: the returns stay in, dated by their run
+    m = tm.recurrence_metric(packs, [scan("s2", 20)], read_at={})
+    assert (m["regressed"], m["undated"], m["run_dated"]) == (2, 0, 2)
+
+
 def test_a_rereport_closed_wontfix_is_a_dispute_not_a_regression() -> None:
     """The scanner said it came back and whoever closed the re-report said it didn't: a disagreement."""
     fixed = [("resolved", 2, PYTEST)]
