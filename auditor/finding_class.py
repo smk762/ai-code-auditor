@@ -67,9 +67,14 @@ def load_taxonomy(path: str | Path = CONFIG) -> Taxonomy:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     classes = []
     for c in data.get("classes") or []:
+        raw_title = c.get("title")
+        if raw_title is None:
+            raw_title = []
+        elif not isinstance(raw_title, list):
+            raise ValueError(f"class {c['id']!r} title must be a list of regex strings, got {type(raw_title).__name__}")
         classes.append(FindingClass(
             id=str(c["id"]), description=str(c.get("description") or ""), guard=str(c.get("guard") or "none"),
-            cwe=c.get("cwe"), title=[re.compile(p, re.IGNORECASE) for p in c.get("title") or []],
+            cwe=c.get("cwe"), title=[re.compile(p, re.IGNORECASE) for p in raw_title],
             guard_scope=" ".join(str(c.get("guard_scope") or "").split()),
         ))
     ids = [c.id for c in classes]

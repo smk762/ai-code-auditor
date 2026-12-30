@@ -174,3 +174,10 @@ def test_zero_byte_is_classed_by_what_happens(title: str, cls: str) -> None:
     # A bare 'zero-byte' is an edge input, not a swallowed error: only an explicit swallow verb
     # makes it silent_failure, so a crash falls to unhandled_error (config/finding_classes.yaml).
     assert fc.classify(title).cls == cls
+
+
+def test_load_taxonomy_rejects_scalar_title(tmp_path: Path) -> None:
+    bad = tmp_path / "classes.yaml"
+    bad.write_text("classes:\n  - id: bad\n    title: password\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="title"):
+        fc.load_taxonomy(bad)
