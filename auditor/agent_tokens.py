@@ -253,6 +253,19 @@ _cache_lock = threading.Lock()
 _cache: dict[str, Any] = {"key": None, "rows": []}
 
 
+def _parse(p: Path) -> list[dict[str, Any]]:
+    """The store's rows. ValueError when the file isn't ``tokens:`` with a list of mappings: read as fewer rows (or
+    none), a malformed file would turn auth off (:func:`configured`), and the next edit would write it back without
+    the entries it couldn't read. The message never quotes the file."""
+    data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    if data is None:  # an empty file
+        return []
+    rows = (data.get("tokens") if data.get("tokens") is not None else []) if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ValueError(f"agent token file {p} is malformed: want `tokens:` with a list of mappings; fix it by hand")
+    return rows
+
+
 def _load() -> list[dict[str, Any]]:
     p = path()
     try:
@@ -266,11 +279,10 @@ def _load() -> list[dict[str, Any]]:
         if _cache["key"] == key:
             return _cache["rows"]
     try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError) as exc:
+        rows = _parse(p)
+    except (OSError, yaml.YAMLError, ValueError) as exc:  # ValueError: malformed, or not UTF-8
         # An unreadable file must not open the API: no agent token is accepted until it is fixed.
         raise TokenRefused(f"agent token file unreadable: {exc.__class__.__name__}") from exc
-    rows = [r for r in (data.get("tokens") or []) if isinstance(r, dict)]
     with _cache_lock:
         _cache.update(key=key, rows=rows)
     return rows
@@ -355,8 +367,7 @@ def _rows_for_edit() -> list[dict[str, Any]]:
     p = path()
     if not p.exists():
         return []
-    return [dict(r) for r in (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get("tokens") or []
-            if isinstance(r, dict)]
+    return [dict(r) for r in _parse(p)]
 
 
 def _record(action: str, row: dict[str, Any], by: str, **extra: Any) -> None:

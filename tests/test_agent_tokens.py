@@ -211,6 +211,33 @@ def test_agent_tokens_alone_turn_auth_on(tmp_path: Path, monkeypatch) -> None:
     assert c.post("/audit/packs/pack-a/status", json={"status": "open"}).status_code == 401
 
 
+@pytest.mark.parametrize("content", [
+    b"\xff\xfe", b"- x\n", b"just text\n", b"tokens: {a: 1}\n", b"tokens: [oops]\n",
+    b"tokens:\n- {agent: cursor, scope: work}\n- oops\n",
+], ids=["not utf-8", "a list", "a string", "tokens is a mapping", "no entry is a mapping", "one entry is not"])
+def test_a_malformed_token_file_keeps_auth_on_and_is_never_written_over(content: bytes) -> None:
+    """A store that isn't `tokens:` with a list of mappings refuses every agent token, as an unreadable one does; it
+    doesn't count as "no tokens", and an edit leaves it for a person instead of dropping what it can't read."""
+    p = agent_tokens.path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(content)
+    assert agent_tokens.configured() is True
+    with pytest.raises(agent_tokens.TokenRefused):
+        agent_tokens.resolve("aat_x")
+    with pytest.raises(ValueError):
+        agent_tokens.add("cursor", "work")
+    assert p.read_bytes() == content
+
+
+@pytest.mark.parametrize("content", ["", "{}\n", "tokens:\n", "tokens: []\n"])
+def test_an_empty_token_file_holds_no_tokens(content: str) -> None:
+    p = agent_tokens.path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content)
+    assert agent_tokens.configured() is False and agent_tokens.resolve("aat_x") is None
+    assert agent_tokens.resolve(agent_tokens.add("cursor", "work")).agent == "cursor"
+
+
 def test_an_unreadable_token_file_opens_nothing(api: TestClient) -> None:
     agent_tokens.path().parent.mkdir(parents=True, exist_ok=True)
     agent_tokens.path().write_text("tokens: [unclosed")
