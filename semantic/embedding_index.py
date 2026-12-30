@@ -59,8 +59,10 @@ def _hash_embedding(text: str, dim: int = DIM) -> list[float]:
 def _vector(body: Any) -> list[float]:
     """The first embedding in an endpoint's answer, or an empty list when the answer holds none that can be read."""
     try:
-        return [float(v) for v in body["data"][0]["embedding"]]
-    except (KeyError, IndexError, TypeError, ValueError):
+        got = body["data"][0]["embedding"]
+        # a list only: iterating an object or a string would read its keys or characters as a vector
+        return [float(v) for v in got] if isinstance(got, list) else []
+    except (KeyError, IndexError, TypeError, ValueError, OverflowError):
         return []
 
 

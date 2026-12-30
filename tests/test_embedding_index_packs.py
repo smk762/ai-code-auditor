@@ -174,7 +174,8 @@ def test_remote_embedder_does_not_retry_non_transport_errors(tmp_path: Path, mon
 
 @pytest.mark.parametrize("body", [
     ValueError("not JSON"), [], {"data": {}}, {"data": [{"embedding": [None, 1.0]}]}, {"data": [{"embedding": ["x"]}]},
-    {"data": [{"embedding": 3}]}])
+    {"data": [{"embedding": 3}]}, {"data": [{"embedding": {"0": 0.1, "1": 0.2, "2": 0.3, "3": 0.4}}]},
+    {"data": [{"embedding": "1234"}]}, {"data": [{"embedding": [10 ** 400, 1.0]}]}])
 def test_an_answer_without_a_readable_vector_is_reported_not_raised(tmp_path: Path, monkeypatch, body: object) -> None:
     class Answer(_Resp):
         def json(self) -> object:
