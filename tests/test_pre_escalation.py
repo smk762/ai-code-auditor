@@ -1881,3 +1881,37 @@ def test_a_pinned_model_is_read_whether_the_pin_is_an_object_or_a_mapping() -> N
         assert pre_escalation.pinned_senior_model(cfg) == ("claude-opus-5-5", "low")
     default = (pre_escalation.DEFAULT_SENIOR_MODEL, pre_escalation.DEFAULT_SENIOR_EFFORT)
     assert pre_escalation.pinned_senior_model(SimpleNamespace(pinned={"chancellor": None})) == default
+
+
+def test_can_tier_up_does_not_match_foreign_owner_by_bare_repo_name(tmp_path: Path, monkeypatch) -> None:
+    from auditor import agent_pack, merge_poll, opened_pr_log
+
+    log_path = opened_pr_log.path(tmp_path)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text(
+        json.dumps({"kind": "record", "repo": "argus-cortex", "pr": 77, "agent": "claude-code:claude-opus-5.5",
+                    "head": "a" * 40, "at": "2026-12-20T00:00:00+00:00", "pack_backed": True}) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(merge_poll, "list_poll_targets", lambda: [("argus-cortex", "smk762/argus-cortex")])
+    monkeypatch.setattr(agent_pack, "load_pack", lambda _out, pid: {"work_item_id": pid})
+
+    # Our own owner/repo IS matched as opened outside the loop
+    ok_own, reason_own = pre_escalation.can_tier_up(
+        tmp_path,
+        pr_url="https://github.com/smk762/argus-cortex/pull/77",
+        author="claude-code:claude-sonnet-5.6",
+        model="claude-sonnet-5.6",
+        pack_ids=["pack-argus-cortex-1"],
+    )
+    assert ok_own is False and "interactive agent" in reason_own
+
+    # A different owner sharing the bare repo name must NOT match argus-cortex's opened_pr_log entry
+    ok_foreign, reason_foreign = pre_escalation.can_tier_up(
+        tmp_path,
+        pr_url="https://github.com/someone-else/argus-cortex/pull/77",
+        author="claude-code:claude-sonnet-5.6",
+        model="claude-sonnet-5.6",
+        pack_ids=["pack-argus-cortex-1"],
+    )
+    assert ok_foreign is True, reason_foreign
