@@ -1717,6 +1717,8 @@ def _refuse_plain_http_base(command: str, base: str) -> None:
     *base*: its sessions send theirs with their own tools, where no client of ours can refuse."""
     from auditor import http_credential
 
+    if base and "://" not in base:
+        base = f"http://{base}"  # curl reads a bare host:port as plain http, so judge it as that
     try:
         http_credential.check(base, what="an agent's token")
     except http_credential.CredentialRefused as exc:

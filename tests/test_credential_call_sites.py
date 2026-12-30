@@ -72,9 +72,10 @@ def test_the_audit_api_clients_keep_their_token_from_a_plain_http_base(nothing_s
     assert nothing_sent == []
 
 
+@pytest.mark.parametrize("base", [LAN, "192.0.2.10:8765"])  # no scheme: curl sends it as plain http
 @pytest.mark.parametrize("argv", [["pack-loop", "--limit", "1", "--budget-usd", "1"], ["pr-scanner"], ["merge-bot"]])
 def test_a_command_whose_agents_send_a_token_refuses_to_start_at_a_plain_http_base(
-        argv: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        argv: list[str], base: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import cli
     from auditor import merge_bot, pack_loop, pr_scanner
 
@@ -83,7 +84,7 @@ def test_a_command_whose_agents_send_a_token_refuses_to_start_at_a_plain_http_ba
 
     for module, name in ((pack_loop, "run"), (pack_loop, "preflight"), (merge_bot, "run"), (pr_scanner, "scan")):
         monkeypatch.setattr(module, name, started)
-    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", LAN)
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", base)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr("sys.argv", ["ai-audit", *argv])
     with pytest.raises(SystemExit, match="not sent over plain http to 192.0.2.10:8765"):
