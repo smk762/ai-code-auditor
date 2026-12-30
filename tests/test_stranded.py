@@ -586,3 +586,15 @@ def test_commits_and_branches_without_a_pr_in_the_primary_checkout_block(repo: P
     _commit(repo, "detached.py")
     det = st.hook(_stop(tmp_path, repo, {"command": "git commit -qm detached"}, session_id="det"), pr_lookup=no_pr)
     assert det and "detached HEAD were never pushed" in det["reason"]
+
+
+def test_subshell_cd_and_pushd_are_not_attributed_to_main_checkout(tmp_path: Path, repo: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "feat/other-session")
+    _commit(repo, "other.py")
+    for cmd in (
+        "(cd /tmp/other && git commit -qm x)",
+        "$(cd /tmp/other && git commit -qm x)",
+        "{ cd /tmp/other; git commit -qm x; }",
+        "pushd /tmp/other && git commit -qm x",
+    ):
+        assert st.hook(_stop(tmp_path, repo, {"command": cmd}, session_id="sub"), pr_lookup=no_pr) is None, cmd
