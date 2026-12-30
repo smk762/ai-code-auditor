@@ -158,6 +158,14 @@ def test_a_model_id_given_as_the_tool_is_under_the_scope_policy(set_limits, agen
     assert agent_tokens.listing() == []
 
 
+@pytest.mark.parametrize("listed, cap", [("read", "read"), ("work", "work"), ("admin", "work")])
+def test_a_dated_snapshot_never_holds_more_than_its_model(set_limits, listed: str, cap: str) -> None:
+    """A snapshot of a model capped at read got work; one of a model listed at admin still needs its own line."""
+    set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": listed}})
+    for agent in ("claude-code:claude-haiku-5.5-20261001", "claude-haiku-5-5-20261001"):
+        assert agent_tokens.max_scope(agent) == cap, agent
+
+
 def test_a_work_token_is_issued_only_to_a_listed_model(api: TestClient, monkeypatch) -> None:
     """#933: agents were told only LISTED_MODELS may work packs, while any id could still be given a token."""
     monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)

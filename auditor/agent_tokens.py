@@ -387,11 +387,13 @@ def _model_key(model: str) -> str:
 
 # A new or misspelt model id gets no more than this: ``admin`` takes its own line in tokens.max_scope_by_model
 UNLISTED_MODEL_SCOPE = "work"
+_SNAPSHOT_RE = re.compile(r"-\d{8}$")  # a dated snapshot of a model: claude-haiku-5-5-20261001
 
 
 def _capped_model(agent: str) -> str:
     """The model whose cap *agent* is under, "" for an id that names none. A model id given where the tool goes
-    (``claude-opus-5.5``) is that model; a listed model's tool (``claude-code``) is a tool, whatever it starts with."""
+    (``claude-opus-5.5``) is that model; a listed model's tool (``claude-code``) is a tool, whatever it starts with.
+    Any other tool named like a maker's models (``gemini-cli``) is read as a model: ``admin`` takes its own line too."""
     from auditor.providers import model_vendor_of
     from auditor.trailers import canonical_model
 
@@ -408,13 +410,18 @@ def _capped_model(agent: str) -> str:
 
 def max_scope(agent: str) -> str:
     """The highest scope ``tokens.max_scope_by_model`` (config/limits.yaml) lets *agent*'s model hold: for a model it
-    doesn't list, :data:`UNLISTED_MODEL_SCOPE`. An id that names no model (a person, a tool,
-    the host's jobs, which :func:`add` keeps to ``work``) has no cap here."""
+    doesn't list, :data:`UNLISTED_MODEL_SCOPE`, or its model's own cap when it is a dated snapshot of one capped lower.
+    An id that names no model (a person, a tool, the host's jobs, which :func:`add` keeps to ``work``) has no cap
+    here."""
     from auditor import limits
 
     policy = {_model_key(m): s for m, s in limits.max_scope_by_model().items()}
     model = _capped_model(agent)
-    return policy.get(model, UNLISTED_MODEL_SCOPE) if model else SCOPES[-1]
+    if not model:
+        return SCOPES[-1]
+    if model in policy:
+        return policy[model]
+    return min(UNLISTED_MODEL_SCOPE, policy.get(_SNAPSHOT_RE.sub("", model), UNLISTED_MODEL_SCOPE), key=SCOPES.index)
 
 
 def check_scope(agent: str, scope: str) -> None:
