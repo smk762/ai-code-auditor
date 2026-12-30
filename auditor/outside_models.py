@@ -40,6 +40,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import quote
 
 import requests
 
@@ -170,11 +171,9 @@ class OutsideClient:
                 # a read timeout after the request went out: the provider may have generated and billed the
                 # whole reply. Charge the worst case now, as the retry that follows can't tell us what it cost.
                 if paid and not isinstance(exc, requests.ConnectTimeout):
-                    try:
-                        get_ledger().record(self.lane, self.model, int(len(system + user) / 3.5), max_tokens,
-                                            note=f"{note} (timed out, worst case)")
-                    except Exception:
-                        logger.exception("spend ledger record failed")
+                    get_ledger().record_usage_or_refuse(
+                        self.lane, self.model, {"input_tokens": int(len(system + user) / 3.5), "output_tokens": max_tokens},
+                        note=f"{note} (timed out, worst case)")
                 raise
             resp.raise_for_status()
             return resp.json()
@@ -192,11 +191,9 @@ class OutsideClient:
                              "input_tokens": 0, "output_tokens": 0, "cost": 0.0}
             tin, tout = billed_tokens(data.get("usage") or {})
             self.last.update(input_tokens=tin, output_tokens=tout, cost=cost_usd(self.model, tin, tout))
-            try:
-                # the full id, as check and hold get it: the bare name can lose the provider (and its free tier)
-                get_ledger().record(self.lane, self.model, tin, tout, note=note)
-            except Exception:
-                logger.exception("spend ledger record failed")
+            # the full id, as check and hold get it: the bare name can lose the provider (and its free tier)
+            get_ledger().record_usage_or_refuse(self.lane, self.model, {"input_tokens": tin, "output_tokens": tout},
+                                                note=note)
         choices = data.get("choices") or [{}]
         text = str((choices[0].get("message") or {}).get("content") or "")
         finish = choices[0].get("finish_reason")
@@ -302,7 +299,7 @@ class GeminiBatches:
         """The id of the batch sent as *name*, or "" when the API lists none. Raises when it can't be listed."""
         token = ""
         for _ in range(20):
-            url = f"{GEMINI}/batches?pageSize=100{f'&pageToken={token}' if token else ''}"
+            url = f"{GEMINI}/batches?pageSize=100{f'&pageToken={quote(token, safe="")}' if token else ''}"
             page = _answer(partial(self._get or requests.get, url, headers=self._headers(), timeout=300),
                            "gemini batches")
             for op in page.get("operations") or []:
