@@ -1599,6 +1599,58 @@ def test_a_failed_release_keeps_the_worktree_for_recover(tmp_path, monkeypatch):
     assert not released and not removed  # recover() finds the worktree next run and retries
 
 
+@pytest.mark.parametrize("answer, freed", [([], True), (None, False), ([{"url": "https://github.com/o/r/pull/7"}], False)])
+def test_a_claim_is_freed_only_when_github_says_the_session_opened_no_pr(tmp_path, monkeypatch, answer, freed):
+    """GitHub not answering (None, or a row that can't be read) read as "no PR": the claim was released, and another
+    agent could start on a pack whose PR was open."""
+    released, removed = [], []
+
+    class FakeApi:
+        base = "http://x"
+
+        def handoff(self, _repo, pid):
+            return {"ids": [pid], "prompt": "do it"}
+
+        def release(self, pid, current, note):
+            released.append((pid, current))
+
+    monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
+    monkeypatch.setattr(pack_loop, "run_session", lambda *_a, **_k: {"total_cost_usd": 0.1, "num_turns": 2, "result": "x"})
+    monkeypatch.setattr(pack_loop, "session_metrics", lambda _p: ({}, []))
+    monkeypatch.setattr(pack_loop.agent_box, "branch_prs", lambda *_a, **_k: answer)
+    monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *a: removed.append(a) or True)
+    monkeypatch.setattr("auditor.agent_pack.load_pack", lambda _o, _pid: {"status": "in_progress"})
+    o = pack_loop.work_one(_p(), api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7)
+    assert o.pr_url == "" and bool(released) is freed and bool(removed) is freed
+    assert ("claim kept" in o.error) is not freed
+
+
+def test_an_unanswered_pr_lookup_is_not_the_sessions_miss(tmp_path, monkeypatch):
+    """The session ran and gave its verdict: GitHub failing to answer afterwards mustn't help end its provider's night."""
+    from auditor import fix_loop
+
+    released = []
+
+    class FakeApi:
+        base = "http://x"
+
+        def handoff(self, _repo, pid):
+            return {"ids": [pid], "prompt": "do it"}
+
+        def release(self, pid, current, note):
+            released.append(pid)
+
+    res = {"num_turns": 2, "result": "RESULT: unverified", "is_error": False}
+    monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
+    monkeypatch.setattr(fix_loop, "run_pack", lambda **_k: res)
+    monkeypatch.setattr(pack_loop.agent_box, "branch_prs", lambda *_a, **_k: None)
+    monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
+    monkeypatch.setattr("auditor.agent_pack.load_pack", lambda _o, _pid: {"status": "in_progress"})
+    o = pack_loop.work_one(_p(), api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7,
+                           model="grok-4.7")
+    assert not released and "claim kept" in o.error and o.decided
+
+
 def test_recover_keeps_the_worktree_until_its_claim_is_released(tmp_path, monkeypatch):
     import subprocess
 
@@ -3035,6 +3087,7 @@ def test_only_an_open_raised_pack_has_its_closed_attempt_cleared_before_its_sess
     ("before", "later", False),  # the worktree is older than the claim: someone else holds that
     ("never", "later", False),  # also when no attempt ever opened a PR
     ("unreadable", "later", False),  # or GitHub can't say
+    ("unreadable", "now", False),  # also when the claim is the dead session's: asked again next run
     ("never", "now", True),
     ("never", "stale", True),  # an abandoned claim: kept, the empty worktree would hold the pack for good
 ])
