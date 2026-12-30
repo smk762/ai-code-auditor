@@ -315,7 +315,7 @@ def structure_block(repo) -> str:
         if len(text) > MAX_FILE_CHARS:
             continue
         s = file_structure(f, text)
-        if not (s["imports"] or s["exports"] or s["top_level"]):
+        if not (s["imports"] or s.get("lazy_imports") or s["exports"] or s["top_level"]):
             continue
         facts.append(f"\n### {rel(f, root)}")
         if s["imports"]:
@@ -448,7 +448,7 @@ def load_notes(repo) -> list[dict]:
                 # Notes are UTF-8 JSON. A locale encoding would misread a cache file; a bad byte
                 # raises UnicodeDecodeError (a ValueError) and is skipped with the other malformed notes.
                 note = json.loads(p.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):  # RecursionError: a deeply nested document
                 note = None
             if not _complete_note(note):
                 # Truncated, unreadable, or incomplete (null, a list, {}, missing fields): one

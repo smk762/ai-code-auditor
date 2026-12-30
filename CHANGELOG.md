@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pack loop:** packs another session claimed or closed while the loop ran no longer end a provider's night. The
+  hand-off's refusal counted as a session without a decision, and a few in a row stopped a provider that was working.
+  Such a pack no longer uses up a place under the run's caps either.
 - **validate_patch:** a failing test's message was read as a run timeout when it said "timed out". A run is now timed
   out only when it was killed at its limit. The timeout circuit and the fix loop still go by the text.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
@@ -101,7 +104,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory and commit a repo is read at, whose token the evidence sweep sends, which model an
   agent is, what counts as code or as a finding that came back). A test now fails when a gate imports a module
   that is neither protected nor reviewed. A repo's `Dockerfile` and compose files wait too: this repo's say what the API
-  runs with. So do the seccomp profile, install script and semgrep files those two use.
+  runs with. So do the seccomp profile, install script and semgrep files those two use,
+  `uv.lock` (in every repo), the geo files, and the web and agent-box images.
 - **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
   one validation per PR.
 

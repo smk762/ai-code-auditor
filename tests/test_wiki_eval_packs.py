@@ -203,6 +203,7 @@ def _full_note(path: str) -> dict:
                              "dependencies": [], "path": "app.py", "lines": 1}),
                  id="interfaces-not-strings"),
     pytest.param(b"\xff", id="not-utf8"),
+    pytest.param("[" * 200_000, id="nested-too-deep"),  # RecursionError, which is no ValueError
 ])
 def test_json_that_is_not_a_full_note_is_skipped(we, repo, tmp_path: Path, monkeypatch, capsys,
                                                  payload) -> None:

@@ -65,6 +65,11 @@ MERGE_POLICY: tuple[str, ...] = (
     "compose.yaml", "compose.yml", "compose.override.yaml", "compose.override.yml",
     # the files those two take the container's syscall rules, its dependency install and its semgrep from
     "docker/seccomp-userns.json", "docker/semgrep.sh", "docker/semgrep-requirements.txt", "scripts/install_locked.sh",
+    # what the images are built from: the API's locked dependencies and geo tools, the web image and the proxy rules it
+    # sends requests to the API by, the agent box and its egress proxy. "uv.lock" is each repo's own, at its root
+    "uv.lock", "docker/geo/geo-linux-64.lock", "docker/geo/proj-grids.sha256", "docker/geo/wrap.sh",
+    "web/dockerfile", "web/nginx.conf", "web/nginx-headers.conf", "web/nginx-proxy.conf",
+    "docker/agent-box/dockerfile", "docker/agent-box/proxy.dockerfile",
     # which GitHub repo a merge or a tag acts on, from the name its grant covers (merge_trust.github_slug)
     "auditor/merge_poll.py", "conductor/mirrors.py", "config/repo_mirrors.yaml",
     # which directory reverts and readiness are read from, and which commit in it says that CI runs the tests

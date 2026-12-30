@@ -1116,14 +1116,14 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     for _, row in sorted(rows, key=lambda r: r[0]):
         pick = row["pick"] if isinstance(row.get("pick"), dict) else {}
         repo = str(row.get("repo") or pick.get("repo") or "")
+        tokens = row["tokens"] if isinstance(row.get("tokens"), dict) else {}
         if row.get("box_refused"):
             boxed.setdefault(repo, []).append(row)
-        elif row.get("box") and (row.get("cost_usd") or row.get("refused")):  # it started, whatever became of it
+        elif row.get("box") and (row.get("cost_usd") or row.get("refused") or any(tokens.values())):  # it started, whatever became of it
             boxed.pop(repo, None)
         model = str(row.get("model") or MODEL)
         local = provider_of(model) == LOCAL
         run = runs.setdefault(LOCAL if local else account_of(model), [])
-        tokens = row["tokens"] if isinstance(row.get("tokens"), dict) else {}
         if _ended_night(row) or row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
             run.append(row)
         elif worked_usd(row) or local and any(tokens.values()):  # it answered: that clears the provider, and of a model that failed only itself
