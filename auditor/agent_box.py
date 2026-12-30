@@ -56,7 +56,7 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from auditor import agent_tokens, merge_app
+from auditor import agent_tokens, http_credential, merge_app
 
 logger = logging.getLogger(__name__)
 
@@ -140,11 +140,14 @@ def load_config(path: Path | None = None) -> BoxConfig:
 
 
 def wanted(cfg: BoxConfig | None = None, environ: Mapping[str, str] | None = None) -> bool:
-    """Whether Claude sessions run in the box: ``AI_AUDIT_AGENT_BOX`` (1/0) when set, else the config."""
+    """Whether Claude sessions run in the box: ``AI_AUDIT_AGENT_BOX`` (1/0) when set, else the config. A value that is
+    neither means on: a typo must not run sessions as the owner."""
     env = os.environ if environ is None else environ
     flag = (env.get(ENV_VAR) or "").strip().lower()
     if flag:
-        return flag in ("1", "true", "yes", "on")
+        if flag not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
+            logger.warning("agent-box: %s is neither 1 nor 0, so the box stays on", ENV_VAR)
+        return flag not in ("0", "false", "no", "off")
     return (cfg or load_config()).enabled
 
 
@@ -419,10 +422,12 @@ def prepare(checkout: str | Path, pack_id: str, slug: str, branch: str, cfg: Box
 
 def write_session_files(box: Box, *, agent_token: str, base_url: str, blank: tuple[str, ...]) -> tuple[str, str]:
     """The box's ``--settings`` and ``--mcp-config`` files (0600, mounted read-only at ``/box-cfg``): the agent
-    token as the MCP header and env, the shared secrets blank. Returns their paths inside the box."""
+    token as the MCP header and env, the shared secrets blank. Returns their paths inside the box. A *base_url* the
+    token may not be sent to is refused (:class:`~auditor.http_credential.CredentialRefused`)."""
+    url = base_url.rstrip("/") + "/mcp"
     settings = {"env": {"AI_AUDIT_AGENT_TOKEN": agent_token, **dict.fromkeys(blank, "")}}
-    mcp = {"mcpServers": {"ai-audit": {"type": "http", "url": base_url.rstrip("/") + "/mcp",
-                                       "headers": {"X-API-Token": agent_token}}}}
+    headers = http_credential.with_header(url, "X-API-Token", agent_token, what="the session's audit API token")
+    mcp = {"mcpServers": {"ai-audit": {"type": "http", "url": url, "headers": headers}}}
     for fname, body in (("settings.json", settings), ("mcp.json", mcp)):
         p = box.cfg / fname
         fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -567,16 +572,26 @@ def pr_for(slug: str, branch: str, *, since: datetime | None = None, cwd: Path |
 
 def stop(box: Box, *, run: Runner = subprocess.run) -> None:
     """Remove the session's container: killing the docker client on a timeout leaves it running."""
-    try:
-        _docker(["rm", "-f", box.container], run=run, check=False, timeout=60)
-    except (subprocess.SubprocessError, OSError):
-        logger.warning("agent-box: couldn't remove container %s", box.container)
+    try:  # docker exits 0 for a container that is already gone
+        _docker(["rm", "-f", box.container], run=run, timeout=60)
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("agent-box: couldn't remove container %s, which may still run: %s", box.container,
+                       str(getattr(exc, "stderr", "") or type(exc).__name__).strip()[:300])
+
+
+def _remove_dir(path: Path) -> bool:
+    """Remove a box dir. Whether it is gone: a session can leave a read-only directory in it."""
+    shutil.rmtree(path, ignore_errors=True)
+    if gone := not os.path.lexists(path):
+        return gone
+    logger.warning("agent-box: couldn't remove all of %s: remove the rest by hand", path)
+    return False
 
 
 def discard(box: Box, *, run: Runner = subprocess.run) -> None:
     """The container and the whole box dir. ``rmtree`` doesn't follow the symlinks a session may have left."""
     stop(box, run=run)
-    shutil.rmtree(box.dir, ignore_errors=True)
+    _remove_dir(box.dir)
 
 
 KEPT = "KEPT"  # in the box dir, outside every mount: the host wrote it, so the session can't fake or remove it
@@ -585,6 +600,8 @@ KEPT = "KEPT"  # in the box dir, outside every mount: the host wrote it, so the 
 UNTRUSTED_GIT = "git.untrusted"  # where keep() moves the session's .git, outside the work tree
 KEPT_HOW = (f"the session's .git (its config and hooks) is {UNTRUSTED_GIT}, untrusted: don't run git in it or "
             f"under work/; look at its commits in a copy, `git clone --no-local <box>/{UNTRUSTED_GIT} <dest>`")
+KEPT_IN_PLACE = ("the session's .git (its config and hooks) could not be moved out of work/: run no git command there, "
+                 "and open work/ in no editor that does")
 
 
 def keep(box: Box, why: str, *, run: Runner = subprocess.run) -> None:
@@ -594,13 +611,15 @@ def keep(box: Box, why: str, *, run: Runner = subprocess.run) -> None:
     The ``.git`` is moved out of the work tree (a rename, which never follows a symlink) and :data:`KEPT` says how
     to look at it safely."""
     stop(box, run=run)
+    how = KEPT_HOW
     try:
         if (box.work / ".git").is_symlink() or (box.work / ".git").exists():
             os.rename(box.work / ".git", box.dir / UNTRUSTED_GIT)
     except OSError:
+        how = KEPT_IN_PLACE
         logger.warning("agent-box: couldn't move %s/.git aside: don't run git there", box.work)
     try:
-        (box.dir / KEPT).write_text(f"{datetime.now(UTC).isoformat(timespec='seconds')} {why}\n{KEPT_HOW}\n",
+        (box.dir / KEPT).write_text(f"{datetime.now(UTC).isoformat(timespec='seconds')} {why}\n{how}\n",
                                     encoding="utf-8")
     except OSError:
         logger.warning("agent-box: couldn't mark %s kept", box.dir)
@@ -646,8 +665,8 @@ def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = N
                 _docker(["rm", "-f", f"argus-box-{d.name}"], run=run, check=False, timeout=60)
                 if before is not None:
                     before(Box(name=d.name, dir=d, branch="", slug=""))
-                shutil.rmtree(d, ignore_errors=True)
-                removed.append(d.name)
+                if _remove_dir(d):
+                    removed.append(d.name)
             except (subprocess.SubprocessError, OSError) as exc:
                 logger.warning("agent-box: sweep skipped %s: %s", d.name, type(exc).__name__)
     return removed
@@ -659,12 +678,12 @@ def smoke(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run) -> 
     docker itself exited 125/126/127 — its own failure, not curl's). ``ok`` only when at least one allowed host
     was reached and every other probe was refused: an error isn't a refusal, and an empty reach set (no hosts,
     or only api.anthropic.com, which isn't probed) isn't proof anything was tested."""
-    def probe(url: str, proxy: bool, *, fail: bool = False) -> str:
+    def probe(url: str, proxy: bool, *, flags: tuple[str, ...] = ()) -> str:
         p = f"http://{cfg.proxy}:{PROXY_PORT}"
         env = ["-e", f"HTTPS_PROXY={p}", "-e", f"HTTP_PROXY={p}"] if proxy else []
         try:
             r = _docker(["run", "--rm", "--network", cfg.network, "--cap-drop", "ALL", "--security-opt",
-                         "no-new-privileges", *env, cfg.image, "curl", "-sS", *(["-f"] if fail else []), "-m", "10",
+                         "no-new-privileges", *env, cfg.image, "curl", "-sS", *flags, "-m", "10",
                          "-o", "/dev/null", url], run=run, check=False, timeout=60)
         except (subprocess.SubprocessError, OSError) as exc:
             logger.warning("agent-box: smoke probe %s failed to run: %s", url, type(exc).__name__)
@@ -676,11 +695,12 @@ def smoke(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run) -> 
         return "reached" if r.returncode == 0 else "refused"
 
     reach = {h: probe(f"https://{h}/", True) for h in hosts if h not in ("api.anthropic.com",)}
-    refused = {"example.com via proxy": probe("https://example.com/", True),
-               "github.com direct": probe("https://github.com/", False),
+    # -k: a router answers with a certificate curl refuses, which would read as "refused" though the box reached it
+    refused = {"example.com via proxy": probe("https://example.com/", True, flags=("-k",)),
+               "github.com direct": probe("https://github.com/", False, flags=("-k",)),
                # the proxy's refusal of a plain request is an HTTP 403, hence -f
-               "plain http to an allowed host via proxy": probe("http://github.com/", True, fail=True),
-               "LAN gateway via proxy": probe("https://192.168.1.1/", True)}
+               "plain http to an allowed host via proxy": probe("http://github.com/", True, flags=("-f",)),
+               "LAN gateway via proxy": probe("https://192.168.1.1/", True, flags=("-k",))}
     ok = (bool(reach) and all(v == "reached" for v in reach.values())
           and all(v == "refused" for v in refused.values()))
     return {"reach": reach, "refused": refused, "ok": ok}
