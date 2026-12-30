@@ -535,7 +535,8 @@ def test_what_isnt_a_persons_approval_of_this_commit_leaves_and_never_lands(worl
     ({"events": [_label(at=-20), _label("needs-human", at=-10)], "labels": [landing_queue.LABEL, "needs-human"]}, "held"),
     ({"events": [_label(at=-20), _label("human-only", at=-10)], "labels": [landing_queue.LABEL, "human-only"]}, "held"),
     ({"events": [_label(at=-20), _label("test-failing", at=-10)], "labels": [landing_queue.LABEL, "test-failing"]}, "held"),
-    ({"events": [_label("waiting-for-pr", at=-40), _label(at=-20)], "labels": [landing_queue.LABEL, "waiting-for-pr"]}, "parked"),
+    ({"events": [_label(at=-20), _label("needs-evidence", at=-10)], "labels": [landing_queue.LABEL, "needs-evidence"]}, "held"),
+    ({"events": [_label(at=-20), _label("waiting-for-pr", at=-10)], "labels": [landing_queue.LABEL, "waiting-for-pr"]}, "parked"),
     ({"events": [_label(at=-20), _label("blocked-by-dev", at=-10)], "labels": [landing_queue.LABEL, "blocked-by-dev"]}, "parked"),
 ], ids=lambda v: v if isinstance(v, str) else None)
 def test_a_pr_that_isnt_ready_waits_with_its_label_on(world, kw: dict, code: str) -> None:
@@ -544,9 +545,33 @@ def test_a_pr_that_isnt_ready_waits_with_its_label_on(world, kw: dict, code: str
     assert world.hub.ci_runs == [] and world.told == [] and world.why(1) == code
 
 
-def test_a_hold_the_approval_answered_doesnt_stop_it(world) -> None:
-    world.hub.pr(1, events=[_label("needs-human", at=-40), _label("test-failing", at=-40), _label(at=-20)],
-                 labels=[landing_queue.LABEL, "needs-human", "test-failing"])
+@pytest.mark.parametrize("name", ["needs-human", "human-only", "waiting-for-pr", "blocked-by-dev", "needs-evidence",
+                                  "test-failing", "evidence-stale", "awaiting-evidence", "Needs-Human"])
+@pytest.mark.parametrize("dated", [-40, -20, None], ids=["before", "the same second", "event not shown"])
+def test_a_blocking_label_already_on_turns_the_approval_down(world, caplog, name: str, dated: float | None) -> None:
+    """The label comes off (``told`` is the call that does it), once, and the log says which label was in the way."""
+    world.hub.pr(1, events=[*([_label(name, at=dated)] if dated else []), _label(at=-20)], labels=[landing_queue.LABEL, name],
+                 ci="PENDING")
+    world.hub.pr(2)
+    world.run(3)
+    assert world.hub.dev == ("c2",)
+    [(number, why)] = world.told
+    [row] = world.events("left")
+    assert number == row["pr"] == 1 and row["code"] == "blocked" and row["by"] == "Owner" and name.lower() in why
+    assert f"owner/demo#1 left (blocked): {why}" in caplog.text
+
+
+def test_once_the_blocking_label_is_off_a_new_approval_lands(world) -> None:
+    p = world.hub.pr(1, events=[_label("needs-human", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "needs-human"])
+    world.run()
+    p["labels"].remove("needs-human")
+    p["events"].append(_label(at=1))
+    world.run(2)
+    assert world.hub.dev == ("c1",)
+
+
+def test_what_a_pr_touches_doesnt_block_it(world) -> None:
+    world.hub.pr(1, events=[_label("touches-auth", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "touches-auth", "hold-lifted"])
     world.run(2)
     assert world.hub.dev == ("c1",)
 
