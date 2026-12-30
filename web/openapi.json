@@ -36734,6 +36734,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "Another refresh is running, or wiki.refresh_paused is set."
+          },
           "422": {
             "content": {
               "application/json": {
