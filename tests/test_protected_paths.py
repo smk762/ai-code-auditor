@@ -271,7 +271,7 @@ def test_what_the_images_are_built_from_is_protected() -> None:
         used = (ROOT / image).read_text(encoding="utf-8")
         for path in inputs:
             assert path.removeprefix("web/") in used, f"{path} is no longer used by {image}: take it off the list"
-    images = ("web/Dockerfile", "docker/agent-box/Dockerfile", "docker/agent-box/proxy.Dockerfile")
+    images = ("Dockerfile", "web/Dockerfile", "docker/agent-box/Dockerfile", "docker/agent-box/proxy.Dockerfile")
     for path in (*images, *(p for inputs in built.values() for p in inputs)):
         assert (ROOT / path).is_file(), path
         assert autonomy.policy_reason([path]), path
