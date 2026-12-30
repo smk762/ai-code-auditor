@@ -96,12 +96,15 @@ def test_the_digest_reads_github_where_there_is_no_gh(tmp_path: Path, github: Gi
 
 
 def test_a_second_load_within_the_ttl_asks_github_nothing(tmp_path: Path, github: GitHub) -> None:
-    for _ in range(2):
+    def load() -> int:
         client = GhForgeClient(repos=("a", "b"), store=tmp_path)
         client.list_open_prs()
         client.list_merged_prs()
-        asked = len(github.asked)
-    assert len(github.asked) == asked and asked <= 4
+        return len(github.asked)
+
+    first = load()
+    assert 0 < first <= 4
+    assert load() == first
 
 
 def test_repo_order_is_kept(github: GitHub) -> None:
