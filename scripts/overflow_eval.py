@@ -35,7 +35,7 @@ import random
 import sys
 import threading
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
@@ -52,12 +52,14 @@ from auditor.chunker import extract_code_units
 from auditor.config import ModelProviderConfig, load_ecosystem_config
 from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
+from auditor.fsutil import atomic_write_text
 from auditor.llm_client import LLMClient, _parse_findings_json
 from auditor.outside_models import OutsideClient, configured_models
 from auditor.public_scope import PublicScope
 from auditor.repo_resolver import resolve_scan_root
 from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import get_ledger
+from auditor.textio import read_text_lenient
 from wiki.batch import estimate_usd
 from wiki.pages import ECOSYSTEM_DOC
 from wiki.public import scrubber_for
@@ -127,11 +129,15 @@ def public_prompts(n: int, seed: int, risky_share: float, scope: PublicScope) ->
     rng.shuffle(other)
     want_risky = round(n * risky_share)
     picked: dict[str, dict[str, Any]] = {}
+    tried: set[str] = set()
 
     def take(cands: list[tuple[CodeUnit, str]], limit: int) -> None:
         for unit, root in cands:
             if len(picked) >= limit:
                 return
+            if unit.id in tried:  # the top-up goes over the risky units again: each is built and counted once
+                continue
+            tried.add(unit.id)
             llm = LLMClient(provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""),
                             repo_briefing=briefings[unit.repo])
             prompt = scrub(relative(llm.build_prompt(unit, repo_path=root), root))
@@ -210,19 +216,24 @@ def arm_rows(arms: list[str], uids: list[str], results: dict[tuple[str, str], di
     return rows
 
 
-def write_raw(out: Path, results: dict[tuple[str, str], dict], mode: str = "w") -> None:
-    with (out / "raw.jsonl").open(mode) as fh:
-        for (arm, uid), r in results.items():
-            fh.write(json.dumps({"arm": arm, "unit": uid, **r}) + "\n")
+def _write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> None:
+    """*rows* in place of the file, or the file as it was: these are paid results, so a row that can't be written or
+    a run killed here must not cost the ones already on disk."""
+    atomic_write_text(path, "".join(json.dumps(row) + "\n" for row in rows))
+
+
+def write_raw(out: Path, results: dict[tuple[str, str], dict]) -> None:
+    _write_jsonl(out / "raw.jsonl", ({"arm": arm, "unit": uid, **r} for (arm, uid), r in results.items()))
 
 
 def read_raw(out: Path) -> dict[tuple[str, str], dict]:
+    """{(arm, unit): result}. A baseline call that failed is left out: it is asked again, not counted as no findings."""
     res = {}
     for line in (out / "raw.jsonl").read_text(encoding="utf-8").splitlines():
         if line.strip():
             d = json.loads(line)
             res[(d.pop("arm"), d.pop("unit"))] = d
-    return res
+    return {(arm, uid): d for (arm, uid), d in res.items() if arm != BASELINE.name or "error" not in d}
 
 
 def new_run_dir(base: Path) -> Path:
@@ -299,9 +310,17 @@ def paid_judgements(out: Path) -> dict[str, dict]:
     """{unit: judgement} an earlier run paid for, reused when the findings shown to the judge are unchanged."""
     done: dict[str, dict] = {}
     if (out / "judgements.jsonl").exists():
-        for line in (out / "judgements.jsonl").read_text(encoding="utf-8").splitlines():
-            if line.strip() and _usable_judgement((d := json.loads(line)).get("judgement")):
-                done[d.pop("unit")] = d
+        for n, line in enumerate(read_text_lenient(out / "judgements.jsonl").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                d = json.loads(line)
+                uid = d.pop("unit")
+            except (ValueError, KeyError, AttributeError, TypeError):  # cut off by a killed run: that unit is judged again
+                logger.warning("overflow eval: judgements.jsonl line %d can't be read, skipped", n)
+                continue
+            if _usable_judgement(d.get("judgement")):
+                done[uid] = d
     return done
 
 
@@ -377,6 +396,8 @@ def step_judge(args: argparse.Namespace) -> int:
     def _baseline(uid: str) -> None:
         ledger.check(LANE)
         r = me.call(client, BASELINE, prompts[uid]["prompt"], max_tokens=8192)
+        if "error" in r:  # me.call returns a refused or failed request, it doesn't raise it
+            raise RuntimeError(r["error"])
         parsed = _parse_findings_json(r.get("text", ""), _unit(prompts[uid]["unit"])) if "text" in r else None
         r.pop("text", None)
         with lock:
@@ -430,12 +451,9 @@ def step_judge(args: argparse.Namespace) -> int:
     finally:
         # `judgements` holds only units stored this run. Rewriting from that alone drops paid judgements
         # the pool had not reached — an interrupt still runs this finally — and the next run pays again.
-        with (out / "judgements.jsonl").open("w") as fh:
-            for uid, r in judgements.items():
-                fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), "shown": shown.get(uid), **r}) + "\n")
-            for uid, d in done.items():
-                if uid not in judgements:
-                    fh.write(json.dumps({"unit": uid, **d}) + "\n")
+        _write_jsonl(out / "judgements.jsonl", [
+            *({"unit": uid, "labels": labels.get(uid), "shown": shown.get(uid), **r} for uid, r in judgements.items()),
+            *({"unit": uid, **d} for uid, d in done.items() if uid not in judgements)])
 
     verdicts: dict[str, Counter] = {a: Counter() for a in arms}
     found: dict[str, set] = defaultdict(set)
