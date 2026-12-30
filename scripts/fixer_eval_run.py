@@ -323,6 +323,15 @@ def image_id() -> str:
     return r.stdout.strip()
 
 
+def _fixers(value: str) -> str:
+    """``--fixers``, refused before anything is priced or started when a pair isn't ``model:effort``."""
+    for pair in value.split(","):
+        model, _, effort = pair.partition(":")
+        if not model or not effort or ":" in effort:
+            raise argparse.ArgumentTypeError(f"{pair!r} is not model:effort (such as claude-opus-5-5:medium)")
+    return value
+
+
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tasks", type=lambda s: Path(s).resolve(), required=True, help="admission output dir")
@@ -332,7 +341,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--ledger", type=lambda s: Path(s).resolve(), default=SRC / "index",
                     help="the dir holding llm_spend.db")
     ap.add_argument("--pilot", type=Path, default=PILOT, help="the pilot's results.jsonl, for the per-run price")
-    ap.add_argument("--fixers", default="claude-opus-5-5:medium", help="model:effort, comma-separated")
+    ap.add_argument("--fixers", type=_fixers, default="claude-opus-5-5:medium", help="model:effort, comma-separated")
     ap.add_argument("--n", type=int, default=0, help="tasks to sample (0 = every admitted task)")
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--arms", default=",".join(ARMS))
