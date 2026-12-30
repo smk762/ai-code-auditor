@@ -706,6 +706,23 @@ def test_structured_epic_detected_via_schema_and_child_refs_ignore_code_fences()
     assert not ia.is_epic_issue(_schema_issue(10, itype="bug", title="Fix widget"))
 
 
+def test_a_task_after_a_commented_out_fence_still_counts() -> None:
+    epic = _issue(7, title="Epic: Fleet", body="- [x] first\n<!--\n```\n-->\n- [ ] #12 second")
+    assert ia.child_issue_numbers(epic) == (12,)
+    assert "still open: #12" in ia.unfinished(epic)
+
+
+def test_a_pr_that_two_pages_repeat_counts_once() -> None:
+    first = [_pr(n, "x") for n in range(1, 101)]
+    pages = {1: first, 2: [first[-1], _pr(101, "x")]}
+
+    def call(method: str, path: str, body: Any = None) -> Any:
+        return pages[int(path.rpartition("page=")[2])]
+
+    got = ia.merged_prs(call, "o/r", datetime(2000, 1, 1, tzinfo=UTC))
+    assert sorted(p["number"] for p in got) == list(range(1, 102))
+
+
 def test_epic_with_open_child_sub_issues_is_never_closable_and_reports_progress(out: Path, root: Path) -> None:
     epic = _schema_issue(
         2259,
