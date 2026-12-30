@@ -354,7 +354,7 @@ COUNTERS = {"red": "fixes", "conflict": "conflicts", "test_missing": "fixes", "r
 MAX_VALIDATES = 3
 CI_WAIT_S = 900
 BRANCH_PREFIX = "fix/pack-loop-"
-CACHE_TTL_VAR, CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL", "1h"  # Claude Code takes "5m" or "1h"
+CACHE_TTL_VAR, CACHE_TTL = agent_box.CACHE_TTL_VAR, "1h"
 
 TEST_RULES = """Tests: run one only when a rule here calls for it, and only that one.
 1. Repro: a test you add or change to show the bug. Run that test alone once before the fix (it must fail) and once
@@ -2096,7 +2096,7 @@ def session_env(base: dict[str, str] | None = None, *, billing: str = "api", age
     5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
     On a subscription the default is already 1 hour, so this changes nothing there."""
     env = dict(os.environ if base is None else base)
-    env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
+    env[CACHE_TTL_VAR] = env.get(CACHE_TTL_VAR, "").strip() or CACHE_TTL  # set but blank is not set
     for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), local_models.TOKEN_VAR, EFFORT_VAR):  # effort: --effort's, not the host's
         env.pop(var, None)
     for var in [v for v in env if agent_tokens.is_suite_token_var(v)]:  # a session holds its own token, no other's
@@ -2207,7 +2207,7 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
     host_env = session_env(billing=billing, agent_token=token)
     try:
         cmd, env = agent_box.session_command(box, binary, args, token=token, billing=billing, settings=settings,
-                                             host_env=host_env, extra={CACHE_TTL_VAR: host_env[CACHE_TTL_VAR]})
+                                             host_env=host_env, cache_ttl=host_env[CACHE_TTL_VAR])
     except (agent_box.BoxRefused, OSError, ValueError, yaml.YAMLError) as exc:
         # nothing has started yet, whatever went wrong: the caller may discard the clone
         why = str(exc) if isinstance(exc, agent_box.BoxRefused) else f"{type(exc).__name__}: {exc}"

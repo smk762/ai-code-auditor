@@ -337,10 +337,15 @@ class _Pass:
                  save: Callable[[], None], out: Path, now: datetime, sleep: Callable[[float], None]) -> None:
         self.repo, self.slug, self.st, self.cfg, self.hub = repo, slug, st, cfg, hub
         self.notify, self.save, self.out, self.now, self.sleep = notify, save, out, now, sleep
+        self.began = time.monotonic()
         self.did: list[str] = []
         self.was_read = False
         self.prs: dict[int, _Pr] = {}
         self.owners = ""  # CODEOWNERS, as :meth:`read` read it
+
+    def at(self) -> datetime:
+        """The time now. *now* is when the pass began: a pass can last minutes, and a grant may end during it."""
+        return self.now + timedelta(seconds=time.monotonic() - self.began)
 
     def log(self, event: str, **facts: Any) -> None:
         fsutil.append_line(self.out / LOG_NAME, json.dumps(
@@ -394,7 +399,7 @@ class _Pass:
                     "dev fails the same check. If this PR is the fix, merge dev into it and approve it again, which proves it")
             elif not p.verdict and (p.number in first or ready < self.cfg.max_batch):
                 if p.by_rank:
-                    _judge_rank(p, self.repo, self.slug, self.hub, owners, out=self.out, now=self.now)
+                    _judge_rank(p, self.repo, self.slug, self.hub, owners, out=self.out, now=self.at())
                 else:
                     _judge(p, self.repo, self.slug, self.hub, owners)
                 ready += not p.verdict
@@ -609,7 +614,7 @@ class _Pass:
     def stopped(self, p: _Pr) -> bool:
         """Whether *p*, queued by rank and about to be merged, may not be any more: a hold, a suspension or a lost rank
         counts up to its own merge, not only when the batch was read. It leaves, or waits for the next pass."""
-        _judge_rank(p, self.repo, self.slug, self.hub, self.owners, out=self.out, now=self.now)
+        _judge_rank(p, self.repo, self.slug, self.hub, self.owners, out=self.out, now=self.at())
         if p.checked is not None and p.checked.codes == ["mergeable_unknown"] and p.verdict == _WAITS:
             # GitHub works that out again after each merge of the batch, and :meth:`merge_one` waits for it
             p.verdict = p.code = p.why = ""
@@ -747,9 +752,11 @@ def run(output_dir: str | Path | None = None, *, cfg: Config | None = None, hub:
             fsutil.atomic_write_text(out / STATE_NAME, json.dumps(state, indent=1, sort_keys=True))
 
         repos: dict[str, Any] = {}
+        began = time.monotonic()
         for repo in cfg.repos:
             try:
-                repos[repo] = _repo(repo, state, cfg=cfg, hub=hub, notify=notify, save=save, out=out, now=now, sleep=sleep)
+                repos[repo] = _repo(repo, state, cfg=cfg, hub=hub, notify=notify, save=save, out=out, sleep=sleep,
+                                    now=now + timedelta(seconds=time.monotonic() - began))
             except Exception as exc:  # the next pass starts from the state saved last
                 logger.exception("landing queue: %s", repo)
                 repos[repo] = {"failed": type(exc).__name__}
