@@ -620,8 +620,9 @@ class _Pass:
 
     def land(self, batch: dict[str, Any]) -> bool:
         """Merge the batch's PRs in the tested order. After a pass killed half way ``dev`` has moved, so the next one
-        builds a batch of what is still open. ``dev`` is read once more just before the first merge: GitHub's call can't
-        pin it, so a push in the second after isn't seen until that merge is checked."""
+        builds a batch of what is still open. ``dev`` is read once more just before the first merge, and before that of each
+        PR queued by rank, once the route's conditions were asked again: GitHub's call can't pin it, so a
+        push in the second after isn't seen until that merge is checked."""
         expect, problem, tree, outcome = batch["base"], "", "", ""
         landed: list[int] = []
         tested = self.hub.commit(self.slug, batch["sha"])[0]
@@ -638,6 +639,12 @@ class _Pass:
                     self.discard("changed", again=True, gone=[p.number])
                     return True
                 outcome, problem = "stopped", f"#{p.number} may not land any more ({p.code})"
+                break
+            if p.by_rank and self.hub.tip(self.slug, server_merge.BASE_BRANCH) != expect:  # asking again took a while
+                if not landed:
+                    self.discard("dev_moved", again=True)
+                    return True
+                outcome, problem = "stopped", "someone else's change reached dev between two of its PRs"
                 break
             outcome, sha, problem = self.merge_one(m)
             o = p.checked or server_merge.Outcome(repo=self.repo, pr=m["pr"], head=m["head"], unit="landing-queue")

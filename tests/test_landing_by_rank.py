@@ -480,6 +480,34 @@ def test_a_pr_that_cant_be_read_while_the_batch_lands_isnt_merged_and_stays(worl
     assert world.hub.dev == ("c1", "c2")
 
 
+@pytest.mark.parametrize("moved_at", [1, 2])
+def test_a_push_to_dev_while_the_route_is_asked_again_lands_nothing_on_it(world, monkeypatch, moved_at: int) -> None:
+    for n in (1, 2):
+        world.pr(n)
+        world.ask(n)
+    world.run()
+    landing: list[str] = []
+    commit, holds = world.hub.commit, world.hub.holds
+
+    def lands(slug: str, sha: str) -> tuple[str, list[str]]:  # first asked for once the batch is about to land
+        landing.append(sha)
+        return commit(slug, sha)
+
+    def late(slug: str, number: int) -> dict:  # the last read of a PR before its merge
+        if landing and number == moved_at and "x" not in world.hub.dev:
+            world.hub.land_by_hand("x")
+        return holds(slug, number)
+
+    monkeypatch.setattr(world.hub, "commit", lands)
+    monkeypatch.setattr(world.hub, "holds", late)
+    world.run()
+    before = ("c1", "x") if moved_at == 2 else ("x",)
+    assert world.hub.dev == before, "what the next one would land on was never tested"
+    assert str(moved_at) in world.entries and world.told == []
+    world.run(2)
+    assert world.hub.dev == (*before, *(f"c{n}" for n in (1, 2) if n >= moved_at)) and world.entries == {}
+
+
 def test_github_still_working_out_the_next_merge_doesnt_stop_the_batch(world) -> None:
     """It works mergeability out again after every merge, and the merge call itself waits for it."""
     for n in (1, 2):
