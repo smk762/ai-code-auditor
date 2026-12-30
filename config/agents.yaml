@@ -21,7 +21,7 @@
 #                   of zero, not an absent cap: the job may make no call to a paid model, and any spend recorded
 #                   against it stops it (auditor/standing_agents.py). A job that may spend has the
 #                   default, 10: this repo is public, so a host's own cap goes in
-#                   ~/.config/ai-code-auditor/limits/agents.yaml (`<id>: <USD>`), which can't raise a 0.
+#                   ~/.config/ai-code-auditor/limits/agent_caps.yaml (`<id>: <USD>`), which can't raise a 0.
 #
 # `started` is when counting begins (a date or time, UTC; a date is its midnight). To restart a stopped job, fix the
 # cause, move it to a time after the last run, and rebuild the API.

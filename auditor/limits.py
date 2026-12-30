@@ -18,7 +18,7 @@ these settings from the environment any more.
   only the code defaults for ``spend``. The local file may set nothing but ``spend``: every other key, the token scope
   policy above all, still changes by a reviewed PR. No such file is normal (the defaults apply), but one the variable
   names is warned about; one that is there and can't be read or is bad is a ``LimitsError``.
-- **Standing agents' caps** (``agents.yaml`` beside the local file: ``<agent id>: <USD over its term>``): the same rule
+- **Standing agents' caps** (``agent_caps.yaml`` beside the local file: ``<agent id>: <USD over its term>``): the same rule
   for each job's ``spend_cap_usd`` in ``config/agents.yaml``, which holds only :data:`AGENT_CAP_DEFAULT` for a job that
   may spend and 0 for one that may not (:func:`agent_spend_caps`). A profile's jobs are its own file's.
 - **Profiles** (``auditor/profile.py``): a profile's own ``limits.yaml`` is laid over both, key by key.
@@ -60,7 +60,7 @@ SHARED = REPO_ROOT / "config" / FILENAME
 LOCAL_ENV = "AI_AUDIT_LOCAL_LIMITS"  # a path, never a limit
 LOCAL_DEFAULT = "~/.config/ai-code-auditor/limits/limits.yaml"  # a directory of its own: compose mounts it
 LOCAL_ONLY = "spend."  # all the local file may set
-AGENT_CAPS_FILE = "agents.yaml"  # beside the local file: this host's cap of each standing agent
+AGENT_CAPS_FILE = "agent_caps.yaml"  # beside the local file: this host's cap of each standing agent
 AGENT_CAP_DEFAULT = 10.0  # USD over its term: the checked-in cap of every standing agent that may spend
 
 # Providers with their own cap. Anthropic has none of its own: spend.total_usd is its cap (it mirrors the

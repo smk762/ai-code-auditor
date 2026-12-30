@@ -43,7 +43,7 @@ def test_the_hosts_spend_caps_file_is_not_a_private_copy(tmp_path: Path, monkeyp
     """Its layout is config/limits.yaml's, so the lines left as they were are in both."""
     (tmp_path / "limits").mkdir()
     (tmp_path / "limits" / "limits.yaml").write_text((ROOT / "config" / "limits.yaml").read_text(encoding="utf-8"))
-    others = {"gold.jsonl": 0, "limits/agents.yaml": 1, "eval/limits.yaml": 2}  # every other file is still read
+    others = {"gold.jsonl": 0, "limits/agent_caps.yaml": 1, "eval/limits.yaml": 2}  # every other file is still read
     (tmp_path / "eval").mkdir()
     for name, i in others.items():
         (tmp_path / name).write_text(f"a distinctive private line number {i}\n")
