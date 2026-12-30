@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The fix loop can edit large files:** `replace_in_file` refused any file over 200,000 bytes, so outside models gave up on
+  real findings in `cli.py` and `auditor/audit_api.py`. The limit now applies to the text one call writes, not to the file
+  an edit lands in.
 - **A merge grant that ends while the landing queue is at work stops counting then (#2660):** the queue compared it with the
   time its run began, so it counted for the minutes that were left of the run.
 - **A blank `CLAUDE_CODE_PROMPT_CACHE_TTL` counts as unset:** a session in the agent box lost the one-hour prompt cache.
