@@ -37,16 +37,16 @@ import subprocess
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
+from argus_cortex.limits import read_response
 
-from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
-                     standing_agents, suspension, unblock)
+from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_credential, http_open, pack_loop,
+                     pr_fixes, pr_lease, pr_scanner, standing_agents, suspension, unblock)
 from auditor.textio import read_text_lenient
 from auditor.trailers import CLAUDE_CODE_TOOL, parse_agent
 
@@ -55,7 +55,9 @@ logger = logging.getLogger(__name__)
 NAME = "merge_bot"
 HOSTED = (CLAUDE_CODE_TOOL, pack_loop.OUTSIDE_TOOL)  # the harnesses whose sessions this host launches
 TIMEOUT_S = 180
-# A pass asks about no further PR after this, so the last one's two calls (TIMEOUT_S each) still end inside the unit's
+READ_S = 60  # for the body, once the answer has begun
+MAX_ANSWER_BYTES = 10 * 1024 * 1024  # as validate_client's: an answer is a few KB
+# A pass asks about no further PR after this, so the last one's two calls (TIMEOUT_S and READ_S each) still end inside the unit's
 # TimeoutStartSec (30min), which would kill the pass with nothing recorded and its lease left behind.
 START_WITHIN_S = 1200
 MAX_DISJOINT_MERGES_PER_REPO = 5
@@ -77,20 +79,24 @@ def api(base: str) -> Api:
         raise ValueError("the audit API base must be http(s)")
 
     def call(method: str, path: str, body: dict[str, Any] | None, agent: str) -> dict[str, Any]:
-        headers = {"Content-Type": "application/json", **action_log.origin_headers("merge-bot")}
-        if agent:
-            headers["X-API-Token"] = agent_tokens.session_token(agent)
-        req = urllib.request.Request(base.rstrip("/") + path, method=method, headers=headers,
-                                     data=None if body is None else json.dumps(body).encode())
+        req = http_credential.request(
+            base.rstrip("/") + path, method=method, credential=("X-API-Token", agent_tokens.session_token(agent) if agent else ""),
+            headers={"Content-Type": "application/json", **action_log.origin_headers("merge-bot")},
+            data=None if body is None else json.dumps(body).encode(), what="the agent's audit API token")
+
+        def read(resp: Any) -> Any:
+            return json.loads(read_response(resp, MAX_ANSWER_BYTES, deadline=READ_S,
+                                            what="the audit API's answer").decode("utf-8", "replace"))
+
         try:
             with http_open.urlopen(req, timeout=TIMEOUT_S) as r:
-                got = json.loads(r.read().decode("utf-8", "replace"))
+                got = read(r)
         except urllib.error.HTTPError as exc:
             if exc.code != 409:
                 raise Unanswered(f"{method} {path.split('?')[0]} answered {exc.code}") from exc
             try:
-                got = json.loads(exc.read().decode("utf-8", "replace")).get("detail")
-            except (ValueError, AttributeError) as bad:
+                got = read(exc).get("detail")
+            except (OSError, ValueError, AttributeError, http.client.HTTPException) as bad:
                 raise Unanswered("the merge route's refusal can't be read") from bad
         except (OSError, ValueError, http.client.HTTPException) as exc:  # the last: an answer cut off part way
             raise Unanswered(f"{method} {path.split('?')[0]}: {type(exc).__name__}") from exc
@@ -375,19 +381,22 @@ def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry
     if not author or parse_agent(str(route.get("agent") or "")) != author:
         rep.left[url] = f"the server credits {route.get('agent') or 'no agent'} with it, not its author {author}"
         return False
-    rep.todo.append(url)
     if dry_run:
+        rep.todo.append(url)
         return True
     try:
         lease = pr_lease.claim(out, url, author)
     except pr_lease.Held:
-        rep.todo.remove(url)
         rep.leased.append(url)
         return False
+    rep.todo.append(url)  # from here the merge may have gone through, whatever fails next
     try:
         got = ask("POST", "/audit/autonomy/merge", {"repo": repo, "pr": number}, author)
     finally:
-        pr_lease.release(out, url, author, lease["token"])
+        try:
+            pr_lease.release(out, url, author, lease["token"])
+        except (OSError, ValueError) as exc:  # it ends by itself; the server's answer must not be lost to it
+            logger.warning("merge_bot: could not release the lease on %s: %s", url, exc)
     if got.get("merged") is True:
         rep.merged.append(url)
         dev_moved.clear(out, url)
