@@ -227,17 +227,6 @@ def test_a_session_charged_at_its_cap_says_so() -> None:
     assert (s.usd, s.cost_basis) == (3.0, "cap")
 
 
-def test_an_unanswered_pr_lookup_is_not_the_sessions_error() -> None:
-    from auditor.error_signatures import PR_UNKNOWN
-
-    def error_class(error: str) -> str | None:
-        fx = _fixture()
-        fx["loop_runs"][0].update(error=error, subtype="", is_error=False)
-        return next(r for r in _build(fx)[0] if r.action_type == "session").error_class
-
-    assert error_class(PR_UNKNOWN) is None and error_class(f"boom; {PR_UNKNOWN}") == "error"
-
-
 def test_an_unreadable_ledger_prices_nothing_from_it(tmp_path: Path) -> None:
     assert action_record.load_ledger(SINCE, UNTIL, tmp_path / "missing.db") is None
     fx = _fixture()

@@ -138,11 +138,6 @@ def without_box_note(error: str) -> str:
     return _LOOP_NOTE.sub("", error)
 
 
-def without_pr_note(error: str) -> str:
-    """*error* without :data:`PR_UNKNOWN` alone, for the reports that count any other text here as an error."""
-    return re.sub(rf"(?:^|; ){re.escape(PR_UNKNOWN)}", "", error)
-
-
 def _shape(trace: Iterable[Any]) -> str:
     """The shape of the last reply that called no tool (``finish=stop keys=content,role``), from the trace's turn
     rows: a provider that moves its tool calls to another field still ends ``silent``, with another shape."""

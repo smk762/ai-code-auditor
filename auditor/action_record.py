@@ -60,7 +60,6 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from auditor import risk
-from auditor.error_signatures import without_pr_note
 from auditor.risk import Tier
 from auditor.textio import read_text_lenient
 
@@ -413,7 +412,7 @@ def _session_error(row: dict[str, Any]) -> str | None:
     sub = str(row.get("subtype") or "")
     if sub.startswith("error"):
         return sub
-    err = without_pr_note(str(row.get("error") or ""))
+    err = str(row.get("error") or "")
     if not err:
         return "error" if row.get("is_error") else None
     for needle, cls in (("timed out", "timeout"), ("no agent token", "no_agent_token"),

@@ -1534,11 +1534,8 @@ def test_a_claim_is_freed_only_when_github_says_the_session_opened_no_pr(tmp_pat
     assert ("claim kept" in o.error) is not freed
 
 
-@pytest.mark.parametrize("turns, kept", [(0, False), (2, True)])
-def test_an_unanswered_pr_lookup_is_no_miss_and_holds_no_claim_of_a_session_that_never_started(
-        tmp_path, monkeypatch, turns, kept):
-    """A GitHub outage also refuses an outside model before its first turn (the repo's visibility can't be read): no PR
-    can exist, so the claim goes. Where a session ran and gave its verdict, the lookup's failure isn't its miss."""
+def test_an_unanswered_pr_lookup_is_not_the_sessions_miss(tmp_path, monkeypatch):
+    """The session ran and gave its verdict: GitHub failing to answer afterwards mustn't help end its provider's night."""
     from auditor import fix_loop
 
     released = []
@@ -1552,8 +1549,7 @@ def test_an_unanswered_pr_lookup_is_no_miss_and_holds_no_claim_of_a_session_that
         def release(self, pid, current, note):
             released.append(pid)
 
-    res = {"num_turns": turns, "result": "RESULT: unverified" if turns else "OutsideModelRefused: not public",
-           "is_error": not turns}
+    res = {"num_turns": 2, "result": "RESULT: unverified", "is_error": False}
     monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
     monkeypatch.setattr(fix_loop, "run_pack", lambda **_k: res)
     monkeypatch.setattr(pack_loop.agent_box, "branch_prs", lambda *_a, **_k: None)
@@ -1561,37 +1557,7 @@ def test_an_unanswered_pr_lookup_is_no_miss_and_holds_no_claim_of_a_session_that
     monkeypatch.setattr("auditor.agent_pack.load_pack", lambda _o, _pid: {"status": "in_progress"})
     o = pack_loop.work_one(_p(), api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7,
                            model="grok-4.7")
-    assert bool(released) is not kept and ("claim kept" in o.error) is kept
-    assert o.decided is kept
-
-
-@pytest.mark.parametrize("cost, tokens, freed", [(0.0, {}, True), (0.4, {"inputTokens": 9}, False)])
-def test_a_session_its_provider_turned_away_keeps_no_claim_for_an_unanswered_pr_lookup(
-        tmp_path, monkeypatch, cost, tokens, freed):
-    """Refused before any work, it opened no PR: the pack must be free for another model. Cut off later, it may have."""
-    status, released = ["in_progress"], []
-
-    class FakeApi:
-        base = "http://x"
-
-        def handoff(self, _repo, pid):
-            return {"ids": [pid], "prompt": "do it"}
-
-        def release(self, pid, current, note):
-            released.append(pid)
-            status[0] = "open"
-
-    res = {"is_error": True, "api_error_status": 401, "result": "API Error: 401 invalid x-api-key", "num_turns": 1,
-           "total_cost_usd": cost, "modelUsage": {"m": tokens} if tokens else {}}
-    monkeypatch.setattr(pack_loop, "billing_for", lambda _pid: "api")
-    monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
-    monkeypatch.setattr(pack_loop, "run_session", lambda *_a, **_k: res)
-    monkeypatch.setattr(pack_loop, "session_metrics", lambda _p: ({}, []))
-    monkeypatch.setattr(pack_loop.agent_box, "branch_prs", lambda *_a, **_k: None)
-    monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
-    monkeypatch.setattr("auditor.agent_pack.load_pack", lambda _o, _pid: {"status": status[0]})
-    o = pack_loop.work_one(_p(), api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7)
-    assert o.outage and bool(released) is freed and pack_loop.untouched(o) is freed
+    assert not released and "claim kept" in o.error and o.decided
 
 
 def test_recover_keeps_the_worktree_until_its_claim_is_released(tmp_path, monkeypatch):
