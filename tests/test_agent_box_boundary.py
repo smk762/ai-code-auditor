@@ -65,11 +65,17 @@ def _run_session() -> ast.FunctionDef:
     return next(n for n in ast.walk(parsed) if isinstance(n, ast.FunctionDef) and n.name == "run_session")
 
 
+def _names_run_group(n: ast.AST) -> bool:
+    # a bare name, or an attribute such as pack_loop._run_group or self._run_group
+    return (isinstance(n, ast.Name) and n.id == "_run_group") or (isinstance(n, ast.Attribute) and n.attr == "_run_group")
+
+
 def test_the_loop_starts_only_the_command_the_module_gives_it() -> None:
     whole = ast.parse(Path(pack_loop.__file__).read_text(encoding="utf-8"))
-    starts = [n for n in ast.walk(whole) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_run_group"]
-    inside = [n for n in ast.walk(_run_session()) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_run_group"]
-    assert len(starts) == len(inside) == 1, "a session is started in one place, run_session"
+    starts = [n for n in ast.walk(whole) if isinstance(n, ast.Call) and _names_run_group(n.func)]
+    inside = [n for n in ast.walk(_run_session()) if isinstance(n, ast.Call) and _names_run_group(n.func)]
+    refs = [n for n in ast.walk(whole) if _names_run_group(n)]  # an alias (run = _run_group) is a reference too
+    assert len(starts) == len(inside) == len(refs) == 1, "a session is started in one place, run_session"
     assert isinstance(starts[0].args[0], ast.Name) and starts[0].args[0].id == "cmd"
     sets = [n for n in ast.walk(_run_session()) if isinstance(n, (ast.Name, ast.arg)) and "cmd" in (
         getattr(n, "id", ""), getattr(n, "arg", "")) and not isinstance(getattr(n, "ctx", None), ast.Load)]
