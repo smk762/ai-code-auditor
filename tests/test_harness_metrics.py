@@ -348,6 +348,18 @@ def test_a_session_that_ran_the_prompt_gate_unrefused_is_counted(tmp_path: Path,
     assert got == {"value": 0.1 if counted else 0.0, "n": 10}
 
 
+def test_a_damaged_deflate_stream_is_no_session_and_the_others_still_count(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-24ade1bf1f: a gzip member with a valid header over damaged deflate data raised zlib.error,
+    which the reader did not catch, so one damaged archive ended the metrics pass for every session."""
+    for i in range(9):
+        _transcript(tmp_path, f"quiet{i}", T0 + timedelta(hours=i))
+    _transcript(tmp_path, "one", T0 + timedelta(hours=10), "ai-audit prompt-gate reports/model_eval/x", '{"status": "pass"}')
+    damaged = gzip.compress(b"")[:10] + b"\xff" * 8 + b"\x00" * 8  # the 10-byte header, then a deflate block type that isn't one
+    (tmp_path / "pack_loop" / "transcripts" / "damaged.jsonl.gz").write_bytes(damaged)
+    got = hm.read(hm.Logs(tmp_path), "prompt_gate_agent_verdict_share", T0, T0 + DAY)
+    assert got == {"value": 0.1, "n": 10}
+
+
 def test_one_session_past_the_refusal_is_a_verdict_of_worse(tmp_path: Path) -> None:
     """A tripwire's margin is 0: one session in a week of quiet days is the finding, not a move chance explains."""
     name = "manual:prompt_gate_agent_verdict_share"

@@ -27,6 +27,7 @@ import json
 import math
 import random
 import re
+import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -147,7 +148,7 @@ def _transcript(path: Path) -> tuple[datetime, Row] | None:
                         ran.add(part.get("id"))
                     elif part.get("type") == "tool_result" and _GATE_REFUSED in json.dumps(part.get("content")):
                         refused.add(part.get("tool_use_id"))
-    except (OSError, EOFError, ValueError):
+    except (OSError, EOFError, ValueError, zlib.error):  # zlib.error: a valid header over damaged deflate data
         return None
     return None if at is None else (at, {"session": path.name, "gate_verdict": bool(ran - refused)})
 
