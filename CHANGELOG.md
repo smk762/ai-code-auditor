@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time its run began, so it counted for the minutes that were left of the run.
 - **A blank `CLAUDE_CODE_PROMPT_CACHE_TTL` counts as unset:** a session in the agent box lost the one-hour prompt cache.
   A value other than `5m` or `1h` now refuses the boxed session.
+- **`docker compose up`:** both services create and migrate the audit database as they start. Now one does it while the
+  other waits. Before, one could exit with an error, and on SQLite the version table could be left with two rows, which
+  stops every later `alembic upgrade head`. On a file that has them, delete the older row (`ai_audit_alembic_version`).
 - **Pack loop:** packs another session claimed or closed while the loop ran no longer end a provider's night. The
   hand-off's refusal counted as a session without a decision, and a few in a row stopped a provider that was working.
   Such a pack no longer uses up a place under the run's caps either.
