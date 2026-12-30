@@ -1262,7 +1262,7 @@ def test_a_reverted_revert_does_not_count_its_pack_as_reverted() -> None:
     pack = "pack-x-1111111111"
     revert = commit("b", 5, f'Revert "fix"\n\nThis reverts commit {"a" * 40}.\n\nPack: {pack}')
     back = commit("c", 4, f'Revert "Revert \\"fix\\""\n\nThis reverts commit {"b" * 40}.')
-    assert tm.pack_commit_metric({"r": [back, revert]}, lambda _r, _c: [], now=now)["reverted_packs"] == []
     fix = commit("a", 6, f"fix\n\nPack: {pack}")
+    assert tm.pack_commit_metric({"r": [back, revert, fix]}, lambda _r, _c: [], now=now)["reverted_packs"] == []
     [got] = tm.pack_commit_metric({"r": [revert, fix]}, lambda _r, _c: [], now=now)["reverted_packs"]
     assert (got["pack"], got["revert"]) == (pack, "b" * 40)  # a plain revert still counts
