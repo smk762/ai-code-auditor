@@ -604,12 +604,7 @@ def _remember(saved: dict[str, Any], o: Outcome) -> None:
         saved[o.url] = {"head": o.head, "env_failures": o.env_failures, "at": now, **kept}
     elif o.result in ("proven", "ended"):
         saved.pop(o.url, None)
-    elif o.unposted:  # nobody was told, so this commit isn't given up on, whatever an earlier try of it recorded:
-        # the labels may still be on (GitHubHub.labels), and with that old result they'd end its tries (selected)
-        prev = saved.get(o.url) or {}
-        if prev.get("head") == o.head and "result" in prev:
-            saved[o.url] = {k: v for k, v in prev.items() if k != "result"}
-    elif o.result != "error":
+    elif o.result != "error" and not o.unposted:  # unposted: nobody was told, so this commit isn't given up on
         # handed to a person: remembered by head, so a new commit is re-validated (selected)
         saved[o.url] = {"head": o.head, "result": o.result, "at": now}
 
@@ -927,8 +922,7 @@ class GitHubHub:
         # (run skips that label) even if awaiting-evidence is still on. If the remove then fails, undo the
         # add so a failed update leaves the PR selected and the next night can still post the handoff.
         # Only a name this call added: one a person put on during the validation must stay. When the labels couldn't be
-        # read first, nobody knows which those are, so none comes off. The PR stays selected: a handoff's sweep-failed
-        # label or a touches-* hold says needs-human is ours (selected), and _remember forgets an old result.
+        # read first, nobody knows which those are, so none comes off: the sweep-failed label keeps the PR selected.
         already = self._issue_label_names(slug, number) if add else set()
         added, answer = False, None
         try:

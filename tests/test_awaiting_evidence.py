@@ -861,26 +861,6 @@ def test_a_failed_label_removal_undoes_nothing_when_the_labels_could_not_be_read
     assert [path for method, path in calls if method == "DELETE"] == ["/repos/o/r/issues/7/labels/needs-evidence"]
 
 
-def test_an_untold_verdict_left_with_its_labels_on_is_told_the_next_night(tmp_path) -> None:
-    """A person asks for another try of a commit already given up on by taking its labels off. When that try's label
-    update fails and nothing is undone, the old result must not make the next night skip the PR: nobody was told."""
-    failed = {"passed": False, "patch_applied": True, "failure_summary": ["test_x failed"]}
-    hub = FakeHub([_pr()])
-    _run(tmp_path, hub, lambda b: failed)
-    assert len(hub.comments) == 1
-
-    class Down(FakeHub):
-        def labels(self, slug, number, *, add, remove):
-            self.prs = [_pr(labels=(ae.LABEL, *add))]
-            raise RuntimeError("the removal failed")
-
-    down = Down([_pr()])
-    assert _run(tmp_path, down, lambda b: failed)["outcomes"][0]["unposted"] and down.comments == []
-    after = FakeHub(down.prs)
-    assert _run(tmp_path, after, lambda b: failed)["counts"] == {"failed": 1}
-    assert len(after.comments) == 1
-
-
 def test_the_hub_sends_its_token_only_where_nobody_can_read_it(monkeypatch) -> None:
     from auditor import http_credential, http_open
 
