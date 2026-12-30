@@ -119,6 +119,19 @@ def test_a_paid_run_refuses_a_network_with_a_host_address(monkeypatch: pytest.Mo
     assert loaded == (["env"] if flags else [])  # --up mounts the limits file that .env may name
 
 
+@pytest.mark.parametrize("fixers", ["claude-opus-5-5", "claude-opus-5-5:", ":medium", "a:low:x", "claude-opus-5-5:medium,"])
+def test_a_fixer_without_its_effort_is_refused_at_the_command_line(capsys: pytest.CaptureFixture[str], fixers: str) -> None:
+    """Read later, it would crash the run once the proxy is up and other fixers may have been paid for."""
+    with pytest.raises(SystemExit) as stopped:
+        fr.parse(["--tasks", "t", "--out", "o", "--claude", "c", "--fixers", fixers])
+    assert stopped.value.code == 2 and "is not model:effort" in capsys.readouterr().err
+
+
+def test_several_fixers_are_taken() -> None:
+    pairs = "claude-opus-5-5:medium,claude-haiku-5-5:low"
+    assert fr.parse(["--tasks", "t", "--out", "o", "--claude", "c", "--fixers", pairs]).fixers == pairs
+
+
 def test_a_network_docker_could_not_make_is_reported_with_dockers_reason(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(cmd, **kw):
         if cmd[1] == "version":
