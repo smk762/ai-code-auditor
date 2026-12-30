@@ -27,9 +27,8 @@ labelled.
 
 **By merge rank.** With ``by_rank`` on, the merge route hands a PR it would merge to this queue instead
 (``server_merge._hand_over``, the only caller of ``landing_entries.enter``): an entry for one commit and the agent decide
-credits, in
-``reports/landing_by_rank.json``. That file has a lock of its own, held for a write only, so the route never waits for a
-pass. No person approved such a PR, so the route's own conditions are asked again (``server_merge.recheck``) before each
+credits, in ``reports/landing_by_rank.json``. That file has a lock of its own, held for a write only, so the route never
+waits for a pass. No person approved such a PR, so the route's own conditions are asked again (``server_merge.recheck``) before each
 build and before it lands, and every hold counts whenever it was put on. An entry the route would now refuse is dropped, one
 whose commit changed is void, and one that only waits (its CI, a red ``dev``) is kept for :data:`RANK_WAIT`. A commit that
 left for a reason a second try won't change (:data:`FOR_GOOD`) isn't taken again. A person's approval of the same PR counts
