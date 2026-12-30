@@ -11,12 +11,17 @@ from pathlib import Path
 import pytest
 
 from auditor import agent_box, autonomy, pack_loop
+from tests.repo_files import repo_files
 
 ROOT = Path(__file__).resolve().parents[1]
 INSIDE = {"ensure_infra", "egress_hosts", "isolated_network", "prepare", "command", "box_env", "push_token",
           "bot_identity", "write_session_files", "Box"}
-# The live isolation check starts boxes of its own to try to get out of them, with no credential in them.
-PROBE = {"auditor/agent_box_probe.py": {"command", "box_env", "Box"}}
+ALLOWED = {
+    # the live isolation check starts boxes of its own to try to get out of them, with no credential in them
+    "auditor/agent_box_probe.py": {"command", "box_env", "Box"},
+    # `ai-audit agent-box setup` and `check`, which a person runs: the network and proxy, by the module's own allowlist
+    "cli.py": {"ensure_infra", "egress_hosts"},
+}
 
 
 def _uses(source: str) -> set[str]:
@@ -39,9 +44,9 @@ def _uses(source: str) -> set[str]:
 
 
 def test_only_the_module_sets_up_a_box() -> None:
-    found = {f: used for p in sorted((ROOT / "auditor").rglob("*.py"))
-             if (f := p.relative_to(ROOT).as_posix()) != "auditor/agent_box.py"
-             and (used := _uses(p.read_text(encoding="utf-8")) - PROBE.get(f, set()))}
+    found = {f: used for p in repo_files("*.py", root=ROOT)
+             if not (f := p.relative_to(ROOT).as_posix()).startswith("tests/") and f != "auditor/agent_box.py"
+             and (used := _uses(p.read_text(encoding="utf-8")) - ALLOWED.get(f, set()))}
     assert not found, f"go through agent_box.open_box and agent_box.session_command: {found}"
 
 
