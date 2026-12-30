@@ -389,9 +389,22 @@ def _model_key(model: str) -> str:
 UNLISTED_MODEL_SCOPE = "work"
 
 
+# The agents' tools the issue form offers: a listed model's, and those with none listed
+FORM_TOOLS = frozenset({"claude-code", "cursor", "codex", *(aid.partition(":")[0] for _, aid, _ in LISTED_MODELS)})
+
+
+def agent_tools() -> frozenset[str]:
+    """The tools agents run in (:data:`FORM_TOOLS` and the fix loop). An id that is only one of these is an agent's,
+    whichever model it runs, never a person's."""
+    from auditor.providers import OUTSIDE_TOOL
+
+    return FORM_TOOLS | {OUTSIDE_TOOL}
+
+
 def _capped_model(agent: str) -> str:
-    """The model whose cap *agent* is under, "" for an id that names none. A model id given where the tool goes
-    (``claude-opus-5.5``) is that model; a listed model's tool (``claude-code``) is a tool, whatever it starts with."""
+    """The key *agent*'s cap is looked up by, "" for an id with no cap: its model, or the tool of an id that names
+    none, when that is a model id given where the tool goes (``claude-opus-5.5``) or an agent's tool
+    (:func:`agent_tools`)."""
     from auditor.providers import model_vendor_of
     from auditor.trailers import canonical_model
 
@@ -399,17 +412,16 @@ def _capped_model(agent: str) -> str:
         return ""
     if model := _model_key(model_of(agent)):
         return model
-    tool = canonical_model(agent.partition(":")[0])
-    if tool in {aid.partition(":")[0] for _, aid, _ in LISTED_MODELS}:
-        return ""
+    tool = canonical_model(agent.partition(":")[0].strip().lower())
     # a priced model may be one whose maker providers.py has no name for (glm-5.3)
-    return _model_key(tool) if model_vendor_of(tool) or tool in {canonical_model(m) for m in REGISTRY.prices} else ""
+    capped = tool in agent_tools() or model_vendor_of(tool) or tool in {canonical_model(m) for m in REGISTRY.prices}
+    return _model_key(tool) if capped else ""
 
 
 def max_scope(agent: str) -> str:
     """The highest scope ``tokens.max_scope_by_model`` (config/limits.yaml) lets *agent*'s model hold: for a model it
-    doesn't list, :data:`UNLISTED_MODEL_SCOPE`. An id that names no model (a person, a tool,
-    the host's jobs, which :func:`add` keeps to ``work``) has no cap here."""
+    doesn't list, and for an agent's tool with no model (``claude-code``), :data:`UNLISTED_MODEL_SCOPE`. Any other
+    id that names no model (a person, the host's jobs, which :func:`add` keeps to ``work``) has no cap here."""
     from auditor import limits
 
     policy = {_model_key(m): s for m, s in limits.max_scope_by_model().items()}
@@ -764,8 +776,7 @@ def report(output_dir: str | Path | None = None, *, model: str = "", scope: str 
         "tokens": shown,
         "total": len(out),
         "facets": {k: sorted({str(r.get(k)) for r in out if r.get(k)}) for k in ("model", "scope", "label", "agent")},
-        "issue": {"tools": sorted({"claude-code", "cursor", "codex", *(aid.partition(":")[0] for _, aid, _ in LISTED_MODELS),
-                                   *(r["tool"] for r in out if r["tool"] and not is_job(str(r.get("agent"))))}),
+        "issue": {"tools": sorted({*FORM_TOOLS, *(r["tool"] for r in out if r["tool"] and not is_job(str(r.get("agent"))))}),
                   "models": model_choices(), "scopes": list(SCOPES),
                   "max_scope_by_model": limits.max_scope_by_model(),
                   "rotate_grace_hours": limits.number("tokens.rotate_grace_hours")},

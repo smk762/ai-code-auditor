@@ -158,6 +158,17 @@ def test_a_model_id_given_as_the_tool_is_under_the_scope_policy(set_limits, agen
     assert agent_tokens.listing() == []
 
 
+def test_an_agents_tool_without_a_model_never_gets_admin(api: TestClient) -> None:
+    """Agents run as these tools, so the id alone was a way round the model caps. A person's own id is not one."""
+    for tool in ("claude-code", "cursor", "codex", "antigravity", "fix-loop", " Claude-Code "):
+        r = api.post("/audit/agents/tokens", headers=_h(SHARED),
+                     json={"tool": tool, "model": "", "scope": "admin", "confirm_admin": True})
+        assert r.status_code == 422 and "at most 'work'" in r.json()["detail"], tool
+    assert agent_tokens.listing() == []
+    assert {aid.partition(":")[0] for _, aid, _ in agent_tokens.LISTED_MODELS} <= agent_tokens.agent_tools()
+    assert _issue(api, tool="person", model="", scope="admin", confirm_admin=True)["scope"] == "admin"
+
+
 def test_a_work_token_is_issued_only_to_a_listed_model(api: TestClient, monkeypatch) -> None:
     """#933: agents were told only LISTED_MODELS may work packs, while any id could still be given a token."""
     monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)

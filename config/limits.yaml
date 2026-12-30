@@ -340,5 +340,6 @@ tokens:
   unused_days: 30
   # The highest scope (read, work or admin) each model's agent tokens may hold, checked when one is issued or
   # rotated, by the CLI and the API. A model not listed may hold at most work: admin takes a line here.
+  # So may an agent's tool given with no model (claude-code, cursor), which can't be listed.
   max_scope_by_model:
     claude-haiku-5.5: work   # the low-tier trial model never decides or overrides
