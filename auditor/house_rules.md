@@ -291,8 +291,8 @@ don't show (with the REST call in §3). Never add a label that isn't listed, and
 `hold-lifted`, `human-only` or a `touches-*` label: a person controls overrides. To **lift a hold** so the server
 won't re-add `needs-human` or `touches-*` on the next sweep, a person removes those labels and adds `hold-lifted`.
 To **take a PR away from agents** (including a sensitive PR that already carries `needs-human` + `touches-*`), a
-person adds `human-only`. Agents never add or remove `hold-lifted`. The server removes the evidence labels itself
-once evidence on the head proves the fix.
+person adds `human-only`. Agents never add or remove `hold-lifted` or `approved-to-land`: both are a person's word.
+The server removes the evidence labels itself once evidence on the head proves the fix.
 
 Each primary label comes with at least one label that says why.
 
