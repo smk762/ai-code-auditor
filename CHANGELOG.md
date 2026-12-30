@@ -106,6 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Pack briefs for this repo state the private-access rule:** tests must not add access to private names. Agents met the rule only when `validate_patch` failed on it (107 of 945 cheaper models' first patches here, 2026-12-21 to 30).
 - **The conflict, red-CI and review bots run until 31 January 2027** (was 31 December). Their spend caps are unchanged,
   so a bot stops earlier if it reaches its cap.
 - **More files wait for a person's merge:** the list was missing modules the merge decision reads (whether CI is green,
