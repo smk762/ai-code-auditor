@@ -39,7 +39,7 @@ describe("Pick", () => {
     for (const all of ["all", null]) {
       const html = markup({ value: "200", all, names: { 200: "the newest" } });
       expect(html).toMatch(/<option value="200"[^>]*>the newest</);
-      expect(html).not.toContain('value=""—');
+      expect(html).not.toMatch(/<option value=""[^>]*>—<\/option>/);  // the blank placeholder, not the all option
     }
   });
 });
