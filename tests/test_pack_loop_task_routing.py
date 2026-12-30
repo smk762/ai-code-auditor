@@ -967,8 +967,10 @@ def test_outside_model_test_missing_skips_tidy_shortcircuit_and_uses_dedicated_p
     user_text = first_msgs[1]["content"]
     before_fence = user_text.split("```untrusted-repo-data", 1)[0]
     assert "labelled test-missing" in before_fence
-    assert "```untrusted-repo-data" in user_text
-    assert "Waiting for regression test." in user_text
+    # the changed-files block comes first: take the fence that follows the context heading
+    fenced = user_text.split("PR and pack context:", 1)[1].split("```untrusted-repo-data", 1)[1].split("\n```", 1)[0]
+    assert "Waiting for regression test." in fenced
+    assert user_text.count("Waiting for regression test.") == 1
     assert "read_diff" in {t["function"]["name"] for t in seen_payloads[0]["tools"]}
     # Commit subject uses regression-test prefix, not "fix CI".
     subject = subprocess.run(
