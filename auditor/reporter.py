@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -8,6 +9,22 @@ import yaml
 
 from auditor.aggregator import severity_counts
 from auditor.contracts import Finding, RuleViolation
+
+
+# A backslash escape, a code span (a run of backticks up to the next run as long), or a `<` outside both
+_ESCAPE_CODE_OR_LT = re.compile(r"\\.|(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<")
+
+
+def _text(value: object) -> str:
+    """Finding text for one markdown line. It comes from scanned code and a model, so a newline in it must not add a
+    field or a heading to the report, nor a tag become HTML. Code spans keep their `<`: markdown shows it as text."""
+    line = " ".join(str(value or "").split())
+    return _ESCAPE_CODE_OR_LT.sub(lambda m: "&lt;" if m.group(0) == "<" else m.group(0), line)
+
+
+def _code(value: object) -> str:
+    """*value* as one code span it can't close."""
+    return "`" + " ".join(str(value or "").split()).replace("`", "'") + "`"
 
 
 def write_nightly_repo_report(findings: list[Finding], output_dir: str = "reports") -> Path:
@@ -33,14 +50,14 @@ def write_nightly_repo_report(findings: list[Finding], output_dir: str = "report
     for f in findings:
         lines.extend(
             [
-                f"### {f.title}",
-                f"- Severity: {f.severity}",
-                f"- Type: {f.type}",
-                f"- Repo: {f.repo}",
-                f"- File: `{f.file_path}`:{f.line}",
-                f"- Source: {f.source}",
-                f"- Description: {f.description}",
-                f"- Recommendation: {f.recommendation}",
+                f"### {_text(f.title)}",
+                f"- Severity: {_text(f.severity)}",
+                f"- Type: {_text(f.type)}",
+                f"- Repo: {_text(f.repo)}",
+                f"- File: {_code(f.file_path)}:{f.line}",
+                f"- Source: {_text(f.source)}",
+                f"- Description: {_text(f.description)}",
+                f"- Recommendation: {_text(f.recommendation)}",
                 "",
             ]
         )
@@ -55,7 +72,7 @@ def write_security_report(findings: list[Finding], output_dir: str = "reports") 
     security = [f for f in findings if f.type == "security"]
     lines = ["# Security Report", "", f"- Security findings: {len(security)}", ""]
     for f in security:
-        lines.append(f"- [{f.severity}] {f.repo} `{f.file_path}`:{f.line} - {f.title}")
+        lines.append(f"- [{_text(f.severity)}] {_text(f.repo)} {_code(f.file_path)}:{f.line} - {_text(f.title)}")
     if not security:
         lines.append("- No security findings detected.")
     report.write_text("\n".join(lines), encoding="utf-8")
