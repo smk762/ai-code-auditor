@@ -282,9 +282,10 @@ git worktree remove ../<repo>-<topic> && git branch -d <type>/<topic>
 
 The server labels agent PRs (`auditor/pr_labels.py`). It does this when you register a PR and again each
 night, from the facts: the diff, the title, the packs, and the `validate_patch` runs on the exact diff. You
-don't need to label a PR yourself. You may add a label from this list when you know something the facts
-don't show (with the REST call in §3). Never add a label that isn't listed, and never remove `needs-human`,
-`hold-lifted`, `human-only` or a `touches-*` label: a person controls overrides. To **lift a hold** so the server
+don't need to label a PR yourself. You may add a label from this list — except the person-only labels `hold-lifted`,
+`approved-to-land` and `human-only` — when you know something the facts don't show (with the REST call in §3). Never
+add a label that isn't listed, and never remove `needs-human`, `hold-lifted`, `approved-to-land`, `human-only` or a
+`touches-*` label: a person controls overrides. To **lift a hold** so the server
 won't re-add `needs-human` or `touches-*` on the next sweep, a person removes those labels and adds `hold-lifted`.
 To **take a PR away from agents** (including a sensitive PR that already carries `needs-human` + `touches-*`), a
 person adds `human-only`. Agents never add or remove `hold-lifted`. The server removes the evidence labels itself
