@@ -257,8 +257,9 @@ def merge_decision() -> str:
     in_order("auditor/autonomy.py", "_unit_rank", ["_override(cfg", "cfg.ceiling"])
     in_order("auditor/server_merge.py", "_decide", ["autonomy.decide_pr(", "_grants_for(", "_with_grants(",
                                                       "WORKFLOWS_DIR", "if not d.may_merge"])
-    in_order("auditor/server_merge.py", "_run", ["_policy(", "repo_credential(", "_decide(", "check_pull(", "_pinned(",
-                                                   "_signal(", "hub.merge("])
+    in_order("auditor/server_merge.py", "_run", ["_policy(", "repo_credential(", "_conditions(", "landing_queue.takes(",
+                                                   "_hand_over(", "_merge_now("])
+    in_order("auditor/server_merge.py", "_conditions", ["_decide(", "check_pull(", "_pinned(", "_signal(", "check_holds("])
     return """```mermaid
 flowchart TD
     ask(["Agent asks to merge its own PR"]) --> policy{"Policy file readable?"}
@@ -287,7 +288,11 @@ flowchart TD
     forge -- no --> wait
     forge -- yes --> held{"A person holds it? needs-human, changes requested, an open review thread"}
     held -- "yes, or can't tell" --> wait
-    held -- no --> merged(["The server merges it"])
+    held -- no --> queue{"Does the landing queue take this repo's PRs by rank?"}
+    queue -- no --> merged(["The server merges it"])
+    queue -- yes --> queued["Queued: tested with other PRs on current dev, then every condition is asked again"]
+    queued -- "they hold" --> merged
+    queued -- "one doesn't, or its test fails" --> wait
 ```
 """
 

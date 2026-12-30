@@ -25,6 +25,16 @@ approval is the person's answer to it, unless it was put on after the approval a
 (``awaiting_evidence``). A PR that waits for another one or for ``dev`` (:data:`PARKED`) waits here too, whenever it was
 labelled.
 
+**By merge rank.** With ``by_rank`` on, the merge route hands a PR it would merge to this queue instead
+(``server_merge._hand_over``, the only caller of :func:`enter`): an entry for one commit and the agent decide credits, in
+``reports/landing_by_rank.json``. That file has a lock of its own, held for a write only, so the route never waits for a
+pass. No person approved such a PR, so the route's own conditions are asked again (``server_merge.recheck``) before each
+build and before it lands, and every hold counts whenever it was put on. An entry the route would now refuse is dropped, one
+whose commit changed is void, and one that only waits (its CI, a red ``dev``) is kept for :data:`RANK_WAIT`. A commit that
+left for a reason a second try won't change (:data:`FOR_GOOD`) isn't taken again. A person's approval of the same PR counts
+before its entry. No label is put on or taken off. Two PRs that change one file don't share a batch where the later came by
+rank: the route compares the lines around a change with ``dev``, not with a PR ahead of it.
+
 **What it never lands.** A change to a file with a code owner, workflows among them: the owner merges those on GitHub.
 The merge App can't bypass that rule, and must not be able to: anyone holding the owner's login can set a label, so a
 label alone never moves the merge policy. Nor a draft, a fork's PR, one whose own CI isn't green, or one a reviewer holds
@@ -44,7 +54,8 @@ import statistics
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -59,8 +70,10 @@ from auditor.textio import read_text_lenient
 logger = logging.getLogger(__name__)
 
 LABEL = pr_labels.APPROVED_TO_LAND
+ENTRIES_NAME, ENTRIES_LOCK = "landing_by_rank.json", "landing_by_rank.lock"
 HOLDS = frozenset({pr_labels.NEEDS_HUMAN, pr_labels.HUMAN_ONLY, pr_labels.TEST_FAILING})  # put on after the approval
 PARKED = frozenset({pr_labels.WAITING_FOR_PR, pr_labels.BLOCKED_BY_DEV})  # whenever put on, until they are off
+NOT_BY_RANK = HOLDS | PARKED
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "landing_queue.yaml"
 STATE_NAME, LOG_NAME, LOCK_NAME = "landing_queue.json", "landing_queue.jsonl", "landing_queue.lock"
 BRANCH, BUILD_BRANCH = "landing/", "landing-build/"  # CI runs on a push to the first; the second is work in progress
@@ -75,7 +88,12 @@ ASK_TIMEOUT_S = 900  # a pass that lands ten PRs waits for GitHub between them
 _WAITS, _LEAVES = "waits", "leaves"
 # Why a PR may wait for a moment though nothing about it changed: a tested batch is kept until GitHub says.
 _PASSING = frozenset({"mergeable_unknown", "ci_not_green", "pr_unreadable", "holds_unreadable", "files_unreadable",
-                      "no_ci"})
+                      "no_ci", "dev_unreadable", "dev_ci_unreadable", "internal_error"})
+# The same for a PR queued by rank that isn't in a batch (in one, it would hold up the others).
+_SOON = _PASSING | {"dev_red", "no_merge_signal"}
+RANK_WAIT = timedelta(hours=24)
+FOR_GOOD = frozenset({"fails_ci", "conflict", "code_owned", "too_many_files", "empty", "github_refuses"})
+KEEP_LEFT = timedelta(days=30)
 
 QUEUE_QUERY = """
 query($owner: String!, $name: String!, $label: String!) {
@@ -112,6 +130,7 @@ class Config:
     max_batch: int
     ci_timeout: timedelta
     workflows: frozenset[str]
+    by_rank: bool = False  # the merge route hands its PRs over
 
 
 def load_config(path: Path = CONFIG_PATH) -> Config:
@@ -119,7 +138,7 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
     cfg = Config(enabled=raw["enabled"] is True, repos=tuple(map(str, raw["repos"])),
                  approvers=frozenset(str(a).lower() for a in raw["approvers"]), max_batch=int(raw["max_batch"]),
                  ci_timeout=timedelta(minutes=float(raw["ci_timeout_minutes"])),
-                 workflows=frozenset(map(str, raw["workflows"])))
+                 workflows=frozenset(map(str, raw["workflows"])), by_rank=raw.get("by_rank") is True)
     if not cfg.workflows or cfg.max_batch < 1:
         raise ValueError(f"{path.name}: a batch needs at least one PR and one workflow that tests it")
     return cfg
@@ -191,7 +210,8 @@ def _when(value: Any) -> datetime:
 
 @dataclass
 class _Pr:
-    """An open PR with the label. *verdict* is "" for one that may land, else ``waits`` or ``leaves`` with *why*."""
+    """An open PR with the label, or one queued by rank (*agent* is whose). *verdict* is "" for one that may land,
+    else ``waits`` or ``leaves`` with *why*."""
     number: int
     head: str
     title: str
@@ -200,9 +220,17 @@ class _Pr:
     verdict: str = ""
     code: str = ""
     why: str = ""
+    agent: str = ""
+    files: frozenset[str] = frozenset()
+    checked: server_merge.Outcome | None = None  # what the merge route's conditions answered, by rank
+
+    @property
+    def by_rank(self) -> bool:
+        return bool(self.agent)
 
     def row(self) -> dict[str, Any]:
-        return {"pr": self.number, "head": self.head, "title": self.title, "approved_at": self.approved_at, "by": self.by}
+        return {"pr": self.number, "head": self.head, "title": self.title, "approved_at": self.approved_at, "by": self.by,
+                **({"by_rank": True} if self.by_rank else {})}
 
 
 def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
@@ -260,11 +288,35 @@ def _judge(p: _Pr, repo: str, slug: str, hub: Any, owners: str) -> None:
     if left:
         p.verdict, p.code, p.why = _WAITS, left[0][0], "; ".join(r for _, r in left)
         return
+    _judge_files(p, slug, hub, owners)
+
+
+def _judge_rank(p: _Pr, repo: str, slug: str, hub: Any, owners: str, *, out: Path, now: datetime) -> None:
+    """Whether a PR queued by rank may land now: the merge route's conditions asked again, for this commit only."""
+    p.checked = o = server_merge.recheck(repo, p.number, agent=p.agent, hub=hub, slug=slug, output_dir=out, now=now)
+    held = sorted(o.labels & NOT_BY_RANK)
+    if "not_open" in o.codes:
+        p.verdict, p.code = _LEAVES, "not_open"
+    elif o.head and o.head != p.head or "head_moved" in o.codes:
+        p.verdict, p.code, p.why = _LEAVES, "pushed_since", "it changed after the merge route checked it"
+    elif late := [c for c in o.codes if c not in _SOON]:
+        p.verdict, p.code, p.why = _LEAVES, late[0], "; ".join(o.reasons)
+    elif held:
+        p.verdict, p.code, p.why = _LEAVES, "parked", f"it is labelled {held[0]}"
+    elif o.codes:
+        p.verdict, p.code, p.why = _WAITS, next((c for c in o.codes if c not in _PASSING), o.codes[0]), "; ".join(o.reasons)
+    else:
+        _judge_files(p, slug, hub, owners)
+
+
+def _judge_files(p: _Pr, slug: str, hub: Any, owners: str) -> None:
+    """No file with a code owner."""
     try:
         paths = hub.changed_between(slug, server_merge.BASE_BRANCH, p.head)
     except (OSError, ValueError) as exc:  # one PR GitHub can't compare doesn't stop the others
         p.verdict, p.code, p.why = _WAITS, "files_unreadable", f"its files couldn't be read ({type(exc).__name__})"
         return
+    p.files = frozenset(paths or ())
     if paths is None:
         p.verdict, p.code, p.why = _LEAVES, "too_many_files", "it changes too many files to check"
     elif mine := sorted(f for f in paths if f.startswith(server_merge.WORKFLOWS_DIR) or owned(owners, f)):
@@ -313,6 +365,73 @@ def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
     return rows
 
 
+def takes(repo: str) -> bool:
+    """Whether the merge route hands *repo*'s PRs to the queue. Raises when the config can't be read."""
+    from auditor import profile
+
+    if profile.active() is not None:
+        return False
+    cfg = load_config()
+    return cfg.enabled and cfg.by_rank and repo in cfg.repos
+
+
+def _entries(out: Path) -> dict[str, Any]:
+    """``{repo: {"queued": {PR: entry}, "left": {commit: {pr, code, why, at}}}}``. Raises when it can't be read."""
+    try:
+        return dict(json.loads((out / ENTRIES_NAME).read_bytes()))
+    except FileNotFoundError:
+        return {}
+
+
+@contextmanager
+def _editing(repo: str, output_dir: str | Path | None) -> Iterator[dict[str, Any]]:
+    """*repo*'s part of the entry file, saved when the block ends. Its lock is held for that long only."""
+    out = _out(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / ENTRIES_LOCK).open("w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        whole = _entries(out)
+        before = json.dumps(whole, sort_keys=True)
+        yield whole.setdefault(repo, {"queued": {}, "left": {}})
+        if json.dumps(whole, sort_keys=True) != before:
+            fsutil.atomic_write_text(out / ENTRIES_NAME, json.dumps(whole, indent=1, sort_keys=True))
+
+
+def read_entries(output_dir: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """The PRs queued by rank: repo → PR number → its commit, title, agent and when it was queued."""
+    return {repo: got["queued"] for repo, got in _entries(_out(output_dir)).items()}
+
+
+def turned_away(repo: str, head: str, output_dir: str | Path | None = None) -> str:
+    """Why this commit left the queue for good, or ""."""
+    return str(_entries(_out(output_dir)).get(repo, {}).get("left", {}).get(head, {}).get("why", ""))
+
+
+def enter(repo: str, pr: int, head: str, *, title: str, agent: str, output_dir: str | Path | None, now: datetime) -> str:
+    """Queue *pr* at *head* for *agent*, for the merge route, which checked it. The same commit asked for again keeps
+    its place. Why it isn't taken when this commit left for good, else ""."""
+    if not head or not agent:
+        raise ValueError("an entry names a commit and an agent")
+    with _editing(repo, output_dir) as mine:
+        if head in mine["left"]:
+            return str(mine["left"][head]["why"])
+        old = mine["queued"].get(str(pr), {})
+        if (old.get("head"), old.get("agent")) != (head, agent):
+            mine["queued"][str(pr)] = {"head": head, "title": title, "agent": agent,
+                                       "at": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    return ""
+
+
+def _drop(repo: str, p: _Pr, output_dir: Path, now: datetime, *, for_good: bool = False) -> None:
+    """End the entry for *p*'s commit; one the route wrote meanwhile for a newer commit stays."""
+    with _editing(repo, output_dir) as mine:
+        if mine["queued"].get(str(p.number), {}).get("head") == p.head:
+            del mine["queued"][str(p.number)]
+        if for_good:
+            mine["left"] = {h: x for h, x in mine["left"].items() if now - _when(x["at"]) < KEEP_LEFT}
+            mine["left"][p.head] = {"pr": p.number, "code": p.code, "why": p.why, "at": now.isoformat(timespec="seconds")}
+
+
 class _Pass:
     """One pass over one repo. *st* is its state: ``batch`` (being tested), ``groups`` (halves still to test, each a
     list of PR numbers), ``retried`` (heads that failed alone once), ``landed`` (heads merged lately, which GitHub may
@@ -335,17 +454,28 @@ class _Pass:
     def leave(self, p: _Pr, code: str, why: str) -> None:
         """Take *p* out of the queue: recorded first, so a label that can't be taken off doesn't bring it back."""
         p.verdict, p.code, p.why = _LEAVES, code, why
-        self.st["left"][str(p.number)] = p.approved_at
-        self.save()
-        self.log("left", pr=p.number, code=code, why=why)
+        if self.cfg.by_rank and (p.by_rank or code in FOR_GOOD):  # or its agent would bring a PR a person queued back
+            _drop(self.repo, p, self.out, self.now, for_good=code in FOR_GOOD)
+        if p.by_rank and code == "not_open":  # merged or closed: nobody needs telling
+            return
+        if not p.by_rank:
+            self.st["left"][str(p.number)] = p.approved_at
+            self.save()
+        self.log("left", pr=p.number, code=code, why=why, **({"by_rank": True} if p.by_rank else {}))
+        if p.by_rank and code == "pushed_since":  # its agent asks the route again for the new commit
+            return
         try:
-            self.notify(self.slug, p.number, why)
+            if p.by_rank:  # the route's reasons can quote a person's words, and the PR is public: the log has them
+                say = why if code in FOR_GOOD else f"the merge route would refuse it now ({code})"
+                self.notify(self.slug, p.number, say, by_rank=True)
+            else:
+                self.notify(self.slug, p.number, why)
         except Exception:  # the PR is out either way; the page and the log say why
             logger.exception("landing queue: couldn't tell %s#%s it left", self.slug, p.number)
 
     def read(self) -> None:
-        """The approved PRs, oldest approval first. Those of the batch and the next ones are judged, no more: each
-        costs several reads."""
+        """The approved PRs and those queued by rank, oldest first. Those of the batch and the next ones are judged, no
+        more: each costs several reads."""
         self.was_read = True
         waiting = {(h, at) for w in self.st["waiting"] for h, at in w["approvals"]}
         nodes = [n for n in self.hub.approved(self.slug)["nodes"] if n["headRefOid"] not in self.st["landed"]]
@@ -353,21 +483,38 @@ class _Pass:
         open_now = {str(p.number) for p in found}
         self.st["left"] = {k: v for k, v in self.st["left"].items() if k in open_now}
         self.prs = {p.number: p for p in found if self.st["left"].get(str(p.number)) != p.approved_at or not p.approved_at}
+        for p in self.ranked() if self.cfg.by_rank else []:
+            self.prs.setdefault(p.number, p)  # a person's approval counts before the entry
+        self.prs = dict(sorted(self.prs.items(), key=lambda x: (x[1].approved_at, x[0])))
         owners = self.hub.code_owners(self.slug)
         first = {m["pr"] for m in (self.st["batch"] or {}).get("members", [])} | {n for g in self.st["groups"] for n in g}
         ready = 0
         for p in sorted(self.prs.values(), key=lambda p: p.number not in first):
             if not p.verdict and (p.head, p.approved_at) in waiting:
-                p.verdict, p.code, p.why = _WAITS, "dev_red", ("dev fails the same check. If this PR is the fix, merge "
-                                                               "dev into it and approve it again, which proves it")
+                p.verdict, p.code, p.why = _WAITS, "dev_red", "dev fails the same check" if p.by_rank else (
+                    "dev fails the same check. If this PR is the fix, merge dev into it and approve it again, which proves it")
             elif not p.verdict and (p.number in first or ready < self.cfg.max_batch):
-                _judge(p, self.repo, self.slug, self.hub, owners)
+                if p.by_rank:
+                    _judge_rank(p, self.repo, self.slug, self.hub, owners, out=self.out, now=self.now)
+                else:
+                    _judge(p, self.repo, self.slug, self.hub, owners)
                 ready += not p.verdict
             elif not p.verdict:
                 p.verdict, p.code, p.why = _WAITS, "next", "its turn comes after this batch"
+            if p.by_rank and p.verdict == _WAITS and p.code != "next" and self.now - _when(p.approved_at) > RANK_WAIT:
+                p.verdict = _LEAVES
         for p in list(self.prs.values()):
             if p.verdict == _LEAVES:
                 self.leave(p, p.code, p.why)
+
+    def ranked(self) -> list[_Pr]:
+        """The PRs the merge route queued that this repo's state doesn't say landed."""
+        found = [_Pr(int(n), e["head"], e["title"], e["at"], e["agent"], agent=e["agent"])
+                 for n, e in read_entries(self.out).get(self.repo, {}).items()]
+        for p in found:
+            if p.head in self.st["landed"]:
+                _drop(self.repo, p, self.out, self.now)
+        return [p for p in found if p.head not in self.st["landed"]]
 
     def discard(self, event: str, *, again: bool, **facts: Any) -> None:
         """Throw the batch away. *again*: its PRs are the next group, so a half stays a half."""
@@ -496,10 +643,13 @@ class _Pass:
         bid = f"{self.now:%Y%m%d-%H%M%S}-{prs[0].number}"
         work, sha = BUILD_BRANCH + bid, tip
         members: list[dict[str, Any]] = []
+        files: set[str] = set()
         refused = False
         self.hub.create_branch(self.slug, work, tip)
         try:
             for p in prs:
+                if p.by_rank and files & p.files:
+                    continue  # a later batch's: it is compared again with the dev this one makes
                 try:
                     merged = self.hub.merge_into(self.slug, work, p.head, f"Test #{p.number} for landing")
                 except Conflict:
@@ -515,6 +665,7 @@ class _Pass:
                 if merged:
                     sha = merged
                     members.append(p.row())
+                    files |= p.files
                 elif not members:  # else a PR before it holds it: once that one lands, GitHub closes this one
                     self.leave(p, "empty", "dev already has everything in it")
             if members:
@@ -535,7 +686,10 @@ class _Pass:
         failed, not this PR, and it may have merged.
         Tried again while GitHub still works out whether it can be merged."""
         title = m["title"].replace("[", "(").replace("]", ")")  # GitHub runs no CI on a commit that says [skip ci]
-        message = (f"{title}\n\nLanded by the ai-code-auditor landing queue (#2660), approved by {m['by']}; "
+        by = f"approved by {self.prs[m['pr']].by}"
+        if (o := self.prs[m["pr"]].checked) is not None:
+            by = f"for {o.agent}, on " + (f"grant {o.grant}" if o.grant else f"rank {o.rank} ({o.unit})")
+        message = (f"{title}\n\nLanded by the ai-code-auditor landing queue (#2660), {by}; "
                    f"tested with its batch at {self.st['batch']['sha']}, checked head {m['head']}.")
         for left in range(MERGE_TRIES - 1, -1, -1):
             try:
@@ -563,19 +717,22 @@ class _Pass:
         self.st["timed_out"] = []
         for m in batch["members"]:
             outcome, sha, problem = self.merge_one(m)
-            o = server_merge.Outcome(repo=self.repo, pr=m["pr"], head=m["head"], unit="landing-queue",
-                                     outcome=outcome, merge_sha=sha)
+            p = self.prs[m["pr"]]
+            o = p.checked or server_merge.Outcome(repo=self.repo, pr=m["pr"], head=m["head"], unit="landing-queue")
+            o.outcome, o.merge_sha = outcome, sha
             if problem:
                 o.refuse("merge_error" if outcome == "error" else "merge_refused", f"the landing queue: {problem}")
             server_merge.record_call(o, self.out, self.now)
             if not sha:
                 if outcome == "refused":
-                    self.refused(self.prs[m["pr"]], problem)
+                    self.refused(p, problem)
                 break
             self.st["landed"] = [*self.st["landed"], m["head"]][-100:]
             self.save()
-            self.log("landed", batch=batch["id"], pr=m["pr"], merge_sha=sha, approved_at=m["approved_at"],
-                     minutes=round((self.now - _when(m["approved_at"])).total_seconds() / 60, 1))
+            self.log("landed", batch=batch["id"], pr=m["pr"], merge_sha=sha, approved_at=p.approved_at,
+                     minutes=round((self.now - _when(p.approved_at)).total_seconds() / 60, 1), by_rank=p.by_rank)
+            if self.cfg.by_rank:
+                _drop(self.repo, p, self.out, self.now)
             landed.append(m["pr"])
             tree, parents = self.hub.commit(self.slug, sha)
             if parents[:1] != [expect]:
@@ -590,11 +747,16 @@ class _Pass:
         return True
 
 
-def _tell(slug: str, number: int, why: str) -> None:
-    """Take the label off and say why, as the server's own labels are changed (never with the merge identity)."""
+def _tell(slug: str, number: int, why: str, *, by_rank: bool = False) -> None:
+    """Take the label off and say why, as the server's own labels are changed (never with the merge identity). A PR
+    queued by rank gets the comment only."""
     from auditor.awaiting_evidence import GitHubHub
 
     hub = GitHubHub()
+    if by_rank:
+        hub.comment(slug, number, f"This PR left the landing queue, where the merge route had put it: {why}. Once that is "
+                                  "settled, its agent asks the route again.")
+        return
     try:
         hub.comment(slug, number, f"This PR left the landing queue: {why}. To queue it again, take `{LABEL}` off if it is "
                                   "still there and put it back on once that is settled.")
@@ -668,7 +830,8 @@ def run(output_dir: str | Path | None = None, *, cfg: Config | None = None, hub:
 
 def summary(rows: Iterable[dict[str, Any]], *, now: datetime | None = None, days: int = 14) -> dict[str, Any]:
     """The trial's numbers over the last *days* (#2660): PRs landed, the median minutes from approval to landing, the
-    batches that landed, failed or were built again, and why PRs left."""
+    batches that landed, failed or were built again, and why PRs left. ``by_label`` and ``by_rank`` split the landings by
+    who queued them: a person, or the merge route."""
     since = (now or datetime.now(UTC)) - timedelta(days=days)
     rows = [r for r in rows if _when(r["at"]) >= since]
     count = {e: sum(r["event"] == e for r in rows) for e in
@@ -678,8 +841,12 @@ def summary(rows: Iterable[dict[str, Any]], *, now: datetime | None = None, days
     for r in rows:
         if r["event"] == "left":
             left[r["code"]] = left.get(r["code"], 0) + 1
-    return {"days": days, "landed_prs": len(landed),
-            "median_minutes": statistics.median(r["minutes"] for r in landed) if landed else None,
+
+    def numbers(of: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"landed_prs": len(of), "median_minutes": statistics.median(r["minutes"] for r in of) if of else None}
+
+    return {"days": days, **numbers(landed), "by_label": numbers([r for r in landed if not r.get("by_rank")]),
+            "by_rank": numbers([r for r in landed if r.get("by_rank")]),
             "batches": count, "left": left,
             "not_as_tested": [r["batch"] for r in rows if r["event"] == "batch_landed" and not r["as_tested"]]}
 
@@ -687,7 +854,8 @@ def summary(rows: Iterable[dict[str, Any]], *, now: datetime | None = None, days
 def status(output_dir: str | Path | None = None) -> dict[str, Any]:
     """What is queued, what is being tested, and the trial's numbers, as the last pass left them."""
     cfg = load_config()
-    return {"enabled": cfg.enabled, "label": LABEL, "repos": read_state(output_dir), "summary": summary(read_log(output_dir))}
+    return {"enabled": cfg.enabled, "label": LABEL, "by_rank": cfg.by_rank,
+            "queued_by_rank": read_entries(output_dir), "repos": read_state(output_dir), "summary": summary(read_log(output_dir))}
 
 
 def ask_server(base: str, *, status: bool = False) -> dict[str, Any]:

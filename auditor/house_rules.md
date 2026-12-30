@@ -165,6 +165,10 @@ curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H "X-API-Token
   -H "Content-Type: application/json" -d '{"repo": "<repo>", "pr": <pr>}'
 ```
 
+If it answers `"outcome": "queued"`, the landing queue has your PR: the server tests that commit on `dev` with other
+PRs and merges it. You're done. Don't push to it (a new commit loses its place) and don't ask again, unless a comment
+on the PR says it left the queue: then fix what it says, validate, and ask the route again.
+
 Otherwise, or when the route refuses, leave the PR open (ready for review unless it is a draft for a reason in §2)
 and comment one line on it saying why it waits (`route.reasons`, or the refusal's reasons). You're done. A refusal is the answer, not an
 obstacle: ask again only where its reason says to (CI still running, GitHub still working out whether it merges).

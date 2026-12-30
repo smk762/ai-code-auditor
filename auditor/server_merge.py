@@ -43,7 +43,11 @@ of these holds, all checked at call time on the PR's current head:
    rest still counts. A bot's review or thread holds nothing: pre-merge review has its own status check. An author
    GitHub no longer names counts as a person. A list GitHub cut short, or any answer not read whole, refuses.
 
-Then the merge is GitHub's merge-commit method with ``sha`` set to the checked head, so a push after the checks
+Where the landing queue takes a repo's PRs by rank (``landing_queue.takes``), a PR every condition holds for is handed to
+it instead of being merged (:func:`_hand_over`, outcome ``queued``): it is tested with the others on current ``dev``, and
+the queue asks these conditions again (:func:`recheck`) before the test and before it lands.
+
+Otherwise the merge is GitHub's merge-commit method with ``sha`` set to the checked head, so a push after the checks
 makes GitHub refuse the merge (409) instead of merging unchecked commits. Anything not established is a refusal with
 its reason: an exception at any step refuses, and a merge call that errors is recorded as ``error`` (it may or may
 not have merged; the nightly reconciliation in ``auditor/merge_enforcement.py`` settles it by its repo and PR).
@@ -136,6 +140,10 @@ CONDITIONS: dict[str, str] = {
     "open_thread": "No review thread a person started is unresolved, unless it is outdated (a bot's doesn't count).",
     "holds_unreadable": "The PR's labels, reviews and review threads are read whole just before the merge; a failed "
                         "read or a list cut short refuses.",
+    "parked": "Where the landing queue lands the repo's PRs: the PR doesn't carry a label that says it waits (human-only, "
+              "test-failing, waiting-for-pr, blocked-by-dev).",
+    "left_queue": "Where the landing queue lands the repo's PRs: this commit hasn't left the queue before for failing its "
+                  "test, a conflict or a file its code owner merges. A new commit is judged anew.",
     "merge_refused": "GitHub accepts the merge pinned to the checked head (a push after the checks is a 409).",
     "merge_error": "The merge call answers; one that fails is recorded as error and settled nightly by its repo and PR.",
     "policy_untracked": "The merge policy loads from the checkout's config/autonomy.yaml (in a profile, the "
@@ -375,7 +383,7 @@ class Outcome:
     agent: str = ""  # the caller's token's agent ("" for none)
     credited: str = ""  # the agent decide credits
     head: str = ""
-    outcome: str = "refused"  # merged | refused | error
+    outcome: str = "refused"  # merged | queued (handed to the landing queue) | refused | error
     merge_sha: str = ""
     codes: list[str] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
@@ -384,6 +392,7 @@ class Outcome:
     grant: str | None = None
     decision: dict[str, Any] | None = None
     record_error: str = ""
+    labels: frozenset[str] = frozenset()  # the PR's, as :func:`check_holds` read them
     red_on_dev: dict[str, str] = field(default_factory=dict)  # why ``dev_red`` refused: check -> the dev commit it fails on
 
     @property
@@ -679,6 +688,7 @@ def check_holds(o: Outcome, hub: MergeHub, slug: str, pr: int) -> None:
         o.refuse("holds_unreadable", "whether a person holds the PR (label, reviews, review threads) couldn't be "
                                      f"read: {type(exc).__name__}: {exc}")
         return
+    o.labels = frozenset(labels)
     if HOLD_LABEL in labels:
         o.refuse("needs_human", f"the PR is labelled {HOLD_LABEL}: a person decides it")
     elif "human-only" in labels:
@@ -747,7 +757,7 @@ def _pr_number(pr: object) -> int:
 def merge(repo: str, pr: int, *, agent: str, output_dir: str | Path | None = None, hub: MergeHub | None = None,
           fetch: Callable[[str, int], dict[str, Any]] | None = None, cfg: Any = None,
           now: datetime | None = None) -> Outcome:
-    """Merge PR *pr* of *repo* for the agent *agent* (the caller's token's), or refuse why. Records every call."""
+    """Merge PR *pr* of *repo* for the agent *agent* (the caller's token's), hand it to the landing queue, or refuse why. Records every call."""
     now = now or datetime.now(UTC)
     # pr is coerced inside the guard so a bad one refuses and is recorded; pr=0 stands in until it is a PR number.
     o = Outcome(repo=repo, pr=0, agent=_canon(agent))
@@ -846,7 +856,7 @@ NOT_PREVIEWED: dict[str, str] = {
     code: CONDITIONS[code] for code in ("merge_credential_failed", "not_open", "base_not_dev", "head_moved",
                                         "diff_not_head", "dev_moved_here", "dev_unreadable", "not_mergeable", "mergeable_unknown", "ci_not_green",
                                         "dev_red", "dev_ci_unreadable",
-                                        "needs_human", "changes_requested", "open_thread", "holds_unreadable")}
+                                        "needs_human", "changes_requested", "open_thread", "holds_unreadable", "parked")}
 
 
 def _policy(o: Outcome, cfg: Any) -> Any:
@@ -866,14 +876,17 @@ def _policy(o: Outcome, cfg: Any) -> Any:
 
 def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: Any = None,
             fetch: Callable[[str, int], dict[str, Any]] | None = None, now: datetime | None = None) -> dict[str, Any]:
-    """Whether the merge route would merge PR *pr* now, by the route's own steps (:func:`repo_credential`,
+    """Whether the merge route would merge PR *pr* now, or hand it to the landing queue, by the route's own steps (:func:`repo_credential`,
     :func:`_decide` with its grants, :func:`_signal`), without merging, minting or reading GitHub beyond decide's
     own read of the PR (pass decide's *fetch* and it isn't read again). For ``/audit/autonomy/decide``'s ``route``
     block, which takes no token: the answer is for the agent decide credits (``agent``), the only one whose own
     token the route merges for. What only the route checks, on GitHub at call time, is listed in ``not_checked``
     (:data:`NOT_PREVIEWED`): ``would_merge`` true means every other condition holds, and the route still checks
-    those. Nothing is logged: it is a read. Never raises."""
-    o = Outcome(repo=repo, pr=0)
+    those. ``lands`` is ``queue`` where the route hands the PR to the landing queue, else ``merge``. Nothing is logged: it
+    is a read. Never raises."""
+    from auditor import landing_queue
+
+    o, lands = Outcome(repo=repo, pr=0), "merge"
     try:
         now = now or datetime.now(UTC)
         o.pr = int(pr)
@@ -881,19 +894,24 @@ def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: An
             _decide(o, repo, o.pr, output_dir=output_dir, cfg=cfg, fetch=cached_fetch(fetch), now=now, as_credited=True)
             if "pr_unreadable" not in o.codes:
                 _signal(o, repo, output_dir, now)
+            if not o.codes and landing_queue.takes(repo):
+                lands = "queue"
+                _left_queue(o, landing_queue.turned_away(repo, o.head, output_dir))
     except Exception as exc:  # a preview that can't be worked out says it wouldn't merge
         logger.exception("merge route preview: %s#%s", repo, pr)
         o.refuse("internal_error", f"the merge route's answer couldn't be worked out ({type(exc).__name__})")
-    return {"would_merge": not o.codes, "agent": o.agent or None, "grant": o.grant, "rank": o.rank or None,
+    return {"would_merge": not o.codes, "lands": lands if not o.codes else None, "agent": o.agent or None, "grant": o.grant, "rank": o.rank or None,
             "codes": list(o.codes), "reasons": list(o.reasons), "not_checked": dict(NOT_PREVIEWED),
             "how": "would_merge true: the agent named here asks the route (POST /audit/autonomy/merge, MCP merge_pr) "
                    "with its own token; the route merges as the server and checks the not_checked conditions "
-                   "itself. Otherwise the PR waits for a person: say why from reasons. The route is the only way an "
+                   "itself, or hands the PR to the landing queue, which lands it (lands: queue). Otherwise the PR waits for a person: say why from reasons. The route is the only way an "
                    "agent merges, whatever may_merge says."}
 
 
 def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: MergeHub | None,
          fetch: Callable[[str, int], dict[str, Any]] | None, cfg: Any, now: datetime) -> None:
+    from auditor import landing_queue
+
     if not o.agent:
         o.refuse("no_agent_token", "the merge route merges for an agent: send your own AI_AUDIT_AGENT_TOKEN as "
                                    "X-API-Token (a person merges on GitHub, not here)")
@@ -908,10 +926,24 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     if credential is None:
         return
     once = cached_fetch(fetch)  # one GitHub read of the PR for every decide this call makes
+    hub = hub or GitHubMergeHub(credential)
+    _conditions(o, hub, slug, once, output_dir=output_dir, cfg=cfg, now=now)
+    if o.codes:
+        return
+    title = str(once(repo, pr).get("title") or f"PR #{pr}")
+    if landing_queue.takes(repo):
+        _hand_over(o, title, output_dir, now)
+    else:
+        _merge_now(o, hub, slug, title)
+
+
+def _conditions(o: Outcome, hub: MergeHub, slug: str, once: Callable[[str, int], dict[str, Any]], *,
+                output_dir: str | Path | None, cfg: Any, now: datetime) -> None:
+    """Steps 3 to 8 for the agent and PR on *o*: *o* carries no code when every one holds."""
+    repo, pr = o.repo, o.pr
     _decide(o, repo, pr, output_dir=output_dir, cfg=cfg, fetch=once, now=now)
     if "pr_unreadable" in o.codes:
         return
-    hub = hub or GitHubMergeHub(credential)
     rollup = check_pull(o, hub, slug, pr)
     if not o.codes:
         _pinned(o, hub, slug, once(repo, pr))
@@ -921,9 +953,45 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
         _dev_ci(o, hub, slug, rollup)
     _signal(o, repo, output_dir, now)
     check_holds(o, hub, slug, pr)  # the last read before the merge, and made on a refusal too: every reason is said at once
-    if o.codes:
+
+
+def recheck(repo: str, pr: int, *, agent: str, hub: MergeHub, slug: str, output_dir: str | Path | None,
+            now: datetime) -> Outcome:
+    """The route's conditions asked again, now, for a PR it handed to the landing queue: no code on the answer when it
+    would hand it over again. Merges and records nothing; never raises."""
+    o = Outcome(repo=repo, pr=pr, agent=_canon(agent))
+    try:
+        if (cfg := _policy(o, None)) is not None:
+            _conditions(o, hub, slug, cached_fetch(None), output_dir=output_dir, cfg=cfg, now=now)
+    except Exception as exc:  # fail closed, as :func:`merge` does
+        logger.exception("merge route: asking again for %s#%s", repo, pr)
+        o.refuse("internal_error", f"the merge route hit an internal error ({type(exc).__name__})")
+    return o
+
+
+def _left_queue(o: Outcome, why: str) -> None:
+    if why:
+        o.refuse("left_queue", f"this commit left the landing queue: {why}. Push a fix and validate it, or a person "
+                               "decides it")
+
+
+def _hand_over(o: Outcome, title: str, output_dir: str | Path | None, now: datetime) -> None:
+    """Give the PR, at the head just checked, to the landing queue. Nothing merges here."""
+    from auditor import landing_queue
+
+    if held := sorted(o.labels & landing_queue.NOT_BY_RANK):
+        o.refuse("parked", f"the PR is labelled {held[0]}: it isn't queued until that label is off")
         return
-    title = str(once(repo, pr).get("title") or f"PR #{pr}")
+    _left_queue(o, landing_queue.enter(o.repo, o.pr, o.head, title=title, agent=o.agent, output_dir=output_dir, now=now))
+    if not o.codes:
+        o.outcome = "queued"
+        o.reasons.append("handed to the landing queue: the server tests this commit with other PRs on current dev, checks "
+                         "the same conditions again and merges it. Don't push to it; GET /audit/landing.json says where it "
+                         "stands")
+
+
+def _merge_now(o: Outcome, hub: MergeHub, slug: str, title: str) -> None:
+    pr = o.pr
     try:
         got = hub.merge(slug, pr, sha=o.head, message=_message(o, title))
     except urllib.error.HTTPError as exc:

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **PRs merged on an agent's rank go through the landing queue (#2660):** where the queue takes a repo's PRs (`by_rank` in
+  `config/landing_queue.yaml`, on for this repo), `POST /audit/autonomy/merge` no longer merges a PR that meets every
+  condition: it answers 202 with `outcome: queued`, and the queue tests the PR with the others on current `dev`, asks the
+  same conditions again and merges it. The merge log still credits the agent. Decide's `route` block says `lands: queue` or
+  `merge`. Nothing changes while the ceiling is `pr` and no grant is live.
 - **A landing queue, on trial (#2660):** a person approves a PR with the `approved-to-land` label instead of merging it.
   The server tests up to 10 approved PRs together on current `dev`, merges them when CI passes, and halves a failed batch
   to find the bad one. A push after the label, or a validation that fails, can't be finished or is refused, takes the approval away. A PR
