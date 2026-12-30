@@ -185,6 +185,8 @@ A person may approve a PR with the `approved-to-land` label instead of merging i
 with other approved PRs and merges it (`GET /audit/landing.json` says where it stands). Never put that label on or take
 it off, even where your GitHub login would allow it. Don't push to a PR that has it unless it conflicts, its CI is red or
 a person asks: a push takes the approval away. So does a validation that fails, can't be finished or is refused.
+An approval of a PR that still carries `needs-human`, `human-only`, `waiting-for-pr`, `blocked-by-dev`, `needs-evidence`
+or a `test-*`/`evidence-*` label is turned down: the server takes `approved-to-land` off and says which label is in the way.
 
 Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypass, no push to `dev` or `main`, no
 change to a ruleset or the merge App's settings, even where your GitHub login would allow it.
