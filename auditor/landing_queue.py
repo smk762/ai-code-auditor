@@ -622,7 +622,8 @@ class _Pass:
         """Merge the batch's PRs in the tested order. After a pass killed half way ``dev`` has moved, so the next one
         builds a batch of what is still open. ``dev`` is read once more just before the first merge: GitHub's call can't
         pin it, so a push in the second after isn't seen until that merge is checked."""
-        expect, problem, tree, outcome, landed = batch["base"], "", "", "", []
+        expect, problem, tree, outcome = batch["base"], "", "", ""
+        landed: list[int] = []
         tested = self.hub.commit(self.slug, batch["sha"])[0]
         if self.hub.tip(self.slug, server_merge.BASE_BRANCH) != batch["base"]:
             self.discard("dev_moved", again=True)

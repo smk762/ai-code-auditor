@@ -355,8 +355,10 @@ def test_the_day_counts_from_when_the_wait_began_not_from_when_it_was_queued(wor
 
 
 def test_a_state_saved_before_waits_were_kept_still_works(world) -> None:
-    old = {k: v for k, v in landing_queue._new().items() if k != "waits"}
-    (world.out / landing_queue.STATE_NAME).write_text(json.dumps({"demo": old}))
+    world.run()
+    state = landing_queue.read_state(world.out)
+    del state["demo"]["waits"]
+    (world.out / landing_queue.STATE_NAME).write_text(json.dumps(state))
     world.pr(1)
     world.ask(1)
     world.run(2)
@@ -445,16 +447,16 @@ def test_a_stop_after_the_batch_was_read_and_before_its_first_merge_lands_nothin
         world.pr(n)
         world.ask(n)
     world.run()
-    real = landing_queue._Pass.land
+    real = world.hub.commit
 
-    def late(self, batch: dict) -> bool:
+    def late(slug: str, sha: str) -> tuple[str, list[str]]:  # first asked for once the batch is judged and about to land
         world.hub.prs[1]["labels"].append("needs-human")
-        return real(self, batch)
+        return real(slug, sha)
 
-    monkeypatch.setattr(landing_queue._Pass, "land", late)
+    monkeypatch.setattr(world.hub, "commit", late)
     world.run()
     assert world.hub.dev == () and world.events("changed")[0]["gone"] == [1] and "1" not in world.entries
-    monkeypatch.setattr(landing_queue._Pass, "land", real)
+    monkeypatch.setattr(world.hub, "commit", real)
     world.run(2)
     assert world.hub.dev == ("c2",)
 
