@@ -134,6 +134,26 @@ def test_a_note_keeps_labels_and_numbers_never_free_text() -> None:
         pass
 
 
+def test_repeated_fast_steps_add_up_instead_of_rounding_to_zero(monkeypatch) -> None:
+    """A 0.4 ms step run 100 times is about 40 ms; rounding the running total to whole ms recorded 0."""
+    clock = [0.0]
+
+    def tick() -> float:  # every reading is 0.4 ms after the last, so each step takes 0.4 ms
+        clock[0] += 0.0004
+        return clock[0]
+
+    monkeypatch.setattr(action_log.time, "perf_counter", tick)
+    _, token = action_log.new_request()
+    try:
+        for _ in range(100):
+            with action_log.phase("loop"):
+                pass
+        detail = dict((action_log.current() or {})["detail"])
+    finally:
+        action_log.end_request(token)
+    assert detail["ms_loop"] == pytest.approx(40.0, abs=0.01)
+
+
 def test_a_note_never_grows_past_its_cap() -> None:
     rid, token = action_log.new_request()
     try:
