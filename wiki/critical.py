@@ -45,6 +45,12 @@ PAGE_SURFACE: dict[str, tuple[str, ...]] = {
 
 _HASH_LANGS = {"py", "sh", "bash", "yaml", "yml", "toml", "cfg", "ini", "txt", "rb", "dockerfile"}
 _SLASH_LANGS = {"js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "rs", "java", "c", "h", "cpp", "css", "scss"}
+_JS_LANGS = {"js", "jsx", "ts", "tsx", "mjs", "cjs"}
+# languages where a backtick string runs over lines (a JS template literal, a Go raw string)
+_BACKTICK_LANGS = _JS_LANGS | {"go"}
+# a JS regex literal, where a "/" can start one: a quote or backtick inside it opens no string
+_REGEX = re.compile(r"/(?![/*])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\[])+/(?![/*])")
+_BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{;]|=>|\breturn)\s*$")
 _HASH_COMMENT = re.compile(r"(^|\s)#.*$")
 # a Dockerfile's "#" is a comment only at the start of a line: after an instruction it is one of its arguments
 _DOCKER_COMMENT = re.compile(r"^\s*#.*$")
@@ -68,21 +74,22 @@ def _lang(path: str) -> str:
     return ext if stem else ""
 
 
-def _slash_scan(line: str, in_block: bool, quotes: bool) -> tuple[str, bool, str]:
-    """(code, a block comment still open, the quote still open at the end). *quotes* False reads the line
-    without string literals: a stray apostrophe then can't hide what follows it."""
+def _slash_scan(line: str, lang: str, in_block: bool, in_quote: str, quotes: bool) -> tuple[str, bool, str]:
+    """(code, a block comment still open, the quote still open at the end). *in_quote* is the quote an earlier
+    line left open. *quotes* False opens no string on this line: a stray apostrophe then can't hide what
+    follows it."""
     if in_block:
         end = line.find("*/")
         if end == -1:
             return "", True, ""
         line = line[end + 2:]
     out: list[str] = []
-    i, n, quote = 0, len(line), ""
+    i, n, quote = 0, len(line), in_quote
     while i < n:
         c = line[i]
         if quote:
             out.append(c)
-            if c == "\\" and i + 1 < n:
+            if c == "\\" and i + 1 < n and not (lang == "go" and quote == "`"):  # a Go raw string has no escapes
                 out.append(line[i + 1])
                 i += 2
                 continue
@@ -102,32 +109,39 @@ def _slash_scan(line: str, in_block: bool, quotes: bool) -> tuple[str, bool, str
                 return "".join(out), True, quote
             i = end + 2
             continue
+        if (c == "/" and lang in _JS_LANGS and (m := _REGEX.match(line, i))
+                and _BEFORE_REGEX.search("".join(out))):
+            out.append(m.group())
+            i = m.end()
+            continue
         out.append(c)
         i += 1
     return "".join(out), False, quote
 
 
-def _slash_code(line: str, in_block: bool) -> tuple[str, bool]:
-    """Code on *line*, and whether a block comment stays open. ``/*`` inside a string (a backtick template
-    literal included) or after ``//`` is not a comment, and neither is one that isn't at the start of the line or
-    after whitespace (``dist/*`` is a glob). A ``'`` or ``"`` still open at the line's end is not a string (those
-    don't span lines), so the line is read again without string literals: an apostrophe in a regex or in prose
-    can't hide a ``/*`` after it."""
-    code, block, quote = _slash_scan(line, in_block, quotes=True)
+def _slash_code(line: str, lang: str, in_block: bool, in_quote: str) -> tuple[str, bool, str]:
+    """Code on *line*, whether a block comment stays open, and the backtick if its string does. ``/*`` inside a
+    string (a backtick template literal included) or after ``//`` is not a comment, and neither is one that isn't
+    at the start of the line or after whitespace (``dist/*`` is a glob). A ``'`` or ``"`` still open at the line's
+    end is not a string (those don't span lines), so the line is read again without string literals: an apostrophe
+    in a regex or in prose can't hide a ``/*`` after it."""
+    code, block, quote = _slash_scan(line, lang, in_block, in_quote, quotes=True)
     if quote in ("'", '"'):
-        code, block, _ = _slash_scan(line, in_block, quotes=False)
-    return code, block
+        code, block, quote = _slash_scan(line, lang, in_block, in_quote, quotes=False)
+    return code, block, quote if lang in _BACKTICK_LANGS else ""
 
 
-def normalize_line(line: str, lang: str, in_block: bool = False) -> tuple[str, bool]:
-    """(the line without comments and whitespace, whether a ``/* */`` comment is still open after it)."""
+def normalize_line(line: str, lang: str, in_block: bool = False,
+                   in_quote: str = "") -> tuple[str, bool, str]:
+    """(the line without comments and whitespace, whether a ``/* */`` comment is still open after it, the quote
+    of a multi-line string still open after it or ""). The last two go into the next line's call."""
     if lang in _SLASH_LANGS:
-        line, in_block = _slash_code(line, in_block)
+        line, in_block, in_quote = _slash_code(line, lang, in_block, in_quote)
     elif lang == "dockerfile":
         line = _DOCKER_COMMENT.sub("", line)
     elif lang in _HASH_LANGS:
         line = _HASH_COMMENT.sub("", line)
-    return _WS.sub("", line), in_block
+    return _WS.sub("", line), in_block, in_quote
 
 
 def _bracket_depth(text: str, depth: int, triple: str | None) -> tuple[int, str | None]:
@@ -158,10 +172,10 @@ def _normalized(lines: list[str], lang: str) -> list[tuple[int, str]]:
     changes what it does. A continuation line inside brackets is re-indented freely by formatters, so it
     isn't."""
     out: list[tuple[int, str]] = []
-    block, depth, triple = False, 0, None
+    block, quote, depth, triple = False, "", 0, None
     indent = lang in _INDENT_LANGS
     for i, line in enumerate(lines, 1):
-        text, block = normalize_line(line, lang, block)
+        text, block, quote = normalize_line(line, lang, block, quote)
         if text:
             if indent:
                 counted = text
@@ -219,7 +233,8 @@ def classify_range(old_lines: list[str], new_lines: list[str], a: int, b: int, l
     old_block = "".join(t for n, t in old_norm if a <= n <= b)
     if not old_block:  # only comments or blank lines were cited
         return RangeVerdict((a, b), "gone") if b > len(new_lines) else RangeVerdict((a, b), "cosmetic", (a, b))
-    text, starts, numbers = _stream(_normalized(new_lines, lang))
+    new_norm = _normalized(new_lines, lang)
+    text, starts, numbers = _stream(new_norm)
     hits = _line_hits(text, starts, old_block)
     old_text, old_starts, _ = _stream(old_norm)
     # fewer copies than the file had: the cited one changed (or went), and the one left is some other code
@@ -243,8 +258,8 @@ def classify_range(old_lines: list[str], new_lines: list[str], a: int, b: int, l
         new = min((lines_of(h) for h in hits), key=lambda r: abs(r[0] - a))  # the nearest copy
         return RangeVerdict((a, b), "cosmetic" if new == (a, b) else "moved", new)
     if b <= len(new_lines):  # the same lines, only their import lines reordered
-        old_n = [(old_lines[a - 2 + i], t) for i, t in _normalized(old_lines[a - 1:b], lang)]
-        new_n = [(new_lines[a - 2 + i], t) for i, t in _normalized(new_lines[a - 1:b], lang)]
+        old_n = [(old_lines[n - 1], t) for n, t in old_norm if a <= n <= b]
+        new_n = [(new_lines[n - 1], t) for n, t in new_norm if a <= n <= b]
         if sorted(t for _, t in old_n) == sorted(t for _, t in new_n) and all(
                 _IMPORT.match(o[0]) and _IMPORT.match(n[0]) for o, n in zip(old_n, new_n, strict=True) if o[1] != n[1]):
             return RangeVerdict((a, b), "imports", (a, b))
