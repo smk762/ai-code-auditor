@@ -813,7 +813,7 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
                     f"ai-audit pack-loop --ids {','.join(ids)} --budget-usd <dollars>") if ids else "",
             "note": ("" if c in running else f"{NOT_IN_USE}: the loop deals none of these packs by it. ")
                     + "Dry run: nothing was spent. A provider's night budget and per-severity cap still bind when it "
-                    "runs (config/limits.yaml), so a large sample takes several nights; Claude arms share "
+                    "runs (auditor/limits.py), so a large sample takes several nights; Claude arms share "
                     "Anthropic's."}
 
 

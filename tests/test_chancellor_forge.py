@@ -65,7 +65,10 @@ class GitHub:
         if self.fail:
             raise self.fail
         if "$number" in query:
-            pr = next((n for n in self.repos[f"{v['owner']}/{v['name']}"] if n["number"] == v["number"]), None)
+            slug = f"{v['owner']}/{v['name']}"
+            if slug not in self.repos or token in self.hidden.get(slug, ()):
+                raise GraphQLError([{"path": ["repository"], "message": f"Could not resolve to a Repository with the name '{slug}'."}])
+            pr = next((n for n in self.repos[slug] if n["number"] == v["number"]), None)
             if pr is None:
                 raise GraphQLError([{"message": f"Could not resolve to a PullRequest with the number of {v['number']}."}])
             if "files(first" in query:
@@ -158,6 +161,16 @@ def test_a_pr_not_listed_is_read_and_a_missing_one_is_none(github: GitHub) -> No
     github.fail = TimeoutError()
     with pytest.raises(FeedUnread):
         client.get_pr("smk762/a", 3)
+
+
+def test_a_single_pr_respects_repo_visibility(github: GitHub) -> None:
+    github.hidden["smk762/a"] = {"tok"}
+    with pytest.raises(FeedUnread):
+        GhForgeClient(repos=("a",)).get_pr("smk762/a", 3)
+
+    with pytest.raises(GraphQLError, match="Could not resolve to a Repository"):
+        github.answer("tok", "query($number: Int!) { repository { pullRequest { number } } }",
+                      {"owner": "smk762", "name": "missing", "number": 3})
 
 
 def test_the_merged_window_is_read_whole_then_only_what_moved(tmp_path: Path, github: GitHub) -> None:

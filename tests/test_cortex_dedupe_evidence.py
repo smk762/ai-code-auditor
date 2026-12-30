@@ -219,7 +219,9 @@ def mirror(tmp_path: Path) -> tuple[Path, str, str]:
 
 def _closed(out: Path, status: str, note: str = "closed for a reason of its own") -> str:
     [pid] = shp.emit_packs(_report(), out)["pack_ids"]
-    pack = agent_pack.AgentCodingPack.from_dict(agent_pack.load_pack(out, pid) or {})
+    loaded = agent_pack.load_pack(out, pid)
+    assert loaded, f"{pid} was not written, so there is no pack to close"  # never a bogus pack from {}
+    pack = agent_pack.AgentCodingPack.from_dict(loaded)
     pack.apply_status(status, note)
     agent_pack.write_pack(pack, out, preserve_status=False)
     return pid

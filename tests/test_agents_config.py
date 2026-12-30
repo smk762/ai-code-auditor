@@ -16,6 +16,7 @@ from auditor import (
     agents_config,
     autonomy,
     issues_audit,
+    limits,
     pack_loop,
     pr_labeller,
     pr_labels,
@@ -68,6 +69,46 @@ def _minimal_agent(archetype: str = "meta_agent") -> dict:
     }
 
 
+def test_a_checked_in_spend_cap_is_the_default_or_zero() -> None:
+    """The repo is public: what a host lets an agent spend goes in its own file outside git."""
+    own = {a: e.spend_cap_usd for a, e in load_agents_config().agents.items()
+           if e.spend_cap_usd not in (0.0, limits.AGENT_CAP_DEFAULT)}
+    assert own == {}, f"set these in {limits.LOCAL_DEFAULT.replace('limits.yaml', limits.AGENT_CAPS_FILE)} instead"
+
+
+def _host_caps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    monkeypatch.setenv(limits.LOCAL_ENV, str(tmp_path / "limits.yaml"))
+    (tmp_path / limits.AGENT_CAPS_FILE).write_text(text, encoding="utf-8")
+
+
+def test_a_hosts_own_cap_reaches_both_loaders_and_no_line_keeps_the_default(tmp_path, monkeypatch, caplog) -> None:
+    _host_caps(tmp_path, monkeypatch, "red-ci-bot: 77\nno-such-bot: 5\nmerge-bot: 0\n")
+    for agents in (load_agents_config().agents, standing_agents.load()):
+        assert agents["red-ci-bot"].spend_cap_usd == 77.0
+        assert agents["review-bot"].spend_cap_usd == limits.AGENT_CAP_DEFAULT  # never uncapped
+        assert agents["merge-bot"].spend_cap_usd == 0.0
+    assert caplog.text.count("no standing agent 'no-such-bot'") == 1
+
+
+@pytest.mark.parametrize("text, says", [
+    ("merge-bot: 5\n", "may make no paid call"), ("red-ci-bot: .inf\n", "0 or more"), ("red-ci-bot: -1\n", "0 or more"),
+    ("red-ci-bot: true\n", "0 or more"), ("red-ci-bot:\n", "0 or more"), ("- 5\n", "must be a mapping"),
+    ("red-ci-bot: 5\nred-ci-bot: 500\n", "can't read"), ("red-ci-bot: [\n", "can't read"),
+])
+def test_a_bad_cap_file_is_refused_by_both_loaders(tmp_path, monkeypatch, text: str, says: str) -> None:
+    _host_caps(tmp_path, monkeypatch, text)
+    for load, error in ((load_agents_config, AgentsConfigError), (standing_agents.load, ValueError)):
+        with pytest.raises(error, match=says):
+            load()
+
+
+def test_a_cap_file_that_is_a_broken_link_is_refused(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv(limits.LOCAL_ENV, str(tmp_path / "limits.yaml"))
+    (tmp_path / limits.AGENT_CAPS_FILE).symlink_to(tmp_path / "gone.yaml")
+    with pytest.raises(AgentsConfigError, match="links to a file"):
+        load_agents_config()
+
+
 def test_checked_in_agents_yaml_loads_and_resolves_aliases() -> None:
     cfg = load_agents_config()
     assert agents_config.agents_config_file() == profile.REPO_ROOT / "config" / "agents.yaml"
@@ -94,9 +135,6 @@ def test_checked_in_agents_yaml_loads_and_resolves_aliases() -> None:
         assert entry.ends > entry.started
         assert _names_a_zone(entry.when), f"{aid}.cadence.when lacks a timezone: {entry.when!r}"
 
-    # Verify spend caps on newly formalized meta-agents and zero caps on sweepers.
-    assert cfg.agents["eval-bot"].spend_cap_usd == 10.0
-    assert cfg.agents["chancellor"].spend_cap_usd == 25.0
     for sweeper_id in ("merge-bot", "evidence-sweeper", "dependency-sweeper"):
         assert cfg.agents[sweeper_id].spend_cap_usd == 0.0
 

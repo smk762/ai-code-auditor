@@ -392,6 +392,9 @@ def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry
         rep.merged.append(url)
         dev_moved.clear(out, url)
         return True
+    if got.get("outcome") == "queued":  # the landing queue merges it, once it is tested on dev
+        rep.left[url] = "; ".join(map(str, got.get("reasons") or ["handed to the landing queue"]))[:500]
+        return False
     rep.left[url] = _why(got)
     if code := next((c for c in got.get("codes") or [] if c in dev_moved.CODES), ""):
         dev_moved.mark(out, url, str(got.get("head") or item.get("head") or ""), code)

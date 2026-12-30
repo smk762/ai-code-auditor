@@ -527,8 +527,8 @@ async def merge_pr(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     """Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a
     person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open,
     not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge
-    signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or
-    every reason it refused; attribution says which agent your connection's token is. A refusal is the answer:
+    signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, outcome
+    queued (the landing queue tests it on dev and merges it: you're done, don't push to it or ask again), or every reason it refused; attribution says which agent your connection's token is. A refusal is the answer:
     don't work around it."""
     return (await _call(ctx, "POST", "/audit/autonomy/merge", body={"repo": repo, "pr": pr})).json()
 

@@ -409,15 +409,23 @@ def test_a_night_that_raises_is_recorded_as_failed_and_still_raises(tmp_path: Pa
 
 
 @pytest.mark.parametrize("broken", [RuntimeError("bug"), OSError("read-only"), ValueError("bad yaml")])
-def test_a_recording_that_fails_never_reaches_the_pack_loop(tmp_path: Path, monkeypatch, started, broken) -> None:
+def test_a_recording_that_fails_does_not_stop_the_pack_loop(tmp_path: Path, monkeypatch, started, broken) -> None:
+    """The loop runs first and is recorded after it, so a failed recording must neither stop the loop nor escape."""
     from auditor import pack_loop
 
     def record(*a, **k):
         raise broken
 
+    worked: list[int] = []
+
+    def run(*a, **k):
+        worked.append(1)
+        return pack_loop.Report(started_at="", stopped="done")
+
     monkeypatch.setattr(standing_agents, "record", record)
-    monkeypatch.setattr(pack_loop, "run", lambda *a, **k: pack_loop.Report(started_at="", stopped="done"))
+    monkeypatch.setattr(pack_loop, "run", run)
     _nightly(monkeypatch, tmp_path)
+    assert worked == [1]
 
 
 def _swept(*results: str, search_failed: int = 0, **rep) -> dict:
