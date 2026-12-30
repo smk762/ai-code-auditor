@@ -435,6 +435,25 @@ def test_a_compare_github_refuses_still_sizes_a_stacked_pr(monkeypatch: pytest.M
 # ── the measure ──────────────────────────────────────────────────────────────
 
 
+def test_interval_is_invalidated_by_one_zero_control_draw(monkeypatch: pytest.MonkeyPatch) -> None:
+    class ScriptedRandom:
+        def __init__(self, _seed: int) -> None:
+            self.calls = 0
+
+        def choices(self, population, *, k: int):
+            self.calls += 1
+            # The first control resample has no findings; all later draws have
+            # a usable denominator.  A bootstrap must not condition on later
+            # draws after encountering that undefined ratio.
+            return [population[0 if self.calls == 2 else -1]] * k
+
+    monkeypatch.setattr(pr_audit.random, "Random", ScriptedRandom)
+    audited = [(100, 1), (100, 1)]
+    control = [(100, 0), (100, 1)]
+
+    assert pr_audit._interval(audited, control, draws=100) is None
+
+
 def _merged(out: Path, pr: int, medium: int, low: int = 0) -> None:
     with (out / "merge_audits.jsonl").open("a", encoding="utf-8") as fh:
         by = {str(pr): {"MEDIUM": medium, "LOW": low}} if medium or low else {}
