@@ -70,6 +70,9 @@ MERGE_POLICY: tuple[str, ...] = (
     "uv.lock", "docker/geo/geo-linux-64.lock", "docker/geo/proj-grids.sha256", "docker/geo/wrap.sh",
     "web/dockerfile", "web/nginx.conf", "web/nginx-headers.conf", "web/nginx-proxy.conf",
     "docker/agent-box/dockerfile", "docker/agent-box/proxy.dockerfile",
+    # what the web image's build runs and makes nginx's routes from, and what decides the hosts a boxed session reaches
+    "web/package.json", "web/package-lock.json", "web/routes.mjs", "web/scripts/nginx-routes.mjs", "web/scripts/csp.mjs",
+    "docker/agent-box/proxy-entry.sh", "config/agent_box.yaml", "auditor/agent_box.py",
     # which GitHub repo a merge or a tag acts on, from the name its grant covers (merge_trust.github_slug)
     "auditor/merge_poll.py", "conductor/mirrors.py", "config/repo_mirrors.yaml",
     # which directory reverts and readiness are read from, and which commit in it says that CI runs the tests

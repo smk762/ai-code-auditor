@@ -256,6 +256,23 @@ def test_what_the_images_are_built_from_is_protected() -> None:
         assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
 
 
+def test_what_sets_the_web_images_routes_and_the_agent_boxs_reach_is_protected() -> None:
+    """What the web image's build runs and writes its nginx routes from, and what decides which hosts a boxed session
+    reaches: the proxy's allowlist, the config that names the hosts, and the module that makes the box."""
+    for path, user in (("web/package.json", "web/Dockerfile"), ("web/package-lock.json", "web/Dockerfile"),
+                       ("web/scripts/nginx-routes.mjs", "web/Dockerfile"), ("web/routes.mjs", "web/scripts/nginx-routes.mjs"),
+                       ("web/scripts/csp.mjs", "web/package.json"),
+                       ("docker/agent-box/proxy-entry.sh", "docker/agent-box/proxy.Dockerfile"),
+                       ("config/agent_box.yaml", "auditor/agent_box.py")):
+        used = (ROOT / user).read_text(encoding="utf-8")
+        assert Path(path).name in used, f"{path} is no longer used by {user}: take it off the list"
+    for path in ("web/package.json", "web/package-lock.json", "web/routes.mjs", "web/scripts/nginx-routes.mjs",
+                 "web/scripts/csp.mjs", "docker/agent-box/proxy-entry.sh", "config/agent_box.yaml", "auditor/agent_box.py"):
+        assert (ROOT / path).is_file(), path
+        assert autonomy.policy_reason([path]), path
+        assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
+
+
 def test_what_picks_the_repo_the_policy_file_and_devs_tip_is_protected() -> None:
     """The mirror config (no import shows it) names the GitHub repo a grant's repo is; ``profile`` picks the policy file
     autonomy opens; ``validate_base`` says whether dev was fetched, and ``trust_recompute`` can't tell otherwise."""
