@@ -195,3 +195,13 @@ def test_a_check_that_could_not_run_fails_the_workflow(repo: Path, tmp_path: Pat
     commit(repo, "a.txt", author="+0800", committer="+0800")
     code, out, summary = run_step(repo, tmp_path)
     assert code == 2 and "cannot resolve 'HEAD^2'" in out and summary == ""
+
+
+def test_the_remedy_for_a_bad_range_is_a_rebase_over_base_not_an_amend(repo: Path) -> None:
+    """`--amend` rewrites only HEAD: with several bad commits the remedy must rebase the whole range onto base."""
+    commit(repo, "a.txt", author="+0800", committer="+0800")
+    commit(repo, "b.txt", author="+0800", committer="+0800")
+    msg = utc.check(str(repo), "dev", "feat")
+    assert msg is not None and "2 commit(s) not dated in UTC" in msg
+    assert "--exec 'TZ=UTC git commit --amend --no-edit --reset-author' dev" in msg and "rebase" in msg
+    assert "on each" not in msg

@@ -25,6 +25,10 @@ What it holds back, and why:
   its session, the pack is ordinary work again.
 * a **stale claim** the nightly loop would release: a work token can't take a held pack over (no ``force``), so
   offering one would only earn a 409.
+* a pack **the asking agent itself gave up**: one it left stop feedback on (``pack_feedback.STOP_CATEGORIES``) and
+  that is open again. The server knows this from the agent's own token, so a long run needn't carry every pack it
+  passed over in ``skip``, a list a URL cuts short (and :data:`MAX_SKIP` caps). Another agent, a person and the
+  nightly loop are still offered it: the hold is the asker's alone.
 
 A pack the open-ended hash splits deal (the outside models' shares, the Haiku/Sonnet LOW trial) is handed out: those
 comparisons deal every pack of their tier for as long as they run and count only sessions the pack loop ran, so an
@@ -166,12 +170,25 @@ def _sampled(output_dir: str | Path) -> dict[str, tuple[str, str]]:
     return out
 
 
+GAVE_UP = "you gave it up: your feedback is on it"
+
+
+def gave_up(output_dir: str | Path, pack_id: str, agent: str) -> bool:
+    """Whether *agent* (a token's agent, never a request's claim) left stop feedback on the pack. A report that
+    isn't a verdict (``root_example``) doesn't count: it may come with a fix."""
+    from auditor import pack_feedback
+
+    return bool(agent) and any(f.get("agent") == agent and f.get("category") in pack_feedback.STOP_CATEGORIES
+                               for f in pack_feedback.for_pack(output_dir, pack_id))
+
+
 def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip: list[str] | None = None,
-              mirrors: dict[str, Path] | None = None) -> dict[str, Any]:
+              mirrors: dict[str, Path] | None = None, agent: str = "") -> dict[str, Any]:
     """The next pack an interactive agent should take in *repo*, or ``none`` with why; never claims it.
 
     ``pack`` is the most severe eligible pack, ``remaining`` how many eligible packs are left per severity (this one
-    included, *skip* left out), ``held_back`` what was left out on purpose and why, and ``not_eligible`` how many of
+    included, *skip* left out), ``held_back`` what was left out on purpose and why (a pack *agent* gave up among
+    them, :func:`gave_up`), and ``not_eligible`` how many of
     the repo's open packs the nightly loop's own rules skip (feedback said blocked, out of tries, a harness file...).
     Raises ValueError for a bad severity."""
     from auditor import comparisons, pack_loop
@@ -207,6 +224,8 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
             held["a stale claim: the nightly loop releases it first"] += 1
         elif p.id in sampled:
             held[f"in the fixed comparison sample {sampled[p.id]}: its arm works it once"] += 1
+        elif gave_up(out, p.id, agent):
+            held[GAVE_UP] += 1
         else:
             eligible.append(p)
     by_sev = Counter(p.severity or "UNKNOWN" for p in eligible)
@@ -264,13 +283,17 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         f"`git fetch origin && git worktree add ../{name}-<id> -b fix/<id> origin/dev`.",
         "",
         "For each pack:",
-        f"1. Get the next one: MCP packs_next(repo, severity=\"{sev}\", skip=[...]) or curl -s "
-        f"\"{base}/audit/work/next?{next_q}\". It answers the most severe open pack the nightly loop would pick, "
+        f"1. Get the next one: MCP packs_next(repo, severity=\"{sev}\", skip=[...]) or curl -s {work.AUTH_HEADER} "
+        f"\"{base}/audit/work/next?{next_q}\" (your token only says who asks, so the packs you gave up are left "
+        "out). It answers the most severe open pack the nightly loop would pick, "
         "with its brief, and how many are left per severity (`remaining`). It claims nothing. It never hands out a "
         "pack a fixed comparison sample is waiting to work. An answer with `none` means stop.",
         *[f"{i}. {step}" for i, step in enumerate(steps, start=2)],
-        f"{len(steps) + 2}. Then the next pack, from step 1. A pack whose claim in step 2 got a 409, or that you "
-        "released or gave up, goes into skip, so packs_next doesn't offer it again.",
+        f"{len(steps) + 2}. Then the next pack, from step 1. A pack you gave feedback on and released is not "
+        "offered to you again: the server knows it from your token (`held_back` counts them), so it needn't go into "
+        "skip. A pack goes into skip when its claim in step 2 got a 409, when you left it without feedback or with only a "
+        "root_example report, or when it is offered to you again all the same. "
+        f"skip takes at most {MAX_SKIP} ids (`skip_dropped` says how many it ignored).",
         "",
         "Stop when any of these holds, and say which:",
         (f"- You have taken {n} pack{'s' if n != 1 else ''} (each claim counts, whatever its result)." if n else

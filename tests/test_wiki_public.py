@@ -283,6 +283,34 @@ def test_publish_commits_as_bot_only_on_change(wiki: Path, tmp_path: Path) -> No
     assert remote_head == first["commit"]  # not pushed without --push
 
 
+def test_a_write_that_fails_partway_leaves_no_file_to_block_the_next_one(wiki: Path, tmp_path: Path, monkeypatch) -> None:
+    import errno
+    import os
+
+    from wiki import publish as pub
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    co = tmp_path / "co"
+    real_write, failed = os.write, []
+
+    def short_then_full(fd: int, data) -> int:  # the checkout's first real write comes back after one byte, then ENOSPC
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            target = ""
+        if target.startswith(str(co.resolve())) and len(data) > 1 and not failed:
+            failed.append(target)
+            real_write(fd, bytes(data[:1]))
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", short_then_full)
+    with pytest.raises(OSError, match="No space"):
+        pub.publish(wiki / "wiki_public", repo=_bare(tmp_path), checkout=co, denylist_path=deny, visibility=VIS.get)
+    assert failed and not Path(failed[0]).exists()  # the part-written file is gone, not left at its path
+
+
 def test_publish_refuses_a_symlink_before_touching_the_checkout(wiki: Path, tmp_path: Path) -> None:
     from wiki import publish as pub
 

@@ -26,7 +26,7 @@ def _join_shell_continuations(text: str) -> str:
 
 
 def _ruff_install_lines(text: str) -> list[str]:
-    installs = re.findall(r"pip install[^\n]*", _join_shell_continuations(text))
+    installs = re.findall(r"\bpip3?\s+install\b[^\n]*", _join_shell_continuations(text))
     return [line for line in installs if "ruff" in line]
 
 
@@ -72,3 +72,12 @@ def test_the_alembic_head_step_fails_off_the_head() -> None:
     text = (WORKFLOWS / "migrations.yml").read_text(encoding="utf-8")
     step = text.split("name: Verify Alembic head", 1)[1].split("\n\n", 1)[0]
     assert re.search(r"alembic current[^\n]*grep -q \"\(head\)\"", step), step
+
+
+def test_a_pinned_ruff_install_does_not_hide_an_unpinned_pip3_one() -> None:
+    """pack-ai-code-auditor-603a699c2e: `pip3 install ruff` and spaced `pip  install` are installs too; one pinned
+    line must not pass the check while an unpinned one from another spelling is still there."""
+    text = 'run: python -m pip install --upgrade pip "ruff==0.17.7"\nrun: pip3 install ruff\n'
+    assert not _ruff_install_is_pinned(text)
+    assert not _ruff_install_is_pinned('run: pip  install ruff\n')
+    assert _ruff_install_is_pinned('run: pip3 install "ruff==0.17.7"\n')

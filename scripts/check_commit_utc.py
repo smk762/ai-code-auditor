@@ -87,8 +87,10 @@ def check(repo: str, base: str, head: str) -> str | None:
         return None
     lines = "\n".join(f"  {c.sha[:12]} {why}: {shown(c.subject)}" for c, why in bad)
     return (f"{len(bad)} commit(s) not dated in UTC:\n{lines}\n"
-            "Commit and merge with TZ=UTC. Not pushed yet: `TZ=UTC git commit --amend --no-edit --reset-author` on "
-            "each. Already pushed: leave it, never force the branch (house rules).")
+            "Commit and merge with TZ=UTC. Not pushed yet: rebase the branch onto "
+            f"`{base}`, which rewrites every commit in {base}..{head} and resets each one's author to you and its "
+            f"author date to now: `git rebase --exec 'TZ=UTC git commit --amend --no-edit --reset-author' {base}`. "
+            "Already pushed: leave it, never force the branch (house rules).")
 
 
 def main(argv: list[str] | None = None) -> int:

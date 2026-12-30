@@ -154,7 +154,17 @@ def test_the_documented_docker_file_is_one_the_host_opens_too(doc: str) -> None:
     for url in urls:
         assert not url.startswith("/"), f"{url} exists only in the container"
         folder = Path(url).parent
-        assert (ROOT / folder).is_dir() and f"./{folder}:/app/{folder}" in base["volumes"]
+        if folder == Path("."):
+            pytest.fail(f"{url} has no writable host directory; use a mounted subdirectory")
+        assert (ROOT / folder).is_dir()
+        assert os.access(ROOT / folder, os.W_OK), f"{ROOT / folder} is not writable"
+        assert f"./{folder}:/app/{folder}" in base["volumes"]
+
+
+def test_documented_database_directory_is_required_to_be_writable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "access", lambda _path, _mode: False)
+    with pytest.raises(AssertionError, match="not writable"):
+        test_the_documented_docker_file_is_one_the_host_opens_too("docs/deployment.md")
 
 
 def test_with_database_url_unset_alembic_uses_the_apps_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -5,8 +5,8 @@ callers ask `check(lane)`; once a lane's cap or the overall cap for the current 
 reached it raises BudgetExceeded, and the caller degrades (audit → heuristics/skip, batch → submit
 only what fits, conductor → task fails with the reason).
 
-Caps live in config/limits.yaml under ``spend`` (auditor/limits.py reads it; no environment variable sets
-one). The budget month starts on ``spend.reset_day``, the day your API credit renews. Caps (USD, per budget
+Caps are the ``spend`` keys of the host's own limits file, outside git (auditor/limits.py reads it; no environment
+variable sets one). The budget month starts on ``spend.reset_day``, the day your API credit renews. Caps (USD, per budget
 month): ``spend.total_usd`` overall, ``spend.lanes.<lane>_usd`` per lane (audit, audit_batch, conductor, wiki,
 classes, prose_rules, fixer_eval, hunter_loop, hunter_weekly, recurrence, pack_loop; the file says what each
 lane is), ``spend.providers.<provider>_usd`` per outside provider. ``null`` = no cap; ``0`` refuses every call.
@@ -59,7 +59,8 @@ PRICES: dict[str, tuple[float, float]] = REGISTRY.prices
 PRICE_CHANGES: dict[str, list[tuple[date, tuple[float, float]]]] = REGISTRY.price_changes
 CACHE_READ_MULT: dict[str, float] = REGISTRY.cache_read
 # Providers with their own monthly cap; spend on anything else (Anthropic, manual entries) counts
-# toward the total cap. The caps' defaults are in auditor/limits.py, their values in config/limits.yaml.
+# toward the total cap. The caps' defaults are in auditor/limits.py, a host's own values in
+# ~/.config/ai-code-auditor/limits/limits.yaml.
 OUTSIDE_PROVIDERS = limits.OUTSIDE_PROVIDERS
 DEFAULT_LANE_CAPS = limits.LANE_DEFAULTS
 DEFAULT_PATH = "index/llm_spend.db"

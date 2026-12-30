@@ -351,6 +351,7 @@ def test_chancellor_fallback_reads_proposed_adrs_and_skips_symlinks(
 def test_http_chancellor_defer_enforces_person_auth(
     auth_client: TestClient,
     standalone_mode: None,
+    set_limits,
 ) -> None:
     body = {"item_id": "pr:repo#42", "duration": "3d", "note": "later"}
 
@@ -363,6 +364,7 @@ def test_http_chancellor_defer_enforces_person_auth(
     assert r_work.status_code == 403
 
     # Admin agent token -> 403 (person-only decision)
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.5": "admin"}})  # an unlisted model gets no admin token
     admin_tok = agent_tokens.add("claude-code:claude-opus-5.5", "admin")
     r_admin = auth_client.post("/audit/chancellor/defer", json=body, headers={"X-API-Token": admin_tok})
     assert r_admin.status_code == 403
@@ -1906,6 +1908,15 @@ def test_classify_task_type_snake_case_boundaries(
         "cortex_dedupe|HIGH",
         "architecture|HIGH",
         "bug_security|HIGH",
+    }
+    assert {
+        key: sum(model["n_total"] for model in group["ranked_models"])
+        for key, group in groups.items()
+    } == {
+        "module_cycle|HIGH": 2,
+        "cortex_dedupe|HIGH": 2,
+        "architecture|HIGH": 2,
+        "bug_security|HIGH": 1,
     }
 
 

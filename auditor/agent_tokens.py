@@ -385,20 +385,61 @@ def _model_key(model: str) -> str:
     return model.strip().lower().replace(".", "-")
 
 
+# A new or misspelt model id gets no more than this: ``admin`` takes its own line in tokens.max_scope_by_model
+UNLISTED_MODEL_SCOPE = "work"
+
+
+# The agents' tools the issue form offers: a listed model's, and those with none listed
+FORM_TOOLS = frozenset({"claude-code", "cursor", "codex", *(aid.partition(":")[0] for _, aid, _ in LISTED_MODELS)})
+
+
+def agent_tools() -> frozenset[str]:
+    """The tools agents run in (:data:`FORM_TOOLS` and the fix loop). An id that is only one of these is an agent's,
+    whichever model it runs, never a person's."""
+    from auditor.providers import OUTSIDE_TOOL
+
+    return FORM_TOOLS | {OUTSIDE_TOOL}
+
+
+def _capped_model(agent: str) -> str:
+    """The key *agent*'s cap is looked up by, "" for an id with no cap: its model, or the tool of an id that names
+    none, when that is a model id given where the tool goes (``claude-opus-5.5``) or an agent's tool
+    (:func:`agent_tools`)."""
+    from auditor.providers import model_vendor_of
+    from auditor.trailers import canonical_model
+
+    if is_job(agent):
+        return ""
+    if model := _model_key(model_of(agent)):
+        return model
+    tool = canonical_model(agent.partition(":")[0].strip().lower())
+    # a priced model may be one whose maker providers.py has no name for (glm-5.3)
+    capped = tool in agent_tools() or model_vendor_of(tool) or tool in {canonical_model(m) for m in REGISTRY.prices}
+    return _model_key(tool) if capped else ""
+
+
 def max_scope(agent: str) -> str:
-    """The highest scope ``tokens.max_scope_by_model`` (config/limits.yaml) lets *agent*'s model hold."""
+    """The highest scope ``tokens.max_scope_by_model`` (config/limits.yaml) lets *agent*'s model hold: for a model it
+    doesn't list, :data:`UNLISTED_MODEL_SCOPE`. An agent's tool with no model (``claude-code``) gets no more than that
+    even with a line of its own there: the line would cover every model run in it. Any other id that names no model
+    (a person, the host's jobs, which :func:`add` keeps to ``work``) has no cap here."""
     from auditor import limits
 
     policy = {_model_key(m): s for m, s in limits.max_scope_by_model().items()}
-    return policy.get(_model_key(model_of(agent)), SCOPES[-1])
+    model = _capped_model(agent)
+    if not model:
+        return SCOPES[-1]
+    cap = policy.get(model, UNLISTED_MODEL_SCOPE)
+    return min(cap, UNLISTED_MODEL_SCOPE, key=SCOPES.index) if model in agent_tools() else cap
 
 
 def check_scope(agent: str, scope: str) -> None:
     """ValueError when *scope* is above what the policy lets *agent*'s model hold."""
     cap = max_scope(agent)
     if SCOPES.index(scope) > SCOPES.index(cap):
-        raise ValueError(f"{agent} may hold at most {cap!r} (tokens.max_scope_by_model in config/limits.yaml), "
-                         f"not {scope!r}")
+        why = ("an agent's tool with no model: name the model too" if _capped_model(agent) in agent_tools()
+               else "tokens.max_scope_by_model in config/limits.yaml")
+        raise ValueError(f"{agent} may hold at most {cap!r} ({why}), not {scope!r}")
 
 
 def unlisted(agent: str) -> bool:
@@ -740,8 +781,7 @@ def report(output_dir: str | Path | None = None, *, model: str = "", scope: str 
         "tokens": shown,
         "total": len(out),
         "facets": {k: sorted({str(r.get(k)) for r in out if r.get(k)}) for k in ("model", "scope", "label", "agent")},
-        "issue": {"tools": sorted({"claude-code", "cursor", "codex", *(aid.partition(":")[0] for _, aid, _ in LISTED_MODELS),
-                                   *(r["tool"] for r in out if r["tool"] and not is_job(str(r.get("agent"))))}),
+        "issue": {"tools": sorted({*FORM_TOOLS, *(r["tool"] for r in out if r["tool"] and not is_job(str(r.get("agent"))))}),
                   "models": model_choices(), "scopes": list(SCOPES),
                   "max_scope_by_model": limits.max_scope_by_model(),
                   "rotate_grace_hours": limits.number("tokens.rotate_grace_hours")},

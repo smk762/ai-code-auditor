@@ -29,6 +29,12 @@ BASE_SHA = "b" * 40
 HEAD_SHA = "a" * 40
 
 
+@pytest.fixture(autouse=True)
+def _demo_is_mirrored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``demo`` mirror is of ``SLUG``, as config/repo_mirrors.yaml would say."""
+    monkeypatch.setattr("auditor.merge_poll.list_poll_targets", lambda *_a: [("demo", SLUG)])
+
+
 def _url(n: int) -> str:
     return f"https://github.com/{SLUG}/pull/{n}"
 
@@ -1812,14 +1818,40 @@ def test_the_ci_pass_records_a_pr_that_merged_under_its_tier_up_as_merged(tmp_pa
         "fixes": pack_loop.MAX_CI_FIXES, "state": "red", "needs_human": False}}), encoding="utf-8")
     monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: pytest.fail("a merged PR needs nobody"))
     closed: list[str] = []
+    merged: list[str] = []  # a merge that landed while the close was sent: only this sets MERGED
+
+    def close(u, *_a):
+        closed.append(u)  # GitHub answers a close with CLOSED ...
+        merged.append(u)  # ... unless the PR had merged first
+        return True
+
     res = pack_loop.ci_pass(
         out, binary="claude", per_pack_usd=3.0, budget_left=lambda *_a: 10.0,
-        view=lambda _u: _red_view(state="MERGED" if closed else "OPEN"),
-        fixer=lambda *_a, **_k: pytest.fail("no session"), close_pr=lambda u, *_a: closed.append(u) or True,
+        view=lambda _u: _red_view(state="MERGED" if merged else "CLOSED" if closed else "OPEN"),
+        fixer=lambda *_a, **_k: pytest.fail("no session"), close_pr=close,
         routing_cfg=_routing_cfg(), sync=lambda _r: "")
     assert [(r.action, r.state) for r in res] == [("left", "merged")]
     assert json.loads((out / "pack_loop" / "prs.json").read_text())[_url(91)]["state"] == "merged"
     assert (agent_pack.load_pack(out, PACK_LOW) or {})["status"] == "resolved"
+
+
+def test_a_pr_closed_without_merging_is_recorded_closed_not_merged(tmp_path, monkeypatch) -> None:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    _seed_pack(out, PACK_LOW, status="resolved")
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({_url(91): {
+        "pack_id": PACK_LOW, "repo": "demo", "checkout": str(tmp_path), "model": "claude-haiku-5-5",
+        "fixes": pack_loop.MAX_CI_FIXES, "state": "red", "needs_human": False}}), encoding="utf-8")
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: pytest.fail("a closed PR needs nobody"))
+    closed: list[str] = []
+    res = pack_loop.ci_pass(
+        out, binary="claude", per_pack_usd=3.0, budget_left=lambda *_a: 10.0,
+        view=lambda _u: _red_view(state="CLOSED" if closed else "OPEN"),
+        fixer=lambda *_a, **_k: pytest.fail("no session"), close_pr=lambda u, *_a: closed.append(u) or True,
+        routing_cfg=_routing_cfg(), sync=lambda _r: "")
+    assert closed == [_url(91)]
+    assert all(r.state != "merged" for r in res)
+    assert json.loads((out / "pack_loop" / "prs.json").read_text())[_url(91)]["state"] == "closed"
 
 
 @pytest.mark.parametrize("state, result", [("merged", "ended"), ("closed", "ended"), ("", "ended")])
@@ -1861,6 +1893,25 @@ def test_a_tier_up_never_closes_a_pr_an_interactive_agent_opened_or_one_with_no_
     assert got.action == "escalate_human" and pre_escalation.get_pack_escalation(tmp_path, pack) is None
 
 
+@pytest.mark.parametrize("url, targets, action", [
+    # the registered PR is acme/demo#90; other/demo#90 is another repo's, so it is the loop's own
+    ("https://github.com/other/demo/pull/90", [("demo", SLUG), ("demo-fork", "other/demo")], "tier_up"),
+    ("https://github.com/other/demo/pull/90", [("demo", SLUG)], "escalate_human"),  # no mirror: nobody can say
+    (_url(90), [("demo", "Acme/Demo")], "escalate_human"),  # GitHub ignores case in an owner and a repo
+])
+def test_a_registered_pr_is_matched_by_owner_and_repo_not_by_the_bare_name(
+    tmp_path, monkeypatch, url, targets, action
+) -> None:
+    from auditor import opened_pr_log
+
+    monkeypatch.setattr("auditor.merge_poll.list_poll_targets", lambda *_a: targets)
+    _seed_pack(tmp_path, PACK_LOW)
+    opened_pr_log.path(tmp_path).write_text(json.dumps(
+        {"kind": "record", "agent": "claude-code:claude-haiku-5.5", "repo": "demo", "pr": 90, "head": HEAD_SHA,
+         "at": "2026-12-27T00:00:00+00:00", "pack_backed": True}) + "\n", encoding="utf-8")
+    assert _tier_up(tmp_path, ["open", "closed"], url=url).action == action
+
+
 def test_a_pack_that_could_not_be_reopened_is_named(tmp_path, monkeypatch) -> None:
     _seed_pack(tmp_path, PACK_LOW)
 
@@ -1872,6 +1923,28 @@ def test_a_pack_that_could_not_be_reopened_is_named(tmp_path, monkeypatch) -> No
     assert got.action == "tier_up" and got.not_requeued == (PACK_LOW,) and PACK_LOW in got.reason
 
 
+def test_frontier_models_rejects_non_finite_and_boolean_shares() -> None:
+    def frontier(arms: list[dict[str, Any]]) -> frozenset[str]:
+        return pre_escalation.frontier_models({"tasks": {
+            "task": {
+                "HIGH": {"regular_share": arms},
+                "LOW": {"regular_share": [{"model": "example/model", "share_pct": 20}]},
+            },
+        }})
+
+    model = "example/model"
+    assert model in frontier([
+        {"model": model, "share_pct": float("nan")},
+        {"model": model, "share_pct": 30},
+    ])
+    assert model in frontier([
+        {"model": model, "share_pct": 30},
+        {"model": model, "share_pct": float("nan")},
+    ])
+    assert model not in frontier([{ "model": model, "share_pct": float("inf")}])
+    assert model not in frontier([{ "model": model, "share_pct": True}])
+
+
 def test_a_pinned_model_is_read_whether_the_pin_is_an_object_or_a_mapping() -> None:
     from types import SimpleNamespace
 
@@ -1881,3 +1954,4 @@ def test_a_pinned_model_is_read_whether_the_pin_is_an_object_or_a_mapping() -> N
         assert pre_escalation.pinned_senior_model(cfg) == ("claude-opus-5-5", "low")
     default = (pre_escalation.DEFAULT_SENIOR_MODEL, pre_escalation.DEFAULT_SENIOR_EFFORT)
     assert pre_escalation.pinned_senior_model(SimpleNamespace(pinned={"chancellor": None})) == default
+

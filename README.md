@@ -350,7 +350,7 @@ These gates judge the whole system. What one agent may do is judged separately, 
 ## Cost
 
 Paid calls are priced from a table, recorded in a ledger and checked against monthly caps per lane and per provider
-(`config/limits.yaml`) before they are sent. Every paid command has a `--dry-run` or `--estimate` that prices it
+([your own caps](docs/cost-control.md)) before they are sent. Every paid command has a `--dry-run` or `--estimate` that prices it
 first. `ai-audit budget` shows the month. Details: [docs/cost-control.md](docs/cost-control.md).
 
 ## Commands

@@ -133,7 +133,14 @@ def _final_stage(dockerfile: str) -> list[str]:
     """The last stage's instructions, each on one line: comments dropped, continuations joined."""
     text = "\n".join(line for line in dockerfile.splitlines() if not line.lstrip().startswith("#"))
     lines = [" ".join(i.split()) for i in re.sub(r"\\\n", " ", text).splitlines() if i.strip()]
-    return lines[max(n for n, i in enumerate(lines) if i.startswith("FROM ")) + 1:]
+    froms = [n for n, i in enumerate(lines) if i.upper().startswith("FROM ")]  # Docker reads keywords in any case
+    assert froms, "the Dockerfile has no FROM line"
+    return lines[froms[-1] + 1:]
+
+
+def test_the_last_stage_is_found_whatever_the_case_of_its_from() -> None:
+    assert _final_stage("from python:3.13 AS build\nRUN a\nfrom debian:trixie\nRUN b\n") == ["RUN b"]
+    assert _final_stage("FROM a\nRUN x\nFrom b AS last\nRUN y\n") == ["RUN y"]
 
 
 # What the installs read, and the semgrep wrapper their smoke test runs. Anything else copied above them makes its
