@@ -561,3 +561,41 @@ def test_added_lines_strips_trailing_tab_for_paths_with_spaces(tmp_path: Path) -
     assert pilot.added_lines(quoted_with_tab) == {"café file.py": {1}}
 
 
+def test_cmd_run_cleans_untracked_files_between_pr_reviews(tmp_path: Path, monkeypatch) -> None:
+    import argparse
+    import json
+    from auditor import pack_loop
+
+    mirror = tmp_path / "mirror"
+    _git(tmp_path, "init", "-q", "-b", "dev", str(mirror))
+    (mirror / "a.py").write_text("x = 1\n", encoding="utf-8")
+    _git(mirror, "add", "a.py")
+    _git(mirror, "commit", "-q", "-m", "base")
+    sha = _git(mirror, "rev-parse", "HEAD").strip()
+
+    out = tmp_path / "out"
+    out.mkdir()
+    plan = {"prs": [
+        {"number": 1, "headRefOid": sha, "additions": 10, "oracle": []},
+        {"number": 2, "headRefOid": sha, "additions": 10, "oracle": []},
+    ]}
+    (out / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+
+    saw_leaked: list[bool] = []
+
+    def fake_session(_binary, _prompt, clone, **_kw):
+        leaked = clone / "leaked_from_pr1.txt"
+        saw_leaked.append(leaked.exists())
+        leaked.write_text("stale\n", encoding="utf-8")
+        return {"is_error": False, "total_cost_usd": 0.0, "num_turns": 1, "result": "[]"}
+
+    monkeypatch.setattr(pilot, "review_commit", lambda pr, _c: (pr["headRefOid"], ""))
+    monkeypatch.setattr(pack_loop, "run_session", fake_session)
+    args = argparse.Namespace(
+        out=str(out), level="high", model="test", billing="api", cap=1.0, timeout_s=60,
+        binary="claude", mirror=str(mirror), dry_run=False, limit=0, retry_errors=False,
+    )
+    assert pilot.cmd_run(args) == 0
+    assert saw_leaked == [False, False]
+
+
