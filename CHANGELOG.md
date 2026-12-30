@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A validation now treats the agents' work tokens as this host's secrets:** the check that a patch's code printed no
+  credential of the API's own went by words in a variable's name, and `AUDIT_WORK_<MODEL>` has none of them.
 - **A merge grant that ends while the landing queue is at work stops counting then (#2660):** the queue compared it with the
   time its run began, so it counted for the minutes that were left of the run.
 - **A blank `CLAUDE_CODE_PROMPT_CACHE_TTL` counts as unset:** a session in the agent box lost the one-hour prompt cache.
