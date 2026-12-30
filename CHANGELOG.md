@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pack loop:** packs another session claimed or closed while the loop ran no longer end a provider's night. The
+  hand-off's refusal counted as a session without a decision, and a few in a row stopped a provider that was working.
+  Such a pack no longer uses up a place under the run's caps either.
 - **validate_patch:** a failing test's message was read as a run timeout when it said "timed out". A run is now timed
   out only when it was killed at its limit. The timeout circuit and the fix loop still go by the text.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and

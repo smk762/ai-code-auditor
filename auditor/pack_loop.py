@@ -44,7 +44,9 @@ with no merged PR naming it). A pick that fails is skipped without a session: it
 ``preflight`` set and costs nothing, it doesn't count toward ``limit`` or the misses, and the reason goes on the
 pack as ``other`` feedback. The pack itself is untouched: only pack GC closes one. A pick whose worktree or branch an
 earlier session left with work in it is skipped too (``worktree_left``, :func:`worktree_left`), without feedback:
-``git worktree add`` would fail on it every night until a person clears it.
+``git worktree add`` would fail on it every night until a person clears it. A pick the hand-off refuses with a reason
+(since the picks were read, another session claimed or closed it) keeps its line, with ``taken`` set, and counts toward
+neither ``limit``, the per-severity caps nor the misses.
 
 **Rule holds** (:mod:`auditor.rule_hold`, #639): a session that judges a scanner rule's finding a false positive
 holds that rule's other packs in that repo at or below the judged pack's severity (never CRITICAL) for the rest of
@@ -1166,6 +1168,7 @@ class Outcome:
     outage: str = ""  # session_outage(): what the error that ended it says of its provider
     unanswered: bool = False  # no turn was ever answered, though its tries were charged (model_outage.worked_usd)
     box_refused: bool = False  # the agent box refused to start it: a fault of the host, not of the work
+    taken: bool = False  # the hand-off refused the pack, saying why (another session has it, it is closed): nobody's miss
     started: bool = False  # a model was asked: not so when the hand-off, the claim, the worktree or a token failed first
     ended_at: str = ""
     released_stale: bool = False
@@ -2558,6 +2561,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.released_stale = True
         hand = api.handoff(pick.repo, pick.id)
         if pick.id not in (hand.get("ids") or []):
+            o.taken = bool(hand.get("skipped"))
             o.error = "hand-off skipped it: " + "; ".join(s.get("why", "") for s in hand.get("skipped") or [])[:300]
             return o
         handed = True
@@ -4777,7 +4781,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if stop and (stop[0] not in ended or stop[1].down and not ended[stop[0]].down):
                 o.ended_night = stop[1].code
             rep.outcomes.append(o)
-            (roomed if f.room else worked)[f.slot] += 1
+            if not o.taken:
+                (roomed if f.room else worked)[f.slot] += 1
             _append(out, o)
             _hold_rule(out, night, o)
             _record_routing_safe(out, o, routing_cfg=routing_cfg)
@@ -4794,6 +4799,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             """Count what *o* says of its provider and its model: the one whose night it ends, and why, or None."""
             if o.limited:
                 return None  # a usage refusal says nothing about the pack: not counted as a miss
+            if o.taken:
+                return None  # no model was asked: it neither adds to a run of misses nor ends one
             if o.outage in AT_ONCE_WHY:
                 code, why = AT_ONCE_WHY[o.outage]
                 # in a billing trial the plan's half goes on: its sessions need no API credit or key
@@ -4893,7 +4900,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                         waiting.append((pick, provider))
                     i += 1
                     continue
-                full = limit is not None and len(rep.outcomes) + len(flying) >= limit
+                full = limit is not None and sum(not o.taken for o in rep.outcomes) + len(flying) >= limit
                 got: _Flight | _Wait | str = _Wait(provider)
                 if full and not flying:
                     rep.stopped = f"limit of {limit} packs"
@@ -5106,7 +5113,10 @@ def render(rep: Report, *, show: int = 15, assign: dict[str, str] | None = None)
         lines += mirror_sync_rows(rep.mirror_sync)
     lines += [f"Opened {room_line(r)}" for r in rep.room]
     if rep.outcomes:
-        lines.append(f"Worked {len(rep.outcomes)}, hits {sum(o.hit for o in rep.outcomes)}, spent ${rep.spent:.2f}")
+        taken = sum(o.taken for o in rep.outcomes)
+        if taken:
+            lines.append(f"Hand-off refused {taken} (claimed or closed by another session since the picks were read)")
+        lines.append(f"Worked {len(rep.outcomes) - taken}, hits {sum(o.hit for o in rep.outcomes)}, spent ${rep.spent:.2f}")
         if below := [o.cost_usd for o in rep.outcomes if o.below_high]:
             lines.append(f"  of these {len(below)} for ${sum(below):.2f} on Claude's budget below HIGH")
         for o in rep.outcomes:
