@@ -283,8 +283,9 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         f"`git fetch origin && git worktree add ../{name}-<id> -b fix/<id> origin/dev`.",
         "",
         "For each pack:",
-        f"1. Get the next one: MCP packs_next(repo, severity=\"{sev}\", skip=[...]) or curl -s "
-        f"\"{base}/audit/work/next?{next_q}\". It answers the most severe open pack the nightly loop would pick, "
+        f"1. Get the next one: MCP packs_next(repo, severity=\"{sev}\", skip=[...]) or curl -s {work.AUTH_HEADER} "
+        f"\"{base}/audit/work/next?{next_q}\" (your token only says who asks, so the packs you gave up are left "
+        "out). It answers the most severe open pack the nightly loop would pick, "
         "with its brief, and how many are left per severity (`remaining`). It claims nothing. It never hands out a "
         "pack a fixed comparison sample is waiting to work. An answer with `none` means stop.",
         *[f"{i}. {step}" for i, step in enumerate(steps, start=2)],

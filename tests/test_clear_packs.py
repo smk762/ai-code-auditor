@@ -340,3 +340,12 @@ def test_skip_ids_past_the_cap_are_counted_not_dropped_in_silence(tmp_path, mirr
     assert got["skip_dropped"] == 1 and got["pack"]["id"] == "pack-crit"  # the 201st id was ignored, and it says so
     assert "skip_dropped" not in c.get("/audit/work/next", params={"repo": REPO, "skip": "pack-crit"}).json()
     assert f"at most {clear_packs.MAX_SKIP} ids" in clear_packs.instructions("https://audit.example")["prompt"]
+
+
+def test_the_curl_for_the_next_pack_sends_the_askers_token() -> None:
+    """The text says a pack given up needn't go into skip because the server knows the asker from its token: the curl
+    it gives for the next pack has to send that token, or an agent without MCP is offered the same pack again."""
+    from auditor import work
+
+    flat = " ".join(clear_packs.instructions("https://audit.example", repo=REPO)["prompt"].split())
+    assert f'curl -s {work.AUTH_HEADER} "https://audit.example/audit/work/next?' in flat
