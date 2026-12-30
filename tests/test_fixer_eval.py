@@ -548,6 +548,24 @@ def test_a_non_ascii_path_is_named_by_its_repo_path(tmp_path):
     assert (base / "pkg/café.py").read_text(encoding="utf-8") == "x = 2\n"
 
 
+@pytest.mark.parametrize("setting", ["diff.noprefix=true", "diff.mnemonicPrefix=true", "diff.srcPrefix=x/",
+                                     "diff.external=true"])
+def test_the_patch_does_not_depend_on_the_users_git_config(tmp_path, monkeypatch, setting):
+    """pack-ai-code-auditor-6cda905590: under these settings the header kept the scratch paths, or the patch was empty."""
+    key, value = setting.split("=")
+    config = tmp_path / "gitconfig"
+    subprocess.run(["git", "config", "-f", str(config), key, value], check=True)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    base, tree = tmp_path / "b", tmp_path / "t"
+    for d, text in ((base, "x = 1\n"), (tree, "x = 2\n")):
+        d.mkdir()
+        (d / "calc.py").write_text(text)
+    patch = fe.diff_trees(base, tree)
+    assert patch.startswith("diff --git a/calc.py b/calc.py\n") and str(tmp_path) not in patch, patch
+    fe.apply_patch(base, patch)
+    assert (base / "calc.py").read_text() == "x = 2\n"
+
+
 @pytest.mark.parametrize("name", ['say "hi".py', "back\\slash.py", "tab\there.py"])
 def test_a_path_git_still_quotes_is_named_by_its_repo_path(tmp_path, name):
     """pack-ai-code-auditor-0b44e5595d: with core.quotePath off git still C-quotes a name holding a quote,
