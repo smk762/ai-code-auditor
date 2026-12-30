@@ -54,6 +54,16 @@ def test_a_boxed_sessions_transcript_outlives_its_box(tmp_path, monkeypatch, sid
     assert _read(tmp_path / "pack_loop" / "transcripts" / o.transcript)[0]["message"]["content"] == "fix it"
 
 
+def test_a_lowercase_credential_variable_is_scrubbed_from_a_kept_transcript(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("github_token", "lowercase-token-value")
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_text(json.dumps({"message": {"content": [
+        {"type": "tool_result", "content": "env: lowercase-token-value"}]}}) + "\n")
+    name = session_archive.save_transcript(tmp_path / "out", src)
+    path = tmp_path / "out" / "pack_loop" / "transcripts" / name
+    assert "lowercase-token-value" not in gzip.decompress(path.read_bytes()).decode()
+
+
 def test_a_kept_transcript_holds_no_credential_and_is_private(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "own-provider-key-value")
     store = tmp_path / "sessions.yaml"
