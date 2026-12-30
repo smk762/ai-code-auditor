@@ -634,6 +634,30 @@ def test_deferrals_hide_include_expire_and_smart_autowake_in_digest(tmp_path: Pa
     assert card_100.resurfaced_from_deferral["wake_reason"] == "expired"
 
 
+def test_rethink_adr_stays_below_eval_proposals_tier(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    adr = AdrFile(
+        repo="ai-code-auditor",
+        path="docs/adr/0001-rethink.md",
+        slug="0001-rethink",
+        content="# Reconsider ADR\n\nStatus: proposed\n",
+        landed_at=(now - timedelta(days=60)).isoformat(),
+        drift_commits=tuple({"sha": str(i), "at": now.isoformat()} for i in range(10)),
+        reverts=tuple({"sha": str(i)} for i in range(10)),
+    )
+    sources = FakeSources(
+        adrs=[adr],
+        eval_proposals=[{"id": "proposal", "repo": "ai-code-auditor", "title": "Evaluation proposal"}],
+    )
+
+    digest = build_digest(tmp_path, sources=sources, now=now)
+    rethink, eval_proposal = digest.cards
+
+    assert rethink.item_id == "eval:proposal"
+    assert eval_proposal.item_id == "adr:ai-code-auditor:0001-rethink"
+    assert rethink.priority_score > eval_proposal.priority_score
+
+
 def test_full_five_feed_priority_ranking(tmp_path: Path) -> None:
     now = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
     sources = FakeSources(

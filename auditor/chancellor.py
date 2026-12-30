@@ -1339,7 +1339,8 @@ def _score_item(item: RawFeedItem) -> float:
             drift = len(item.metadata.get("drift_commits") or [])
             reverts = len(item.metadata.get("reverts") or [])
             packs = len(item.metadata.get("related_open_packs") or [])
-            signal = min(drift * 10 + reverts * 25 + packs * 10, 80)
+            # Keep rethink ADRs below the 600-point eval_proposals tier.
+            signal = min(drift * 10 + reverts * 25 + packs * 10, 50)
             return round(500.0 + signal + min(age, 60) * 0.25 + resurfaced_bonus, 2)
         return round(200.0 + min(age, 365) * 0.5 + resurfaced_bonus, 2)
     if item.feed == "pending_approvals":
