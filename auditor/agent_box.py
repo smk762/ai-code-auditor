@@ -549,20 +549,24 @@ def branch_prs(branch: str, *, slug: str = "", cwd: Path | None = None, of: str 
         return None
 
 
-def pr_for(slug: str, branch: str, *, since: datetime | None = None, cwd: Path | None = None) -> str:
+def pr_for(slug: str, branch: str, *, since: datetime | None = None, cwd: Path | None = None) -> str | None:
     """The PR this session opened from *branch*, asked of GitHub (never of the box's clone). Every attempt at a pack
     uses the same branch name, so only a PR from *slug* itself (not a fork's branch of that name) created at or
     after *since*, the session's start, counts: an earlier attempt's closed PR isn't this session's, and taking it
-    for one would discard the clone and keep the claim. Not proven means "": the box is kept. A session on the host
-    asks the same with its worktree as *cwd* (``pack_loop.pr_for``)."""
+    for one would discard the clone and keep the claim. "" means GitHub shows none; None means it couldn't say, so a PR may
+    exist. The box is kept either way. A session on the host asks the same with its worktree as *cwd*
+    (``pack_loop.pr_for``)."""
+    rows = branch_prs(branch, slug=slug, cwd=cwd)
+    if rows is None:
+        return None
     try:
-        for row in branch_prs(branch, slug=slug, cwd=cwd) or []:
+        for row in rows:
             created = datetime.fromisoformat(str(row["createdAt"]))
             if since is None or created >= since - PR_CLOCK_SKEW:
                 return str(row["url"])
         return ""
     except (ValueError, KeyError, TypeError):
-        return ""
+        return None
 
 
 def stop(box: Box, *, run: Runner = subprocess.run) -> None:

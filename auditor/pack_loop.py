@@ -2352,7 +2352,7 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
             except Exception as exc:  # one bad pack must not stop the others' recovery
                 logger.warning("pack-loop: couldn't read %s, keeping its worktree: %s", pack_id, exc, exc_info=True)
                 continue
-            if others or pr_for(Path(wt.path), branch, since=since):
+            if others or pr_for(Path(wt.path), branch, since=since) != "":  # None: GitHub couldn't say, so ask next run
                 continue
             # release first, remove after: the worktree is what brings this pack back to the next pass, so it
             # goes only once the claim is freed (a failed release keeps it for a retry)
@@ -2373,7 +2373,7 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
     return done
 
 
-def pr_for(worktree: Path, branch: str, *, since: datetime | None = None) -> str:
+def pr_for(worktree: Path, branch: str, *, since: datetime | None = None) -> str | None:
     """The PR a host session opened from *branch* since *since*: :func:`agent_box.pr_for`, in *worktree*'s repo."""
     return agent_box.pr_for("", branch, since=since, cwd=worktree)
 
@@ -2510,6 +2510,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     box: agent_box.Box | None = None
     box_ran = False  # the boxed session started: a clone it may have committed to
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
+    pr_unknown = False  # the session ran and GitHub couldn't say whether it opened a PR: one may hold the pack
     try:
         if pick.stale_claim:
             api.release_stale(pick, stale_days)
@@ -2555,7 +2556,9 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.box_refused = bool(res.get("box_fault"))
             o.started = not (res.get("box_refused") or o.box_refused)
         since = datetime.fromisoformat(o.started_at)
-        o.pr_url = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+        pr_unknown = o.started  # until GitHub answers: a session that started may have opened one
+        found = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+        o.pr_url, pr_unknown = found or "", pr_unknown and found is None
         o.limited = o.billing == "plan" and usage_limited(res)
         o.refused = provider_refused(res)
         o.unanswered = bool(res.get("unanswered"))
@@ -2594,7 +2597,14 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             # Guarded, so a failed release never masks the error that brought us here.
             try:
                 now_status = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
-                if now_status in CLAIMED:
+                if now_status in CLAIMED and pr_unknown:
+                    # Released, the pack would go to a second agent beside a PR that may be open. recover() asks again
+                    # for an empty worktree; any other claim is taken back once it is stale.
+                    freed = False
+                    o.error = (o.error + "; " if o.error else "") + \
+                        "GitHub couldn't say whether the session opened a PR: claim kept"
+                    logger.warning("pack-loop: %s: %s", pick.id, o.error)
+                elif now_status in CLAIMED:
                     why = o.subtype or (o.error and "error") or "no result"
                     api.release(pick.id, now_status, f"pack-loop: session ended without a PR ({why}); claim released")
             except Exception as exc:  # the worktree stays, so recover() retries it on the next run
