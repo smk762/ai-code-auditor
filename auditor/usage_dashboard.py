@@ -336,9 +336,11 @@ def _cap_text(cap: float) -> str:
 
 def _percent(spent: float, cap: float) -> int:
     """Whole percent of *cap* spent. Below the cap it stops at 99, so 100 always means the cap is reached."""
+    if cap <= 0:  # a cap of 0 refuses every call: reached at zero spend, and a negative spend (a refund) is 0, not a division
+        return 100 if spent >= cap else 0
     if spent >= cap:
-        return 100 if cap <= 0 else round(100 * spent / cap)
-    return min(round(100 * spent / cap), 99)
+        return round(100 * spent / cap)
+    return max(0, min(round(100 * spent / cap), 99))
 
 
 def _lanes_sentence(names: list[str], one: str, many: str) -> str:

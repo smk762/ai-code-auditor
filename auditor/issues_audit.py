@@ -146,10 +146,20 @@ def settings(path: Path | None = None) -> Settings:
         raise ValueError(f"{NAME}: {cfg_path.name} must define a runtime mapping")
     if not spend_ledger.is_priced(rt.model):
         raise ValueError(f"{NAME}: model must be one with a price in config/models.yaml")
-    if rt.comment is None or rt.min_merged_prs is None or rt.recheck_days is None:
-        raise ValueError(f"{NAME}: comment must be true or false, min_merged_prs a whole number from 0, recheck_days from 1")
+    if (
+        rt.comment is None
+        or rt.min_merged_prs is None
+        or rt.recheck_days is None
+        or rt.stale_days is not None
+        and (isinstance(rt.stale_days, bool) or not isinstance(rt.stale_days, int) or rt.stale_days < 1)
+    ):
+        raise ValueError(
+            f"{NAME}: comment must be true or false, min_merged_prs a whole number from 0, "
+            "recheck_days and stale_days from 1"
+        )
     return Settings(rt.model, rt.comment, rt.min_merged_prs, timedelta(days=rt.recheck_days),
-                    limits.usd("spend.issues_audit_run_usd") or 0.0, stale_days=rt.stale_days or DEFAULT_STALE_DAYS)
+                    limits.usd("spend.issues_audit_run_usd") or 0.0,
+                    stale_days=DEFAULT_STALE_DAYS if rt.stale_days is None else rt.stale_days)
 
 
 # ── what GitHub and dev say ──────────────────────────────────────────────────

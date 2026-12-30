@@ -146,7 +146,7 @@ def test_the_route_refuses_without_a_person(api: TestClient) -> None:
     work = agent_tokens.add("claude-code:claude-opus-5.5", "work", note="test")
     assert api.post("/audit/usage/credit", json=body, headers={"X-API-Token": work}).status_code == 403
     assert get_ledger().latest_credit("xai") is None
-    admin = agent_tokens.add("cursor", "admin", note="test")  # a reading is a person's: no agent token, admin included
+    admin = agent_tokens.add("ops-bot", "admin", note="test")  # a reading is a person's: no agent token, admin included
     assert api.post("/audit/usage/credit", json=body, headers={"X-API-Token": admin}).status_code == 403
     assert get_ledger().latest_credit("xai") is None
     r = api.post("/audit/usage/credit", json=body, headers={"X-API-Token": SHARED})

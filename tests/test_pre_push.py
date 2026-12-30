@@ -143,3 +143,14 @@ def test_a_python_path_with_shell_syntax_is_echoed_as_text_and_never_run(tmp_pat
     done = subprocess.run(["sh", str(hook)], cwd=repo, capture_output=True, text=True, timeout=60, check=False)
     assert not marker.exists()
     assert f"pre-push: no {evil}; not checked" in done.stderr
+
+
+def test_a_ruff_step_written_as_a_yaml_list_item_is_mirrored(tmp_path: Path) -> None:
+    """A step as ``- run: ruff check .`` is a ruff check the lint workflow runs, so the hook must run it too."""
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / ".github" / "workflows" / "lint.yml").write_text(
+        "jobs:\n  ruff:\n    steps:\n      - name: a\n        run: ruff check . --select E9\n"
+        "      - run: ruff check . --select F401\n",
+        encoding="utf-8",
+    )
+    assert pre_push.ruff_commands(tmp_path) == [["check", ".", "--select", "E9"], ["check", ".", "--select", "F401"]]

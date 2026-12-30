@@ -375,12 +375,6 @@
   {
    "rule": "jsonl-splitlines",
    "path": "scripts/overflow_eval.py",
-   "text": "for line in (out / \"judgements.jsonl\").read_text(encoding=\"utf-8\").splitlines():",
-   "count": 1
-  },
-  {
-   "rule": "jsonl-splitlines",
-   "path": "scripts/overflow_eval.py",
    "text": "for line in (out / \"raw.jsonl\").read_text(encoding=\"utf-8\").splitlines():",
    "count": 1
   },

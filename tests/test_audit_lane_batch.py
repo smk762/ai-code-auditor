@@ -597,3 +597,17 @@ def test_a_non_sqlite_record_failure_after_send_is_not_treated_as_not_sent(
     assert any(bid in r.getMessage() and "could not be recorded" in r.getMessage() for r in caplog.records)
     keys = [row[0] for row in get_ledger()._conn.execute("SELECT key FROM reservation")]
     assert keys and all(str(k).startswith(f"auditq:{bid}:") for k in keys)
+
+
+def test_an_empty_page_with_more_behind_it_is_maybe_sent_not_none_sent(env: Path) -> None:
+    # pack-ai-code-auditor-eb7bbd2611: the walk used to end on an empty page whose has_more was set, and read the
+    # listed-so-far as "none made": the caller then resends the batch the API may already hold
+    sdk = _SDK()
+    sdk.create_error = _api_error("timeout")
+    sdk.list = lambda **kw: SimpleNamespace(data=[], has_more=True, last_id="msgbatch_gone")
+    c = _client(sdk)
+    q = c.batch_queue = br.audit_queue(c)
+    c.analyze_code(_unit(), "/m/r")
+    with pytest.raises(br.BatchMaybeSent, match="came back empty before its end"):
+        br.submit_queue(c, q)
+    assert get_ledger().reserved("audit") > 0

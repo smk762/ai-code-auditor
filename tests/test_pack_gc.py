@@ -650,6 +650,27 @@ def test_a_write_failing_midway_still_indexes_the_packs_already_closed(live, mon
     assert entries[live["kept"]]["status"] == "open"
 
 
+def test_a_write_failing_midway_still_takes_the_packs_already_closed_out_of_the_rag(live, monkeypatch) -> None:
+    """The next run skips them (they aren't open), so nothing else would stop agents being served closed work."""
+    from auditor import agent_pack
+
+    real, writes, refreshed = agent_pack.write_pack, [], []
+
+    def flaky(pack, output_dir, **kw):
+        writes.append(pack.work_item_id)
+        if len(writes) == 2:
+            raise OSError("disk full")
+        return real(pack, output_dir, **kw)
+
+    monkeypatch.setattr(agent_pack, "write_pack", flaky)
+    monkeypatch.setattr(agent_pack, "refresh_pack_rag", lambda _out, d: refreshed.append((d["work_item_id"], d["status"])))
+    closures = [pack_gc.Closure(pack_id=pid, repo="x", path="p", title="t", kind="nightly", rule="file_gone",
+                                reason="gone") for pid in (live["gone"], live["kept"])]
+    with pytest.raises(OSError, match="disk full"):
+        pack_gc.apply(live["out"], closures)
+    assert refreshed == [(live["gone"], "obsolete")]
+
+
 def test_api_is_dry_run_by_default_and_needs_auth(live, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 

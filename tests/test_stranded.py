@@ -336,6 +336,22 @@ def test_commits_this_session_made_on_dev_itself_block(repo: Path, tmp_path: Pat
     assert answer and "on dev itself" in answer["reason"]
 
 
+@pytest.mark.parametrize("command", [
+    "git status\ncd /srv/other\ngit commit -qm there",
+    "set -e\n  cd /srv/other\n  git commit -qm there",
+    "(cd /srv/other && git commit -qm there)",
+])
+def test_a_commit_after_a_later_cd_was_not_made_here(repo: Path, tmp_path: Path, command: str) -> None:
+    _commit(repo, "someone-elses.py")
+    assert st.hook(_stop(tmp_path, repo, {"command": command}), pr_lookup=no_pr) is None
+
+
+def test_a_commit_in_a_multi_line_command_without_a_cd_was_made_here(repo: Path, tmp_path: Path) -> None:
+    _commit(repo, "oops.py")
+    answer = st.hook(_stop(tmp_path, repo, {"command": "git add oops.py\ngit commit -qm oops"}), pr_lookup=no_pr)
+    assert answer is not None and "unpushed" in answer["reason"]
+
+
 def test_other_sessions_worktrees_never_count_however_recent(repo: Path, tmp_path: Path) -> None:
     """Another session working right now, in a sibling worktree this session only read about."""
     theirs = _wt(repo, "theirs")

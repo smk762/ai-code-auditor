@@ -128,7 +128,7 @@ GET  /audit/prs/reviewed/handoff      The instruction for recording a review (?r
 POST /audit/prs/reviewed              Record that the token's agent reviewed a PR head (info only; no merge trust)
 GET  /audit/agent-flow?repo=<name>    The pack flow for one repo (markdown): what each repo's AGENTS.md stub fetches
 GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR, and whether the merge route would merge it (route)
-POST /audit/autonomy/merge            The server merges an agent's PR itself, or refuses why (#546 task 5; work token)
+POST /audit/autonomy/merge            The server merges an agent's PR itself, queues it to land, or refuses why (#546 task 5; work token)
 POST /audit/landing/run               One pass of the landing queue: test and merge the PRs a person labelled (#2660)
 GET  /audit/landing.json              The landing queue: what is queued, what is being tested, and the trial's numbers
 GET  /audit/autonomy/grants.json      Live merge grants: a person's standing permission, with an expiry
@@ -1279,18 +1279,29 @@ def get_work_next(
     repo: str = Query(..., min_length=1, max_length=200),
     severity: str = Query(default="all", max_length=20, description="critical, high, medium, low or all"),
     skip: str = Query(default="", max_length=40000, description="comma-separated pack ids this session passed over"),
+    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
 ) -> JSONResponse:
     """The next pack an interactive agent should take in *repo* (``clear_packs.next_pack``): the most severe one the
     nightly loop would pick, not in a fixed comparison sample still waiting for its arm, with its brief and how many
     are left per severity, or ``none`` with why. Read-only, no auth: it claims nothing (the claim route's
-    compare-and-set decides who gets a pack)."""
-    from auditor import clear_packs
+    compare-and-set decides who gets a pack). An agent token, when one is sent, only names the asker, so the packs
+    it gave up itself are held back; a token that is refused names nobody, and the answer is the one anyone gets.
+    ``skip_dropped`` is how many ids of *skip* were past ``clear_packs.MAX_SKIP`` and ignored."""
+    from auditor import agent_tokens, clear_packs
 
-    ids = [i for i in skip.split(",") if i.strip()][:clear_packs.MAX_SKIP]
+    given = [i for i in skip.split(",") if i.strip()]
+    ids = given[:clear_packs.MAX_SKIP]
     try:
-        res = clear_packs.next_pack(_output_dir(), repo.strip(), severity=severity, skip=ids)
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused:
+        grant = None
+    try:
+        res = clear_packs.next_pack(_output_dir(), repo.strip(), severity=severity, skip=ids,
+                                    agent=grant.agent if grant else "")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if len(given) > len(ids):
+        res["skip_dropped"] = len(given) - len(ids)
     if res.get("pack"):
         res["brief"] = bytes(get_agent_pack_brief(res["pack"]["id"]).body).decode("utf-8")
     return JSONResponse(res)
@@ -4519,7 +4530,7 @@ def get_autonomy_decide(
     now, worked out by the route's own steps (``server_merge.preview``), a person's live merge grant included, on
     the same read of the PR, for the agent decide credits: nothing is merged or minted. ``may_merge`` and ``level`` stay the rank's alone: a grant
     lets the route merge. Either way the route is the only way an agent merges (the house rules): ``route.would_merge``
-    true means ask it. What only the route checks on GitHub (PR state,
+    true means ask it, and ``route.lands`` says whether it merges at once or goes to the landing queue. What only the route checks on GitHub (PR state,
     mergeable, CI on the head) is listed under ``route.not_checked``."""
     from auditor import autonomy, server_merge
 
@@ -4570,20 +4581,23 @@ def post_autonomy_merge(body: _MergeRequest) -> JSONResponse:
     """The server merges PR *pr* itself (``auditor/server_merge.py``), with its own GitHub identity, when decide
     allows it for the caller's own agent (or a live grant does), the PR is open, not a draft, based on dev, mergeable,
     green on the head decide judged, and the repo's CI counts as a merge signal; the merge is pinned to that head.
-    200 with ``merged: true`` and the merge sha, else 409 with every reason. Work scope: an agent's own token."""
+    200 with ``merged: true`` and the merge sha; 202 with ``outcome: queued`` where the landing queue lands the repo's PRs
+    and now has this one; else 409 with every reason. Work scope: an agent's own token."""
     from auditor import server_merge
 
     o = server_merge.merge(body.repo, body.pr, agent=action_log.agent(), output_dir=_output_dir())
     out = {**o.as_dict(), "attribution": _attribution()}
     if o.merged:
         return JSONResponse(out)
+    if o.outcome == "queued":
+        return JSONResponse(status_code=202, content=out)
     return JSONResponse(status_code=409, content={"detail": {**out, "error": "not merged: " + "; ".join(o.reasons)}})
 
 
 @app.post("/audit/landing/run", dependencies=[Depends(_require_mutating_auth)])
 def post_landing_run() -> JSONResponse:
     """One pass of the landing queue (``auditor/landing_queue.py``): test the PRs a person labelled ``approved-to-land``
-    together on current dev, and merge a batch that passed. The caller decides nothing and names no PR: the host's timer
+    and those the merge route queued together on current dev, and merge a batch that passed. The caller decides nothing and names no PR: the host's timer
     calls it."""
     from auditor import landing_queue
 

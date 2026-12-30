@@ -48,7 +48,7 @@ Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 def ruff_commands(root: Path) -> list[list[str]]:
     """The arguments of every ``ruff check`` the lint workflow runs."""
     text = (root / ".github" / "workflows" / "lint.yml").read_text(encoding="utf-8")
-    return [shlex.split(m) for m in re.findall(r"^\s*run: ruff (check .+)$", text, re.MULTILINE)]
+    return [shlex.split(m) for m in re.findall(r"^\s*(?:-\s+)?run: ruff (check .+)$", text, re.MULTILINE)]
 
 
 def clean_env() -> dict[str, str]:

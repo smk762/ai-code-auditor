@@ -119,6 +119,17 @@ def _status_input(spent, cap, projected, days_left=9, lanes=()):
             "lanes": [{"lane": n, "month_spent": s, "cap": c} for n, s, c in lanes]}
 
 
+def test_a_zero_cap_with_a_negative_month_spend_is_a_percent_not_a_crash() -> None:
+    """A total cap of 0 is a cap (it refuses every call), and a refund can leave the month's spend below zero. That
+    used to divide by the cap in the status line and raise ZeroDivisionError."""
+    from auditor.usage_dashboard import usage_status
+
+    refunded = usage_status(_status_input(-1.25, 0, 0, 1))
+    assert "of $0 cap (0%)" in refunded["summary"]
+    assert "(100%)" in usage_status(_status_input(0, 0, 0, 1))["summary"]  # zero spend under a zero cap: reached
+    assert "(0%)" in usage_status(_status_input(-5, 190, 0, 1))["summary"]  # a refund below a real cap: no negative %
+
+
 def test_usage_json_carries_a_status_line(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
     set_limits({"spend.total_usd": 100})
     get_ledger().record("audit", "claude-haiku-5-5", 7_000_000, 0, note="argus-mask")  # $0.70

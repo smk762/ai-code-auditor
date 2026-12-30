@@ -193,18 +193,17 @@ _CHECKER = "python scripts/check_pack_awareness.py"
 
 
 def _workflow_has_required_steps(data) -> tuple[bool, bool]:
-    found_checker = False
-    found_checkout = False
     for job in data.get("jobs", {}).values():
+        found_checkout = False
         for step in job.get("steps", []):
-            if step.get("uses") == _CHECKOUT:
+            if step.get("uses") == _CHECKOUT and not step.get("if"):
                 found_checkout = True
             run = step.get("run")
-            if run and not step.get("if") and any(
+            if found_checkout and run and not step.get("if") and any(
                 line.strip().startswith(_CHECKER) for line in run.splitlines()
             ):
-                found_checker = True
-    return found_checker, found_checkout
+                return True, True
+    return False, False
 
 
 def _target_one_repo(check):
@@ -281,6 +280,14 @@ def test_workflow_checker_guard_ignores_nonexecuting_matches() -> None:
         {"if": "false", "run": _CHECKER},
         {"uses": _CHECKOUT + "-suffix"},
     ]}}}
+    assert _workflow_has_required_steps(data) == (False, False)
+
+
+def test_workflow_requires_checkout_before_checker_in_one_job() -> None:
+    data = {"jobs": {
+        "checkout": {"steps": [{"uses": _CHECKOUT}]},
+        "checker": {"steps": [{"run": _CHECKER}]},
+    }}
     assert _workflow_has_required_steps(data) == (False, False)
 
 

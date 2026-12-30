@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -829,6 +830,19 @@ def test_gh_issue_state_lookup_caches_and_handles_offline_errors(monkeypatch: py
     assert prog.open_children == (2326,)
     assert prog.unknown_children == (2327,)
     assert "still open: #2326; unverified: #2327" in prog.summary
+
+
+def test_settings_rejects_invalid_stale_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = agents_config.load_agents_config()
+    entry = cfg.resolve(ia.NAME)
+    assert entry.runtime is not None
+    invalid_runtime = replace(entry.runtime, stale_days=0)
+    invalid_entry = replace(entry, runtime=invalid_runtime)
+    invalid_cfg = replace(cfg, agents={**cfg.agents, entry.id: invalid_entry})
+    monkeypatch.setattr(ia.agents_config, "load_agents_config", lambda _: invalid_cfg)
+
+    with pytest.raises(ValueError, match="stale_days"):
+        ia.settings(Path("agents.yaml"))
 
 
 def test_stale_and_deprecated_triage_categories_and_stale_days_setting(

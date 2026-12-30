@@ -42,9 +42,10 @@ def test_every_config_field_is_a_setting_with_its_value_meaning_and_source(polic
 
 
 def test_duplicate_setting_definition_fails_the_drift_check(policy: dict) -> None:
-    # A second, wrong copy listed first: a dict keeps only the last entry, so a silent collapse would let it pass.
+    # An identical second copy listed first, so the duplicate is the only violation: a dict keeps only the last
+    # entry, so a silent collapse would let it pass.
     settings = policy["defines"]["settings"]
-    policy["defines"]["settings"] = [dict(settings[0], meaning="")] + settings
+    policy["defines"]["settings"] = [dict(settings[0])] + settings
     with pytest.raises(AssertionError):
         test_every_config_field_is_a_setting_with_its_value_meaning_and_source(policy)
 
