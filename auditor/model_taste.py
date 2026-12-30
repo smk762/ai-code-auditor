@@ -156,6 +156,8 @@ def _has_endpoint(model: str) -> bool:
 
 def result_path(output_dir: str | Path, model: str, pack_id: str) -> Path:
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", model)
+    if not safe.strip("."):  # "", "." and ".." would name the results folder or the one above it
+        safe = "_" + safe
     return Path(output_dir) / DIR / safe / f"{re.sub(r'[^A-Za-z0-9._-]', '_', pack_id)}.json"
 
 

@@ -108,6 +108,13 @@ def test_cases_skips_a_commit_whose_git_show_fails_without_aborting_other_repos(
     assert [(c.repo, c.pack_id) for c in got] == [("bad", "pack-r-small"), ("good", "pack-r-small")]
 
 
+@pytest.mark.parametrize("name", ["..", "."])
+def test_a_model_named_only_by_dots_keeps_its_results_in_its_own_folder(tmp_path, name):
+    p = model_taste.result_path(tmp_path, name, "pack-x")
+    assert p.parent.parent == tmp_path / model_taste.DIR
+    assert p.parent.name not in ("..", ".")
+
+
 def test_eligible_needs_public_and_opted_in(monkeypatch):
     monkeypatch.setattr(model_scope, "opted_in", lambda r: r != "closed")
     vis = {"pub": "public", "priv": "private", "closed": "public", "lost": None}
