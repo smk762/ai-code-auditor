@@ -1738,7 +1738,7 @@ def test_a_registered_prs_worktree_goes_when_its_session_ends(tmp_path, monkeypa
                          {"branch": "feat/x", "checkout": str(co), "fixes": 1, "source": source}, {}, binary="claude",
                          budget_usd=1, model=GROK, max_fixes=3)
     assert "boom" in r.error and used[0].exists() == (source == "")
-    assert str(used[0]) in git(co, "worktree", "list") or source
+    assert (str(used[0]) in git(co, "worktree", "list")) == (source == "")
 
 
 @pytest.mark.parametrize("detached", [True, False])
