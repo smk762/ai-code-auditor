@@ -196,7 +196,7 @@ def test_a_dry_run_of_a_rejudge_prints_the_judge_price_and_calls_nothing(tmp_pat
     argv = ["--rejudge", str(tmp_path), "--ledger", str(tmp_path / "spend.db"), "--dry-run"]
     assert he.main([*argv, "--yes"]) == 0  # --yes with --dry-run still spends nothing
     out = capsys.readouterr().out
-    assert "2 judge calls on" in out and re.search(r"expected total \$0*[1-9.]", out)
+    assert "2 judge calls on" in out and re.search(r"expected total \$[0.]*[1-9]", out)
 
 
 def test_the_judge_sees_the_cited_code_and_anonymised_findings_never_the_arm(tmp_path, monkeypatch):
