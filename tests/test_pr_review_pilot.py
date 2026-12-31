@@ -305,6 +305,27 @@ def test_score_counts_a_recorded_skip_apart_from_errors(tmp_path, capsys):
     assert summary["reviewed"] == 1 and summary["errors"] == 0
 
 
+def test_score_reports_a_row_for_a_pr_the_plan_lacks_instead_of_crashing(tmp_path, capsys):
+    """pack-ai-code-auditor-41fe5cd2e1: a results file left over after `select` ran again can name PRs the plan
+    does not hold. Score reads the rows first, so it must report those rows, not raise KeyError partway through."""
+    import json
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "plan.json").write_text(json.dumps({"prs": [{"number": 1, "oracle": []}]}))
+    rows = [
+        {"number": 1, "is_error": False, "findings": [], "cost_usd": 0.1},
+        {"number": 9, "is_error": False, "findings": [{"file": "a.py", "line": 3, "severity": "HIGH",
+                                                       "summary": "stale"}], "cost_usd": 0.2},
+    ]
+    (out / "results-high.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert pilot.main(["--out", str(out), "score", "--level", "high", "--min-severity", "MEDIUM"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["reviewed"] == 1
+    assert summary["not_in_plan"] == [9]
+    assert summary["findings_per_pr"] == 0.0
+
+
 def test_load_diff_packs_reads_a_pack_however_its_yaml_is_written(tmp_path: Path) -> None:
     """pack-ai-code-auditor-02293457bf: CRLF line endings, a quoted name or the name on the last line are the same
     pack to the parsed YAML, so the raw-text skip must not drop them; another repo's pack still drops."""
