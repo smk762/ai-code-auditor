@@ -2728,7 +2728,7 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
         url, name = str(c.get("detailsUrl") or c.get("targetUrl") or ""), str(c.get("name") or c.get("context") or "")
         head.append(f"- {name}: {url}")
         if m := _JOB_URL.match(url):
-            jobs.setdefault(m.group(2), (m.group(1), name, outcome not in ("FAILURE", "TIMED_OUT")))
+            jobs.setdefault(m.group(2), (m.group(1), name, outcome == "CANCELLED"))
     seen: dict[str, int] = {}
     ranked = []
     for job, (slug, name, cancelled) in jobs.items():

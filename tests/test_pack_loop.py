@@ -2071,6 +2071,13 @@ def test_a_red_pr_whose_logs_cant_be_read_gets_no_paid_session(tmp_path, monkeyp
         assert "- " in pack_loop.failure_detail({"statusCheckRollup": [check]}, tmp_path)
 
 
+@pytest.mark.parametrize("conclusion", ["STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"])
+def test_a_job_that_failed_another_way_is_not_taken_for_a_cancelled_one(tmp_path, monkeypatch, conclusion):
+    _gh_logs(monkeypatch, {})
+    with pytest.raises(pack_loop.LogUnreadable):
+        pack_loop.failure_detail({"statusCheckRollup": [_job(4, "tests", conclusion)]}, tmp_path)
+
+
 @pytest.mark.parametrize("cost, kept", [(0.0, 0), (0.2, 1)])
 def test_an_attempt_the_provider_refused_is_given_back_unless_money_was_spent(tmp_path, cost, kept):
     """#1242: Google answered 402 to three conflict sessions, each used an attempt, and the PR went to a person."""
