@@ -495,18 +495,29 @@ async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: in
 async def pack_feedback(ctx: Context, pack_id: str,
                         category: FeedbackCategory,
                         message: str, agent: str = "", copied_from: str = "",
-                        blocked_on: str = "") -> dict[str, Any]:
+                        blocked_on: str = "", owner_repo: str = "") -> dict[str, Any]:
     """Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test
-    could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo:
-    name it, with blocked_on the URL of the PR or issue there that unblocks this pack, when there is one; later
-    hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the
+    could reproduce it, the tests can't run (blocked_by_env), the fix waits on something elsewhere (blocked_on_repo:
+    with blocked_on the URL of the PR or issue it waits for, or owner_repo when there is none; hand-offs leave the pack
+    out until that closes, or for two weeks; when the fix lives in another scanned repo, call pack_move instead), it needs more than one PR (too_big), dev already has the
     fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
     brief. It never changes the pack's status, so release your claim separately.
     Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category
     root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/feedback",
                         body={"category": category, "message": message, "agent": agent,
-                              "copied_from": copied_from, "blocked_on": blocked_on})).json()
+                              "copied_from": copied_from, "blocked_on": blocked_on, "owner_repo": owner_repo})).json()
+
+
+@_tool("write")
+async def pack_move(ctx: Context, pack_id: str, owner_repo: str, reason: str, path: str = "") -> dict[str, Any]:
+    """Hand a pack to the scanned repo whose code its fix changes, when that isn't the repo the pack is in: a copied or
+    generated file, a shared library's behaviour, another service's API. The finding becomes a pack there, or joins
+    the one that already says it, and this pack closes as its duplicate, so don't release or close it yourself.
+    Check first that the finding is real: a wrong one is a wontfix, not a move. owner_repo is that repo's name, reason
+    (20-1000 chars) why the fix lives there, path its path[:line] there when you know it."""
+    return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/move",
+                        body={"owner_repo": owner_repo, "reason": reason, "path": path})).json()
 
 
 @_tool("read")

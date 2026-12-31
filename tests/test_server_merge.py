@@ -1017,8 +1017,10 @@ def test_the_work_scope_gains_exactly_the_merge_route() -> None:
     assert not [r for r in agent_tokens.WORK_ROUTES if "grant" in r[1]]
     # the tag route (#608), registering an opened PR (#1022) and the unblock claim and release (#1070),
     # asking for a cleanup bot's next pass to skip its retry wait, which lifts no cap (pr_scanner.request), and
-    # recording a review one gave (#713) or an answer to a pre-merge audit (#617), which nothing that decides reads
-    assert len(agent_tokens.WORK_ROUTES) == 12
+    # recording a review one gave (#713) or an answer to a pre-merge audit (#617), which nothing that decides reads,
+    # and moving a pack to the repo that owns its fix, which resolves nothing (pack_move)
+    assert len(agent_tokens.WORK_ROUTES) == 13
+    assert ("POST", "/audit/packs/{pack_id}/move") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/prs/reviewed") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/prs/audit/answers") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/cleanup/{bot}/run") in agent_tokens.WORK_ROUTES

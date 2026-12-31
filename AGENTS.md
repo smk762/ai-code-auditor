@@ -103,14 +103,18 @@ curl -X POST "$B/audit/validate_patch" -H 'Content-Type: application/json' \
 **Stuck, or the pack is wrong?** Say why before you move on, so the next agent and the person reviewing packs
 see it: `POST /audit/packs/<id>/feedback` (token) with `"category"` (`false_positive`, `cant_reproduce`,
 `blocked_by_env`, `blocked_on_repo`, `too_big`, `unclear`, `already_fixed`, `harness_problem` (our tools or
-instructions failed you), `other`; `blocked_on_repo` when the fix lives in another
-repo, which you name, with `"blocked_on"` the URL of the PR or issue there that unblocks the pack when there is one,
-and later hand-offs leave the pack out), a `"message"` of what you saw and tried (10–2000 chars) and
+instructions failed you), `other`; `blocked_on_repo` when the fix waits on something elsewhere, with `"blocked_on"` the
+URL of that PR or issue, or `"owner_repo"` when there is none: hand-offs leave the pack out until it closes, or for two
+weeks), a `"message"` of what you saw and tried (10–2000 chars) and
 `"agent": "<tool>:<model>"`. It is shown at the end of the pack's brief and on its page, and listed in
 `GET /audit/feedback.json`. It never changes the pack's status or any gate, so release your claim (`"status":"open"`)
 separately. When the flagged code copies a pattern from elsewhere in the repo, fixed or not, send `root_example`
 with `"copied_from": "<path>:<line>"` of the original: `ai-audit feedback-patterns` ranks the places several packs
 name, so the root example gets fixed or banned instead of each copy.
+
+When the finding is real but its fix lives in another suite repo (a copied or generated file, a shared library, another
+service's API), hand it over: `POST /audit/packs/<id>/move` (MCP `pack_move`) with `"owner_repo"`, a `"reason"` and the
+`"path"` there if you know it. It becomes a pack in that repo and this one closes as its duplicate.
 
 ```bash
 curl -X POST "$B/audit/packs/<id>/feedback" -H 'Content-Type: application/json' \

@@ -130,6 +130,7 @@ def test_this_module_never_imports_the_api() -> None:
     ("pack_set_status", {"pack_id": "pack-one", "status": "claimed"}),
     ("validate_patch", {"repo": "argus-cortex", "patch": "diff --git a/x b/x\n", "pack_id": "pack-one"}),
     ("pack_feedback", {"pack_id": "pack-one", "category": "other", "message": "a reason long enough"}),
+    ("pack_move", {"pack_id": "pack-one", "owner_repo": "argus-mint", "reason": "the fix lives in that repo"}),
     ("merge_pr", {"repo": "argus-cortex", "pr": 7}),
     ("tag_repo", {"repo": "argus-cortex", "level": "nightly"}),
     ("pr_opened", {"repo": "argus-cortex", "pr": 7}),
