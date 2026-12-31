@@ -2767,13 +2767,23 @@ def _ci_fix_prompt_detail(detail: str) -> str:
     return untrusted.block(text)
 
 
+class PrsUnreadable(RuntimeError):
+    """``prs.json`` is there but can't be read. Taken for empty, the next save would wipe every PR's attempt counts and
+    ``needs_human``, and paid sessions would start over."""
+
+
 def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
-    """The PRs the loop follows: ``prs.json``, plus any PR on a run's line that isn't in it yet."""
+    """The PRs the loop follows: ``prs.json``, plus any PR on a run's line that isn't in it yet. Raises
+    :class:`PrsUnreadable` for a file that is there and can't be read."""
     d = out / REPORT_DIR
     try:
         prs = json.loads((d / PRS_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         prs = {}
+    except (OSError, ValueError) as exc:
+        raise PrsUnreadable(f"{d / PRS_NAME} can't be read ({exc}): repair it, or restore it from a backup") from exc
+    if not isinstance(prs, dict):
+        raise PrsUnreadable(f"{d / PRS_NAME} holds no PRs by URL: repair it, or restore it from a backup")
     for f in sorted(d.glob("*.jsonl")):
         for line in read_text_lenient(f).splitlines():
             try:
