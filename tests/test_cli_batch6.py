@@ -128,3 +128,23 @@ def test_compare_still_names_a_pack_or_comparison_it_does_not_know(monkeypatch, 
     _argv(monkeypatch, tmp_path, "compare", *argv)
     with pytest.raises(SystemExit, match=said):
         cli.main()
+
+
+@pytest.mark.parametrize("error", [KeyError("units"), AttributeError("no get"), RuntimeError("odd")])
+def test_the_watchdog_runs_its_checks_whatever_breaks_the_timers_snapshot(monkeypatch, tmp_path, caplog,
+                                                                          error) -> None:
+    from auditor import timers, watchdog
+
+    def broken(*a, **k):
+        raise error
+
+    ran: list = []
+    monkeypatch.setattr(timers, "write", broken)
+    monkeypatch.setattr(watchdog, "run_checks", lambda *a, **k: ran.append("checks") or [])
+    monkeypatch.setattr(watchdog, "write_report", lambda *a, **k: ran.append("report"))
+    monkeypatch.setattr(watchdog, "alert", lambda *a, **k: ran.append("alert"))
+    _argv(monkeypatch, tmp_path, "watchdog", "--no-container", "--json")
+    cli.main()
+    assert ran == ["checks", "report", "alert"]
+    (said,) = [r for r in caplog.records if "timers snapshot not written" in r.getMessage()]
+    assert said.exc_info and said.exc_info[1] is error  # reported with its traceback

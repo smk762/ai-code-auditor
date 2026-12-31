@@ -1941,7 +1941,7 @@ def _run_watchdog(args, out: str) -> None:
         raise SystemExit(f"unknown check(s): {', '.join(unknown)} (have: {', '.join(watchdog.CHECKS)})")
     container = "" if args.no_container else watchdog.container_name()
     if not args.no_alert:
-        import subprocess
+        import logging
 
         from auditor import timers
 
@@ -1949,8 +1949,8 @@ def _run_watchdog(args, out: str) -> None:
         # a failure here must not hide the checks.
         try:
             timers.write(out)
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            print(f"watchdog: timers snapshot not written: {exc}", file=sys.stderr)
+        except Exception:
+            logging.getLogger(__name__).warning("watchdog: timers snapshot not written", exc_info=True)
     checks = watchdog.run_checks(only, container=container)
     if not args.no_alert:
         watchdog.write_report(checks, out, partial=set(only) != set(watchdog.CHECKS))
