@@ -187,8 +187,15 @@ def _routing_tasks(config_dir: Path) -> Mapping[Any, Any]:
     if not isinstance(raw, dict):
         return {}
     # Support structured containers (`routes`, `cells`, `tasks`) or top-level task_type mappings.
-    container = raw.get("routes") or raw.get("cells") or raw.get("tasks") or raw
-    return container if isinstance(container, dict) else {}
+    for key in ("routes", "cells", "tasks"):
+        if key in raw:
+            val = raw[key]
+            if isinstance(val, dict):
+                if val:
+                    return val
+            elif val is not None:
+                logger.warning("eval_bot: ignoring non-mapping %r in %s", key, config_dir / "routing.yaml")
+    return raw
 
 
 def _regular_arms(raw: Any) -> list[dict[str, Any]]:

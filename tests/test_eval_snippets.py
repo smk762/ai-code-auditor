@@ -189,3 +189,13 @@ def test_a_saved_superseded_status_is_worked_out_again(tmp_path: Path, monkeypat
     (found,) = _propose(tmp_path, config, monkeypatch, "HIGH", "promote_to_regular_share", _row(OPUS_5, 0.1), _row(CARBON, 1.0))
     (row,) = eval_bot.with_decisions(tmp_path, [{**found, "status": "superseded", "superseded_because": "x"}], config_dir=config)
     assert row == found
+
+
+def test_non_dict_routes_key_does_not_discard_tasks_mapping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _config(tmp_path)
+    doc = _doc(config)
+    doc["routes"] = ["not-a-dict"]
+    (config / "routing.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+    (found,) = _propose(tmp_path, config, monkeypatch, "HIGH", "promote_to_regular_share", _row(OPUS_5, 0.1), _row(CARBON, 1.0))
+    assert found["proposed_yaml_snippet"]
+    assert "tasks" in yaml.safe_load(found["proposed_yaml_snippet"])
