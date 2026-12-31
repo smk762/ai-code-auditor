@@ -1817,7 +1817,7 @@ def _work_packs(args, out: str) -> str:
                             provider_budgets=provider_budgets if provider_budgets is not None else _limits.pack_loop_night_usd(),
                             budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
                             stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
-                            ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
+                            ids=[i.strip() for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
                             ci_only=args.ci_only, model=args.model or None,
                             assign=assign or None,
                             parallel=_limits.count("pack_loop.night_sessions") if args.nightly or assign else 1,

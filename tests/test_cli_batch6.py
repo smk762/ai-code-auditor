@@ -77,3 +77,10 @@ def test_a_compare_runs_until_is_the_clock_time_asked_for_across_a_dst_change(mo
     cli.main()
     stop = datetime.fromisoformat(json.loads(capsys.readouterr().out)["deadline"])
     assert stop.astimezone().strftime("%H:%M") == until
+
+
+def test_pack_loop_ids_may_have_spaces_after_the_commas(monkeypatch, tmp_path) -> None:
+    seen = _pack_loop_run(monkeypatch)
+    _argv(monkeypatch, tmp_path, "pack-loop", "--dry-run", "--ids", "pack-a, pack-b , ")
+    cli.main()
+    assert seen["ids"] == ["pack-a", "pack-b"]
