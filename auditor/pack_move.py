@@ -1,0 +1,121 @@
+"""Hand a pack to the scanned repo that owns its fix.
+
+An agent that found the fix elsewhere (a pinned copy of another repo's docs, a shared library, another service's API)
+could only leave ``blocked_on_repo`` feedback, which told nobody who could act on it. :func:`move` puts the finding on
+the owning repo's list, as a pack there (or the pack there that already says it), and closes this one as its duplicate.
+It is the caller's explicit act, like a ``wontfix``; feedback never does it. Pack GC closes the duplicate when the pack
+there is resolved (``keeper_closed``). What still waits for something elsewhere is :mod:`auditor.blocked_packs`'s.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from pathlib import Path
+from typing import Any
+
+from auditor import pack_feedback
+from auditor.blocked_packs import MOVABLE
+
+# Packs about more than one place, or about the repo itself: none is a finding another repo can take over.
+NOT_MOVED = frozenset({"world_model", "class_guard", "readiness", "architecture", "module_cycle", "extraction"})
+MIN_REASON = 20
+MAX_REASON = 1000
+
+
+class MoveRefused(ValueError):
+    """The move can't be made as asked: the message says what to send instead."""
+
+
+def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, path: str = "",
+         public_base_url: str = "", mirrors: dict[str, Path] | None = None) -> dict[str, Any]:
+    """Hand *pack_id* to *owner_repo*, the scanned repo whose code its fix changes, and close it as a duplicate of the
+    pack there. *path* is the ``path[:line]`` in that repo, when known. ``LookupError`` when the pack doesn't exist,
+    :class:`MoveRefused` when it can't be moved. A second call after a failure finishes the first one's work."""
+    from auditor import repo_paths
+    from auditor.agent_pack import (
+        AgentCodingPack,
+        build_pack_from_finding,
+        load_pack,
+        merge_into_existing,
+        pack_lock,
+        update_pack_status,
+        upsert_index_entries,
+        write_pack,
+    )
+    from auditor.contracts import Finding
+    from auditor.pack_gc import TTL_KINDS, Mirror
+
+    reason = " ".join(reason.split())
+    if not MIN_REASON <= len(reason) <= MAX_REASON:
+        raise MoveRefused(f"reason must be {MIN_REASON}-{MAX_REASON} characters: why the fix lives in {owner_repo}")
+    try:
+        where = pack_feedback.clean_copied_from(path)
+    except ValueError as exc:
+        raise MoveRefused(str(exc).replace("copied_from", "path")) from exc
+    known = repo_paths.mirror_paths() if mirrors is None else mirrors
+    if owner_repo not in known:
+        raise MoveRefused(f"{owner_repo!r} is not a repo this auditor scans, so it has no pack list. Send blocked_on_repo "
+                          "feedback instead, with blocked_on (the PR or issue it waits for) or owner_repo")
+    rel, _, lines = where.partition(":")
+    mirror = Mirror(known[owner_repo])
+    if rel and (files := mirror.files()) is not None and rel not in files:
+        raise MoveRefused(f"{rel} is not on {owner_repo}'s dev: name the file the fix changes, or leave path out")
+
+    with pack_lock(output_dir):  # held throughout: a claim can't land between the check and the close
+        data = load_pack(output_dir, pack_id)
+        if data is None:
+            raise LookupError(f"Pack {pack_id!r} not found.")
+        pack = AgentCodingPack.from_dict(data, fallback_id=pack_id)
+        source_repo = str(pack.repo.get("name") or "")
+        if pack.status not in MOVABLE:
+            raise MoveRefused(f"pack {pack_id} is {pack.status}: only an open or claimed pack can move")
+        if pack.kind in NOT_MOVED:
+            raise MoveRefused(f"a {pack.kind} pack is about {source_repo or 'its repo'} itself and can't move")
+        if owner_repo == source_repo:
+            raise MoveRefused(f"pack {pack_id} is {owner_repo}'s already")
+        said, loc = pack.narrative, pack.location
+        digest = hashlib.sha256(f"{pack_id}|{owner_repo}".encode()).hexdigest()[:10]
+        new = build_pack_from_finding(
+            Finding(
+                id=f"{re.sub(r'[^a-z0-9]+', '-', owner_repo.lower()).strip('-')}-{digest}",
+                type=str(said.get("finding_type") or ""), severity=str(pack.priority.get("severity") or "MEDIUM"),
+                repo=owner_repo, file_path=str(known[owner_repo] / rel) if rel else "", line=int(lines.split("-", 1)[0]) if lines else (1 if rel else 0),
+                title=str(said.get("title") or ""),
+                description=f"{said.get('description') or ''}\n\nFound in {source_repo} at "
+                            f"{_relative(loc.get('file_path'), pack.repo.get('path')) or 'no file'} ({pack_id}). "
+                            f"Moved here because: {reason}",
+                evidence=str(loc.get("evidence") or ""), recommendation=str(said.get("recommendation") or ""),
+                source=str(pack.provenance.get("source") or ""),
+            ),
+            repo_path=known[owner_repo],
+            # no scan of the owner reports this wording again, so a scan kind would be closed as "not rescanned"
+            kind=pack.kind if pack.kind in TTL_KINDS else "diff_audit",
+            public_base_url=public_base_url)
+        new.provenance["moved_from"] = pack_id
+        keeper = new.work_item_id
+        gone = (None, "obsolete")  # nobody's work: a move opens it (again), or GC would close this pack straight after
+
+        def standing(pid: str) -> str | None:
+            found = load_pack(output_dir, pid)
+            return None if found is None else str(found.get("status") or "open")
+
+        if standing(keeper) in gone:
+            keeper = merge_into_existing([new], output_dir).get(keeper, keeper)
+            if standing(keeper) in gone:
+                write_pack(new, output_dir)
+                upsert_index_entries(output_dir, [new], public_base_url=public_base_url)
+        updated = update_pack_status(
+            output_dir, pack_id, "wontfix", f"Duplicate of {keeper}: the fix lives in {owner_repo}. {reason}",
+            expect=MOVABLE, public_base_url=public_base_url)
+        there = load_pack(output_dir, keeper) or {}
+    return {"id": pack_id, "status": (updated or {}).get("status"), "moved_to": keeper, "owner_repo": owner_repo,
+            "moved_to_status": there.get("status"), "existing": keeper != new.work_item_id or
+            (there.get("provenance") or {}).get("moved_from") != pack_id}
+
+
+def _relative(file_path: Any, root: Any) -> str:
+    """*file_path* without the checkout it was scanned in: a pack in another repo has no use for a host path."""
+    path, base = str(file_path or ""), str(root or "").rstrip("/")
+    if base and path.startswith(base + "/"):
+        return path[len(base) + 1:]
+    return Path(path).name if path.startswith("/") else path

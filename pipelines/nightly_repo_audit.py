@@ -197,9 +197,12 @@ def run(review_plan: Plan | None = None) -> None:
         write_run_metadata(meta, output_dir=cfg.output_dir)
     # After the run is recorded, so this scan counts. GC first (#67), so the metrics see its closures (#52).
     # Neither ever fails the run.
+    # Which PRs and issues blocked packs wait for have closed: GC's expiry and tonight's loop both read it.
+    from auditor.blocked_packs import run_quietly as blocked_packs
     from auditor.pack_gc import run_quietly as pack_gc
     from auditor.trust_metrics import refresh_quietly as refresh_trust
 
+    logger.info("blocked packs: %s", blocked_packs(cfg.output_dir))
     logger.info("pack gc: %s", pack_gc(cfg.output_dir))
     # The repos' own nightly Bombadil runs, as findings on the run just recorded and packs for tonight's loop
     # (auditor/bombadil_nightly.py). Bounded in time; no model call.
