@@ -5153,6 +5153,8 @@ def post_pack_move(pack_id: str, request: _PackMoveRequest, background_tasks: Ba
     from auditor.agent_pack import PackStatusConflict, load_pack, refresh_pack_rag
     from conductor.publish import public_base_url
 
+    # the move writes in this repo too; it is in the body, so the auth step couldn't check it (#273)
+    _refuse_if_suspended(pack_move.repo_name(request.owner_repo))
     try:
         moved = pack_move.move(_output_dir(), pack_id, owner_repo=request.owner_repo, reason=request.reason,
                                path=request.path, public_base_url=public_base_url())

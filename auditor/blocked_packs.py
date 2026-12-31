@@ -67,7 +67,7 @@ def _named(output_dir: Path, pack_ids: Iterable[str]) -> dict[str, datetime | No
 
 def _missing(exc: Exception) -> bool:
     """Whether ``gh`` said GitHub has no such PR or issue (or none this login may see), not that the read failed."""
-    return isinstance(exc, subprocess.CalledProcessError) and "HTTP 404" in str(exc.stderr or "")
+    return isinstance(exc, subprocess.CalledProcessError) and any(code in str(exc.stderr or "") for code in ("HTTP 404", "HTTP 410"))
 
 
 def refresh(output_dir: str | Path, *, api: Api = gh_api, now: datetime | None = None) -> dict[str, Any]:

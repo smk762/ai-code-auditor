@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 
 from auditor import (
+    action_log,
     blocked_packs,
+    clear_packs,
     model_scope,
     pack_feedback,
     pack_gc,
@@ -18,10 +20,17 @@ from auditor import (
     pack_move,
     repo_paths,
     repo_visibility,
+    suspension,
     triage,
     work,
 )
-from auditor.agent_pack import index_path, load_pack, rebuild_index, update_pack_status, write_pack
+from auditor.agent_pack import (
+    index_path,
+    load_pack,
+    rebuild_index,
+    update_pack_status,
+    write_pack,
+)
 from tests.test_agent_pack import _client, _mk_pack
 
 MSG = "The cited file is a pinned copy of the owner's docs."
@@ -305,13 +314,14 @@ def test_a_report_with_no_readable_time_holds_no_expiry_back(suite) -> None:
     assert blocked_packs.expiry_from(out, now=NOW) == {}
 
 
+@pytest.mark.parametrize("answer", ["Not Found (HTTP 404)", "This issue was deleted (HTTP 410)"])
 @pytest.mark.parametrize("days, blocked", [(5, True), (15, False)])
-def test_a_block_on_a_pr_github_does_not_have_ends_by_age(suite, days: float, blocked: bool) -> None:
+def test_a_block_on_a_pr_github_does_not_have_ends_by_age(suite, days: float, blocked: bool, answer: str) -> None:
     out, _ = suite
     _say(out, "pack-one", days, blocked_on=PR)
 
     def gone(path: str, jq: str) -> list[dict]:
-        raise subprocess.CalledProcessError(1, "gh", stderr="gh: Not Found (HTTP 404)")
+        raise subprocess.CalledProcessError(1, "gh", stderr=f"gh: {answer}")
 
     for _ in range(2):
         assert blocked_packs.refresh(out, api=gone, now=NOW)["unread"] == [PR]
@@ -391,3 +401,64 @@ def test_a_pack_that_never_expires_still_never_does_once_moved(suite, kind: str,
     assert (load_pack(out, keeper) or {})["kind"] == there
     plan = pack_gc.plan(pack_gc.load_packs(out), [], {}, now=datetime.now(UTC) + timedelta(days=400))
     assert (keeper in {c.pack_id for c in plan["closures"]}) is expires
+
+
+def test_a_finding_reported_again_after_the_owners_fix_opens_a_new_pack_there(suite) -> None:
+    out, _ = suite
+    seen = []
+    for _ in range(3):
+        got = _move(suite)
+        assert got["moved_to_status"] == "open" and not got["existing"]
+        seen.append(got["moved_to"])
+        update_pack_status(out, seen[-1], "resolved", override_reason="fixed and released by the owner of the repo")
+        update_pack_status(out, "pack-one", "open", "reported again")
+    assert len(set(seen)) == 3 and all(_status(out, k) == "resolved" for k in seen)
+
+
+@pytest.mark.parametrize("why", ["glob", "vendored"])
+def test_a_move_onto_a_file_no_scan_reads_is_refused(suite, monkeypatch, why: str) -> None:
+    """GC would close the pack there for its file, and then this one as its duplicate."""
+    out, _ = suite
+    if why == "glob":
+        monkeypatch.setattr(pack_gc, "path_excludes", lambda *_: {"argus-mint": ("src/*",)})
+    else:
+        monkeypatch.setattr(pack_gc.Mirror, "vendored_why", lambda self, path: "a vendored copy of argus-x's file")
+    with pytest.raises(pack_move.MoveRefused, match="source file"):
+        _move(suite)
+    assert _status(out, "pack-one") == "open"
+    assert _move(suite, path="")["moved_to_status"] == "open"
+
+
+@pytest.mark.parametrize("owner", ["argus-mint", "smk762/argus-mint"])
+def test_an_agent_suspended_in_the_owners_repo_cannot_move_a_pack_there(suite, monkeypatch, owner: str) -> None:
+    out, mirrors = suite
+    client = _client(out, monkeypatch)
+    monkeypatch.setattr(repo_paths, "mirror_paths", lambda *_: mirrors)
+    monkeypatch.setattr(action_log, "agent", lambda: "claude-code:test")
+    suspension.suspend(reason="regressed twice in this repo", repo="argus-mint", output_dir=out)
+    got = client.post("/audit/packs/pack-one/move", json={"owner_repo": owner, "reason": WHY})
+    assert got.status_code == 423 and _status(out, "pack-one") == "open"
+    assert work.queue(out, "argus-mint")["total"] == 0
+
+
+def test_the_owners_pack_is_found_by_its_relative_path_and_the_finder_is_kept(suite) -> None:
+    out, _ = suite
+    theirs = _mk_pack("pack-theirs", repo="argus-mint", kind="diff_audit", title="Drafts are readable without a token")
+    theirs.location["file_path"] = "src/server.py"
+    write_pack(theirs, out)
+    mine = _mk_pack("pack-three", repo="argus-assay", kind="diff_audit", title="Another finding")
+    mine.provenance["found_by"] = {"model": "m"}
+    write_pack(mine, out)
+    rebuild_index(out)
+    assert _move(suite)["moved_to"] == "pack-theirs"
+    there = load_pack(out, _move(suite, "pack-three")["moved_to"]) or {}
+    assert there["provenance"]["found_by"] == {"model": "m"}
+
+
+def test_an_ended_block_no_longer_keeps_the_pack_from_the_agent_that_reported_it(suite) -> None:
+    out, _ = suite
+    pack_feedback.record(out, "pack-one", category="blocked_on_repo", message=MSG, agent="a", blocked_on=PR)
+    now = datetime.now(UTC)
+    assert clear_packs.gave_up(out, "pack-one", "a", now=now)
+    blocked_packs.refresh(out, api=_api("closed", (now + timedelta(minutes=1)).isoformat()), now=now + timedelta(minutes=2))
+    assert not clear_packs.gave_up(out, "pack-one", "a", now=now + timedelta(minutes=2))

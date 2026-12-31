@@ -9,6 +9,7 @@ there is resolved (``keeper_closed``). What still waits for something elsewhere 
 from __future__ import annotations
 
 import hashlib
+import itertools
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -49,8 +50,7 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
         write_pack,
     )
     from auditor.contracts import Finding
-    from auditor.pack_gc import SCAN_KINDS, Mirror
-    from auditor.repo_visibility import OWNER
+    from auditor.pack_gc import SCAN_KINDS, Mirror, path_excludes, path_matches
 
     reason = " ".join(reason.split())
     if not MIN_REASON <= len(reason) <= MAX_REASON:
@@ -60,9 +60,7 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
     except ValueError as exc:
         raise MoveRefused(str(exc).replace("copied_from", "path")) from exc
     known = repo_paths.mirror_paths() if mirrors is None else mirrors
-    login, _, name = owner_repo.partition("/")
-    if name and login.lower() == OWNER.lower():
-        owner_repo = name
+    owner_repo = repo_name(owner_repo)
     if owner_repo not in known:
         raise MoveRefused(f"{owner_repo!r} is not a repo this auditor scans, so it has no pack list. Send blocked_on_repo "
                           "feedback instead, with blocked_on (the PR or issue it waits for) or owner_repo")
@@ -70,6 +68,11 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
     mirror = Mirror(known[owner_repo])
     if rel and (files := mirror.files()) is not None and rel not in files:
         raise MoveRefused(f"{rel} is not on {owner_repo}'s dev: name the file the fix changes, or leave path out")
+    if rel:  # GC closes a pack on a file no scan reads, and this one with it
+        glob = next((g for g in path_excludes().get(owner_repo, ()) if path_matches(rel, (g,))), "")
+        if why := mirror.vendored_why(rel) or (f"left out of {owner_repo}'s scans ({glob})" if glob else ""):
+            raise MoveRefused(f"{rel} is {why}: name the source file the fix changes (or the repo that holds it), "
+                              "or leave path out")
 
     first = AgentCodingPack.from_dict(load_pack(output_dir, pack_id) or {})
     # asks GitHub, so before the lock every pack writer waits for; a pack's repo never changes
@@ -91,10 +94,17 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
                               "and a move copies the finding there. Send blocked_on_repo feedback instead, with "
                               "owner_repo, and leave the hand-over to a person")
         said, loc = pack.narrative, pack.location
-        digest = hashlib.sha256(f"{pack_id}|{owner_repo}".encode()).hexdigest()[:10]
+
+        def standing(pid: str) -> str | None:
+            found = load_pack(output_dir, pid)
+            return None if found is None else str(found.get("status") or "open")
+
+        # a finding reported again after the pack there was resolved is a new one: that pack is off every list
+        ids = (_pack_name(pack_id, owner_repo, n) for n in itertools.count())
+        finding_id = next(i for i in ids if standing(f"pack-{i}") != "resolved")
         new = build_pack_from_finding(
             Finding(
-                id=f"{re.sub(r'[^a-z0-9]+', '-', owner_repo.lower()).strip('-')}-{digest}",
+                id=finding_id,
                 type=str(said.get("finding_type") or ""), severity=str(pack.priority.get("severity") or "MEDIUM"),
                 repo=owner_repo, file_path=str(known[owner_repo] / rel) if rel else "", line=int(lines.split("-", 1)[0]) if lines else 0,
                 title=str(said.get("title") or ""),
@@ -102,7 +112,7 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
                             f"{_relative(loc.get('file_path'), pack.repo.get('path')) or 'no file'} ({pack_id}). "
                             f"Moved here because: {reason}",
                 evidence=str(loc.get("evidence") or ""), recommendation=str(said.get("recommendation") or ""),
-                source=str(pack.provenance.get("source") or ""),
+                source=str(pack.provenance.get("source") or ""), found_by=pack.provenance.get("found_by"),
             ),
             repo_path=known[owner_repo],
             # no scan of the owner reports this wording again, so a scan kind would be closed as "not rescanned". Any other
@@ -114,11 +124,6 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
         new.provenance["moved_from"] = pack_id
         keeper = new.work_item_id
         gone = (None, "obsolete")  # nobody's work: a move opens it (again), or GC would close this pack straight after
-
-        def standing(pid: str) -> str | None:
-            found = load_pack(output_dir, pid)
-            return None if found is None else str(found.get("status") or "open")
-
         if standing(keeper) in gone:
             if twin := _same_finding(work.work_entries(Path(output_dir)), new):
                 keeper = twin
@@ -134,14 +139,31 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
             "moved_to_status": there.get("status"), "existing": (there.get("provenance") or {}).get("moved_from") != pack_id}
 
 
+def repo_name(owner_repo: str) -> str:
+    """The scanned repo *owner_repo* names, with or without the suite owner (``owner/name``)."""
+    from auditor.repo_visibility import OWNER
+
+    login, _, name = owner_repo.partition("/")
+    return name if name and login.lower() == OWNER.lower() else owner_repo
+
+
+def _pack_name(pack_id: str, owner_repo: str, again: int) -> str:
+    """The id (without ``pack-``) of *pack_id*'s pack in *owner_repo*: the same every time, so a retry finds it.
+    *again* counts the earlier ones that were resolved."""
+    digest = hashlib.sha256(f"{pack_id}|{owner_repo}{f'|{again}' if again else ''}".encode()).hexdigest()[:10]
+    return f"{re.sub(r'[^a-z0-9]+', '-', owner_repo.lower()).strip('-')}-{digest}"
+
+
 def _same_finding(entries: list[dict[str, Any]], new: AgentCodingPack) -> str:
     """The id of the owner's pack that already says *new*, or "": the same title in the same file (or both in none).
     Stricter than a scan's dedupe, which takes a third of the words for a rewording: here a wrong match closes a
     finding that is then on nobody's list. A scanner's rule id names a rule, not a finding, so its line must match
     too. Of several, one still being worked comes first."""
-    title, file_path, line = _title(new.narrative.get("title")), new.location["file_path"], new.location["line"]
+    root = str(new.repo.get("path") or "").rstrip("/") + "/"
+    title, line = _title(new.narrative.get("title")), new.location["line"]
+    file_path = str(new.location["file_path"]).removeprefix(root)
     same = [e for e in entries
-            if e.get("repo") == new.repo["name"] and str(e.get("file_path") or "") == file_path
+            if e.get("repo") == new.repo["name"] and str(e.get("file_path") or "").removeprefix(root) == file_path
             and _title(e.get("title")) == title and e.get("status") != "resolved" and not e.get("duplicate_of")
             and (not finding_match.is_rule_id(title) or (line and e.get("line") == line))]
     order = ("in_progress", "claimed", "unverified", "open", "wontfix", "obsolete")
