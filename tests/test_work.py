@@ -402,6 +402,26 @@ def test_an_interactive_handoff_names_its_agent_on_every_write(tmp_path: Path) -
                                                                   loop=True)["prompt"]
 
 
+def test_the_other_handoffs_and_the_agents_md_examples_name_the_agent_too() -> None:
+    from auditor import agent_tokens, opened_prs, review_records
+
+    for mod in (opened_prs, review_records):
+        assert work.WRITE_HEADERS in mod.handoff("http://h", "r", 7)["prompt"], mod.__name__
+    text = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")
+    curls = [c for block in text.split("```bash")[1:]
+             for c in block.split("```")[0].replace("\\\n", " ").splitlines() if "X-API-Token" in c]
+    assert curls and all(f"{agent_tokens.AGENT_HEADER}: <your listed agent id>" in c for c in curls), curls
+
+
+def test_an_unblock_session_doesnt_take_a_wrong_token_for_a_pr_that_isnt_its_own() -> None:
+    """Both answer 403: read as "not yours", a session on another model's token would pass over its whole list."""
+    from auditor import agent_tokens, unblock
+
+    claim = unblock.steps("http://h")[0]
+    assert f"A 403 that names {agent_tokens.AGENT_HEADER} means your token is another model's" in claim
+    assert "Any other 403 means it isn't yours" in claim
+
+
 def test_the_loop_hand_off_never_tells_a_session_to_replace_its_own_token() -> None:
     """In the agent box there is no suite file: loading from it would empty the token the loop gave the session."""
     note = work.api_note("http://h", loop=True)

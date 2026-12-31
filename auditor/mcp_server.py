@@ -76,7 +76,8 @@ server's connection, never the shared AI_AUDIT_API_TOKEN, which is for people an
 validate_patch answer with `attribution`, the agent the server credits: a `warning` there means this connection
 carries no agent token, and nothing you validate through it will count toward merge trust. Stop and say so.
 One connection's header serves every model a person runs: if it is refused or credits another model, make your writes
-with curl and your own model's token instead.
+with curl and your own model's token instead (its line in ~/.config/argus/suite.env, else /etc/argus/suite.env; the
+work_handoff tool's text has the commands).
 
 """ + agent_tokens.LISTED_ONLY + " " + agent_tokens.SUITE_OTHER_NOTE[0].upper() + agent_tokens.SUITE_OTHER_NOTE[1:] + "."
 
@@ -168,6 +169,8 @@ async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] 
     request = ctx.request_context.request
     if request is not None:
         headers = {h: v for h in FORWARDED_HEADERS if (v := request.headers.get(h))}
+        if (named := request.headers.get(agent_tokens.AGENT_HEADER)) is not None:
+            headers[agent_tokens.AGENT_HEADER.lower()] = named  # a blank one too: the route refuses it, as over HTTP
     # The action log's origin: the MCP client's own label when it sent one, else that it came through MCP.
     headers.setdefault("x-audit-origin", "mcp")
     params = {k: v for k, v in (params or {}).items() if v not in (None, "")}

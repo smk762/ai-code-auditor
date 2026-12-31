@@ -42,7 +42,10 @@ from typing import Any
 from urllib.parse import quote
 
 
-from auditor import check_runs, dev_blocked, pr_fixes, pr_labels, pr_progress, pr_read, pre_merge_review, untrusted, waiting_pr, work
+from auditor import (
+    agent_tokens, check_runs, dev_blocked, pr_fixes, pr_labels, pr_progress, pr_read, pre_merge_review, untrusted,
+    waiting_pr, work,
+)
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
@@ -582,7 +585,8 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
     return [
         f"Claim it: curl -s -X POST {claim_url}/claim {auth}. Keep the answer's `token`: only it releases the lease. "
         "A 409 means another session holds it (the pack loop, "
-        "or another session of yours): take the next. A 403 means it isn't yours: only the agent that opened a PR "
+        "or another session of yours): take the next. A 403 that names " + agent_tokens.AGENT_HEADER + " means "
+        "your token is another model's (or the header names no agent: fill it in): load your own line, then list again from step 1. Any other 403 means it isn't yours: only the agent that opened a PR "
         "fixes its CI, conflicts or missing evidence tests (strictly in-family commits); a review is anyone's "
         "(read-only external oversight when not the author family).",
         f"Work on the PR's own head branch, in a worktree of your own, at the branch's tip on origin (never a stale "
@@ -629,7 +633,8 @@ def instructions(base_url: str) -> dict[str, Any]:
         f"{len(steps(base)) + 2}. Then the next item, from step 1, until the list holds nothing but PRs you pushed "
         "review fixes to: those wait for a second reviewer, so don't take them again.",
         "",
-        "Stop when nothing else is left on the list, when a claim answers 401 or names another agent in `attribution`, or after two "
+        "Stop when nothing else is left on the list, when a claim made with your own model's line answers 401, 403 naming " + agent_tokens.AGENT_HEADER + ", or names "
+        "another agent in `attribution`, or after two "
         "PRs in a row you couldn't move. End with a tally: pushed, reviewed, labelled needs-human (URLs).",
         "",
         untrusted.NOTE,

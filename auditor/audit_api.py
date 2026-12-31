@@ -448,7 +448,11 @@ def _refuse_other_agent(declared: str | None) -> None:
     if said and said == trailers.parse_agent(who):
         return
     action_log.refuse("agent_mismatch")
-    said = said or "no agent id (<tool>:<model>)"
+    if ":" not in said:  # the hand-off's placeholder, a bare model name or a blank: the token may well be the right one
+        raise HTTPException(status_code=403, detail=(
+            f"{agent_tokens.AGENT_HEADER} doesn't name an agent (<tool>:<model>): nothing was changed. This token is "
+            f"{who}'s. If that is the model you are running as, send that id in {agent_tokens.AGENT_HEADER}; if not, send "
+            f"your own model's token and id. {agent_tokens.SAME_COMMAND}"))
     raise HTTPException(status_code=403, detail=(
         f"{agent_tokens.AGENT_HEADER} says {said}, but this token is {who}'s: nothing was changed. Send the token of the "
         f"model you are running as. {agent_tokens.SAME_COMMAND}"))

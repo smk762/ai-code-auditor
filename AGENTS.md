@@ -93,10 +93,11 @@ connect a client.
 B=$AI_AUDIT_PUBLIC_BASE_URL   # from your environment or the suite file
 curl -s "$B/audit/packs/bundle?repo=argus-cortex&token_budget=2500"                      # 1
 curl -X POST "$B/audit/packs/<id>/status" -H 'Content-Type: application/json' \
-  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -d '{"status":"claimed","note":"agent X"}'   # 2
+  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -H 'X-Audit-Agent: <your listed agent id>' \
+  -d '{"status":"claimed","note":"agent X"}'   # 2
 ai-audit repair --repo argus-cortex --pack-id <id> --mode review                        # 3
 curl -X POST "$B/audit/validate_patch" -H 'Content-Type: application/json' \
-  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") \
+  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -H 'X-Audit-Agent: <your listed agent id>' \
   -d '{"repo":"argus-cortex","patch":"<unified diff>","pack_id":"<id>"}'                 # 4
 ```
 
@@ -118,7 +119,7 @@ service's API), hand it over: `POST /audit/packs/<id>/move` (MCP `pack_move`) wi
 
 ```bash
 curl -X POST "$B/audit/packs/<id>/feedback" -H 'Content-Type: application/json' \
-  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") \
+  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -H 'X-Audit-Agent: <your listed agent id>' \
   -d '{"category":"cant_reproduce","message":"no input reaches the cited branch: the caller validates it first","agent":"claude-code:claude-opus-5.5"}'
 ```
 
@@ -158,6 +159,7 @@ Statuses: `open` (default) · `claimed` · `in_progress` · `unverified` (passed
 ```bash
 curl -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/packs/<id>/status" \
   -H 'Content-Type: application/json' -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") \
+  -H 'X-Audit-Agent: <your listed agent id>' \
   -d '{"status":"claimed","note":"agent X working"}'
 ai-audit packs --set-status claimed --id <id> --note "…"   # local, no HTTP
 ai-audit packs --status open --layer specialist --json       # filter
@@ -201,13 +203,14 @@ Push the branch and open a PR into dev without asking (never main), titled with 
 git push -u origin HEAD
 gh pr create --base dev --fill --body-file pr-body.md   # add --draft for auth, secrets, migrations, data deletion
 curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/opened" -H "Content-Type: application/json" \
-  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") \
+  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -H 'X-Audit-Agent: <your listed agent id>' \
   -d '{"repo":"<repo>","pr":<pr>}'                        # who opened it; no merge trust
 gh pr checks <pr> --watch                                # red: fix (3 tries) or label needs-human with why
 curl -sG "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide" --data-urlencode "repo=<repo>" \
   --data-urlencode "pr=<pr>"   # route.would_merge; the server reads the PR and what validate_patch resolved on its diff
 curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H "Content-Type: application/json" \
-  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -d '{"repo": "<repo>", "pr": <pr>}'   # only on would_merge; else say why it waits
+  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -H 'X-Audit-Agent: <your listed agent id>' \
+  -d '{"repo": "<repo>", "pr": <pr>}'   # only on would_merge; else say why it waits
 ```
 
 Tags come only from the server's tag route (MCP tag_repo, POST /audit/autonomy/tag) under a person's tag grant; never make one yourself. The route takes your work token, but who asks decides nothing: it tags only where a person's live grant covers the repo at that level and every condition holds. Ask it only when a person or your task asks for a tag, after tag_decide answers would_tag; a refusal is the answer. You never need to ask after a merge: the nightly step asks every night for every granted repo.

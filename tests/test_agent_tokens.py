@@ -362,6 +362,8 @@ def test_a_write_that_names_another_agent_than_its_token_is_refused(api: TestCli
         assert r.status_code == 403 and "claude-code:claude-opus-5.5's" in r.json()["detail"], said
         assert tok not in r.text
         assert load_pack(tmp_path, "pack-a")["status"] == "open", said
+        # with the right token and no name filled in, the advice is to fill it in, not to change the token
+        assert ("doesn't name an agent" in r.json()["detail"]) is (said != "claude-code:claude-opus-5.6"), said
     r = claim(tok, "claude-code:claude-opus-5-5")  # the model id's dashed form is the same agent
     assert r.status_code == 200 and r.json()["attribution"]["agent"] == "claude-code:claude-opus-5.5"
 
