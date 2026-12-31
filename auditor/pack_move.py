@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from auditor import pack_feedback, rule_fixes
+from auditor import model_scope, pack_feedback
 from auditor.blocked_packs import MOVABLE
 
 # Packs about more than one place, or about the repo itself: none is a finding another repo can take over.
@@ -80,6 +80,10 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
             raise MoveRefused(f"a {pack.kind} pack is about {source_repo or 'its repo'} itself and can't move")
         if owner_repo == source_repo:
             raise MoveRefused(f"pack {pack_id} is {owner_repo}'s already")
+        if model_scope.wider(owner_repo, source_repo):
+            raise MoveRefused(f"{owner_repo} is, or may be, open to more readers than {source_repo or 'the repo this is in'}, "
+                              "and a move copies the finding there. Send blocked_on_repo feedback instead, with "
+                              "owner_repo, and leave the hand-over to a person")
         said, loc = pack.narrative, pack.location
         digest = hashlib.sha256(f"{pack_id}|{owner_repo}".encode()).hexdigest()[:10]
         new = build_pack_from_finding(
@@ -91,9 +95,7 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
                 description=f"{said.get('description') or ''}\n\nFound in {source_repo} at "
                             f"{_relative(loc.get('file_path'), pack.repo.get('path')) or 'no file'} ({pack_id}). "
                             f"Moved here because: {reason}",
-                evidence=str(loc.get("evidence") or ""), recommendation=rule_fixes.recommendation(
-                    str(said.get("recommendation") or ""), str(pack.provenance.get("source") or ""),
-                    str(pack.provenance.get("finding_id") or "")),  # the rule's own fix: the new id doesn't name the rule
+                evidence=str(loc.get("evidence") or ""), recommendation=str(said.get("recommendation") or ""),
                 source=str(pack.provenance.get("source") or ""),
             ),
             repo_path=known[owner_repo],

@@ -79,6 +79,16 @@ def public(repo: str) -> bool:
     return _VISIBILITY[repo] == "public"
 
 
+def wider(target: str, source: str) -> bool:
+    """Whether text from *source* would reach more readers as *target*'s: outside models *source* hasn't opted in to,
+    or the public. A visibility GitHub doesn't tell counts against it. An audit profile's repos are never looked up."""
+    from auditor import profile
+
+    if opted_in(target) and not opted_in(source):
+        return True
+    return profile.active() is None and _github_visibility(source) != "public" and _github_visibility(target) != "private"
+
+
 class OutsideModelRefused(PermissionError):
     """A non-Anthropic, non-local model was asked to see a repo that hasn't opted in."""
 

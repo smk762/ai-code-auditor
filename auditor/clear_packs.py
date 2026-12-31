@@ -188,12 +188,12 @@ def _recent(at: Any, now: datetime) -> bool:
 
 def gave_up(output_dir: str | Path, pack_id: str, agent: str, *, now: datetime | None = None) -> bool:
     """Whether *agent* (the asking token's) left stop feedback on the pack in the last :data:`HOLD_DAYS` days. A report that isn't a
-    verdict (``root_example``) doesn't count: it may come with a fix. Nor does a block that has ended."""
+    verdict (``root_example``) doesn't count: it may come with a fix."""
     from auditor import pack_feedback
 
     now = now or datetime.now(UTC)
     return bool(agent) and any(f.get("agent") == agent and f.get("category") in pack_feedback.STOP_CATEGORIES
-                               and _recent(f.get("at"), now) for f in pack_feedback.standing(output_dir, pack_id, now=now))
+                               and _recent(f.get("at"), now) for f in pack_feedback.for_pack(output_dir, pack_id))
 
 
 def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip: list[str] | None = None,
@@ -314,14 +314,14 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
          "- No count was given: go on until packs_next answers none."),
         "- packs_next answers `none`.",
         f"- {misses} packs in a row ended without a decision. A decision is: resolved, a PR open, or feedback given "
-        "and the pack released or set wontfix, or the pack moved to the repo that owns its fix. A crash, a timeout or giving up without feedback is not.",
+        "and the pack released or set wontfix. A crash, a timeout or giving up without feedback is not.",
         "- A claim or validate_patch answer's `attribution` carries a `warning`: your connection has no agent token, "
         "so nothing you validate counts toward merge trust. Stop and say so; don't work on under the shared token.",
         "- A 401, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
         "commit): open what you have as the draft that step 5 says (registering it labels it needs-evidence), set the pack back to "
         "open with blocked_by_env feedback, and stop. Don't retry.",
         "",
-        "End with a short tally: resolved (ids), PRs opened (URLs, and which merged), wontfix (ids), moved (ids and the repo), released with "
+        "End with a short tally: resolved (ids), PRs opened (URLs, and which merged), wontfix (ids), released with "
         "feedback (ids), what packs_next said is left per severity, and why you stopped.",
         "",
         untrusted.NOTE,
