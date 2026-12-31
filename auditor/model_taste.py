@@ -21,6 +21,7 @@ Results go to ``<output>/model_taste/<model>/<pack>.json``; :func:`report` sums 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -155,8 +156,11 @@ def _has_endpoint(model: str) -> bool:
 
 
 def result_path(output_dir: str | Path, model: str, pack_id: str) -> Path:
+    digest = hashlib.sha256(model.encode("utf-8")).hexdigest()[:8]
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", model)
-    return Path(output_dir) / DIR / safe / f"{re.sub(r'[^A-Za-z0-9._-]', '_', pack_id)}.json"
+    if not safe.strip("."):  # "", "." and ".." would name the results folder or the one above it
+        safe = "_" + safe
+    return Path(output_dir) / DIR / f"{safe}-{digest}" / f"{re.sub(r'[^A-Za-z0-9._-]', '_', pack_id)}.json"
 
 
 def brief(output_dir: str | Path, pack_id: str) -> str:

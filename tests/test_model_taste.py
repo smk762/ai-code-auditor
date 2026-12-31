@@ -14,16 +14,29 @@ MODEL = "openrouter/z-ai/glm-5.3:free"
 
 
 def _git(cwd: Path, *args: str) -> str:
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
-           "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    # no inherited GIT_DIR, work tree, index or user config: each would point these commands somewhere else
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_AUTHOR_NAME="t",
+               GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True, env=env).stdout
+
+
+def test_the_git_helper_ignores_an_ambient_git_dir_and_user_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    elsewhere, repo, config = tmp_path / "elsewhere", tmp_path / "repo", tmp_path / "gitconfig"
+    _git(tmp_path, "init", "-q", str(elsewhere))
+    config.write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_DIR", str(elsewhere / ".git"))
+    _git(tmp_path, "init", "-q", str(repo))
+    assert _git(repo, "rev-parse", "--absolute-git-dir").strip() == str(repo / ".git")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "base")
 
 
 @pytest.fixture
 def mirror(tmp_path: Path) -> Path:
     """A mirror whose origin/dev has: a one-pack fix, a two-pack fix and a large one-pack fix."""
     origin = tmp_path / "origin"
-    subprocess.run(["git", "init", "-q", "-b", "dev", str(origin)], check=True)
+    _git(tmp_path, "init", "-q", "-b", "dev", str(origin))
     (origin / "m.py").write_text("def pages(n, size):\n    return n // size\n")
     _git(origin, "add", "-A")
     _git(origin, "commit", "-q", "-m", "base")
@@ -41,7 +54,7 @@ def mirror(tmp_path: Path) -> Path:
     _git(origin, "add", "-A")
     _git(origin, "commit", "-q", "-m", "fix: big\n\nPack: pack-r-big")
     m = tmp_path / "mirror"
-    subprocess.run(["git", "clone", "-q", str(origin), str(m)], check=True)
+    _git(tmp_path, "clone", "-q", str(origin), str(m))
     return m
 
 
@@ -106,6 +119,20 @@ def test_cases_skips_a_commit_whose_git_show_fails_without_aborting_other_repos(
     monkeypatch.setattr(subprocess, "run", flaky_run)
     got = model_taste.cases(["bad", "good"], lambda _r: mirror, max_added=80)
     assert [(c.repo, c.pack_id) for c in got] == [("bad", "pack-r-small"), ("good", "pack-r-small")]
+
+
+@pytest.mark.parametrize("name", ["..", "."])
+def test_a_model_named_only_by_dots_keeps_its_results_in_its_own_folder(tmp_path, name):
+    p = model_taste.result_path(tmp_path, name, "pack-x")
+    assert p.parent.parent == tmp_path / model_taste.DIR
+    assert p.parent.name not in ("..", ".")
+
+
+def test_distinct_model_names_do_not_collide_on_result_path(tmp_path):
+    a = model_taste.result_path(tmp_path, "org/model", "pack-x")
+    b = model_taste.result_path(tmp_path, "org_model", "pack-x")
+    assert a != b and a.parent != b.parent
+    assert a.parent.parent == b.parent.parent == tmp_path / model_taste.DIR
 
 
 def test_eligible_needs_public_and_opted_in(monkeypatch):

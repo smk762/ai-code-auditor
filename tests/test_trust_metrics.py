@@ -50,6 +50,12 @@ PYTEST = "validate_patch passed (repo=x, tool=pytest)"
 
 # ── false resolve / reopen ───────────────────────────────────────────────────
 
+@pytest.mark.parametrize(("line", "want"), [("42", 42), (42, 42), ("42-45", 0), ("12.5", 0), ("N/A", 0), ([7], 0), (None, 0)])
+def test_a_line_that_is_not_a_number_reads_as_no_line_and_does_not_fail_the_view(line: object, want: int) -> None:
+    view = tm.pack_view({"work_item_id": "w", "repo": {"name": "r"}, "location": {"file_path": "a.py", "line": line}})
+    assert view.line == want
+
+
 def test_false_resolve_counts_validator_tools_and_manual() -> None:
     packs = [
         pack("a", status="resolved", history=[("claimed", 1, ""), ("resolved", 2, LINT)]),
@@ -1230,6 +1236,12 @@ def test_unit_metric_keeps_the_latest_event_by_time_not_input_order() -> None:
     for events in (from_history, store_order):
         got = tm.unit_metric(packs, events, {}, [row])["cursor/LOW"]["prs"][0]
         assert got["unproven"] == ["p-waiver"], events
+
+    lint = "validate_patch passed (repo=a, tool=lint_only, evidence=test_only)"
+    packs = [newest_proven, view("p-lint", resolutions(lint, proven)), newest_waiver]
+    scoped = {**row, "mature": True, "verified_packs": [p.id for p in packs]}
+    [scope] = tm.scope_metric(packs, tm.resolution_events(packs), {}, [scoped]).values()
+    assert (scope["packs"], scope["unproven"], scope["no_tests"]) == (3, 1, 1)  # the waiver; the lint-only run
 
     def prior_packs(one: tm.PackView, events: list[dict]) -> int:
         prior_row = {"url": "u2", "repo": "a", "number": 2, "merged_at": "2026-11-03T00:00:00+00:00",

@@ -2208,7 +2208,7 @@
       },
       "Blocked": {
         "additionalProperties": false,
-        "description": "Why a pack is left out of hand-offs: an agent reported that its fix lives in another repo.",
+        "description": "Why a pack is left out of hand-offs: an agent reported that its fix waits on something elsewhere. ``recheck_at``\nis when a block that names no PR or issue ends, \"\" for one that ends when that closes.",
         "properties": {
           "agent": {
             "title": "Agent",
@@ -2229,6 +2229,14 @@
             "title": "Message",
             "type": "string"
           },
+          "owner_repo": {
+            "title": "Owner Repo",
+            "type": "string"
+          },
+          "recheck_at": {
+            "title": "Recheck At",
+            "type": "string"
+          },
           "unblocked_by": {
             "anyOf": [
               {
@@ -2244,6 +2252,8 @@
           "agent",
           "at",
           "message",
+          "owner_repo",
+          "recheck_at",
           "unblocked_by",
           "mentioned"
         ],

@@ -245,7 +245,11 @@ PACK_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
                               "a job, another service's output) and which code lets it through"}}, ["summary"]),
               _fn("give_up", "Stop without a fix, and say why.",
                   {"category": {"type": "string", "enum": list(pack_feedback.STOP_CATEGORIES)},
-                   "message": {"type": "string", "description": "what you saw and tried"}}, ["category", "message"])]
+                   "message": {"type": "string", "description": "what you saw and tried"},
+                   "blocked_on": {"type": "string", "description": "with blocked_on_repo: the URL of the GitHub PR or "
+                                  "issue the fix waits for"},
+                   "owner_repo": {"type": "string", "description": "with blocked_on_repo: the repo the fix lives in"}},
+                  ["category", "message"])]
 CI_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
             _fn("done", "The fix is complete: the loop commits and pushes it.", {"summary": _SUMMARY}, ["summary"]),
             _fn("cant_fix", "Stop without a fix, and say why.", {"reason": {"type": "string"}}, ["reason"])]
@@ -574,9 +578,12 @@ class AgentApi:
         self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status",
                    {"status": "claimed", "take_reserved": True})  # the loop, or a person, dealt it this pack
 
-    def feedback(self, pack_id: str, category: str, message: str, agent: str) -> None:
+    def feedback(self, pack_id: str, category: str, message: str, agent: str, *, blocked_on: str = "",
+                 owner_repo: str = "") -> None:
         self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/feedback",
-                   {"category": category, "message": message, "agent": agent})
+                   {"category": category, "message": message, "agent": agent,
+                    **({"blocked_on": blocked_on} if blocked_on else {}),
+                    **({"owner_repo": owner_repo} if owner_repo else {})})
 
     def pr_summary(self, pack_id: str, evidence: str, agent: str) -> dict[str, Any]:
         q = urllib.parse.urlencode({"packs": pack_id, "agent": agent, **({"evidence": evidence} if evidence else {})})
@@ -1307,8 +1314,17 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         message = clean_text(a.get("message"), 1500)
         if len(message) < 10:
             raise ToolError("message: say what you saw and tried, in 10 characters or more")
+        where: dict[str, str] = {}
+        if category == "blocked_on_repo":
+            try:
+                where = {k: v for k, v in (("blocked_on", pack_feedback.clean_blocked_on(str(a.get("blocked_on") or ""))),
+                                           ("owner_repo", pack_feedback.clean_owner_repo(str(a.get("owner_repo") or "")))) if v}
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            if not where:
+                raise ToolError("blocked_on_repo needs blocked_on (the PR or issue) or owner_repo (the repo the fix is in)")
         try:
-            api.feedback(pack_id, category, message, agent)
+            api.feedback(pack_id, category, message, agent, **where)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             logger.warning("fix-loop: couldn't record feedback on %s: %s", pack_id, exc)
         return End("blocked" if category.startswith("blocked") else "gave_up", category)

@@ -38,6 +38,8 @@ from tests.test_pack_loop_hand_over import (
     _packs,
 )
 
+pytestmark = pytest.mark.usefixtures("crew_since_2026_12_19")
+
 LUNA, KIMI = "openrouter/openai/gpt-5.6-luna", "openrouter/moonshotai/kimi-k3.1-pro"
 AGENTS = {LUNA: "fix-loop:gpt-5.6-luna", KIMI: "fix-loop:kimi-k3.1-pro"}
 

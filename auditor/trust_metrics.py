@@ -202,6 +202,14 @@ class PackView:
         return marks[-1] if marks else self.last_resolved_at()
 
 
+def _line(value: Any) -> int:
+    """A finding's line as an int; a value that isn't one (an LLM's "42-45", "N/A") reads as no line, 0."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def pack_view(data: dict[str, Any]) -> PackView:
     repo = str((data.get("repo") or {}).get("name") or "")
     loc = data.get("location") or {}
@@ -214,7 +222,7 @@ def pack_view(data: dict[str, Any]) -> PackView:
         repo=repo,
         path=rel_path(repo, str(loc.get("file_path") or "")),
         path_anchored=anchored(repo, str(loc.get("file_path") or "")),
-        line=int(loc.get("line") or 0),
+        line=_line(loc.get("line")),
         title=str((data.get("narrative") or {}).get("title") or ""),
         description=str((data.get("narrative") or {}).get("description") or ""),
         severity=str((data.get("priority") or {}).get("severity") or "") if isinstance(data.get("priority"), dict) else "",
@@ -1786,6 +1794,14 @@ def credited(row: dict[str, Any]) -> str:
     return parse_agent(str(row.get("agent") or "")) or UNKNOWN_AGENT
 
 
+def _latest_events(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each pack's latest resolution by ``at``, not its last row in *events*. Callers do not pre-sort:
+    ``resolution_events`` follows history order, and a store may group by pack or insert newest first.
+    Untimed rows sort first so a timed one wins; equal stamps keep input order (stable sort)."""
+    untimed = datetime.min.replace(tzinfo=UTC)
+    return {e["pack_id"]: e for e in sorted(events, key=lambda e: _parse_ts(e.get("at")) or untimed)}
+
+
 def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: dict[str, str],
                  pr_rows: list[dict[str, Any]], *, window: int = SCOPE_WINDOW_PRS) -> dict[str, Any]:
     """The trust metrics per (repo, finding class, agent): what trust-gated autonomy (#61) promotes on.
@@ -1796,9 +1812,7 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
     resolutions (of those a later scan observed), ``no_tests`` resolutions (lint only), and
     ``unproven`` packs: resolved without validate_patch evidence, or on a waiver."""
     by_id = {p.id: p for p in packs}
-    last_event: dict[str, dict[str, Any]] = {}
-    for e in events:
-        last_event[e["pack_id"]] = e
+    last_event = _latest_events(events)
     scoped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in pr_rows:
         if not (r.get("mature") and r.get("observed")):
@@ -1865,13 +1879,7 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
     from auditor import risk
 
     by_id = {p.id: p for p in packs}
-    last_event: dict[str, dict[str, Any]] = {}
-    # Latest resolution per pack by ``at``, not the last row in *events*. Callers do not pre-sort:
-    # ``resolution_events`` follows history order, and a store may group by pack or insert newest first.
-    # Untimed rows sort first so a timed one wins; equal stamps keep input order (stable sort).
-    untimed = datetime.min.replace(tzinfo=UTC)
-    for e in sorted(events, key=lambda e: _parse_ts(e.get("at")) or untimed):
-        last_event[e["pack_id"]] = e
+    last_event = _latest_events(events)
     units: dict[str, dict[str, Any]] = {}
 
     def tier_of(pid: str) -> str:
@@ -2373,7 +2381,7 @@ def _last_history_at(path: Path) -> str | None:
 
 
 def _rollback_history(path: Path, existed: bool, prev_size: int) -> None:
-    """Undo a history row appended for a ``trust.json`` replace that failed."""
+    """Undo a history row whose append, or whose ``trust.json`` replace, failed."""
     try:
         if existed:
             with path.open("r+b") as fh:
@@ -2420,19 +2428,18 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     history_path = out / HISTORY_NAME
     history_existed = history_path.is_file()
     prev_size = history_path.stat().st_size if history_existed else 0
-    appended = False
-    if not (headline_at and history_existed and _last_history_at(history_path) == headline_at):
-        with history_path.open("a", encoding="utf-8") as fh:
-            fh.write(headline_line)
-            fh.flush()
-            os.fsync(fh.fileno())  # durable before the rename below, or a power loss keeps the report and drops its row
-        appended = True
-    # replace trust.json last so a failure in the queues or history leaves the previous report live;
-    # if the replace itself fails, roll back the history row so history stays in step with trust.json
+    append = not (headline_at and history_existed and _last_history_at(history_path) == headline_at)
+    # replace trust.json last so a failure in the queues or history leaves the previous report live; if the append or
+    # the replace fails, roll back the history row, half-written or whole, so history stays in step with trust.json
     try:
+        if append:
+            with history_path.open("a", encoding="utf-8") as fh:
+                fh.write(headline_line)
+                fh.flush()
+                os.fsync(fh.fileno())  # durable before the rename below, or a power loss keeps the report and drops its row
         atomic_write_text(out / REPORT_NAME, report_text)
     except BaseException:
-        if appended:
+        if append:
             _rollback_history(history_path, history_existed, prev_size)
         raise
     from auditor import work
