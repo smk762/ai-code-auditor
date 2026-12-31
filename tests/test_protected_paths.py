@@ -175,7 +175,7 @@ def _autonomy_routes(tree: ast.Module) -> list[ast.stmt]:
                          else [(x.asname or x.name).split(".")[0]] if isinstance(x, ast.alias) else [])
                 for name in bound:
                     defs.setdefault(name, []).append(n)
-    defs.pop("app")  # its start-up code serves every route
+    assert defs.pop("app", None), "expected module-level 'app' binding in audit_api.py"  # its start-up code serves every route
     todo: list[ast.stmt] = [n for n in _module_level(tree.body)
                             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                             and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]
