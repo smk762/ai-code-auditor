@@ -1829,10 +1829,9 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         try:
             if n["fixed"]:
                 wt.tidy(diff.base, wt.changed())
-                what = secret_screen.redact(got["summary"] or "Fix what the review found.",
-                                            where=f"fix-loop review commit {branch}")
+                # counts only, as in the comment: the commit is on the PR too
                 _git(wt.root, "commit", "-q", "-m",
-                     f"fix review findings [{trailers.pack_suffix(pack_id)}]\n\n{what}\n\nAgent: {agent}\n",
+                     f"fix review findings [{trailers.pack_suffix(pack_id)}]\n\n{counts}.\n\nAgent: {agent}\n",
                      env=_commit_env())
                 # read before the push: nothing that can fail stands between the push and ``pushed``
                 fix_head = _git(wt.root, "rev-parse", "HEAD").strip()
@@ -1867,6 +1866,6 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         with contextlib.suppress(subprocess.SubprocessError, OSError):
             _git(worktree, "reset", "-q", "--hard", diff.head)
     _write_trace(output_dir, session, chat, pack=pack_id, repo=repo, pr=pr_url, result=line, error=error[:300],
-                 reason=end.detail if end.outcome == "cant_fix" else "")
+                 reason=end.detail if end.outcome == "cant_fix" else "", summary=got["summary"])
     return _result(chat, token=token, session=session, line=line, error=error,
                    subtype=f"error_{end.outcome}" if error else "")

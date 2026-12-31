@@ -1544,6 +1544,11 @@ def test_a_reviews_findings_are_kept_against_the_commit_it_read(tree: Path, tmp_
         [_call("reviewed", summary="Round up once.", findings=[{**BUG, "status": "fixed", "lines": "2"}])]))
     assert res["result"].startswith("RESULT: reviewed 1 findings")
     fixed = _git(tree, "rev-parse", "HEAD").strip()
+    # the commit is on the PR: counts, as in the comment, and the model's words stay in the trace
+    said = _git(tree, "log", "-1", "--format=%B")
+    assert "1 findings: 1 fixed, 0 LOW left." in said and "Round up once" not in said
+    (trace,) = (tmp_path / "out" / "pack_loop" / fix_loop.TRACE_DIR).glob("*.json")
+    assert json.loads(trace.read_text())["summary"] == "Round up once."
     low = {"file": "pkg/m.py", "severity": "LOW", "status": "left", "what": "no docstring"}
     _review(tree, tmp_path, Provider([_call("read_diff", path="pkg/m.py")],
                                      [_call("reviewed", summary="", findings=[low])]))
