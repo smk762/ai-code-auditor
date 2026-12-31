@@ -56,6 +56,7 @@ CHAT_MAX_TOKENS = 4096
 _CUT_SHORT = frozenset({"max_tokens", "model_context_window_exceeded", "length", "MAX_TOKENS"})
 # An array of findings: its first object has a key.
 _FINDINGS_OPEN_RE = re.compile(r'\[\s*\{\s*"')
+_BRACKET_OR_QUOTE_RE = re.compile(r'\\.|["\[\]]', re.DOTALL)  # an escaped character is taken whole
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _FENCE_RE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\n(.*?)```", re.DOTALL)
 
@@ -848,6 +849,20 @@ def _array_in(value: Any) -> list[Any] | None:
     return None
 
 
+def _array_end(text: str, start: int) -> int:
+    """Where the array opened at *start* closes, by its square brackets outside strings, or -1. For one that doesn't
+    decode, so its braces and commas aren't trusted."""
+    depth, quoted = 0, False
+    for m in _BRACKET_OR_QUOTE_RE.finditer(text, start):
+        if m[0] == '"':
+            quoted = not quoted
+        elif not quoted and m[0] in "[]":
+            depth += 1 if m[0] == "[" else -1
+            if not depth:
+                return m.start()
+    return -1
+
+
 def _extract_json_array(raw: str) -> Any:
     """Parse a JSON array from model output, tolerating <think> blocks, ``` fences, prose and a
     wrapper object such as ``{"findings": [...], "notes": []}``.
@@ -876,9 +891,9 @@ def _extract_json_array(raw: str) -> Any:
             value = None
             if _FINDINGS_OPEN_RE.match(text, pos):
                 unread = True
-                if exc.msg.startswith("Unterminated string"):
-                    break  # the rest of the text is inside that string
-                pos = max(pos, exc.pos - 1)  # what was read so far is inside the array
+                if exc.msg.startswith("Unterminated string") or (end := _array_end(text, pos)) < 0:
+                    break  # the rest of the text is inside that string, or that array
+                pos = end  # a list inside the array ("refs": [{...}]) is part of a finding, not the findings
         if isinstance(value, list):
             if value and all(isinstance(v, dict) for v in value):
                 return value
