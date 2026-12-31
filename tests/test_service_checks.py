@@ -503,7 +503,7 @@ def test_database_probe_returns_a_status_when_the_driver_is_not_installed(monkey
     assert "driver" in out and "hunter2" not in out
 
 
-def test_a_run_of_every_check_is_not_recorded_as_partial_whatever_the_only_string(tmp_path, monkeypatch) -> None:
+def test_empty_only_is_a_full_run_and_one_check_only_is_partial(tmp_path, monkeypatch) -> None:
     import cli
     from auditor import timers, watchdog
 
