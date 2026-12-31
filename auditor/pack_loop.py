@@ -170,7 +170,6 @@ import threading
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from bisect import insort
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -198,6 +197,7 @@ from auditor import (
     dev_moved,
     error_signatures,
     followup_heads,
+    http_credential,
     http_open,
     job_models,
     limits,
@@ -1625,11 +1625,21 @@ class Api:
     def __init__(self, base: str, token: str, timeout: float = 30):
         self.base, self.token, self.timeout = base.rstrip("/"), token, timeout
 
+    def refused(self) -> str:
+        """Why no call of this client would be sent (its token stays off a plain-http network), or "". Asked before a
+        run starts: found call by call, it reads as sessions that failed and ends each provider's night."""
+        try:
+            http_credential.with_header(self.base, "X-API-Token", self.token)
+        except http_credential.CredentialRefused as exc:
+            return str(exc)
+        return ""
+
     def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.base + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json", "X-API-Token": self.token,
-                                              **action_log.origin_headers("pack-loop")})
+        # over https or to this machine only (http_credential): the token never crosses a network in the clear
+        req = http_credential.request(self.base + path, credential=("X-API-Token", self.token), data=data,
+                                      method=method, headers={"Content-Type": "application/json",
+                                                              **action_log.origin_headers("pack-loop")})
         with http_open.urlopen(req, timeout=self.timeout) as r:
             return json.loads(r.read().decode() or "{}")
 
@@ -2517,6 +2527,12 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     box_ran = False  # the boxed session started: a clone it may have committed to
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
     pr_unknown = False  # the session ran and GitHub couldn't say whether it opened a PR: one may hold the pack
+    asked = False  # GitHub was asked for that PR: a session that raised never got that far
+
+    def find_pr() -> str | None:
+        since = datetime.fromisoformat(o.started_at)
+        return agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+
     try:
         if pick.stale_claim:
             api.release_stale(pick, stale_days)
@@ -2534,7 +2550,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         else:
             wt, branch = make_worktree(pick.checkout, pick.id)
             o.worktree, o.branch = str(wt), branch
-        o.started = True  # also when what follows raises: it may have run
+        o.started = pr_unknown = True  # also when what follows raises: it may have run, and opened a PR
         if outside:
             from auditor import fix_loop
 
@@ -2561,9 +2577,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 box_ran = False
             o.box_refused = bool(res.get("box_fault"))
             o.started = not (res.get("box_refused") or o.box_refused)
-        since = datetime.fromisoformat(o.started_at)
-        pr_unknown = o.started  # until GitHub answers: a session that started may have opened one
-        found = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+        pr_unknown, asked = o.started, True  # until GitHub answers: a session that started may have opened one
+        found = find_pr()
         o.pr_url, pr_unknown = found or "", pr_unknown and found is None
         o.limited = o.billing == "plan" and usage_limited(res)
         o.refused = provider_refused(res)
@@ -2598,6 +2613,12 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.box_refused = isinstance(exc, agent_box.BoxRefused)
     finally:
         freed = True
+        if pr_unknown and not asked:  # the session raised: what it pushed before that still counts
+            try:
+                found = find_pr()
+                o.pr_url, pr_unknown = found or "", found is None
+            except Exception as exc:  # still unknown: the claim is kept below
+                logger.warning("pack-loop: couldn't look for %s's PR: %s", pick.id, exc, exc_info=True)
         if handed and not o.pr_url:
             # the session stopped (its cap, an error, a crash here) holding the claim: free it for the next agent.
             # Guarded, so a failed release never masks the error that brought us here.
@@ -2729,7 +2750,7 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
         url, name = str(c.get("detailsUrl") or c.get("targetUrl") or ""), str(c.get("name") or c.get("context") or "")
         head.append(f"- {name}: {url}")
         if m := _JOB_URL.match(url):
-            jobs.setdefault(m.group(2), (m.group(1), name, outcome not in ("FAILURE", "TIMED_OUT")))
+            jobs.setdefault(m.group(2), (m.group(1), name, outcome == "CANCELLED"))
     seen: dict[str, int] = {}
     ranked = []
     for job, (slug, name, cancelled) in jobs.items():

@@ -480,9 +480,13 @@ class LLMClient:
         # per-unit classification-style task.
         lane = self._lane()
         ledger = get_ledger()
-        ledger.check(lane)
-        msg = self.anthropic_client().messages.create(**self.request_params(prompt))
-        ledger.record_usage_or_refuse(lane, self.model, msg.usage, note=self._note)
+        ledger.check(lane, self.model)
+        params = self.request_params(prompt)
+        # Its worst case is held while it runs, as an outside call's is, so a parallel process can't spend the same money
+        guess = int(len(json.dumps(params["messages"], ensure_ascii=False)) / 3.5)
+        with ledger.hold(lane, cost_usd(self.model, 0, params["max_tokens"], cache_write=guess), model=self.model):
+            msg = self.anthropic_client().messages.create(**params)
+            ledger.record_usage_or_refuse(lane, self.model, msg.usage, note=self._note)
         if msg.stop_reason == "refusal":
             raise RuntimeError(f"Anthropic refusal: {getattr(msg, 'stop_details', None)}")
         if self._cut(msg.stop_reason):

@@ -12,6 +12,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1671,6 +1672,35 @@ def test_an_unanswered_pr_lookup_is_not_the_sessions_miss(tmp_path, monkeypatch)
     assert not released and "claim kept" in o.error and o.decided
 
 
+@pytest.mark.parametrize("answer, freed, url", [
+    ([], True, ""), (None, False, ""),
+    ([{"url": "https://github.com/o/r/pull/7", "createdAt": "2999-01-01T00:00:00Z"}], False, "https://github.com/o/r/pull/7")])
+def test_a_session_that_raises_keeps_its_claim_when_it_may_have_opened_a_pr(tmp_path, monkeypatch, answer, freed, url):
+    """A session that died after it opened its PR had its claim released, and the pack went to a second agent."""
+    released = []
+
+    class FakeApi:
+        base = "http://x"
+
+        def handoff(self, _repo, pid):
+            return {"ids": [pid], "prompt": "do it"}
+
+        def release(self, pid, current, note):
+            released.append((pid, current))
+
+    def dies(*_a, **_k):
+        raise OSError("the client died")
+
+    monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
+    monkeypatch.setattr(pack_loop, "run_session", dies)
+    monkeypatch.setattr(pack_loop.agent_box, "branch_prs", lambda *_a, **_k: answer)
+    monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
+    monkeypatch.setattr("auditor.agent_pack.load_pack", lambda _o, _pid: {"status": "in_progress"})
+    o = pack_loop.work_one(_p(), api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7)
+    assert o.pr_url == url and bool(released) is freed
+    assert "the client died" in o.error
+
+
 def test_recover_keeps_the_worktree_until_its_claim_is_released(tmp_path, monkeypatch):
     import subprocess
 
@@ -2127,6 +2157,13 @@ def test_a_red_pr_whose_logs_cant_be_read_gets_no_paid_session(tmp_path, monkeyp
     for check in ({"context": "ext", "state": "FAILURE", "targetUrl": "https://ci.example/1"},
                   _job(4, "tests", "CANCELLED")):
         assert "- " in pack_loop.failure_detail({"statusCheckRollup": [check]}, tmp_path)
+
+
+@pytest.mark.parametrize("conclusion", ["STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"])
+def test_a_job_that_failed_another_way_is_not_taken_for_a_cancelled_one(tmp_path, monkeypatch, conclusion):
+    _gh_logs(monkeypatch, {})
+    with pytest.raises(pack_loop.LogUnreadable):
+        pack_loop.failure_detail({"statusCheckRollup": [_job(4, "tests", conclusion)]}, tmp_path)
 
 
 @pytest.mark.parametrize("cost, kept", [(0.0, 0), (0.2, 1)])
@@ -3193,3 +3230,44 @@ def test_a_host_session_is_not_credited_with_an_earlier_attempts_or_a_forks_pr(t
     assert pack_loop.pr_for(tmp_path, RETRY_BRANCH, since=start) == ""
     assert pack_loop.pr_for(tmp_path, RETRY_BRANCH) == "https://github.com/o/r/pull/7"
     assert seen[0][1] == tmp_path and "--repo" not in seen[0][0]
+
+
+def test_the_loops_token_never_crosses_a_network_in_the_clear(monkeypatch):
+    sent = []
+
+    def urlopen(req, timeout):
+        sent.append(req)
+        return contextlib.nullcontext(SimpleNamespace(read=lambda: b"{}"))
+
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    with pytest.raises(ValueError, match="audit.example"):
+        pack_loop.Api("http://audit.example", "tok").handoff("r", "p1")
+    assert sent == []
+    for base in ("https://audit.example", "http://127.0.0.1:8765"):
+        pack_loop.Api(base, "tok").handoff("r", "p1")
+        assert sent.pop().get_header("X-api-token") == "tok"
+
+
+@pytest.mark.parametrize("command", ["pack-loop", "pack-loop --ci-only", "compare run"])
+def test_a_run_whose_token_would_be_kept_back_never_starts(tmp_path, monkeypatch, command):
+    """Refused call by call, every pack would end as a failed session and each provider's night with it."""
+    import cli
+    from auditor import comparison_sample
+
+    def started(*_a, **_k):
+        pytest.fail("the run started")
+
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://audit.example")
+    monkeypatch.setattr("auditor.agent_tokens.job_token", lambda: "t0ken")
+    monkeypatch.setattr(pack_loop, "preflight", started)
+    monkeypatch.setattr("auditor.comparisons.by_name", lambda _name: SimpleNamespace(name="c"))
+    monkeypatch.setattr(comparison_sample, "plan", lambda *_a, **_k: {"complete": False})
+    with pytest.raises(SystemExit, match="audit.example.*use an https URL") as refused:
+        if command.startswith("pack-loop"):
+            cli._run_pack_loop(cli._build_parser().parse_args([*command.split(), "--budget-usd", "1"]), str(tmp_path))
+        else:
+            cli._run_compare_sample(cli._build_parser().parse_args(["compare", "run", "c", "--budget-usd", "1"]),
+                                    str(tmp_path))
+    assert "t0ken" not in str(refused.value)
