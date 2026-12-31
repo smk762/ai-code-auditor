@@ -68,7 +68,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from auditor import http_open, limits, pr_labels, pre_escalation, standing_agents
+from auditor import http_credential, http_open, limits, pr_labels, pre_escalation, standing_agents
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -744,11 +744,10 @@ class GitHubHub:
         self.api = api
 
     def _call(self, method: str, path: str, body: Any = None, accept: str = "application/vnd.github+json") -> Any:
-        req = urllib.request.Request(self.api + path, method=method,
-                                     data=None if body is None else json.dumps(body).encode(),
-                                     headers={"Authorization": f"Bearer {self.token}", "Accept": accept,
-                                              "Content-Type": "application/json",
-                                              "User-Agent": "ai-code-auditor-awaiting-evidence"})
+        headers = http_credential.with_bearer(self.api + path, self.token, {
+            "Accept": accept, "Content-Type": "application/json", "User-Agent": "ai-code-auditor-awaiting-evidence"})
+        req = urllib.request.Request(self.api + path, method=method, headers=headers,
+                                     data=None if body is None else json.dumps(body).encode())
         with http_open.urlopen(req, timeout=60) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
         return raw if "diff" in accept else (json.loads(raw) if raw.strip() else {})

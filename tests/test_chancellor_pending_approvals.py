@@ -16,7 +16,9 @@ def test_pending_approval_counts_preserve_zero_and_skip_malformed_rows(caplog) -
     digest = build_digest(".", sources=sources, feed="pending_approvals")
 
     counts = {card.item_id.rsplit(":", 1)[-1]: card.fingerprint["count"] for card in digest.cards}
-    assert counts == {"zero": 0, "bad": 1, "missing": 1}
+    # Missing counts intentionally use the documented default; fractional strings are malformed and skipped.
+    assert counts == {"zero": 0, "missing": 1}
+    assert "bad" not in counts
     assert "invalid pending approval count" in caplog.text
 
 
