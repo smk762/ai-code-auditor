@@ -341,10 +341,41 @@ def test_commits_this_session_made_on_dev_itself_block(repo: Path, tmp_path: Pat
     "git status\ncd /srv/other\ngit commit -qm there",
     "set -e\n  cd /srv/other\n  git commit -qm there",
     "(cd /srv/other && git commit -qm there)",
+    "pushd /srv/other && git commit -qm there",
+    "git --git-dir=/srv/other/.git commit -qm there && echo 'git commit'",
+    "git --work-tree /srv/other add . && git commit -qm there",
+    "git -c core.quotePath=false -C ../other commit -qm there && echo 'git commit'",
 ])
 def test_a_commit_after_a_later_cd_was_not_made_here(repo: Path, tmp_path: Path, command: str) -> None:
     _commit(repo, "someone-elses.py")
     assert st.hook(_stop(tmp_path, repo, {"command": command}), pr_lookup=no_pr) is None
+
+
+@pytest.mark.parametrize("command", [
+    "git --no-pager -C /srv/other diff README.md",
+    "git -P --no-optional-locks -C /srv/other diff README.md",
+    "git --literal-pathspecs --git-dir /srv/other/.git diff README.md",
+    "git -c 'user.name=A B' -C /srv/other diff README.md",
+    "GIT_DIR=/srv/other/.git git diff README.md",
+    "LANG=C GIT_WORK_TREE=/srv/other git diff README.md",
+    "export GIT_DIR=/srv/other/.git\ngit diff README.md",
+    "env GIT_DIR=/srv/other/.git git diff README.md",
+])
+def test_git_pointed_elsewhere_does_not_touch_the_shared_checkouts_files(repo: Path, command: str) -> None:
+    (repo / "README.md").write_text("someone else's\n")
+    [main_tree] = st.worktrees(repo)
+    assert st.attributed(main_tree, repo, [], [command], base="dev") == []
+
+
+@pytest.mark.parametrize("command", [
+    "git --no-pager diff README.md",
+    "git -c core.pager=cat log -C -- README.md",
+    "echo GIT_DIR=/srv/other && git diff README.md",
+])
+def test_git_that_stays_here_still_names_the_shared_checkouts_files(repo: Path, command: str) -> None:
+    (repo / "README.md").write_text("edited\n")
+    [main_tree] = st.worktrees(repo)
+    assert st.attributed(main_tree, repo, [], [command], base="dev") == ["README.md"]
 
 
 def test_a_commit_in_a_multi_line_command_without_a_cd_was_made_here(repo: Path, tmp_path: Path) -> None:

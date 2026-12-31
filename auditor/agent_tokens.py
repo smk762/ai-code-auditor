@@ -301,6 +301,8 @@ def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
         return None
     h = digest(token)
     now = now or datetime.now(UTC)
+    if now.tzinfo is None:  # a caller clock without a zone is UTC; aware-vs-naive raises in the checks below
+        now = now.replace(tzinfo=UTC)
     for row in _load():
         if not secrets.compare_digest(str(row.get("sha256") or ""), h):
             continue

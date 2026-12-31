@@ -337,3 +337,13 @@ def test_a_non_finite_or_huge_expiry_is_refused_as_value_error(days: float) -> N
     with pytest.raises(ValueError, match="expires_days"):
         agent_tokens.add("claude-code:claude-opus-5.5", "work", expires_days=days)
     assert not agent_tokens.path().exists() or agent_tokens.listing() == []
+
+
+def test_resolve_normalises_a_naive_caller_datetime() -> None:
+    """A caller-supplied naive now used to raise TypeError against the aware expiry, so auth 500'd instead of
+    granting or refusing cleanly. A zone-less clock is UTC, the same as the stamps the file stores."""
+    issued = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    tok = agent_tokens.add("cursor", "work", expires_days=2, now=issued)
+    assert agent_tokens.resolve(tok, now=datetime(2026, 6, 2, 12)) == agent_tokens.Grant("cursor", "work")
+    with pytest.raises(agent_tokens.TokenRefused, match="expired"):
+        agent_tokens.resolve(tok, now=datetime(2026, 6, 4, 12))

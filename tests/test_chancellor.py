@@ -491,6 +491,17 @@ def test_proposed_adrs_git_scan_skips_templates_and_detects_post_merge_drift(tmp
     assert clean.options[0].recommended is True
 
 
+@pytest.mark.parametrize("blank", [" ", "./", "./ "])
+def test_a_pack_path_that_normalises_to_nothing_matches_no_adr(tmp_path: Path, blank: str) -> None:
+    adr = AdrFile(repo="ai-code-auditor", path="docs/adr/0001-x.md", slug="0001-x",
+                  content="# ADR 1\n\nStatus: proposed\n\nTouches `src/router.py`.\n",
+                  landed_at="2026-01-01T00:00:00+00:00", landed_sha="adrsha1")
+    packs = [{"id": "pack-blank", "repo": "ai-code-auditor", "file_path": blank},
+             {"id": "pack-cited", "repo": "ai-code-auditor", "file_path": "./src/router.py"}]
+    (card,) = build_digest(tmp_path, sources=FakeSources(adrs=[adr], open_packs=packs)).cards
+    assert [p["id"] for p in card.metadata["related_open_packs"]] == ["pack-cited"]
+
+
 # ── Feeds 4 & 5 via DefaultChancellorSources ─────────────────────────────────
 
 

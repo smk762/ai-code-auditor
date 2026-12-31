@@ -25,9 +25,24 @@ def _join_shell_continuations(text: str) -> str:
     return re.sub(r"\\[ \t]*\r?\n[ \t]*", " ", text)
 
 
+_SHELL_SEPARATORS = re.compile(r"&&|\|\||;|\|")
+
+
 def _ruff_install_lines(text: str) -> list[str]:
-    installs = re.findall(r"\bpip3?\s+install\b[^\n]*", _join_shell_continuations(text))
-    return [line for line in installs if "ruff" in line]
+    """Each pip-install command that names ruff. A chained command is split at its separators first, so
+    ``pip install pytest && ruff check .`` installs no ruff."""
+    lines: list[str] = []
+    for line in _join_shell_continuations(text).splitlines():
+        for segment in _SHELL_SEPARATORS.split(line):
+            install = re.search(r"\bpip3?\s+install\b.*", segment)
+            if install and "ruff" in install.group(0):
+                lines.append(install.group(0))
+    return lines
+
+
+def test_a_chained_command_that_only_runs_ruff_is_not_a_ruff_install() -> None:
+    assert _ruff_install_lines("pip install pytest && ruff check .\n") == []
+    assert _ruff_install_lines("pip install pytest; ruff format\n") == []
 
 
 def _ruff_install_is_pinned(text: str) -> bool:

@@ -536,6 +536,20 @@ def _py_return_type(bare: str) -> str:
     return bare[start:j].strip()
 
 
+def _brace_outside_types(head: str) -> bool:
+    """Whether *head*, the text before a parameter list, opens a ``{`` outside its type parameters (``[...]`` or
+    ``<...>``): that brace is a body's, so the ``(`` after it isn't the parameter list."""
+    depth = 0
+    for i, c in enumerate(head):
+        if c in "[<":
+            depth += 1
+        elif c in "]>" and depth and head[i - 1] not in "-=":  # -> and => close nothing
+            depth -= 1
+        elif c == "{" and not depth:
+            return True
+    return False
+
+
 def _return_type(u: Unit, lang: str) -> str:
     """The text of *u*'s declared return type ("" when it has none, or the signature can't be read)."""
     b = u.bare
@@ -543,7 +557,7 @@ def _return_type(u: Unit, lang: str) -> str:
         return _py_return_type(b)
     go = _DEFS["go"][0].match(b) if lang == "go" else None
     paren = go.start("paren") if go else b.find("(")
-    if paren < 0 or "{" in b[:paren]:
+    if paren < 0 or _brace_outside_types(b[:paren]):
         return ""
     if lang in ("c", "cpp"):  # the type comes before the name
         return re.sub(rf"(?:\w+::)*~?{re.escape(u.name)}\s*$", "", b[:paren])

@@ -736,6 +736,24 @@ def test_a_python_return_type_is_read_from_the_whole_signature(header: str) -> N
     assert _score("core/flow.py", before + "-> str:" + body, "advance") < vt.MIN_SCORE
 
 
+BRACED_TYPE_PARAMS = {
+    "go": ("fsm/next.go", "package fsm\n\nfunc next[T interface{ Close() error }](ev T) (State, error) {\n"
+                          "\tswitch state {\n\tcase Stopped:\n\t\treturn after(ev)\n\t}\n\treturn state, nil\n}\n"),
+    "typescript": ("src/next.ts", "export function next<T extends { at: number }>(ev: T): JobState {\n"
+                                  "  switch (job.state) {\n    case \"new\":\n      return after(ev);\n  }\n"
+                                  "  return job.state;\n}\n"),
+}
+
+
+@pytest.mark.parametrize("lang", sorted(BRACED_TYPE_PARAMS))
+def test_a_brace_in_the_type_parameters_leaves_the_return_type_readable(lang: str) -> None:
+    path, src = BRACED_TYPE_PARAMS[lang]
+    assert _score(path, src, "next") >= vt.MIN_SCORE
+    # the same signature returning something else only reads the state
+    reads = src.replace("(State, error)", "(string, error)").replace("): JobState", "): string")
+    assert _score(path, reads, "next") < vt.MIN_SCORE
+
+
 def test_a_cpp_method_under_nested_scopes_is_read_and_its_scopes_are_no_return_type() -> None:
     body = " {\n  switch (state) {\n    case Idle:\n      %s\n    default: break;\n  }\n%s}\n"
     moves = "void app::net::Conn::fire(int ev)" + body % ("state = Open;\n      break;", "")

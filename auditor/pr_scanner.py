@@ -124,7 +124,14 @@ def bot(name: str, path: Path | None = None) -> Bot:
     if rt is None:
         raise ValueError(f"{legacy_name}: {cfg_path.name} must define a runtime mapping")
     retry, sessions = rt.retry_minutes, rt.max_sessions
-    if retry is None or not isinstance(sessions, int) or isinstance(sessions, bool) or not 1 <= sessions <= 2:
+    if (
+        not isinstance(retry, int)
+        or isinstance(retry, bool)
+        or retry < 1
+        or not isinstance(sessions, int)
+        or isinstance(sessions, bool)
+        or not 1 <= sessions <= 2
+    ):
         raise ValueError(
             f"{legacy_name}: retry_minutes must be a whole number from 1, and max_sessions 1 or 2 (the unit's timeout)"
         )

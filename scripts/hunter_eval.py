@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from auditor import hunter_eval_stats as stats
+from auditor.spend_ledger import stored_model
 from conductor.hunter_loop import LANE, LoopBudget
 from conductor.hunter_tools import RepoReader, ToolError, confine
 from conductor.missions import WorkerTask, bughunt_task, security_task
@@ -47,6 +48,8 @@ ROOT = Path(__file__).resolve().parents[1]
 NOTE = "hunter_eval"
 EXCERPT_LINES = 30  # lines either side of a cited line shown to the judge
 MAX_JUDGED_PER_ARM = 10
+# Held for a judge call until its cost is known: 40k tokens in and its full 16k out on the judge's model is about this.
+JUDGE_RESERVE_USD = 0.6
 
 
 def eligible_repos() -> list[tuple[str, Path]]:
@@ -95,8 +98,12 @@ def build_tasks(repos: list[tuple[str, Path]], security_out: Path) -> list[Worke
     return tasks
 
 
-def ledger_measures(db: Path) -> tuple[dict[str, float] | None, list[float], list[float]]:
-    """(single-shot mean tokens, earlier loop task costs, earlier judge call costs) from the ledger, read-only."""
+def ledger_measures(db: Path, *, model: str,
+                    judge_model: str) -> tuple[dict[str, float] | None, list[float], list[float]]:
+    """(single-shot mean tokens, earlier loop task costs, earlier judge call costs) from the ledger, read-only.
+
+    The loop costs are *model*'s and the judge costs *judge_model*'s: another model's dollars say nothing about
+    this run's price. The single-shot figure is tokens, which the estimate prices at *model*."""
     if not db.is_file():
         return None, [], []
     con = None
@@ -107,10 +114,10 @@ def ledger_measures(db: Path) -> tuple[dict[str, float] | None, list[float], lis
         single = {"n": n, "input_tokens": i, "output_tokens": o} if n else None
         loop = [r[0] for r in con.execute(
             "SELECT SUM(cost_usd) FROM spend WHERE lane = ? AND substr(note, 1, ?) = ? AND note LIKE '%:loop:%' "
-            "GROUP BY note", (LANE, len(NOTE) + 1, f"{NOTE}:"))]
+            "AND model = ? GROUP BY note", (LANE, len(NOTE) + 1, f"{NOTE}:", stored_model(model)))]
         judge = [r[0] for r in con.execute(
-            "SELECT cost_usd FROM spend WHERE lane = 'eval' AND substr(note, 1, ?) = ? AND note LIKE '% judge'",
-            (len(NOTE) + 1, f"{NOTE}:"))]
+            "SELECT cost_usd FROM spend WHERE lane = 'eval' AND substr(note, 1, ?) = ? AND note LIKE '% judge' "
+            "AND model = ?", (len(NOTE) + 1, f"{NOTE}:", stored_model(judge_model)))]
     except sqlite3.Error as exc:
         print(f"ledger unreadable ({exc}): pricing from assumptions", file=sys.stderr)
         return None, [], []
@@ -242,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         print("no tasks: no eligible repo", file=sys.stderr)
         return 1
     db = Path(args.ledger)
-    single, loop_m, judge_m = ledger_measures(db)
+    single, loop_m, judge_m = ledger_measures(db, model=args.model, judge_model=model_eval.JUDGE.model)
     price = stats.estimate(n_tasks=len(tasks), model=args.model, judge_model=model_eval.JUDGE.model,
                            max_turns=args.max_turns, max_tool_bytes=args.max_tool_bytes,
                            single_measured=single, loop_measured=loop_m, judge_measured=judge_m)
@@ -337,9 +344,9 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
     task_of = {t.id: t for t in tasks}
     judgements: dict[str, dict[str, Any]] = {}
     # A judge call has no known cost until it returns.  Reserve a conservative amount while it is in flight,
-    # so concurrent workers cannot all pass the ledger check against the same uncommitted spend.
-    judge_reservation = 2.0
-    budget_lock = threading.Lock()
+    # so concurrent workers cannot all pass the ledger check against the same uncommitted spend. A task that fits
+    # what is spent but not what is reserved waits for a call to finish: only real spend skips it.
+    budget_lock = threading.Condition()
     reserved_usd = 0.0
 
     def judge(tid: str) -> None:
@@ -347,11 +354,12 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
         reserved = False
         try:  # the budget read too: a ledger error must not end the pass and lose the paid judgements
             with budget_lock:
-                spent = run_spent(db, since, run_id)
-                if spent + reserved_usd + judge_reservation >= args.max_usd:
-                    judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
-                    return
-                reserved_usd += judge_reservation
+                while (spent := run_spent(db, since, run_id)) + reserved_usd + JUDGE_RESERVE_USD >= args.max_usd:
+                    if spent + JUDGE_RESERVE_USD >= args.max_usd or reserved_usd <= 0:
+                        judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
+                        return
+                    budget_lock.wait()
+                reserved_usd += JUDGE_RESERVE_USD
                 reserved = True
             judgements[tid] = judge_task(client, task_of[tid], by_task.get(tid) or {}, args.seed)
         except Exception as exc:  # noqa: BLE001 - one task's failure must not discard every other judgement
@@ -359,7 +367,8 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
         finally:
             if reserved:
                 with budget_lock:
-                    reserved_usd -= judge_reservation
+                    reserved_usd = max(0.0, reserved_usd - JUDGE_RESERVE_USD)
+                    budget_lock.notify_all()
 
     with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
         # every task, not only the ones with rows: a task that produced no row must still show up as
@@ -391,7 +400,8 @@ def price_rejudge(out: Path, db: Path, args: argparse.Namespace) -> int:
     n = len({r["task_id"] for r in rows})
     price = stats.estimate(n_tasks=n, model=args.model, judge_model=model_eval.JUDGE.model, max_turns=args.max_turns,
                            max_tool_bytes=args.max_tool_bytes, single_measured=None, loop_measured=None,
-                           judge_measured=ledger_measures(db)[2])
+                           judge_measured=ledger_measures(db, model=args.model,
+                                                          judge_model=model_eval.JUDGE.model)[2])
     each = price["per_task"]["judge"]
     print(f"{n} judge calls on {model_eval.JUDGE.model} @ {model_eval.JUDGE.effort}, ${each:.4f} each "
           f"({price['sources']['judge']}); expected total ${n * each:.2f}")

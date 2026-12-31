@@ -84,7 +84,8 @@ def _scan_python_step(text: str) -> str:
 def _pinned_tarball(text: str, step: str) -> bool:
     """True when the step fetches the interpreter, checks that tarball against a recorded sha256, and only then
     unpacks it: the hash may be written out or come from the ARG (the micromamba shape). The three are commands of one
-    ``&&`` chain, in that order, so a failed check stops the build before anything is unpacked."""
+    ``&&`` chain, in that order, so a failed check stops the build before anything is unpacked. Between the check and
+    the unpack only ``mkdir -p`` may run: any other command could replace the tarball that was checked."""
     sha = re.search(r"^ARG SCAN_PYTHON_SHA256=([0-9a-f]{64})$", text, re.M)
     if not sha or ";" in step or "||" in step:
         return False
@@ -97,7 +98,9 @@ def _pinned_tarball(text: str, step: str) -> bool:
     checks = [i for i, c in enumerate(commands) if c in {
         f'echo "{digest}  {tarball}" | sha256sum -c -' for digest in (sha[1], "${SCAN_PYTHON_SHA256}")}]
     unpacks = [i for i, c in enumerate(commands) if c.startswith("tar ") and tarball in c.split()]
-    return bool(checks and unpacks) and fetched < checks[0] < unpacks[0]
+    if not (checks and unpacks and fetched < checks[0] < unpacks[0]):
+        return False
+    return all(re.fullmatch(r"mkdir -p [\w./-]+", c) for c in commands[checks[0] + 1:unpacks[0]])
 
 
 def test_the_scan_python_download_is_pinned_by_sha256() -> None:
@@ -131,6 +134,8 @@ _UNPACK = "tar -xzf /tmp/scan-python.tar.gz -C /opt/scan-python --strip-componen
     (f"&& {_UNPACK}", "&& true"),  # nothing unpacks it
     (f"&& {_CHECK}", f"&& {_CHECK} || true"),  # a failed check doesn't stop the step
     (f"&& {_CHECK}", f"; {_CHECK} ;"),
+    (f"&& {_CHECK}", f"&& {_CHECK} && curl -o /tmp/scan-python.tar.gz https://example.invalid/x"),  # replaced
+    (f"&& {_CHECK}", f"&& {_CHECK} && mkdir -p /opt | cp /etc/hostname /tmp/scan-python.tar.gz"),
     (f"&& {_CHECK}", '&& echo "${SCAN_PYTHON_SHA256}  /tmp/scan-python.tar.gz" && echo sha256sum -c -'),  # only printed
 ])
 def test_a_scan_python_step_that_does_not_check_before_it_unpacks_is_caught(old: str, new: str) -> None:
