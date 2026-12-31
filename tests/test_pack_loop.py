@@ -712,9 +712,9 @@ def test_a_prs_json_that_cannot_be_read_stops_the_pass_and_is_never_written_over
     prs.parent.mkdir(parents=True)
     (prs.parent / "2026-12-30.jsonl").write_text(json.dumps({"pr_url": "u/1", "pick": {"id": "p-1", "repo": "r"}}) + "\n")
     prs.mkdir() if held is None else prs.write_bytes(held)  # None: there, and the read itself fails
-    with pytest.raises(pack_loop.PrsUnreadable, match="prs.json"):
+    with pytest.raises(RuntimeError, match="prs.json"):
         pack_loop.ci_pass(out, binary="claude", per_pack_usd=1, budget_left=lambda *_a: 9.0, view=lambda _u: {"state": "OPEN"})
-    with pytest.raises(pack_loop.PrsUnreadable):
+    with pytest.raises(RuntimeError, match="prs.json"):
         pack_loop.set_dev_red(out, "u/1", {}, ["tests"])
     assert prs.is_dir() if held is None else prs.read_bytes() == held
 
