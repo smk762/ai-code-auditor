@@ -580,6 +580,8 @@ def test_an_end_at_the_sessions_own_limit_is_no_error(tmp_path: Path) -> None:
                                            "the $1 cap"}) == []
     assert es.session_signatures({"limited": True, "is_error": True, "error": "usage limit reached"}) == []
     assert es.session_signatures({"error": "agent box kept at /b/x (no PR)"}) == [], "the loop's note, not an error"
+    assert es.session_signatures({"error": es.PR_UNKNOWN}) == [], "GitHub's failure, not the provider's"
+    assert es.without_box_note(f"boom; {es.PR_UNKNOWN}; agent box kept at /b/x (no PR)") == "boom"
     assert es.session_signatures({"is_error": True, "subtype": "error_during_execution"}) == \
         [("end", "no error text (error_during_execution)", 1)]
     assert es.session_signatures({"error": "session ended on silent: the model stopped calling tools"},

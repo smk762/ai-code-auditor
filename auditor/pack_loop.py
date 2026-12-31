@@ -416,6 +416,8 @@ only here. This is fix session {attempt} of at most {max_fixes} for this PR. The
 Tests: run only the failing test(s) the log names, once after your fix, and the tests of a file you resolved in a
 merge. Never the whole suite or a directory of tests: CI runs it. Never re-run a test with nothing changed.
 
+""" + untrusted.NOTE + """
+
 {detail}
 """
 
@@ -501,7 +503,9 @@ head before it merges (it touches a sensitive path, the merge policy or the work
   never on the PR): FINDINGS: [{{"file": "<path>", "lines": "<12 or 12-30>", "severity": "<LOW|MEDIUM|HIGH|CRITICAL,
   after your re-check>", "status": "<fixed|open|not_real>", "what": "<the bug in a few words>"}}] (FINDINGS: [] when
   there are none), all on that one line.
-- End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence."""
+- End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence.
+
+""" + untrusted.NOTE
 
 
 
@@ -2352,7 +2356,7 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
             except Exception as exc:  # one bad pack must not stop the others' recovery
                 logger.warning("pack-loop: couldn't read %s, keeping its worktree: %s", pack_id, exc, exc_info=True)
                 continue
-            if others or pr_for(Path(wt.path), branch, since=since):
+            if others or pr_for(Path(wt.path), branch, since=since) != "":  # None: GitHub couldn't say, so ask next run
                 continue
             # release first, remove after: the worktree is what brings this pack back to the next pass, so it
             # goes only once the claim is freed (a failed release keeps it for a retry)
@@ -2373,7 +2377,7 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
     return done
 
 
-def pr_for(worktree: Path, branch: str, *, since: datetime | None = None) -> str:
+def pr_for(worktree: Path, branch: str, *, since: datetime | None = None) -> str | None:
     """The PR a host session opened from *branch* since *since*: :func:`agent_box.pr_for`, in *worktree*'s repo."""
     return agent_box.pr_for("", branch, since=since, cwd=worktree)
 
@@ -2510,6 +2514,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     box: agent_box.Box | None = None
     box_ran = False  # the boxed session started: a clone it may have committed to
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
+    pr_unknown = False  # the session ran and GitHub couldn't say whether it opened a PR: one may hold the pack
     try:
         if pick.stale_claim:
             api.release_stale(pick, stale_days)
@@ -2555,7 +2560,9 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.box_refused = bool(res.get("box_fault"))
             o.started = not (res.get("box_refused") or o.box_refused)
         since = datetime.fromisoformat(o.started_at)
-        o.pr_url = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+        pr_unknown = o.started  # until GitHub answers: a session that started may have opened one
+        found = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+        o.pr_url, pr_unknown = found or "", pr_unknown and found is None
         o.limited = o.billing == "plan" and usage_limited(res)
         o.refused = provider_refused(res)
         o.unanswered = bool(res.get("unanswered"))
@@ -2594,7 +2601,13 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             # Guarded, so a failed release never masks the error that brought us here.
             try:
                 now_status = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
-                if now_status in CLAIMED:
+                if now_status in CLAIMED and pr_unknown:
+                    # Released, the pack would go to a second agent beside a PR that may be open. recover() asks again
+                    # for an empty worktree; any other claim is taken back once it is stale.
+                    freed = False
+                    o.error = (o.error + "; " if o.error else "") + error_signatures.PR_UNKNOWN
+                    logger.warning("pack-loop: %s: %s", pick.id, o.error)
+                elif now_status in CLAIMED:
                     why = o.subtype or (o.error and "error") or "no result"
                     api.release(pick.id, now_status, f"pack-loop: session ended without a PR ({why}); claim released")
             except Exception as exc:  # the worktree stays, so recover() retries it on the next run
@@ -2734,6 +2747,22 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
     for title, log in logs:
         text += f"\n\n{title[:DETAIL_LINE_CHARS]}\n{log[-room:]}"
     return untrusted.NOTE + "\n\n" + untrusted.block(text or "(no failed check found)")
+
+
+def _ci_fix_prompt_detail(detail: str) -> str:
+    """Ensure CI failure *detail* interpolated into :data:`CI_FIX` is wrapped in an untrusted fence without
+    duplicating :data:`untrusted.NOTE`."""
+    text = str(detail or "").strip()
+    if not text:
+        return ""
+    if text.startswith(untrusted.NOTE):
+        text = text[len(untrusted.NOTE):].lstrip()
+        if not text:
+            return ""
+    fence_open = f"{untrusted.FENCE}{untrusted.LABEL}\n"
+    if text.startswith(fence_open):
+        return text
+    return untrusted.block(text)
 
 
 def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
@@ -3594,15 +3623,21 @@ def _worktree_head(wt: Path) -> str:
 
 def boxed_head(wt: Path, branch: str) -> str:
     """The commit *branch* is at in a box's clone, read as a file and never by git; "" when that file holds no
-    commit id. No symlink is followed, and a pipe doesn't block."""
+    commit id. No symlink is followed at any level of the path (``O_NOFOLLOW`` alone guards only the last: a session
+    could point ``.git/refs`` elsewhere), and a pipe doesn't block."""
+    *dirs, name = (".git", "refs", "heads", *branch.split("/"))
+    fds: list[int] = []
     try:
-        fd = os.open(wt / ".git" / "refs" / "heads" / branch, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            got = os.read(fd, 100).strip()
-        finally:
-            os.close(fd)
+        fds.append(os.open(wt, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY))
+        for part in dirs:
+            fds.append(os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=fds[-1]))
+        fds.append(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fds[-1]))
+        got = os.read(fds[-1], 100).strip()
     except OSError:
         return ""
+    finally:
+        for fd in fds:
+            os.close(fd)
     return got.decode("ascii") if re.fullmatch(rb"[0-9a-f]{40}", got) else ""
 
 
@@ -3687,7 +3722,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             counter = COUNTERS.get(r.state, "fixes")
             prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
                                    attempt=p.get(counter) or 1,
-                                   max_fixes=MAX_CONFLICTS if counter == "conflicts" else max_fixes, problem=problem, detail=detail)
+                                   max_fixes=MAX_CONFLICTS if counter == "conflicts" else max_fixes, problem=problem,
+                                   detail=_ci_fix_prompt_detail(detail))
         if output_dir is not None and r.state in pre_escalation.IN_FAMILY_RETRYABLE_STATES:
             consult = pre_escalation.get_consult(output_dir, r.url)
             if consult is not None and consult.verdict == "retry_in_family" and (consult.diagnosis or consult.fix_hint):

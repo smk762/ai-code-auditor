@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import re
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -144,27 +146,44 @@ def _imports(*nodes: ast.AST) -> set[str]:
     return out - {""}
 
 
+def _module_level(body: Iterable[ast.AST]) -> Iterator[ast.AST]:
+    """Every statement that runs when the module loads: *body*, and what its ``if``, ``try``, ``with`` and loops hold."""
+    for n in body:
+        yield n
+        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield from _module_level(c for c in ast.iter_child_nodes(n)
+                                     if isinstance(c, (ast.stmt, ast.ExceptHandler, ast.match_case)))
+
+
 def _autonomy_routes(tree: ast.Module) -> list[ast.stmt]:
     """The ``/audit/autonomy`` routes of the API and every top-level definition and import they use, followed through."""
-    defs: dict[str, ast.stmt] = {}
+    defs: dict[str, list[ast.stmt]] = {}  # every statement that binds the name: any of them may be the one in force
     for n in tree.body:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            defs[n.name] = n
-        elif isinstance(n, (ast.Assign, ast.AnnAssign)):
-            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-            defs |= {t.id: n for t in targets if isinstance(t, ast.Name)}
+            defs.setdefault(n.name, []).append(n)
         elif isinstance(n, ast.Import):
-            defs |= {(a.asname or a.name).split(".")[0]: ast.Import(names=[a]) for a in n.names}
+            for a in n.names:
+                defs.setdefault((a.asname or a.name).split(".")[0], []).append(ast.Import(names=[a]))
         elif isinstance(n, ast.ImportFrom):
-            defs |= {a.asname or a.name: ast.ImportFrom(module=n.module, names=[a], level=n.level) for a in n.names}
+            for a in n.names:
+                defs.setdefault(a.asname or a.name, []).append(
+                    ast.ImportFrom(module=n.module, names=[a], level=n.level))
+        else:  # an assignment, unpacked or not, or a block (``try``, ``if``) that binds names at any depth
+            for x in ast.walk(n):
+                bound = ([x.id] if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)
+                         else [x.name] if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                         else [(x.asname or x.name).split(".")[0]] if isinstance(x, ast.alias) else [])
+                for name in bound:
+                    defs.setdefault(name, []).append(n)
     defs.pop("app")  # its start-up code serves every route
-    todo = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]
+    todo: list[ast.stmt] = [n for n in _module_level(tree.body)
+                            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                            and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]
     seen: list[ast.stmt] = []
     while todo:
         if (n := todo.pop()) not in seen:
             seen.append(n)
-            todo += [defs[x.id] for x in ast.walk(n) if isinstance(x, ast.Name) and x.id in defs]
+            todo += [d for x in ast.walk(n) if isinstance(x, ast.Name) for d in defs.get(x.id, ())]
     return seen
 
 
@@ -201,6 +220,53 @@ def test_the_walk_sees_each_way_a_gate_imports() -> None:
     assert {"auditor/server_merge.py", "auditor/server_tag.py", "auditor/merge_grants.py", "auditor/tag_grants.py",
             "auditor/auth.py"} <= got[AUDIT_API]  # the routes, and the person check they depend on
     assert "auditor/pack_gc.py" not in got[AUDIT_API]  # another route's
+
+
+def test_the_walk_sees_what_a_route_uses_from_inside_a_top_level_block() -> None:
+    tree = ast.parse("""
+app = FastAPI()
+try:
+    from auditor import server_merge as gate
+except ImportError:
+    from auditor import merge_grants as gate
+if FAST:
+    def helper():
+        from auditor import pack_gc
+        return gate
+else:
+    from auditor.auth import helper
+with warnings.catch_warnings():
+    import auditor.ui as unused
+@app.post("/audit/autonomy/merge")
+def merge():
+    return helper()
+""")
+    assert _imports(*_autonomy_routes(tree)) == {"auditor/server_merge.py", "auditor/merge_grants.py", "auditor/pack_gc.py",
+                                                 "auditor/auth.py"}
+
+
+@pytest.mark.parametrize("bound", [
+    "X, Y = import_module('auditor.db'), 1",
+    "[Y, (X, *Z)] = 1, (import_module('auditor.db'), 2)",
+    "X = []\nX += [import_module('auditor.db')]",
+    "X = [import_module('auditor.db')]\nX += [1]",  # the later statement doesn't hide the first
+])
+def test_the_walk_follows_each_way_a_module_level_name_is_bound(bound: str) -> None:
+    route = "@app.get('/audit/autonomy/x')\ndef route():\n    return X\n"
+    assert _imports(*_autonomy_routes(ast.parse(f"app = FastAPI()\n{bound}\n{route}"))) == {"auditor/db.py"}
+
+
+@pytest.mark.parametrize("binds", [
+    "check = make()", "check: object = make()", "check, other = make()", "[other, (check, *rest)] = make()",
+    "check = None\ncheck += make()", "check = make()\ncheck = check or None",
+    "try:\n    check = make()\nexcept ValueError:\n    check = None",
+    "if True:\n    from auditor.server_merge import merge as check",
+    "if True:\n    def check():\n        return make()",
+])
+def test_the_walk_follows_a_name_however_the_module_binds_it(binds: str) -> None:
+    tree = ast.parse("app = object()\ndef make():\n    from auditor import server_merge\n    return server_merge\n"
+                     f"{binds}\n@app.post('/audit/autonomy/x')\ndef route():\n    return check\n")
+    assert _imports(*_autonomy_routes(tree)) == {"auditor/server_merge.py"}
 
 
 def test_the_pre_merge_review_check_is_protected() -> None:
@@ -250,7 +316,7 @@ def test_what_the_images_are_built_from_is_protected() -> None:
         used = (ROOT / image).read_text(encoding="utf-8")
         for path in inputs:
             assert path.removeprefix("web/") in used, f"{path} is no longer used by {image}: take it off the list"
-    images = ("web/Dockerfile", "docker/agent-box/Dockerfile", "docker/agent-box/proxy.Dockerfile")
+    images = ("Dockerfile", "web/Dockerfile", "docker/agent-box/Dockerfile", "docker/agent-box/proxy.Dockerfile")
     for path in (*images, *(p for inputs in built.values() for p in inputs)):
         assert (ROOT / path).is_file(), path
         assert autonomy.policy_reason([path]), path
@@ -266,7 +332,9 @@ def test_what_sets_the_web_images_routes_and_the_agent_boxs_reach_is_protected()
                        ("docker/agent-box/proxy-entry.sh", "docker/agent-box/proxy.Dockerfile"),
                        ("config/agent_box.yaml", "auditor/agent_box.py")):
         used = (ROOT / user).read_text(encoding="utf-8")
-        assert Path(path).name in used, f"{path} is no longer used by {user}: take it off the list"
+        # the name as a reference, not inside a longer name: "routes.mjs" is inside "nginx-routes.mjs"
+        assert re.search(rf"(?<![\w-]){re.escape(Path(path).name)}(?![\w-])", used), \
+            f"{path} is no longer used by {user}: take it off the list"
     for path in ("web/package.json", "web/package-lock.json", "web/routes.mjs", "web/scripts/nginx-routes.mjs",
                  "web/scripts/csp.mjs", "docker/agent-box/proxy-entry.sh", "config/agent_box.yaml", "auditor/agent_box.py"):
         assert (ROOT / path).is_file(), path

@@ -375,6 +375,7 @@ class GhForgeClient:
             found: dict[str, list[dict[str, Any]]] = {}
 
             def rest(slug: str) -> None:
+                nodes: list[dict[str, Any]] = []  # a read that fails before its first page has none
                 try:
                     page = pages[slug]["pullRequests"]
                     nodes = _nodes(page)

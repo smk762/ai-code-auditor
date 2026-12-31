@@ -287,7 +287,8 @@ def test_the_card_gives_the_command_that_rejects_it(
     assert _cards(tmp_path) == {"eval:ep-aaaaaaaaaaaa"}
 
 
-def test_an_agents_token_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_agents_token_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.6": "admin"}})  # an unlisted model gets no admin token
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "s" * 30)
     _run(tmp_path, PROMOTE)

@@ -1279,18 +1279,29 @@ def get_work_next(
     repo: str = Query(..., min_length=1, max_length=200),
     severity: str = Query(default="all", max_length=20, description="critical, high, medium, low or all"),
     skip: str = Query(default="", max_length=40000, description="comma-separated pack ids this session passed over"),
+    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
 ) -> JSONResponse:
     """The next pack an interactive agent should take in *repo* (``clear_packs.next_pack``): the most severe one the
     nightly loop would pick, not in a fixed comparison sample still waiting for its arm, with its brief and how many
     are left per severity, or ``none`` with why. Read-only, no auth: it claims nothing (the claim route's
-    compare-and-set decides who gets a pack)."""
-    from auditor import clear_packs
+    compare-and-set decides who gets a pack). An agent token, when one is sent, only names the asker, so the packs
+    it gave up itself are held back; a token that is refused names nobody, and the answer is the one anyone gets.
+    ``skip_dropped`` is how many ids of *skip* were past ``clear_packs.MAX_SKIP`` and ignored."""
+    from auditor import agent_tokens, clear_packs
 
-    ids = [i for i in skip.split(",") if i.strip()][:clear_packs.MAX_SKIP]
+    given = [i for i in skip.split(",") if i.strip()]
+    ids = given[:clear_packs.MAX_SKIP]
     try:
-        res = clear_packs.next_pack(_output_dir(), repo.strip(), severity=severity, skip=ids)
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused:
+        grant = None
+    try:
+        res = clear_packs.next_pack(_output_dir(), repo.strip(), severity=severity, skip=ids,
+                                    agent=grant.agent if grant else "")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if len(given) > len(ids):
+        res["skip_dropped"] = len(given) - len(ids)
     if res.get("pack"):
         res["brief"] = bytes(get_agent_pack_brief(res["pack"]["id"]).body).decode("utf-8")
     return JSONResponse(res)
@@ -2550,6 +2561,7 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     # whether the review was blind can't be told without the mirror: that is not a clean review either (#289)
     blind = "the mirror couldn't be read after the review, so its coverage couldn't be checked"
     waiting: list[str] = []
+    packs_error = ""
     if repo_path is not None:
         try:
             blind = blind_reason(result, repo_path, waiting=in_flight)
@@ -2567,6 +2579,7 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
             )
         except Exception:
             logger.exception("failed to emit agent packs for diff-audit %r", request.repo)
+            packs_error = "the review ran, but its packs couldn't all be written; see the audit-api log"
 
     return JSONResponse({
         "repo": result.repo,
@@ -2586,6 +2599,7 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
         "units_analyzed": len(result.units_analyzed),
         "findings": [asdict(f) for f in result.findings],
         "agent_packs": [p.work_item_id for p in packs],
+        **({"packs_error": packs_error} if packs_error and not blind else {}),
         "packs_url": f"{public_base_url()}/audit/packs?repo={request.repo}",
         "generated_at": result.generated_at,
     })
@@ -2871,6 +2885,45 @@ def _sources_named_as_tests(
     )
 
 
+def _shared_repro(
+    request: "_ValidatePatchRequest", pid: str, pack: dict[str, Any], cache: dict[str, Any], *, tool: str,
+    changed: list[str], tree: Path, fresh_base: Any, venv_cache: Path, node_cache: Path, timeout_s: int,
+    tests: dict[str, Any] | None,
+) -> tuple[dict[str, Any], Any]:
+    """The patch's files by kind, and the request's one repro run where *pack*'s decision reads it, else None. *cache*
+    holds that run and the sources, so every pack of the request gets the same ones."""
+    from auditor import evidence
+
+    if "sources" not in cache:  # before the first repro run, which copies the patch's tests onto this tree
+        req_ids = _request_pack_ids(request) or [pid]
+        cited_paths = [
+            evidence.cited_rel(p)
+            for rid in req_ids
+            if (p := (pack if rid == pid else _load_pack_for_repo(rid, request.repo)[0])) is not None
+        ]
+        cache["sources"] = _sources_named_as_tests(changed, fresh_base, cited_paths)
+    sources = cache["sources"]
+    ch = evidence.classify_changes(changed, sources)
+    # With a waiver too: it is the last resort (evidence.decide), so the tests get their chance to show the bug.
+    # Docs or config with a test counts too: the dev tree keeps the old config, so a test can fail there.
+    # A pack that needs no repro gets the run only where the patched run alone doesn't count (a project left to
+    # lint, #1032): there a test failing on dev is the evidence, and elsewhere the run would cost a dev-side run
+    # for nothing.
+    # Not for packs whose decision never reads one: those a scan judges, ones citing a test, and the kinds that stay
+    # in progress whatever the evidence (below).
+    wants_repro = evidence.needs_repro(pack) or (
+        pack.get("kind") not in evidence.SCAN_JUDGED_KINDS | {"extraction", "readiness"}
+        and not evidence.is_test_file(evidence.cited_rel(pack, changed, sources), sources)
+        and not evidence.tests_ran(tool, tests))
+    if not (wants_repro and ch["tests"] and (ch["code"] or ch["non_code"])):
+        return ch, None
+    if "repro" not in cache:
+        cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,
+                                            node_cache=node_cache, timeout_s=timeout_s, changed=changed,
+                                            sources=sources)
+    return ch, cache["repro"]
+
+
 def _judge_evidence(
     request: "_ValidatePatchRequest", *, tool: str, changed: list[str], tree: Path, fresh_base: Any,
     base_sha: str, venv_cache: Path, node_cache: Path, timeout_s: int,
@@ -2892,36 +2945,12 @@ def _judge_evidence(
     if pack is None:
         return {"pack": {"id": pid, "updated": False, "reason": why}}
     cache = repro_cache if repro_cache is not None else {}
-    if "sources" not in cache:  # before the first repro run, which copies the patch's tests onto this tree
-        req_ids = _request_pack_ids(request) or [pid]
-        cited_paths = [
-            evidence.cited_rel(p)
-            for rid in req_ids
-            if (p := (pack if rid == pid else _load_pack_for_repo(rid, request.repo)[0])) is not None
-        ]
-        cache["sources"] = _sources_named_as_tests(changed, fresh_base, cited_paths)
+    ch, repro = _shared_repro(request, pid, pack, cache, tool=tool, changed=changed, tree=tree, fresh_base=fresh_base,
+                              venv_cache=venv_cache, node_cache=node_cache, timeout_s=timeout_s, tests=tests)
     sources = cache["sources"]
-    ch = evidence.classify_changes(changed, sources)
-    repro = None
     named = request.pack_tests.get(pid)
     matched = False
-    # With a waiver too: it is the last resort (evidence.decide), so the tests get their chance to show the bug.
-    # Docs or config with a test counts too: the dev tree keeps the old config, so a test can fail there.
-    # A pack that needs no repro gets the run only where the patched run alone doesn't count (a project left to
-    # lint, #1032): there a test failing on dev is the evidence, and elsewhere the run would cost a dev-side run
-    # for nothing.
-    # Not for packs whose decision never reads one: those a scan judges, ones citing a test, and the kinds that stay
-    # in progress whatever the evidence (below).
-    wants_repro = evidence.needs_repro(pack) or (
-        pack.get("kind") not in evidence.SCAN_JUDGED_KINDS | {"extraction", "readiness"}
-        and not evidence.is_test_file(evidence.cited_rel(pack, changed, sources), sources)
-        and not evidence.tests_ran(tool, tests))
-    if wants_repro and ch["tests"] and (ch["code"] or ch["non_code"]):
-        if "repro" not in cache:
-            cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,
-                                                node_cache=node_cache, timeout_s=timeout_s, changed=changed,
-                                                sources=sources)
-        repro = cache["repro"]
+    if repro is not None:
         # Every pack is judged on its own tests, alone or not: one diff fixing two things must not let either
         # fix vouch for the other. A lone pack that cites no file has nothing to match tests against, so it
         # keeps the whole run; pack_tests names a pack's tests when its test doesn't name its module.
@@ -3585,6 +3614,14 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         repro_cache: dict[str, Any] = {}
         results: list[dict[str, Any]] = []
         evidence_started = time.perf_counter()
+        if len(pack_ids) > 1 and passed and not refuted and evidence_bar_enabled():
+            # The repro run before any pack is judged: it can trip the wire, and then no pack may move, not even one
+            # whose own decision needs no repro.
+            for pid in pack_ids:
+                if (pack := _load_pack_for_repo(pid, request.repo)[0]) is not None:
+                    _shared_repro(request, pid, pack, repro_cache, tool=val_result.tool, changed=changed,
+                                  tree=repo_copy, fresh_base=_fresh_base, venv_cache=venv_cache, node_cache=node_cache,
+                                  timeout_s=timeout_s, tests=val_result.tests)
         for pid in pack_ids:
             res: dict[str, Any]
             if wire.tripped:

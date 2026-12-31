@@ -2,6 +2,8 @@
 argus-ci ref the repo runs carries it and no unexempted copy is left on dev."""
 from __future__ import annotations
 
+import functools
+import inspect
 import json
 import subprocess
 import textwrap
@@ -163,11 +165,24 @@ def _in_cortex(module: str) -> bool:
 def _helper_origin(obj: object, module: ModuleType) -> str:
     """The module a registry helper is *defined* in, which is what says cortex, not the dotted path it is reached
     by: a module can re-export a helper from elsewhere (`join = os.path.join` in a cortex module), and then every
-    module-level check above passes while the implementation is another package's. A function or class names its
-    own module; a plain constant (a tuple of labels, say) carries no such name, so its origin is the module it is
+    module-level check above passes while the implementation is another package's. A function, class, builtin,
+    bound method, partial or callable instance names its own module (failing closed with ``""`` when it cannot);
+    a plain non-callable constant (a tuple of labels, say) carries no such name, so its origin is the module it is
     bound in, which the checks above already proved is cortex's."""
-    origin = getattr(obj, "__module__", None)
-    return origin if isinstance(origin, str) and origin else getattr(module, "__name__", "")
+    if isinstance(obj, functools.partial):
+        return _helper_origin(obj.func, module)
+    if inspect.ismethod(obj):
+        return _helper_origin(obj.__func__, module)
+    if inspect.isclass(obj) or inspect.isfunction(obj) or inspect.isbuiltin(obj):
+        origin = getattr(obj, "__module__", None)
+        return origin if isinstance(origin, str) and origin else ""
+    if callable(obj):
+        origin = getattr(obj, "__module__", None)
+        if isinstance(origin, str) and origin:
+            return origin
+        cls_origin = getattr(type(obj), "__module__", None)
+        return cls_origin if isinstance(cls_origin, str) and cls_origin else ""
+    return getattr(module, "__name__", "")
 
 
 def test_every_registry_helper_is_one_cortex_ships() -> None:
@@ -225,6 +240,26 @@ def test_a_helper_cortex_only_re_exports_from_elsewhere_is_not_one_it_ships(monk
         test_every_registry_helper_is_one_cortex_ships()
 
 
+@pytest.mark.parametrize("kind", ["partial", "bound_method", "callable_instance"])
+def test_non_function_callable_re_exported_from_elsewhere_is_not_one_cortex_ships(monkeypatch, kind: str) -> None:
+    import math
+    import operator
+    from pathlib import PurePosixPath
+
+    from argus_cortex import fs
+
+    if kind == "partial":
+        foreign: object = functools.partial(math.ceil)
+    elif kind == "bound_method":
+        foreign = PurePosixPath("a").joinpath
+    else:
+        foreign = operator.itemgetter(0)
+    monkeypatch.setattr(fs, "safe_join", foreign)
+    monkeypatch.setattr(sh, "load_registry", lambda: {"cortex-copy": {"helpers": ["argus_cortex.fs.safe_join"]}})
+    with pytest.raises(AssertionError, match="isn't in the installed cortex"):
+        test_every_registry_helper_is_one_cortex_ships()
+
+
 def test_a_cortex_helper_that_is_no_callable_still_ships_with_its_module(monkeypatch) -> None:
     """A constant (a tuple of labels) carries no `__module__` of its own: bound in a cortex module it is cortex's."""
     from argus_cortex import fs
@@ -232,6 +267,17 @@ def test_a_cortex_helper_that_is_no_callable_still_ships_with_its_module(monkeyp
     monkeypatch.setattr(fs, "LABELS", ("a", "b"), raising=False)
     monkeypatch.setattr(sh, "load_registry", lambda: {"cortex-copy": {"helpers": ["argus_cortex.fs.LABELS"]}})
     test_every_registry_helper_is_one_cortex_ships()  # no AssertionError
+
+
+def test_a_foreign_class_instance_uses_the_module_it_is_bound_in(monkeypatch) -> None:
+    class ForeignRegistry:
+        pass
+
+    from argus_cortex import fs
+
+    monkeypatch.setattr(fs, "REGISTRY", ForeignRegistry(), raising=False)
+    monkeypatch.setattr(sh, "load_registry", lambda: {"cortex-copy": {"helpers": ["argus_cortex.fs.REGISTRY"]}})
+    test_every_registry_helper_is_one_cortex_ships()  # the instance is bound in a cortex module
 
 
 def test_every_silencing_nosemgrep_form_is_a_copy_unless_it_names_the_rule_with_a_reason(suite, tmp_path: Path) -> None:
