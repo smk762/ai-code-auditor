@@ -35,6 +35,20 @@ def test_waits_split_at_the_first_build_that_carried_the_pr(tmp_path):
     assert summary["approval_to_landed"]["median"] == 30.0
 
 
+def test_waits_clamp_first_build_within_tolerance_to_approval():
+    rows = [
+        {"event": "built", "batch": "b1", "at": "2026-12-30T09:59:30+00:00", "prs": [1], "part": False},
+        {"event": "batch_landed", "batch": "b1", "at": "2026-12-30T10:10:00+00:00", "landed": [1], "prs": [1]},
+        {"event": "landed", "pr": 1, "batch": "b1", "at": "2026-12-30T10:10:00+00:00",
+         "approved_at": "2026-12-30T10:00:00Z", "minutes": 10.0},
+    ]
+    built, _ends, landed_rows = metrics.build_index(rows)
+    summary, per_pr = metrics.waits_summary(built, landed_rows)
+    assert per_pr[0]["approval_to_first_build"] == 0.0
+    assert per_pr[0]["first_build_to_landed"] == 10.0
+    assert summary["approval_to_first_build"]["median"] == 0.0
+
+
 def test_a_burst_over_the_cap_needs_more_batches(tmp_path):
     rows = [{"event": "landed", "pr": n, "batch": f"b{n // 10}", "at": "2026-12-30T12:00:00+00:00",
              "approved_at": "2026-12-30T11:00:00Z", "minutes": 60.0} for n in range(25)]
