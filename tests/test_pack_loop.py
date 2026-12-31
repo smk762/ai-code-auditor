@@ -12,6 +12,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -3135,3 +3136,20 @@ def test_a_host_session_is_not_credited_with_an_earlier_attempts_or_a_forks_pr(t
     assert pack_loop.pr_for(tmp_path, RETRY_BRANCH, since=start) == ""
     assert pack_loop.pr_for(tmp_path, RETRY_BRANCH) == "https://github.com/o/r/pull/7"
     assert seen[0][1] == tmp_path and "--repo" not in seen[0][0]
+
+
+def test_the_loops_token_never_crosses_a_network_in_the_clear(monkeypatch):
+    sent = []
+
+    def urlopen(req, timeout):
+        sent.append(req)
+        return contextlib.nullcontext(SimpleNamespace(read=lambda: b"{}"))
+
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    with pytest.raises(ValueError, match="audit.example"):
+        pack_loop.Api("http://audit.example", "tok").handoff("r", "p1")
+    assert sent == []
+    for base in ("https://audit.example", "http://127.0.0.1:8765"):
+        pack_loop.Api(base, "tok").handoff("r", "p1")
+        assert sent.pop().get_header("X-api-token") == "tok"
