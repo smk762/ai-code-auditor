@@ -119,10 +119,10 @@ def test_the_same_finding_moved_twice_is_one_pack_there(suite) -> None:
 
 def test_a_move_that_stopped_half_way_is_finished_by_the_next(suite, monkeypatch) -> None:
     out, _ = suite
-    monkeypatch.setattr("auditor.agent_pack.update_pack_status", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
-    with pytest.raises(OSError):
-        _move(suite)
-    monkeypatch.undo()
+    with monkeypatch.context() as m:  # its own: undo() on the test's would drop _all_public too, and ask GitHub
+        m.setattr("auditor.agent_pack.update_pack_status", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+        with pytest.raises(OSError):
+            _move(suite)
     assert _status(out, "pack-one") == "open"
     keeper = _move(suite)["moved_to"]
     assert work.queue(out, "argus-mint")["total"] == 1 and _status(out, keeper) == "open"
