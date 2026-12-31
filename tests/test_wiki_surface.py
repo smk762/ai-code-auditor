@@ -5,6 +5,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from auditor.config import RepoConfig
 from wiki import critical
 
@@ -60,6 +62,15 @@ def _committed(tmp_path: Path, files: dict[str, str]) -> tuple[str, str]:
     sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, env=_ENV,
                          capture_output=True, text=True).stdout.strip()
     return str(repo), sha
+
+
+@pytest.mark.parametrize("bad", [1, True, 1.5, "left-pad", ["left-pad"], None])
+@pytest.mark.parametrize("key", ["dependencies", "peerDependencies", "optionalDependencies"])
+def test_a_dependency_table_of_another_shape_is_read_as_none(tmp_path: Path, key: str, bad: object) -> None:
+    """One repo's malformed manifest must not stop the plan for every repo; its other tables still count."""
+    good = "peerDependencies" if key == "dependencies" else "dependencies"
+    got = _surface(tmp_path, {"name": "x", key: bad, good: {"react": "19"}})
+    assert got["deps"] == {"js:react"}
 
 
 def test_non_ascii_paths_are_read_unquoted_from_ls_tree(tmp_path: Path) -> None:

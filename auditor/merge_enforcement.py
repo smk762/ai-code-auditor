@@ -42,6 +42,7 @@ hold is a failure; one by anyone but the identity and the owner, or one whose me
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -105,10 +106,10 @@ class GitHubReadHub:
                 raw = read_response(exc, MAX_GITHUB_RESPONSE_BYTES, deadline=30,
                                     what="GitHub enforcement error").decode("utf-8", errors="replace")
                 body = json.loads(raw) if raw.strip() else {}
-            except (OSError, ValueError, urllib.error.URLError):
+            except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
                 body = {}
             return exc.code, body if isinstance(body, dict) else {}
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
             logger.info("merge enforcement: GET %s failed: %s", path, type(exc).__name__)
             return 0, {}
 
@@ -309,11 +310,15 @@ def ref_matches(pattern: str, ref: str) -> bool:
         elif pattern.startswith("**", i):
             parts.append(".*")
             i += 2
-        elif pattern[i] == "[" and (j := pattern.find("]", i + 2)) != -1:
+        # A class's first member may be ``]`` (``[]a]``, ``[!]a]``), so it closes at a later one: the search starts
+        # past the negation mark too, or ``[!]a]`` closed with an empty body, ``[^]`` to re, which doesn't compile.
+        elif pattern[i] == "[" and (j := pattern.find("]", i + 2 + (pattern[i + 1:i + 2] in ("!", "^")))) != -1:
             body = pattern[i + 1:j]
             neg = body[:1] in ("!", "^")
             body = "".join("\\" + c if c in "\\[]^" else c for c in (body[1:] if neg else body))
-            parts.append(f"[^/{body}]" if neg else f"(?!/)[{body}]")
+            # The ``/`` a class never matches is a lookahead, not a member: written into a negated class
+            # (``[^/...]``) it made a range with a body's leading ``-``, so ``[!-z]`` excluded ``/`` to ``z``.
+            parts.append(f"(?!/)[^{body}]" if neg else f"(?!/)[{body}]")
             i = j + 1
         elif pattern[i] == "*":
             parts.append("[^/]*")
@@ -449,8 +454,10 @@ def app_bypass(row: dict[str, Any], app_id: int | None, app_slug: str) -> bool |
     if (ruleset_layer and not in_rulesets) or (classic_layer and not in_classic):
         return False
     if in_rulesets or in_classic:
-        # a restricting layer that couldn't be judged may still omit it: unknown, not a bypass
-        if (ruleset_restricts and not ruleset_layer) or (classic_restricts and not classic_layer):
+        # a restricting layer that couldn't be judged may still omit it: unknown, not a bypass. Rules that weren't
+        # read say nothing of whether a ruleset restricts dev, so they are such a layer too.
+        if (not row.get("rulesets_read") or (ruleset_restricts and not ruleset_layer)
+                or (classic_restricts and not classic_layer)):
             return None
         return True
     if not row.get("rulesets_read") or app_id is None:

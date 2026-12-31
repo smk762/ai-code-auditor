@@ -163,7 +163,8 @@ def label_pr(repo: str, number: int, output_dir: str | Path, *, hub: Any = None,
 
     slug = github_slug(repo)
     if not slug:
-        return {"added": [], "removed": [], "want": {}, "problem": f"{repo} has no GitHub mirror"}
+        return {"added": [], "removed": [], "ready": False, "readable": False, "want": {},
+                "problem": f"{repo} has no GitHub mirror"}
     if hub is None:
         from auditor.awaiting_evidence import GitHubHub
 

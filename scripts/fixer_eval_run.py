@@ -28,8 +28,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
-from auditor import agent_box
+from auditor import agent_box, limits
 from auditor import fixer_eval_stats as stats
+from auditor.env_loader import load_env_file
 from auditor.fixer_eval import (
     ARMS,
     FixerResult,
@@ -149,8 +150,13 @@ def network() -> None:
 
 def up(args: argparse.Namespace, models: str) -> None:
     network()
+    limits.load()  # refuses a broken link or a bad file here: left out below, the proxy would run on the default caps
     subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
-    # The proxy's spend caps come from config/limits.yaml in the mounted checkout (/src), like the host's.
+    # The proxy's spend caps are the host's: config/limits.yaml in the mounted checkout (/src), and the host's own
+    # limits file, by its directory, so an edit saved by a rename is read too.
+    local = limits.local_path().resolve()
+    caps = (["-v", f"{local.parent}:/limits:ro", "-e", f"{limits.LOCAL_ENV}=/limits/{local.name}"]
+            if local.exists() else [])
     subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", "-e",
                     f"FIXER_MODEL={models}", "-e", f"FIXER_TOTAL_USD={args.total_usd}", "-e",
                     f"FIXER_RUN_USD={args.run_usd}", "-e", "AI_AUDIT_SPEND_DB=/ledger/llm_spend.db",
@@ -159,8 +165,8 @@ def up(args: argparse.Namespace, models: str) -> None:
                     # the default bridge too (its route out), where the host and other containers reach it,
                     # so it serves only requests that carry FIXER_PROXY_KEY.
                     "-e", "FIXER_PROXY_BIND=0.0.0.0", "-e", "FIXER_PROXY_KEY", "-v",
-                    f"{SRC}:/src:ro", "-v", f"{args.ledger}:/ledger", "-w", "/src", "--entrypoint", "python", IMAGE,
-                    "-m", "auditor.fixer_proxy"], check=True, timeout=_DOCKER_TIMEOUT_S,
+                    f"{SRC}:/src:ro", "-v", f"{args.ledger}:/ledger", *caps, "-w", "/src", "--entrypoint", "python",
+                    IMAGE, "-m", "auditor.fixer_proxy"], check=True, timeout=_DOCKER_TIMEOUT_S,
                    env={**os.environ, "FIXER_PROXY_KEY": proxy_key()})
     subprocess.run(["docker", "network", "connect", NET, PROXY], check=True, timeout=_DOCKER_QUICK_TIMEOUT_S)
     wait_running(PROXY)
@@ -323,6 +329,15 @@ def image_id() -> str:
     return r.stdout.strip()
 
 
+def _fixers(value: str) -> str:
+    """``--fixers``, refused before anything is priced or started when a pair isn't ``model:effort``."""
+    for pair in value.split(","):
+        model, _, effort = pair.partition(":")
+        if not model or not effort or ":" in effort:
+            raise argparse.ArgumentTypeError(f"{pair!r} is not model:effort (such as claude-opus-5-5:medium)")
+    return value
+
+
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tasks", type=lambda s: Path(s).resolve(), required=True, help="admission output dir")
@@ -332,7 +347,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--ledger", type=lambda s: Path(s).resolve(), default=SRC / "index",
                     help="the dir holding llm_spend.db")
     ap.add_argument("--pilot", type=Path, default=PILOT, help="the pilot's results.jsonl, for the per-run price")
-    ap.add_argument("--fixers", default="claude-opus-5-5:medium", help="model:effort, comma-separated")
+    ap.add_argument("--fixers", type=_fixers, default="claude-opus-5-5:medium", help="model:effort, comma-separated")
     ap.add_argument("--n", type=int, default=0, help="tasks to sample (0 = every admitted task)")
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--arms", default=",".join(ARMS))
@@ -362,6 +377,7 @@ def main(argv: list[str] | None = None) -> None:
             print("Not run: pass --yes to run and pay for it.")
         return
     if args.up:
+        load_env_file()  # .env may name the host's limits file (AI_AUDIT_LOCAL_LIMITS); nothing else here reads it
         up(args, ",".join(sorted({f.split(":")[0] for f in fixers})))
     else:
         network()

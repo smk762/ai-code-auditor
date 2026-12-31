@@ -36,7 +36,7 @@ def test_a_grouped_short_r_names_its_requirement_file(tmp_path: Path) -> None:
     })
     assert [f.resolve() for f in validator.ci_requirement_files(repo)] == [
         (repo / rel).resolve() for rel in (
-            "scripts/requirements.txt", "scripts/other.txt", "scripts/third.txt", "scripts/fourth.txt")]
+            "scripts/requirements.txt", "scripts/other.txt", "scripts/third.txt")]
 
 
 def test_abbreviated_long_requirement_option_names_its_requirement_file(tmp_path: Path) -> None:

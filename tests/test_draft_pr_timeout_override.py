@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -47,4 +48,4 @@ def test_invalid_timeout_override_falls_back_for_public_draft_flow(
 
     assert timeouts
     assert all(timeout > 0 for timeout in timeouts)
-    assert all(timeout not in (float("inf"), float("nan")) for timeout in timeouts)
+    assert all(math.isfinite(timeout) for timeout in timeouts)  # NaN never equals anything, so no membership test

@@ -1,6 +1,7 @@
 """How a repro test reaches the code (#696): recorded with a repro resolution, read by nothing that decides."""
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -93,7 +94,7 @@ def test_what_cannot_be_read_is_unknown_and_nothing_outside_the_tree_is_read(tre
     (tree / "tests" / "test_link.py").symlink_to(outside)
     assert set(repro_reach.shapes_of(tree, [
         "web/a.test.ts::x", "tests/test_gone.py::test_a", "tests/test_forge.py::test_missing",
-        "../outside/test_x.py::test_x", "/etc/test_x.py::test_x", "tests/test_link.py::test_x",
+        f"{os.path.relpath(outside, tree)}::test_x", "/etc/test_x.py::test_x", "tests/test_link.py::test_x",
     ]).values()) == {"unknown"}
 
 

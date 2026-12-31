@@ -195,3 +195,29 @@ def test_a_check_that_could_not_run_fails_the_workflow(repo: Path, tmp_path: Pat
     commit(repo, "a.txt", author="+0800", committer="+0800")
     code, out, summary = run_step(repo, tmp_path)
     assert code == 2 and "cannot resolve 'HEAD^2'" in out and summary == ""
+
+
+def test_the_remedy_for_a_bad_range_is_a_rebase_over_base_not_an_amend(repo: Path) -> None:
+    """`--amend` rewrites only HEAD: with several bad commits the remedy must rebase the whole range onto base."""
+    commit(repo, "a.txt", author="+0800", committer="+0800")
+    commit(repo, "b.txt", author="+0800", committer="+0800")
+    msg = utc.check(str(repo), "dev", "feat")
+    assert msg is not None and "2 commit(s) not dated in UTC" in msg
+    assert "git rebase --exec 'TZ=UTC git commit --amend" in msg and "' dev`" in msg
+    assert "on each" not in msg
+
+
+def test_the_remedy_keeps_each_commits_author_and_moment(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Run the printed command as someone else, in another zone: it changes the zone, not who wrote what or when."""
+    commit(repo, "a.txt", author="+0800", committer="+0800", at=AFTER)
+    commit(repo, "b.txt", author="-0500", at=AFTER + 60)
+    commit(repo, "c.txt", at=AFTER + 120)
+    before = git(repo, "log", "--format=%an <%ae> %at %s", "dev..feat")
+    assert run(repo) == 1
+    remedy = next(part for part in capsys.readouterr().err.split("`") if part.startswith("git rebase"))
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin:/usr/local/bin",
+           "GIT_COMMITTER_NAME": "other", "GIT_COMMITTER_EMAIL": "other@e", "GIT_AUTHOR_NAME": "other",
+           "GIT_AUTHOR_EMAIL": "other@e", "TZ": "XST-8"}
+    subprocess.run(["sh", "-c", remedy], cwd=repo, check=True, capture_output=True, env=env)
+    assert git(repo, "log", "--format=%an <%ae> %at %s", "dev..feat") == before
+    assert run(repo) == 0

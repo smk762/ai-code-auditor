@@ -5,6 +5,7 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -62,6 +63,21 @@ def _never(*_a, **_k):
 def _run(out: Path, ask, views: dict[str, dict] | None = None, **kw) -> pr_scanner.Pass:
     return merge_bot.run(out, kw.pop("who", WHO), ask=ask, view=lambda u: (views or {}).get(u, GREEN),
                          **{"now": NOW, "files_fn": lambda _u: None, **kw})
+
+
+def test_a_pr_handed_to_the_landing_queue_is_no_merge_and_no_refusal(out: Path) -> None:
+    """dev didn't move, so the repo's next PR is asked about in the same pass; the reason isn't called a refusal."""
+    _follow(out, (1, "a"), (2, "a"))
+    server = Server({1: YES, 2: YES})
+    queued = {"merged": False, "outcome": "queued", "codes": [], "reasons": ["handed to the landing queue"]}
+
+    def ask(method: str, path: str, body: dict | None, agent: str) -> dict:
+        got = server(method, path, body, agent)
+        return got if method == "GET" else queued
+
+    rep = _run(out, ask)
+    assert [n for _, n, _ in server.asked] == [1, 2] and rep.merged == []
+    assert rep.left[_url(1, "a")] == "handed to the landing queue" and pr_lease.leases(out) == {}
 
 
 def test_it_asks_for_a_merge_only_where_the_server_says_yes_and_as_the_prs_own_agent(out: Path) -> None:
@@ -258,6 +274,29 @@ def test_the_api_client_sends_the_agents_own_token_only_where_asked_and_reads_a_
     assert sent[0].get_header("X-audit-origin") == "merge-bot"
     with pytest.raises(ValueError):
         merge_bot.api("file:///etc")
+
+
+def test_oversized_api_response_and_refusal_are_unanswered(monkeypatch) -> None:
+    import io
+    import urllib.error
+
+    oversized = b'{"x": "' + (b"a" * merge_bot.MAX_RESPONSE_BYTES) + b'"}'
+
+    def urlopen_ok(_req, timeout):
+        return io.BytesIO(oversized)
+
+    monkeypatch.setattr("auditor.http_open.urlopen", urlopen_ok)
+    with pytest.raises(merge_bot.Unanswered):
+        merge_bot.api("http://audit.example")("GET", "/x", None, "")
+
+    def urlopen_409(req, timeout):
+        raise urllib.error.HTTPError(
+            req.full_url, 409, "no", {}, io.BytesIO(b'{"detail": ' + oversized + b"}")
+        )
+
+    monkeypatch.setattr("auditor.http_open.urlopen", urlopen_409)
+    with pytest.raises(merge_bot.Unanswered):
+        merge_bot.api("http://audit.example")("POST", "/y", {"a": 1}, "")
 
 
 # ── a PR the route refused because dev moved next to it (auditor/dev_moved.py) ──────────────────────────────────
@@ -785,9 +824,10 @@ def test_an_opening_diff_two_agents_validated_credits_neither_with_the_next_one(
 class Actions:
     """GitHub Actions for :func:`merge_bot.rerun_dev`: one failed dev push run behind each check."""
 
-    def __init__(self, newest: str = "completed", **run) -> None:
+    def __init__(self, newest: str = "completed", older: tuple[str, ...] = (), **run) -> None:
         self.run = {"event": "push", "head_branch": "dev", "status": "completed", "run_attempt": 1, "workflow_id": 9, **run}
         self.newest = newest  # the status of the workflow's newest push run on dev
+        self.older = older  # the statuses of its other runs there, whatever started them
         self.reruns: list[str] = []
 
     def __call__(self, path: str, *args: str) -> dict:
@@ -799,8 +839,14 @@ class Actions:
         if "/check-runs?" in path:
             return {"check_runs": [{"conclusion": "failure",
                                     "details_url": "https://github.com/acme/a/actions/runs/77/job/5"}]}
-        if path == "repos/acme/a/actions/workflows/9/runs?branch=dev&event=push&per_page=1":
-            return {"workflow_runs": [{"id": 78, "status": self.newest}]}
+        if path.startswith("repos/acme/a/actions/workflows/9/runs?"):
+            runs = [{"id": 78, "event": "push", "status": self.newest},
+                    *({"event": "schedule", "status": status} for status in self.older)]
+            query = parse_qs(urlsplit(path).query)
+            assert query["branch"] == ["dev"]
+            if event := query.get("event"):  # as GitHub filters
+                runs = [r for r in runs if r["event"] == event[0]]
+            return {"workflow_runs": runs[:int(query["per_page"][0])]}
         assert path == "repos/acme/a/actions/runs/77"
         return self.run
 
@@ -824,6 +870,12 @@ def test_a_failed_run_is_not_rerun_while_a_newer_one_runs_on_dev() -> None:
     assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=gh) == [] and gh.reruns == []
     gh.newest = "completed"
     assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=gh) == [77]
+
+
+@pytest.mark.parametrize("status", ["in_progress", "queued", "waiting", "pending"])
+def test_a_failed_run_is_not_rerun_while_a_run_another_event_started_is_unfinished(status: str) -> None:
+    gh = Actions(older=("completed", status))
+    assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=gh) == [] and gh.reruns == []
 
 
 def test_a_rerun_github_refuses_leaves_the_pass_standing() -> None:

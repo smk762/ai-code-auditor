@@ -99,8 +99,10 @@ def write_stub(work: Path, repo: str) -> tuple[list[str], str]:
         """``(text, "")``, or ``(None, reason)`` when the clone's own file cannot be read as UTF-8 (an
         invalid byte is the repo's, not ours) or at all: the splice would drop text we never read."""
         path = work / rel
-        if not path.is_file():
-            return None, ""
+        if not path.exists() and not path.is_symlink():
+            return None, ""  # absent: the stub is written as a new file
+        if not path.is_file():  # a directory, or a dangling link: not the file the splice reads, so a person decides
+            return None, f"{rel.as_posix()} is not a regular file: a person decides"
         try:
             return path.read_text(encoding="utf-8"), ""
         except (UnicodeDecodeError, OSError) as exc:
@@ -113,8 +115,11 @@ def write_stub(work: Path, repo: str) -> tuple[list[str], str]:
     files, why = stub_files(repo, agents, rule)
     for rel, text in files.items():
         path = work / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except OSError as exc:  # a file where a directory belongs, or a directory where the file goes: a person decides
+            return [], f"{rel} could not be written ({exc}): a person decides"
     return sorted(files), why
 
 

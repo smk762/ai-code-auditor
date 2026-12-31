@@ -561,7 +561,8 @@ def _read_regular(p: Path) -> bytes | None:
 
 
 def scan_tree(root: Path) -> dict[str, Any]:
-    """Scan a directory's files. Symlinks are never followed, and only regular files are read."""
+    """Scan a directory's files. Symlinks are never followed, and only regular files are read: an in-scope file or a
+    directory behind a symlink is listed as unread, or a cycle through it would look gone (:func:`judge`)."""
     sources: dict[str, str] = {}
     skipped: list[str] = []
     def unlistable(exc: OSError) -> None:  # a directory that can't be listed is unread code, not an empty one
@@ -569,6 +570,7 @@ def scan_tree(root: Path) -> dict[str, Any]:
 
     for d, dirs, files in os.walk(root, onerror=unlistable):
         dirs[:] = [x for x in dirs if x not in _SKIP_DIRS]
+        skipped += [(Path(d) / x).relative_to(root).as_posix() + "/" for x in dirs if (Path(d) / x).is_symlink()]
         for f in files:
             p = Path(d) / f
             rel = p.relative_to(root).as_posix()
@@ -576,9 +578,7 @@ def scan_tree(root: Path) -> dict[str, Any]:
                 continue
             try:
                 st = p.lstat()
-                if stat.S_ISLNK(st.st_mode):
-                    continue
-                # a FIFO, socket or device: opening one with no writer blocks the scan
+                # a symlink; or a FIFO, socket or device: opening one with no writer blocks the scan
                 if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES or (data := _read_regular(p)) is None:
                     skipped.append(rel)
                 else:
@@ -737,9 +737,9 @@ def read_dev(mirror_path: Path | None) -> tuple[str, dict[str, str], list[str]]:
         meta, _, raw = row.partition(b"\t")
         mode, kind, oid, size = meta.split()
         path = raw.decode("utf-8", errors="surrogateescape")
-        if kind != b"blob" or mode == b"120000" or not in_scope(path):
+        if kind != b"blob" or not in_scope(path):
             continue
-        if int(size) > MAX_FILE_BYTES:
+        if mode == b"120000" or int(size) > MAX_FILE_BYTES:  # a symlink's blob is its target's path, not source
             skipped.append(path)
         else:
             blobs.append((path, oid.decode()))

@@ -20,8 +20,9 @@ points on one verdict, so a pilot of a few tasks prices the run and checks the p
 
 **Price.** :func:`estimate` prices a run before it starts. Single-shot: the ledger's measured mean of the
 conductor's bughunt calls (lane ``conductor``, note ``bughunt:``), re-priced at the arm's model. Loop: measured
-from earlier hunter-eval loop tasks when at least :data:`MIN_MEASURED` exist, else :data:`LOOP_ASSUMPTION`. Judge:
-measured likewise, else :data:`JUDGE_ASSUMPTION`.
+from earlier hunter-eval loop tasks on the arm's model when at least :data:`MIN_MEASURED` exist, else
+:data:`LOOP_ASSUMPTION`. Judge: measured likewise on the judge's model, else :data:`JUDGE_ASSUMPTION`. The ledger
+keeps no turn or byte limit, so a measured loop price is for whatever limits those tasks ran with.
 """
 from __future__ import annotations
 
@@ -85,14 +86,14 @@ def estimate(*, n_tasks: int, model: str, judge_model: str, max_turns: int, max_
     exp, pess = loop_task_usd(model, max_turns, max_tool_bytes)
     if loop_measured and len(loop_measured) >= MIN_MEASURED:
         loop = sum(loop_measured) / len(loop_measured)
-        loop_src = f"measured: mean of {len(loop_measured)} earlier hunter-eval loop tasks"
+        loop_src = f"measured: mean of {len(loop_measured)} earlier hunter-eval loop tasks on {bare_model(model)}"
     else:
         loop = exp
         loop_src = (f"assumed {LOOP_ASSUMPTION} with max_turns={max_turns}, max_tool_bytes={max_tool_bytes} "
                     f"(fixer eval reference: $0.038/run for Sonnet Claude Code, which reads one cited file)")
     if judge_measured and len(judge_measured) >= MIN_MEASURED:
         judge = sum(judge_measured) / len(judge_measured)
-        judge_src = f"measured: mean of {len(judge_measured)} earlier hunter-eval judge calls"
+        judge_src = f"measured: mean of {len(judge_measured)} earlier hunter-eval judge calls on {bare_model(judge_model)}"
     else:
         judge = _usd(judge_model, JUDGE_ASSUMPTION["input_tokens"], JUDGE_ASSUMPTION["output_tokens"])
         judge_src = f"assumed {JUDGE_ASSUMPTION}"

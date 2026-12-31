@@ -1,4 +1,5 @@
 // The search box's logic: what the menu offers, a hit's plain text and address, and the recent list.
+import { isSitePath } from "./links";
 import { GROUPS } from "./nav";
 
 export type Row = { key: string; kind: string; title: string; note: string; url: string; severity?: string; status?: string };
@@ -91,7 +92,7 @@ export function readRecent(raw: string): Recent[] {
   try {
     const list = JSON.parse(raw || "[]") as unknown;
     return (Array.isArray(list) ? list as Recent[] : [])
-      .filter((r) => typeof r?.url === "string" && /^\/(?!\/)/.test(r.url) && typeof r.title === "string").slice(0, KEEP);
+      .filter((r) => typeof r?.url === "string" && isSitePath(r.url) && typeof r.title === "string").slice(0, KEEP);
   } catch {
     return [];
   }

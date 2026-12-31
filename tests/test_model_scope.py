@@ -204,7 +204,8 @@ def _litellm(monkeypatch: pytest.MonkeyPatch, main: str) -> list[str]:
     monkeypatch.setitem(sys.modules, "litellm", mod)
     monkeypatch.setattr(cl, "load_conductor_models", lambda: cl.ConductorModels(
         conductor=main, workers=main, pr_review=main, fallbacks=[]))
-    monkeypatch.setattr(cl, "get_ledger", lambda: SimpleNamespace(check=lambda *a: None, record=lambda *a, **k: None))
+    monkeypatch.setattr(cl, "get_ledger", lambda: SimpleNamespace(check=lambda *a: None,
+                                                                record_usage_or_refuse=lambda *a, **k: 0.0))
     return calls
 
 

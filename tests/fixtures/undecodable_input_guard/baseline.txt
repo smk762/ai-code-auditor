@@ -2,7 +2,6 @@
 # fix one with auditor.textio, or by catching UnicodeDecodeError/ValueError, then remove its row.
 auditor/decisions.py: text = p.read_text(encoding="utf-8")
 auditor/extraction.py: data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-auditor/git_ops.py: data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
 auditor/git_ops.py: r = subprocess.run(
 auditor/gpu_lease.py: raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 auditor/guard_hook.py: data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}

@@ -81,6 +81,13 @@ ROOTLESS_KINDS = _NO_TITLE_MATCH_KINDS
 ROOT_EXAMPLE_ASK = ("Copied code? If the flagged code copies a pattern from elsewhere in the repo, fixed or not, say so "
                     "in this pack's feedback: category `root_example`, `copied_from` the `path:line` of the original, "
                     "so the root gets fixed, not only this copy.")
+# A rule of one repo's own tests that a pack fails on before anyone has said it: the private-access guard
+# (tests/test_private_access_guard.py) failed 213 cheaper models' first patches by 2026-12-30.
+_REPO_TEST_ASKS = {
+    "ai-code-auditor": ("Tests must not add access to private names (`_name` imported, read, called or patched): go "
+                        "through a route, the CLI, a public function or a config env var. Patching a seam that runs "
+                        "git, the network or a model is fine."),
+}
 _STRUCTURE_GUIDANCE = """## How to fix structure
 Fix it from first principles, not with the smallest diff:
 - Which layer should each module be at, and who may use whom? For a private name: why does the other module
@@ -308,6 +315,8 @@ class AgentCodingPack:
         lines.extend(["", "## Done means", f"- {self.done_means()}"])
         if self.kind not in ROOTLESS_KINDS:
             lines.append(f"- {ROOT_EXAMPLE_ASK}")
+        if ask := _REPO_TEST_ASKS.get(repo):
+            lines.append(f"- {ask}")
         if self.kind == "class_guard" and (cov := (self.governance or {}).get("class_coverage")):
             from auditor.class_coverage import coverage_brief
 
@@ -400,6 +409,7 @@ class AgentCodingPack:
             untrusted.block("\n".join(data)),
             f"Done: {self.done_means(short=True)}",
             *([_PYTHON_ASK_SHORT] if self.requires_python() else []),
+            *([ask] if (ask := _REPO_TEST_ASKS.get((self.repo or {}).get("name", ""))) else []),
         ])
 
     def attempts(self) -> list[dict[str, Any]]:
@@ -1454,18 +1464,21 @@ def update_pack_status(
                 status, note = validated_progress(pack, note or "validate_patch passed")
         # The notes lock covers the read, the in-memory filter and the rewrite. pack_lock serialises
         # status updates; this one is the log's own, so an append that takes it cannot land in the gap.
-        rewriting_notes = bool(status == "wontfix" and note and note.strip())
+        # No note counts as one shared note: it says nothing about this pack's code either.
+        rewriting_notes = status == "wontfix"
         with _wontfix_notes_lock(output_dir) if rewriting_notes else nullcontext():
             if rewriting_notes:
                 now = datetime.now(UTC)
+                note = (note or "").strip()
                 key = _wontfix_key(note)
                 uses, bulk_log = _bulk_wontfix_uses(output_dir, key, pack_id, now)
                 if uses >= BULK_WONTFIX_MAX:
                     reason = (override_reason or "").strip()
                     if len(reason) < MIN_OVERRIDE_CHARS:
-                        raise BulkWontfixRefused(f"not wontfix: this note closed {uses} other packs in the last "
+                        same = "this note" if note else "a wontfix without a note"
+                        raise BulkWontfixRefused(f"not wontfix: {same} closed {uses} other packs in the last "
                                                  f"{BULK_WONTFIX_HOURS}h; {BULK_WONTFIX_REFUSAL}")
-                    note = OVERRIDE_PREFIX + reason + f" ({note.strip()})"
+                    note = OVERRIDE_PREFIX + reason + (f" ({note})" if note else "")
                 bulk_log.append(json.dumps({"at": now.isoformat(), "key": key, "pack": pack_id}))
             if not keep_status:
                 pack.apply_status(status, (note or "")[:2000])

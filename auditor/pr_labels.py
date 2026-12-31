@@ -250,11 +250,12 @@ def evidence(packs: Sequence[PackEvidence], matched: Iterable[str], shown: Itera
     diff's fingerprint."""
     got: dict[str, str] = {}
     shown = set(shown)
+    resolved = {*matched, *shown}
     for p in packs:
         if not p.proven() and p.id not in shown:
             label, why = p.missing(change)
             got.setdefault(label, why)
-    if not got and (stale := [p for p in packs if p.id not in {*matched, *shown}]):
+    if not got and (stale := [p for p in packs if p.id not in resolved]):
         for p in stale:
             # Resolved on an earlier diff, and the newest run was on this one: a run that proves nothing leaves the pack
             # resolved, so only its attempt says what is wrong (the evidence sweeper's test-failing and test-missing)
