@@ -5170,7 +5170,10 @@ def post_pack_move(pack_id: str, request: _PackMoveRequest, background_tasks: Ba
     out = _output_dir()
 
     def _refresh(pid: str) -> None:
-        refresh_pack_rag(out, load_pack(out, pid))
+        try:
+            refresh_pack_rag(out, load_pack(out, pid))
+        except Exception:  # the move stands; the next emit re-syncs
+            logger.warning("post-move RAG refresh failed for %s", pid, exc_info=True)
 
     for pid in (pack_id, moved["moved_to"]):
         background_tasks.add_task(_refresh, pid)

@@ -173,12 +173,10 @@ def test_the_move_route_moves_and_says_why_not(suite, monkeypatch) -> None:
 
 
 def test_post_move_load_pack_runs_in_background(suite, monkeypatch) -> None:
-    from fastapi.testclient import TestClient
-
-    from auditor import agent_pack, audit_api
+    from auditor import agent_pack
 
     out, mirrors = suite
-    _client(out, monkeypatch)
+    client = _client(out, monkeypatch)
     monkeypatch.setattr(repo_paths, "mirror_paths", lambda *_: mirrors)
     real_load = agent_pack.load_pack
     real_move = pack_move.move
@@ -199,11 +197,10 @@ def test_post_move_load_pack_runs_in_background(suite, monkeypatch) -> None:
 
     monkeypatch.setattr(pack_move, "move", move_then_mark)
     monkeypatch.setattr(agent_pack, "load_pack", boom)
-    client = TestClient(audit_api.app, raise_server_exceptions=False)
     got = client.post("/audit/packs/pack-one/move",
                       json={"owner_repo": "argus-mint", "reason": WHY, "path": "src/server.py"})
     assert got.status_code == 200
-    assert seen == ["pack-one"]
+    assert seen == ["pack-one", got.json()["moved_to"]]
 
 
 def test_a_report_must_name_what_it_waits_for(suite, monkeypatch) -> None:
