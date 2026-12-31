@@ -2556,7 +2556,11 @@ def _run_autonomy_switch(args: argparse.Namespace, out: str) -> None:
 
     try:
         if args.action == "suspend":
-            parts = (args.scope.split("/") + ["*", "*", "*"])[:3]
+            parts = [p.strip() for p in args.scope.split("/")]
+            if len(parts) > 3 or not all(parts):
+                raise ValueError(f"--scope {args.scope!r}: want repo/class/agent, * for any (the parts left off the "
+                                 "end are any)")
+            parts += ["*"] * (3 - len(parts))
             row = suspension.suspend(reason=args.reason, repo=parts[0], finding_class=parts[1], agent=parts[2],
                                      by=_suspended_by(), output_dir=out)
             print(f"{row['id']}: suspended {row['repo']}/{row['finding_class']}/{row['agent']}")
