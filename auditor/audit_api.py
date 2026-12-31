@@ -4666,6 +4666,11 @@ def _require_person(
     return verify_jwt_token((authorization or "").strip()[7:].strip()).subject  # verified by _require_mutating_auth
 
 
+# What the contract (auditor/ui_contract.py) reads each route's credentials from.
+app.state.write_auth = _require_mutating_auth
+app.state.person_auth = frozenset({_require_person_auth, _require_person})
+
+
 def _grantor(claimed: str, person: str) -> tuple[str, str]:
     """``(by, recorded_by)`` for a grant change. When the credential names a person (an admin JWT's subject), that
     person is the grantor and a ``by`` naming anyone else is refused (403): nobody records a grant in another's

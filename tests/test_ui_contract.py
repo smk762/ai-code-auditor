@@ -15,9 +15,10 @@ from fastapi.testclient import TestClient
 from pydantic import ConfigDict
 
 from auditor import ui_contract
+from auditor.agent_tokens import WORK_ROUTES
 from auditor.api_models import Shape, answers
 from auditor.api_models.search import SearchAnswer, SearchHit
-from auditor.audit_api import app
+from auditor.audit_api import PERSON_ROUTES, app
 from scripts import ui_contract as script
 
 FIXTURES = script.ROOT / "web" / "fixtures"
@@ -95,6 +96,31 @@ def test_every_fixture_has_the_shape_of_the_route_it_stands_for(name: str) -> No
 def test_every_fixture_file_is_listed() -> None:
     files = {str(p.relative_to(FIXTURES)) for p in FIXTURES.rglob("*.json") if p.name != "index.json"}
     assert files == set(_fixtures()) and files
+
+
+def _operations() -> list[tuple[str, str, dict]]:
+    return [(method.upper(), path, op) for path, ops in ui_contract.document(app)["paths"].items()
+            for method, op in ops.items()]
+
+
+def test_the_contract_says_which_credentials_each_route_takes() -> None:
+    """pack-ai-code-auditor-072d5728f3, pack-ai-code-auditor-c6e2684eef: every auth header was optional and nothing
+    said which routes need one."""
+    schemes = ui_contract.document(app)["components"]["securitySchemes"]
+    person = {"SharedToken", "AuthCode", "AdminJwt"}
+    seen = set()
+    for method, path, op in _operations():
+        takes = {name: scopes for alternative in op["security"] for name, scopes in alternative.items()}
+        assert set(takes) <= set(schemes), path
+        if method == "GET" and path != "/audit/agents/tokens.json":
+            assert takes == {}, path
+        elif (method, path) in PERSON_ROUTES:
+            assert set(takes) == person, path
+        else:
+            assert set(takes) == person | {"AgentToken"}, path
+            assert takes["AgentToken"] == ["work" if (method, path) in WORK_ROUTES else "admin"], path
+        seen.add((method == "GET", tuple(sorted(takes))))
+    assert len(seen) == 4  # an open read, the admin's read, a person's write, a write an agent may make
 
 
 class _Seeded(Shape):
