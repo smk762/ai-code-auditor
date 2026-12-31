@@ -143,6 +143,8 @@ def test_a_move_reopens_the_owners_obsolete_pack(suite) -> None:
     ({"reason": "elsewhere"}, "reason must be"),
     ({"path": "src/gone.py"}, "not on argus-mint's dev"),
     ({"path": "../argus-assay/docs/api.md"}, "path must be"),
+    ({"path": "src/server.py:abc"}, "path must be a repo-relative path"),
+    ({"path": "src/server.py:0"}, "positive integer"),
 ])
 def test_a_move_that_makes_no_sense_changes_nothing(suite, kw: dict, why: str) -> None:
     out, _ = suite
@@ -170,6 +172,8 @@ def test_the_move_route_moves_and_says_why_not(suite, monkeypatch) -> None:
     body = {"owner_repo": "argus-mint", "reason": WHY, "path": "src/server.py"}
     assert client.post("/audit/packs/pack-none/move", json=body).status_code == 404
     assert client.post("/audit/packs/pack-one/move", json={**body, "owner_repo": "nope"}).status_code == 422
+    assert client.post("/audit/packs/pack-two/move", json={**body, "path": "src/server.py:0"}).status_code == 422
+    assert _status(out, "pack-two") == "open"
     got = client.post("/audit/packs/pack-one/move", json=body)
     assert got.status_code == 200 and _status(out, got.json()["moved_to"]) == "open"
 
