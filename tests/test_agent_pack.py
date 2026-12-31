@@ -1156,6 +1156,14 @@ def test_a_wontfix_note_with_a_lone_surrogate_is_recorded(tmp_path: Path):
     assert load_pack(tmp_path, "pack-s1")["status"] == "wontfix"
 
 
+def test_architecture_issue_keeps_a_pipe_in_the_rule_apart_from_the_path():
+    """pack-ai-code-auditor-487b8fff40: an unescaped '|' let two different (rule, path) pairs share one key."""
+    from auditor.agent_pack import architecture_issue
+
+    assert architecture_issue("a|b", "c") != architecture_issue("a", "b|c")
+    assert architecture_issue("rule", "pkg/m.py:12") == "rule|pkg/m.py"  # ordinary keys are unchanged
+
+
 def test_the_world_model_is_not_counted_as_open_packs(tmp_path: Path):
     """#657: the world model packs are context every bundle opens with, always "open": the open count isn't them."""
     write_pack(_mk_pack("pack-world-x", kind="world_model"), tmp_path)

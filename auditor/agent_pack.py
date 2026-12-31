@@ -2197,7 +2197,13 @@ _LINE_SUFFIX = re.compile(r":\d+\s*$")
 def architecture_issue(rule_name: str, violating_path: str) -> str:
     """What makes two architecture violations the same issue across runs: the rule and the
     violating path without its line, so code moving within a file keeps one pack."""
-    return f"{rule_name}|{_LINE_SUFFIX.sub('', ' '.join((violating_path or '').split()))}"
+    return f"{_issue_part(rule_name)}|{_issue_part(_LINE_SUFFIX.sub('', ' '.join((violating_path or '').split())))}"
+
+
+def _issue_part(text: object) -> str:
+    """One half of an architecture issue key, with its own '\\' and '|' escaped, so the single '|' between the
+    halves is the only unescaped one. A half with neither is unchanged, so existing pack ids keep their digests."""
+    return str(text).replace("\\", "\\\\").replace("|", "\\|")
 
 
 def architecture_pack_id(repo: str, rule_name: str, violating_path: str) -> str:
