@@ -665,7 +665,7 @@ def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = N
 def smoke(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run) -> dict[str, Any]:
     """What a box can reach: each allowed host through the proxy, and a refused one, a direct route and a LAN
     address, which must all fail. Each probe is ``reached``, ``refused`` or ``error`` (the docker call raised, or
-    docker itself exited 125/126/127 — its own failure, not curl's). ``ok`` only when at least one allowed host
+    docker itself exited 125/126/127 — its own failure, not curl's). ``ok`` only when every allowed host (at least one)
     was reached and every other probe was refused: an error isn't a refusal, and an empty reach set (no hosts,
     or only api.anthropic.com, which isn't probed) isn't proof anything was tested."""
     def probe(url: str, proxy: bool, *, fail: bool = False) -> str:
