@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import fnmatch
 import re
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -145,6 +146,15 @@ def _imports(*nodes: ast.AST) -> set[str]:
     return out - {""}
 
 
+def _module_level(body: Iterable[ast.AST]) -> Iterator[ast.AST]:
+    """Every statement that runs when the module loads: *body*, and what its ``if``, ``try``, ``with`` and loops hold."""
+    for n in body:
+        yield n
+        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield from _module_level(c for c in ast.iter_child_nodes(n)
+                                     if isinstance(c, (ast.stmt, ast.ExceptHandler, ast.match_case)))
+
+
 def _autonomy_routes(tree: ast.Module) -> list[ast.stmt]:
     """The ``/audit/autonomy`` routes of the API and every top-level definition and import they use, followed through."""
     defs: dict[str, list[ast.stmt]] = {}  # every statement that binds the name: any of them may be the one in force
@@ -166,8 +176,9 @@ def _autonomy_routes(tree: ast.Module) -> list[ast.stmt]:
                 for name in bound:
                     defs.setdefault(name, []).append(n)
     defs.pop("app")  # its start-up code serves every route
-    todo = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]
+    todo: list[ast.stmt] = [n for n in _module_level(tree.body)
+                            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                            and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]
     seen: list[ast.stmt] = []
     while todo:
         if (n := todo.pop()) not in seen:
@@ -209,6 +220,29 @@ def test_the_walk_sees_each_way_a_gate_imports() -> None:
     assert {"auditor/server_merge.py", "auditor/server_tag.py", "auditor/merge_grants.py", "auditor/tag_grants.py",
             "auditor/auth.py"} <= got[AUDIT_API]  # the routes, and the person check they depend on
     assert "auditor/pack_gc.py" not in got[AUDIT_API]  # another route's
+
+
+def test_the_walk_sees_what_a_route_uses_from_inside_a_top_level_block() -> None:
+    tree = ast.parse("""
+app = FastAPI()
+try:
+    from auditor import server_merge as gate
+except ImportError:
+    from auditor import merge_grants as gate
+if FAST:
+    def helper():
+        from auditor import pack_gc
+        return gate
+else:
+    from auditor.auth import helper
+with warnings.catch_warnings():
+    import auditor.ui as unused
+@app.post("/audit/autonomy/merge")
+def merge():
+    return helper()
+""")
+    assert _imports(*_autonomy_routes(tree)) == {"auditor/server_merge.py", "auditor/merge_grants.py", "auditor/pack_gc.py",
+                                                 "auditor/auth.py"}
 
 
 @pytest.mark.parametrize("bound", [
