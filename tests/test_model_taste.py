@@ -128,6 +128,13 @@ def test_a_model_named_only_by_dots_keeps_its_results_in_its_own_folder(tmp_path
     assert p.parent.name not in ("..", ".")
 
 
+def test_distinct_model_names_do_not_collide_on_result_path(tmp_path):
+    a = model_taste.result_path(tmp_path, "org/model", "pack-x")
+    b = model_taste.result_path(tmp_path, "org_model", "pack-x")
+    assert a != b and a.parent != b.parent
+    assert a.parent.parent == b.parent.parent == tmp_path / model_taste.DIR
+
+
 def test_eligible_needs_public_and_opted_in(monkeypatch):
     monkeypatch.setattr(model_scope, "opted_in", lambda r: r != "closed")
     vis = {"pub": "public", "priv": "private", "closed": "public", "lost": None}
