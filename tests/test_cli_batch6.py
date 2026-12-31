@@ -1,0 +1,79 @@
+"""cli: deadlines across a DST change, id lists with spaces, and flags checked before the work they guard."""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import cli
+
+
+def _argv(monkeypatch, tmp_path: Path, *argv: str) -> None:
+    monkeypatch.setattr(sys, "argv", ["ai-audit", *argv])
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "load_ecosystem_config", lambda: SimpleNamespace(
+        auth_mode=False, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
+
+
+def _pack_loop_run(monkeypatch) -> dict:
+    """What ``ai-audit pack-loop`` hands ``pack_loop.run``."""
+    from auditor import pack_loop
+
+    seen: dict = {}
+    monkeypatch.setattr(pack_loop, "run",
+                        lambda out, **kw: seen.update(kw) or pack_loop.Report(started_at="x", stopped="dry run"))
+    return seen
+
+
+@pytest.fixture
+def dst_tonight(monkeypatch):
+    """The host's clocks change 12 hours from now, by an hour forward ("spring") or back ("autumn")."""
+    def set_zone(change: str) -> None:
+        at = datetime.now().astimezone() + timedelta(hours=12)
+        this, other = (f"{(at + timedelta(days=d)).timetuple().tm_yday - 1}/{at.hour}" for d in (0, 120))
+        start, end = (this, other) if change == "spring" else (other, this)
+        monkeypatch.setenv("TZ", f"XST0XDT,{start},{end}")
+        time.tzset()
+
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield set_zone
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize("change", ["spring", "autumn"])
+def test_the_pack_loops_until_is_the_clock_time_asked_for_across_a_dst_change(monkeypatch, tmp_path, dst_tonight,
+                                                                              change) -> None:
+    dst_tonight(change)
+    until = (datetime.now() - timedelta(minutes=5)).strftime("%H:%M")  # just past: tomorrow's
+    seen = _pack_loop_run(monkeypatch)
+    _argv(monkeypatch, tmp_path, "pack-loop", "--dry-run", "--until", until)
+    cli.main()
+    assert seen["deadline"].astimezone().strftime("%H:%M") == until
+    assert seen["deadline"] > datetime.now().astimezone() + timedelta(hours=20)
+
+
+@pytest.mark.parametrize("change", ["spring", "autumn"])
+def test_a_compare_runs_until_is_the_clock_time_asked_for_across_a_dst_change(monkeypatch, tmp_path, capsys,
+                                                                              dst_tonight, change) -> None:
+    from auditor import comparison_report, comparison_sample, comparisons
+
+    dst_tonight(change)
+    until = (datetime.now() - timedelta(minutes=5)).strftime("%H:%M")
+    monkeypatch.setattr(comparisons, "by_name", lambda *a, **k: SimpleNamespace(name="t", sample_ids=[]))
+    monkeypatch.setattr(comparison_sample, "plan", lambda *a, **k: {"complete": False})
+    monkeypatch.setattr(comparison_report, "sample", lambda *a, **k: {})
+    monkeypatch.setattr(comparison_sample, "night_budgets", lambda *a, **k: {})
+    monkeypatch.setattr(comparison_sample, "lanes", lambda *a, **k: {})
+    _argv(monkeypatch, tmp_path, "compare", "run", "t", "--dry-run", "--json", "--until", until)
+    cli.main()
+    stop = datetime.fromisoformat(json.loads(capsys.readouterr().out)["deadline"])
+    assert stop.astimezone().strftime("%H:%M") == until

@@ -1735,8 +1735,6 @@ def _run_pack_loop(args, out: str) -> None:
 def _work_packs(args, out: str) -> str:
     """One run of the pack loop; what it did, in one line that holds no error text (it is the run's public note)."""
     from dataclasses import asdict
-    from datetime import datetime, timedelta
-    from datetime import time as dtime
 
     from auditor import pack_loop
     from conductor.publish import public_base_url
@@ -1786,11 +1784,12 @@ def _work_packs(args, out: str) -> str:
         raise SystemExit("pack-loop: --budget-usd is required (run --dry-run first to see the picks)")
     deadline = None
     if args.until:
-        hh, mm = (int(x) for x in args.until.split(":"))
-        now = datetime.now().astimezone()
-        deadline = datetime.combine(now.date(), dtime(hh, mm)).astimezone()
-        if deadline <= now:  # 06:00 asked for in the evening is tomorrow morning, not earlier today
-            deadline += timedelta(days=1)
+        from datetime import datetime
+
+        from auditor.night_start import next_clock
+
+        # 06:00 asked for in the evening is tomorrow morning, not earlier today
+        deadline = next_clock(args.until, datetime.now())
     base = public_base_url()
     if not base and not args.dry_run:
         raise SystemExit("pack-loop: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
@@ -2713,18 +2712,14 @@ def _batch_review_plan(args: argparse.Namespace):
 def _compare_deadline(args: argparse.Namespace, now=None):
     """``compare run``'s deadline: the run's window from now (``--window-minutes``, or with ``--nightly``
     ``pack_loop.compare_window_minutes``), cut by ``--until``, the night's hard stop. None: no deadline."""
-    from datetime import datetime, timedelta
-    from datetime import time as dtime
+    from datetime import datetime
 
     from auditor import comparison_sample
+    from auditor.night_start import next_clock
 
     now = now or datetime.now().astimezone()
-    until = None
-    if args.until:
-        hh, mm = (int(x) for x in args.until.split(":"))
-        until = datetime.combine(now.date(), dtime(hh, mm), tzinfo=now.tzinfo)
-        if until <= now:  # the night's hard stop is the next 06:00, including one asked for before midnight
-            until += timedelta(days=1)
+    # the night's hard stop is the next 06:00, including one asked for before midnight
+    until = next_clock(args.until, now) if args.until else None
     minutes = getattr(args, "window_minutes", None)
     if minutes is None and args.nightly:
         from auditor import limits
