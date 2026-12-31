@@ -4225,7 +4225,7 @@ def main() -> None:
         elif args.exempt:
             from auditor import class_packs
 
-            if not (args.pack_id and args.repo):
+            if not (args.pack_id and args.repo and args.note.strip()):
                 raise SystemExit("--exempt needs --id <class pack>, --repo and --note <reason>")
             cov = class_packs.record_exemption(out, args.pack_id, repo=args.repo, reason=args.note,
                                                public_base_url=public_base_url())

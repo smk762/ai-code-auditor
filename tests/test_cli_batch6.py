@@ -84,3 +84,10 @@ def test_pack_loop_ids_may_have_spaces_after_the_commas(monkeypatch, tmp_path) -
     _argv(monkeypatch, tmp_path, "pack-loop", "--dry-run", "--ids", "pack-a, pack-b , ")
     cli.main()
     assert seen["ids"] == ["pack-a", "pack-b"]
+
+
+@pytest.mark.parametrize("note", [[], ["--note", "  "]])
+def test_an_exemption_without_its_reason_says_what_is_missing(monkeypatch, tmp_path, note) -> None:
+    _argv(monkeypatch, tmp_path, "packs", "--exempt", "--id", "pack-class-x", "--repo", "r", *note)
+    with pytest.raises(SystemExit, match="--note <reason>"):
+        cli.main()
