@@ -231,7 +231,11 @@ def brief_section(entries: list[dict[str, Any]], limit: int = BRIEF_LIMIT) -> st
             ref = clean_blocked_on(str(e.get("blocked_on") or ""))
         except ValueError:
             ref = ""
-        waits = f", unblocked by {ref}" if ref else ""
+        try:
+            owner = clean_owner_repo(str(e.get("owner_repo") or ""))
+        except ValueError:
+            owner = ""
+        waits = f", unblocked by {ref}" if ref else f", waits on `{owner}`" if owner else ""
         lines += [f"- **{category}**{who}, {at}{copied}{waits}:", "", untrusted.block(text), ""]
     return "\n".join(lines) + "\n"
 

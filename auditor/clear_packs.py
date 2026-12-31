@@ -314,14 +314,14 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
          "- No count was given: go on until packs_next answers none."),
         "- packs_next answers `none`.",
         f"- {misses} packs in a row ended without a decision. A decision is: resolved, a PR open, or feedback given "
-        "and the pack released or set wontfix. A crash, a timeout or giving up without feedback is not.",
+        "and the pack released or set wontfix, or the pack moved to the repo that owns its fix. A crash, a timeout or giving up without feedback is not.",
         "- A claim or validate_patch answer's `attribution` carries a `warning`: your connection has no agent token, "
         "so nothing you validate counts toward merge trust. Stop and say so; don't work on under the shared token.",
         "- A 401, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
         "commit): open what you have as the draft that step 5 says (registering it labels it needs-evidence), set the pack back to "
         "open with blocked_by_env feedback, and stop. Don't retry.",
         "",
-        "End with a short tally: resolved (ids), PRs opened (URLs, and which merged), wontfix (ids), released with "
+        "End with a short tally: resolved (ids), PRs opened (URLs, and which merged), wontfix (ids), moved (ids and the repo), released with "
         "feedback (ids), what packs_next said is left per severity, and why you stopped.",
         "",
         untrusted.NOTE,

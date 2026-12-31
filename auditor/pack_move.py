@@ -13,11 +13,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from auditor import pack_feedback
+from auditor import pack_feedback, rule_fixes
 from auditor.blocked_packs import MOVABLE
 
 # Packs about more than one place, or about the repo itself: none is a finding another repo can take over.
-NOT_MOVED = frozenset({"world_model", "class_guard", "readiness", "architecture", "module_cycle", "extraction"})
+# A moved pack is a plain finding there, so one with its own judge or for a person only would lose both.
+NOT_MOVED = frozenset({"world_model", "class_guard", "readiness", "architecture", "module_cycle", "private_import",
+                       "extraction", "cortex_dedupe", "rule_fix"})
 MIN_REASON = 20
 MAX_REASON = 1000
 
@@ -29,7 +31,8 @@ class MoveRefused(ValueError):
 def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, path: str = "",
          public_base_url: str = "", mirrors: dict[str, Path] | None = None) -> dict[str, Any]:
     """Hand *pack_id* to *owner_repo*, the scanned repo whose code its fix changes, and close it as a duplicate of the
-    pack there. *path* is the ``path[:line]`` in that repo, when known. ``LookupError`` when the pack doesn't exist,
+    pack there. *owner_repo* may carry the suite owner (``owner/name``, as feedback's does). *path* is the
+    ``path[:line]`` in that repo, when known. ``LookupError`` when the pack doesn't exist,
     :class:`MoveRefused` when it can't be moved. A second call after a failure finishes the first one's work."""
     from auditor import repo_paths
     from auditor.agent_pack import (
@@ -44,6 +47,7 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
     )
     from auditor.contracts import Finding
     from auditor.pack_gc import TTL_KINDS, Mirror
+    from auditor.repo_visibility import OWNER
 
     reason = " ".join(reason.split())
     if not MIN_REASON <= len(reason) <= MAX_REASON:
@@ -53,6 +57,9 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
     except ValueError as exc:
         raise MoveRefused(str(exc).replace("copied_from", "path")) from exc
     known = repo_paths.mirror_paths() if mirrors is None else mirrors
+    login, _, name = owner_repo.partition("/")
+    if name and login.lower() == OWNER.lower():
+        owner_repo = name
     if owner_repo not in known:
         raise MoveRefused(f"{owner_repo!r} is not a repo this auditor scans, so it has no pack list. Send blocked_on_repo "
                           "feedback instead, with blocked_on (the PR or issue it waits for) or owner_repo")
@@ -84,7 +91,9 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
                 description=f"{said.get('description') or ''}\n\nFound in {source_repo} at "
                             f"{_relative(loc.get('file_path'), pack.repo.get('path')) or 'no file'} ({pack_id}). "
                             f"Moved here because: {reason}",
-                evidence=str(loc.get("evidence") or ""), recommendation=str(said.get("recommendation") or ""),
+                evidence=str(loc.get("evidence") or ""), recommendation=rule_fixes.recommendation(
+                    str(said.get("recommendation") or ""), str(pack.provenance.get("source") or ""),
+                    str(pack.provenance.get("finding_id") or "")),  # the rule's own fix: the new id doesn't name the rule
                 source=str(pack.provenance.get("source") or ""),
             ),
             repo_path=known[owner_repo],
