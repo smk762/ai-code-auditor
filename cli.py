@@ -4189,7 +4189,7 @@ def main() -> None:
         cfg = load_ecosystem_config()
         out = cfg.output_dir
         # Reads (bundle, brief, list) and dry runs need no role; anything that writes packs is admin.
-        if args.guard or args.exempt or args.set_status or (
+        if args.guard or args.exempt or args.set_status or args.reindex or (
                 (args.classes or args.class_recheck or args.classify or args.gc or args.dedupe) and not args.dry_run) or (
                 args.link_duplicates and args.apply):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
