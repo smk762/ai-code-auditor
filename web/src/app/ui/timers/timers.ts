@@ -1,5 +1,6 @@
 import type { Json } from "@/lib/api";
 import { ago } from "@/lib/format";
+import { isSitePath } from "@/lib/links";
 
 export type Snapshot = Json<"/audit/timers.json">;
 export type Unit = Snapshot["units"][number];
@@ -31,7 +32,7 @@ export const nextUnit = (units: Unit[], now = Date.now()): Unit | undefined =>
  * The runs list is the journal behind the timers themselves, not a report page for a job, so a
  * generic link to it would only make the results column misleading. */
 export const sitePath = (link: string | null | undefined): string | null =>
-  /^\/(?![/\\])/.test(link ?? "") && link !== "/ui/runs" ? link ?? null : null;
+  link && isSitePath(link) && link !== "/ui/runs" ? link : null;
 
 /** A job has no page of its own: its address is the list with it open. */
 export const jobUrl = (unit: string) => `/ui/timers?open=${encodeURIComponent(unit)}`;

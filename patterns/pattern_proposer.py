@@ -20,7 +20,7 @@ def propose_patterns(scores: dict[str, int], top_n: int = 10) -> list[PatternPro
                 domain="Imports/Dependencies",
                 candidates=[pattern_name],
                 prevalence_by_repo={"repos_using_pattern": score},
-                risk_assessment="Low risk if standardized; evaluate edge repos before enforcement.",
+                risk_assessment="Not assessed: the score only counts how many repos use it.",
                 recommendation=f"Standardize usage pattern: {pattern_name}",
             )
         )

@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`validate_patch` no longer fails a docs, config or workflow patch for the repo's old test failures:** a patch with no
   Python or JS file ran the repo's whole suite (pytest, `go test`, `cargo test`) and was charged with every failure. A
   failing run is now compared with the same run on the base commit, and only what the patch broke counts.
+- **Security scanners:** a scanner that stops with an error but still leaves a report (semgrep on a broken rule) now
+  makes the night's scan incomplete and is named in it. It used to read as clean. What it did find is kept.
 - **The fix loop can edit large files:** `replace_in_file` refused any file over 200,000 bytes, so outside models gave up on
   real findings in `cli.py` and `auditor/audit_api.py`. The limit now applies to the text one call writes, not to the file
   an edit lands in.
