@@ -19,11 +19,13 @@ of pressing merge, and the server does the rest, one :func:`run` at a time (``ai
 **What an approval is.** The newest :data:`LABEL` event is by a login in ``approvers`` that GitHub calls a user, and it
 came after the PR's newest push and its newest change of base branch. The push is dated by GitHub: when the ``Tests`` run
 it started was made, never a commit's own date, and a force-push by its own event too, as one back to an older commit may
-start no run. A later push takes the approval away, whoever made it. ``needs-human`` doesn't hold an approved PR, as the
-approval is the person's answer to it, unless it was put on after the approval and is still there (:data:`HOLDS`, with
-``human-only`` and ``test-failing``); a validation that fails takes the label off
-(``awaiting_evidence``). A PR that waits for another one or for ``dev`` (:data:`PARKED`) waits here too, whenever it was
-labelled.
+start no run. A later push takes the approval away, whoever made it, and so does a validation that fails
+(``awaiting_evidence``).
+
+**Blocking labels.** A PR that carried one of :data:`BLOCKING` when it was approved (a hold such as ``needs-human``, a wait
+such as ``waiting-for-pr``, or evidence that is missing) is turned down: the approval label comes off, a comment names the
+label in the way, and the log has a line. Approving doesn't answer a hold: take that label off first. One put on after the
+approval makes the PR wait, with its approval kept, until it is off.
 
 **By merge rank.** With ``by_rank`` on, the merge route hands a PR it would merge to this queue instead
 (``server_merge._hand_over``, the only caller of ``landing_entries.enter``): an entry for one commit and the agent decide
@@ -62,7 +64,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 from auditor import check_runs, fsutil, landing_entries, pr_labels, server_merge
-from auditor.landing_entries import HOLDS, NOT_BY_RANK, PARKED, Config, load_config, when
+from auditor.landing_entries import BLOCKING, NOT_BY_RANK, PARKED, UNPROVEN, Config, load_config, when
 from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -166,7 +168,7 @@ def owned(codeowners: str, path: str) -> bool:
             continue
         pattern, owners = words[0], words[1:]
         if set(pattern) & set("*?[\\") or ("/" in pattern and not pattern.startswith("/")):
-            hit = hit or bool(owners)
+            hit = bool(owners)
         elif "/" not in pattern:
             hit = bool(owners) if pattern in path.split("/") else hit
         elif f"/{path}" == pattern or f"/{path}".startswith(pattern.rstrip("/") + "/"):
@@ -199,6 +201,15 @@ class _Pr:
                 **({"by_rank": True} if self.by_rank else {})}
 
 
+# What gets a PR past a blocking label, for the comment that turns its approval down.
+_WAY_PAST = (
+    (UNPROVEN, "The evidence labels go by themselves once validate_patch proves this change. Taken off by hand they come "
+               "back, so a person who wants it without that proof merges it on GitHub"),
+    (frozenset({pr_labels.NEEDS_HUMAN}), f"A person takes `{pr_labels.NEEDS_HUMAN}` off before approving, and adds "
+                                         f"`{pr_labels.HOLD_LIFTED}` if a touches-* label is on, or it comes back"),
+)
+
+
 def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
     """The PR and whether its label is an approval of the commit it has now."""
     p = _Pr(int(node["number"]), str(node["headRefOid"]), str(node["title"]))
@@ -222,7 +233,13 @@ def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
     if any(when(e["createdAt"]) >= at for e in node["forced"]["nodes"]):
         p.verdict, p.code, p.why = _LEAVES, "pushed_since", "it changed after it was approved"
         return p
-    on_now = {str(x["name"]).lower() for x in node["labels"]["nodes"]}
+    blocking = BLOCKING & {str(x["name"]).lower() for x in node["labels"]["nodes"]}
+    since = {(e.get("label") or {}).get("name", "").lower(): when(e["createdAt"]) for e in events}  # its newest time on
+    if before := sorted(x for x in blocking if x not in since or since[x] <= at):
+        p.verdict, p.code, p.why = _LEAVES, "blocked", (
+            f"it was labelled {', '.join(before)} when it was approved" + "".join(
+                f". {say}" for names, say in _WAY_PAST if not names.isdisjoint(before)))
+        return p
     commit = node["commits"]["nodes"][0]["commit"]
     runs = [when(s["createdAt"]) for s in commit["checkSuites"]["nodes"]
             if (s.get("branch") or {}).get("name") == node["headRefName"]
@@ -233,9 +250,9 @@ def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
         p.verdict, p.code, p.why = _WAITS, "no_ci", "CI hasn't started on its newest commit"
     elif max(runs) >= at:
         p.verdict, p.code, p.why = _LEAVES, "pushed_since", "it changed after it was approved"
-    elif any((e.get("label") or {}).get("name", "").lower() in HOLDS & on_now and when(e["createdAt"]) > at for e in events):
-        p.verdict, p.code, p.why = _WAITS, "held", "it was marked for a person, or its tests failed, after it was approved"
-    elif parked := sorted(PARKED & on_now):
+    elif held := sorted(blocking - PARKED):
+        p.verdict, p.code, p.why = _WAITS, "held", f"it was labelled {', '.join(held)} after it was approved"
+    elif parked := sorted(blocking):
         p.verdict, p.code, p.why = _WAITS, "parked", (
             f"it is labelled {parked[0]}: it goes on once that label is off, or needs a new approval if dev was merged into it")
     return p
@@ -247,12 +264,11 @@ def _judge(p: _Pr, repo: str, slug: str, hub: Any, owners: str) -> None:
     o = server_merge.Outcome(repo=repo, pr=p.number, head=p.head)
     server_merge.check_pull(o, hub, slug, p.number)
     server_merge.check_holds(o, hub, slug, p.number)
-    left = [(c, r) for c, r in zip(o.codes, o.reasons, strict=True) if c != "needs_human"]  # :func:`_approval` dates it
-    if any(c == "not_mergeable" for c, _ in left):
+    if "not_mergeable" in o.codes:
         p.verdict, p.code, p.why = _LEAVES, "conflict", "it conflicts with dev"
         return
-    if left:
-        p.verdict, p.code, p.why = _WAITS, left[0][0], "; ".join(r for _, r in left)
+    if o.codes:
+        p.verdict, p.code, p.why = _WAITS, o.codes[0], "; ".join(o.reasons)
         return
     _judge_files(p, slug, hub, owners)
 
@@ -337,10 +353,15 @@ class _Pass:
                  save: Callable[[], None], out: Path, now: datetime, sleep: Callable[[float], None]) -> None:
         self.repo, self.slug, self.st, self.cfg, self.hub = repo, slug, st, cfg, hub
         self.notify, self.save, self.out, self.now, self.sleep = notify, save, out, now, sleep
+        self.began = time.monotonic()
         self.did: list[str] = []
         self.was_read = False
         self.prs: dict[int, _Pr] = {}
         self.owners = ""  # CODEOWNERS, as :meth:`read` read it
+
+    def at(self) -> datetime:
+        """The time now. *now* is when the pass began: a pass can last minutes, and a grant may end during it."""
+        return self.now + timedelta(seconds=time.monotonic() - self.began)
 
     def log(self, event: str, **facts: Any) -> None:
         fsutil.append_line(self.out / LOG_NAME, json.dumps(
@@ -358,7 +379,8 @@ class _Pass:
         if not p.by_rank:
             self.st["left"][str(p.number)] = p.approved_at
             self.save()
-        self.log("left", pr=p.number, code=code, why=why, **({"by_rank": True} if p.by_rank else {}))
+        self.log("left", pr=p.number, code=code, why=why, **({"by_rank": True} if p.by_rank else {"by": p.by}))
+        logger.warning("landing queue: %s#%s left (%s): %s", self.slug, p.number, code, why)
         if p.by_rank and code == "pushed_since" and str(p.number) in landing_entries.read_entries(self.out).get(self.repo, {}):
             return  # the route queued the new commit meanwhile
         try:
@@ -394,7 +416,7 @@ class _Pass:
                     "dev fails the same check. If this PR is the fix, merge dev into it and approve it again, which proves it")
             elif not p.verdict and (p.number in first or ready < self.cfg.max_batch):
                 if p.by_rank:
-                    _judge_rank(p, self.repo, self.slug, self.hub, owners, out=self.out, now=self.now)
+                    _judge_rank(p, self.repo, self.slug, self.hub, owners, out=self.out, now=self.at())
                 else:
                     _judge(p, self.repo, self.slug, self.hub, owners)
                 ready += not p.verdict
@@ -609,7 +631,7 @@ class _Pass:
     def stopped(self, p: _Pr) -> bool:
         """Whether *p*, queued by rank and about to be merged, may not be any more: a hold, a suspension or a lost rank
         counts up to its own merge, not only when the batch was read. It leaves, or waits for the next pass."""
-        _judge_rank(p, self.repo, self.slug, self.hub, self.owners, out=self.out, now=self.now)
+        _judge_rank(p, self.repo, self.slug, self.hub, self.owners, out=self.out, now=self.at())
         if p.checked is not None and p.checked.codes == ["mergeable_unknown"] and p.verdict == _WAITS:
             # GitHub works that out again after each merge of the batch, and :meth:`merge_one` waits for it
             p.verdict = p.code = p.why = ""
@@ -747,9 +769,11 @@ def run(output_dir: str | Path | None = None, *, cfg: Config | None = None, hub:
             fsutil.atomic_write_text(out / STATE_NAME, json.dumps(state, indent=1, sort_keys=True))
 
         repos: dict[str, Any] = {}
+        began = time.monotonic()
         for repo in cfg.repos:
             try:
-                repos[repo] = _repo(repo, state, cfg=cfg, hub=hub, notify=notify, save=save, out=out, now=now, sleep=sleep)
+                repos[repo] = _repo(repo, state, cfg=cfg, hub=hub, notify=notify, save=save, out=out, sleep=sleep,
+                                    now=now + timedelta(seconds=time.monotonic() - began))
             except Exception as exc:  # the next pass starts from the state saved last
                 logger.exception("landing queue: %s", repo)
                 repos[repo] = {"failed": type(exc).__name__}

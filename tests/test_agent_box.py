@@ -116,6 +116,9 @@ def test_the_session_files_put_the_agent_token_in_the_mcp_header(tmp_path):
 def test_the_agent_app_can_push_and_open_prs_but_never_administer_or_touch_workflows():
     assert agent_box.PERMISSIONS["contents"] == "write" and agent_box.PERMISSIONS["pull_requests"] == "write"
     assert not set(agent_box.FORBIDDEN_PERMISSIONS) & set(agent_box.PERMISSIONS)
+    # the negative half, stated: the forbidden list names administration and workflows, and neither is granted
+    assert {"administration", "workflows"} <= set(agent_box.FORBIDDEN_PERMISSIONS)
+    assert "administration" not in agent_box.PERMISSIONS and "workflows" not in agent_box.PERMISSIONS
 
 
 def test_the_agent_app_must_be_set_and_must_not_be_the_merge_app(monkeypatch):
@@ -782,7 +785,7 @@ def test_the_boxed_docker_client_keeps_the_hosts_docker_config(tmp_path, monkeyp
     monkeypatch.setenv(agent_box.BASE_URL_VAR, "https://h.dev")
     monkeypatch.setattr(agent_box, "push_token", lambda _slug: "ghs_x")
     _argv, env = agent_box.session_command(box, "sh", ["-p", "x"], token="aat_x", billing="api", settings="s.json",
-                                           host_env={}, extra={})
+                                           host_env={}, cache_ttl="1h")
     assert env["HOME"] == agent_box.BOX_HOME  # the box's, passed on by name
     assert env["DOCKER_CONFIG"] == str(Path.home() / ".docker")  # the client still finds the host's context
 

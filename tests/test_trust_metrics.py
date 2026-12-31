@@ -50,6 +50,12 @@ PYTEST = "validate_patch passed (repo=x, tool=pytest)"
 
 # ── false resolve / reopen ───────────────────────────────────────────────────
 
+@pytest.mark.parametrize(("line", "want"), [("42", 42), (42, 42), ("42-45", 0), ("12.5", 0), ("N/A", 0), ([7], 0), (None, 0)])
+def test_a_line_that_is_not_a_number_reads_as_no_line_and_does_not_fail_the_view(line: object, want: int) -> None:
+    view = tm.pack_view({"work_item_id": "w", "repo": {"name": "r"}, "location": {"file_path": "a.py", "line": line}})
+    assert view.line == want
+
+
 def test_false_resolve_counts_validator_tools_and_manual() -> None:
     packs = [
         pack("a", status="resolved", history=[("claimed", 1, ""), ("resolved", 2, LINT)]),
@@ -788,6 +794,8 @@ def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, mem
     [one_of_three] = tm.lost_inputs({"inputs": {"scans": 3}}, {"inputs": {"scans": 1}})
     assert "1" in one_of_three and "3" in one_of_three
     assert tm.lost_inputs({"inputs": {"scans": 2}}, {"inputs": {"scans": 1}}) == []
+    [unreadable] = tm.lost_inputs({"inputs": {"scans": 32}}, {"inputs": {"scans": "abc"}})
+    assert "abc" in unreadable and "32" in unreadable and "under half" in unreadable
 
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     mirrors = tmp_path / "mirrors.yaml"

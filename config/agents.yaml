@@ -19,7 +19,9 @@
 #   term            until: the last day (UTC), by when it must end with a verdict; stop_after_failures: failed runs in
 #                   a row that stop it; spend_cap_usd: model spend over the whole term, in USD, 0 or more. 0 is a cap
 #                   of zero, not an absent cap: the job may make no call to a paid model, and any spend recorded
-#                   against it stops it (auditor/standing_agents.py). Give a number for a job that may spend.
+#                   against it stops it (auditor/standing_agents.py). A job that may spend has the
+#                   default, 10: this repo is public, so a host's own cap goes in
+#                   ~/.config/ai-code-auditor/limits/agent_caps.yaml (`<id>: <USD>`), which can't raise a 0.
 #
 # `started` is when counting begins (a date or time, UTC; a date is its midnight). To restart a stopped job, fix the
 # cause, move it to a time after the last run, and rebuild the API.
@@ -58,7 +60,7 @@ agents:
 
   # The cleanup crew's three PR bots. Not chat sessions: each one's timer runs `ai-audit pr-scanner --bot NAME` every 5
   # minutes, which records its passes here itself (auditor/pr_scanner.py) and starts no session once its job is stopped,
-  # ended or expired, or its term spend is over its cap below ($295 together, to 31 January 2027). Opt-in:
+  # ended or expired, or its term spend is over its cap. They end on 31 January 2027. Opt-in:
   # `install_overnight_timers.sh --cleanup-crew`.
   conflict-resolution-bot:
     started: 2026-12-19
@@ -95,7 +97,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 65
+      spend_cap_usd: 10
 
   red-ci-bot:
     started: 2026-12-19
@@ -133,7 +135,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 125
+      spend_cap_usd: 10
 
   review-bot:
     started: 2026-12-19
@@ -171,7 +173,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 105
+      spend_cap_usd: 10
 
   merge-bot:
     # Not a chat session either: `ai-audit merge-bot` every 20 minutes (auditor/merge_bot.py). It runs no model.
@@ -240,7 +242,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 25
+      spend_cap_usd: 10
 
   memory-audit:
     started: 2026-12-27
@@ -275,7 +277,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 15
+      spend_cap_usd: 10
 
   # Formalized fleet roles (#2259 / #2265): scheduled contracts for the deterministic sweepers, pack loop, eval-bot,
   # and chancellor. Each starts on 2027-01-01 (waiting until its timer is enabled) and carries the full six-part
@@ -349,7 +351,7 @@ agents:
     operations:
       look_at: |
         Each run: open specialist packs routed by config/routing.yaml and config/comparisons.yaml across enabled repos,
-        respecting repo opt-ins, spend caps in config/limits.yaml, agent-box isolation, and per-file concurrency locks.
+        respecting repo opt-ins, spend caps (docs/cost-control.md), agent-box isolation, and per-file concurrency locks.
       ask_first: Raising spend caps, merging PRs outside the server autonomy route, or modifying germline configs.
     cadence:
       every_hours: 24
@@ -365,7 +367,7 @@ agents:
     term:
       until: 2027-06-30
       stop_after_failures: 3
-      spend_cap_usd: 500
+      spend_cap_usd: 10
 
   eval-bot:
     started: 2027-01-01
@@ -424,7 +426,7 @@ agents:
     term:
       until: 2027-06-30
       stop_after_failures: 3
-      spend_cap_usd: 25
+      spend_cap_usd: 10
 
   # A chat session, not a timer: it runs only where a person has scheduled the line that fetches it.
   dragonhound-seo:
@@ -470,4 +472,4 @@ agents:
     term:
       until: 2027-02-28
       stop_after_failures: 3
-      spend_cap_usd: 25
+      spend_cap_usd: 10

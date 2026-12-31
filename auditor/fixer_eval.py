@@ -322,8 +322,10 @@ def diff_trees(base: Path, tree: Path) -> str:
     for rel in _changed(before, after):
         a, b = base / rel, tree / rel
         # core.quotePath off: a non-ASCII path stays as it is in the header, not C-quoted ("caf\303\251.py"),
-        # so the rewrite below finds it
-        r = subprocess.run(["git", "-c", "core.quotePath=false", "diff", "--no-index", "--binary", "--no-color", "--",
+        # so the rewrite below finds it. The rest pins what a user's git config can change: the a/ and b/ prefixes
+        # the rewrite looks for, and an external diff or textconv, whose output is no patch (or none at all)
+        r = subprocess.run(["git", "-c", "core.quotePath=false", "diff", "--no-index", "--binary", "--no-color",
+                            "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--",
                             str(a) if rel in before else "/dev/null", str(b) if rel in after else "/dev/null"],
                            capture_output=True, timeout=60, check=False)
         if r.returncode > 1:

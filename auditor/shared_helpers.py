@@ -24,6 +24,7 @@ what the report counts and what CI would find can't disagree. Mirrors are only r
 from __future__ import annotations
 
 import ast
+import errno
 import io
 import json
 import logging
@@ -360,7 +361,14 @@ def _content(p: Path | None) -> tuple[bool, bytes] | None:
     """``(is a link, its target or the file's bytes)``: links are never followed."""
     if p is None:
         return None
-    return (True, os.fsencode(os.readlink(p))) if p.is_symlink() else (False, p.read_bytes())
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            raise
+        return True, os.fsencode(os.readlink(p))
+    with os.fdopen(fd, "rb") as fh:
+        return False, fh.read()
 
 
 def _changed_sources(base: Path, patched: Path) -> tuple[dict[str, str], dict[str, str]]:
@@ -400,7 +408,10 @@ def _body(node: _Def) -> str:
     if isinstance(node, ast.Assign | ast.AnnAssign):
         return "value " + (ast.dump(node.value) if node.value else "")
     body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
-    head = [ast.dump(b) for b in node.bases] if isinstance(node, ast.ClassDef) else [ast.dump(node.args)]
+    if isinstance(node, ast.ClassDef):  # keywords such as metaclass=... or total=False change what a class is
+        head = [ast.dump(b) for b in node.bases] + [ast.dump(k) for k in node.keywords]
+    else:
+        head = [ast.dump(node.args)]
     return " ".join([*head, *map(ast.dump, body)])
 
 

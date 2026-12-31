@@ -446,8 +446,30 @@ def _with_inputs(text: str, env: dict[str, Any], inputs: dict[str, Any] | None) 
 
 
 _KNOWN_IF_RE = re.compile(r"""^\s*if\s+\[\[?\s+(["']?)([\w.-]*)\1\s+(==?|!=)\s+(["']?)([\w.-]*)\4\s+\]\]?\s*;\s*then\s*$""")
-_IF_RE, _FI_RE = re.compile(r"^\s*if\b"), re.compile(r"(?:^|;)\s*fi\b")
+_IF_RE = re.compile(r"^\s*if\b")
+_FI_RE = re.compile(r"^\s*fi\b")  # anchored like _IF_RE; applied with .match, never .search
 _ELSE_RE, _ELIF_RE = re.compile(r"^\s*else\b(.*)$"), re.compile(r"^\s*elif\b")
+# Semicolons inside quotes are not command separators, and ``#`` starts a comment only outside quotes.
+_SHELL_QUOTED_RE = re.compile(r"'(?:[^']*)'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`")
+_SHELL_COMMENT_RE = re.compile(r"(^|\s)#.*")
+
+
+def _shell_commands(line: str) -> list[str]:
+    """*line* split on ``;`` that are not inside quotes, with comments removed."""
+    text = _SHELL_COMMENT_RE.sub(r"\1", _SHELL_QUOTED_RE.sub(" ", line))
+    return text.split(";")
+
+
+def _has_fi(line: str) -> bool:
+    """A closing ``fi`` keyword, anchored the same way as ``if``: ``_FI_RE.match`` on a command, not a search
+    through the raw line. ``echo "... fi"`` and ``x=$(fi_name)`` do not close the block."""
+    return any(_FI_RE.match(part) for part in _shell_commands(line))
+
+
+def _is_bare_fi(line: str) -> bool:
+    """Closing-line check, same match as the depth count: a ``fi`` keyword and nothing after it."""
+    m = _FI_RE.match(line)
+    return m is not None and line[m.end():].strip() == ""
 
 
 def _live_branches(script: str) -> str:
@@ -470,11 +492,11 @@ def _live_branches(script: str) -> str:
                 break
             if depth == 1 and _ELSE_RE.match(x):
                 split = i
-            depth += bool(_IF_RE.match(x)) - bool(_FI_RE.search(x))
+            depth += bool(_IF_RE.match(x)) - bool(_has_fi(x))
             if depth == 0:
                 end = i
                 break
-        if end is None or rest[end].strip() != "fi":
+        if end is None or not _is_bare_fi(rest[end]):
             out.append(line)
             continue
         cut = end if split is None else split
@@ -1187,6 +1209,10 @@ def _requirements_file_pinned(tree: Tree, path: str, seen: set[str] | None = Non
     return _requirements_pinned(tree.text(path), include)
 
 
+# How a lock says "this package is the directory …": uv's source keys, poetry's ``url``, pdm's and Pipfile's ``path``.
+_LOCK_PATH_KEY = r"""(?<![\w-])(?:editable|virtual|directory|path|url)["']?\s*[:=]\s*"""
+
+
 def check_deps_pinned(tree: Tree, ctx: Ctx) -> Result:
     files = _own(tree.files)
     dirs_with = lambda names: {str(PurePosixPath(f).parent) for f in files if PurePosixPath(f).name in names}
@@ -1195,18 +1221,34 @@ def check_deps_pinned(tree: Tree, ctx: Ctx) -> Result:
         p = PurePosixPath(d)
         return any(str(q) in locks for q in (p, *p.parents))
 
-    py_locks, node_locks = dirs_with(_PY_LOCKS), dirs_with(_NODE_LOCKS)
+    def py_locked(d: str) -> bool:
+        """A Python lock beside *d*'s manifest, or one above it that has *d* as a path: a workspace member or a path
+        dependency. Any other lock above holds what another project installs, even one that uses *d*'s name for a
+        package, an extra or a group. Raises :class:`Unreadable` when only an unread lock might name it."""
+        p, unread = PurePosixPath(d), None
+        for q in (p, *p.parents):
+            for f in (str(q / name) for name in _PY_LOCKS if tree.has(str(q / name))):
+                if q == p:
+                    return True
+                try:
+                    if re.search(_LOCK_PATH_KEY + rf"""["'](?:\./)?{re.escape(str(p.relative_to(q)))}/?["']""", tree.text(f)):
+                        return True
+                except Unreadable as exc:
+                    unread = unread or exc
+        if unread:
+            raise unread
+        return False
+
+    node_locks = dirs_with(_NODE_LOCKS)
     py_projects = dirs_with({"pyproject.toml", "setup.py", "setup.cfg"}) | {str(PurePosixPath(f).parent)
                                                                              for f in files if _REQ_RE.search(f)}
     node_projects = dirs_with({"package.json"})
     unpinned, unread, n = [], [], 0
     for d in sorted(py_projects):
         n += 1
-        if locked(d, py_locks):
-            continue
         reqs = [f for f in files if _REQ_RE.search(f) and str(PurePosixPath(f).parent) == d]
         try:
-            pinned = bool(reqs) and all(_requirements_file_pinned(tree, r) for r in reqs)
+            pinned = bool(reqs) and all(_requirements_file_pinned(tree, r) for r in reqs) or py_locked(d)
         except Unreadable as exc:
             unread.append(str(exc))
             continue
@@ -1553,7 +1595,8 @@ def merge_signal(result: dict[str, Any] | None) -> MergeSignal:
     """:func:`ci_merge_signal` on one repo's readiness result: every check in :data:`MERGE_SIGNAL_CHECKS`
     passed (CI exists, runs the tests, and is green on dev). An unknown or missing check is a no."""
     if not isinstance(result, dict) or not result.get("checks"):
-        return MergeSignal(False, str((result or {}).get("reason") or "no readiness result for this repo"))
+        reason = result.get("reason") if isinstance(result, dict) else None
+        return MergeSignal(False, str(reason or "no readiness result for this repo"))
     by_id = {c.get("id"): c for c in result["checks"] if isinstance(c, dict)}
     sha = str(result.get("dev_sha") or "")
     for cid in MERGE_SIGNAL_CHECKS:

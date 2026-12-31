@@ -45,7 +45,6 @@ _SETTERS = {"add_header", "add_unredirected_header", "setdefault"}
 _NOT_MOVED = "a call site not moved to auditor.http_credential yet (#1148)"
 # path → (hits, why). A stale entry fails, so the list only shrinks.
 ALLOWED: dict[str, tuple[int, str]] = {
-    "auditor/awaiting_evidence.py": (1, _NOT_MOVED),
     "auditor/bombadil.py": (1, _NOT_MOVED),
     "auditor/fixer_proxy.py": (1, _NOT_MOVED),
     "auditor/llm_client.py": (2, _NOT_MOVED),
@@ -57,7 +56,6 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "auditor/topology_public.py": (1, _NOT_MOVED),
     "conductor/llm.py": (2, _NOT_MOVED),
     "scripts/check_pack_awareness.py": (1, _NOT_MOVED),
-    "semantic/embedding_index.py": (1, _NOT_MOVED),
 }
 
 

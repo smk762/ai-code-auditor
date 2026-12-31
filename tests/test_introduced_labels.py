@@ -103,7 +103,8 @@ def test_the_item_shows_the_pr_the_code_and_escapes_the_finding(world) -> None:
 
 
 @pytest.mark.parametrize("scope", ["work", "admin", "read"])
-def test_no_agent_token_may_label(world, scope: str) -> None:
+def test_no_agent_token_may_label(world, set_limits, scope: str) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.5": "admin"}})  # an unlisted model gets no admin token
     out, api = world
     tok = agent_tokens.add("claude-code:claude-opus-5.5", scope)
     r = api.post("/audit/introduced-labels", headers={"X-API-Token": tok},

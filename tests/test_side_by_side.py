@@ -8,7 +8,8 @@ import json
 import subprocess
 import threading
 from collections import Counter
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -381,15 +382,28 @@ def test_three_sessions_fetch_commit_push_and_clean_up_in_one_checkout_at_once(t
         return next((s for s in ("fetch", "worktree add", "worktree remove", "push", "update-ref")
                      if " ".join(args).startswith(s)), "")
 
+    @contextmanager
+    def owned(key: Any, *, real: Any = pack_loop.repo_git_lock) -> Iterator[None]:
+        """The real lock, noting which thread holds it: a flock tried from outside says only that some thread does."""
+        with real(key):
+            turn.holds = True
+            try:
+                yield
+            finally:
+                turn.holds = False
+
     def watched(real: Any) -> Any:
         def git(cwd: Any, *args: str, **kw: Any) -> str:
             if step := shared(args):
                 [path] = (tmp_path / "locks").iterdir()
                 with path.open("a") as fh, seen:
                     steps[step] += 1
-                    with suppress(BlockingIOError):
-                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    # this thread is inside the lock until git returns, and the lock keeps everyone else out
+                    if not getattr(turn, "holds", False):
                         unlocked.append(step)
+                    else:
+                        with pytest.raises(BlockingIOError):
+                            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return real(cwd, *args, **kw)
         return git
 
@@ -413,6 +427,7 @@ def test_three_sessions_fetch_commit_push_and_clean_up_in_one_checkout_at_once(t
     monkeypatch.setattr(fix_loop, "AgentApi", lambda *_a: Server(RESOLVED))
     monkeypatch.setattr(fix_loop, "run_pack", partial(fix_loop.run_pack, pr=open_pr))
     monkeypatch.setattr(pack_loop, "pr_for", lambda _wt, branch, **_k: prs.get(branch, ""))
+    monkeypatch.setattr(pack_loop, "repo_git_lock", owned)
     monkeypatch.setattr(pack_loop, "_git", watched(pack_loop._git))
     monkeypatch.setattr(fix_loop, "_git", watched(fix_loop._git))
 
