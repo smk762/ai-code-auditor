@@ -11678,8 +11678,12 @@ export interface components {
              * @default
              */
             note: string;
-            /** Provider */
-            provider: string;
+            /**
+             * Provider
+             * @description a provider's account id; any other is refused (422)
+             * @enum {string}
+             */
+            provider: "anthropic" | "gemini" | "xai" | "openai" | "vertex" | "bedrock" | "azure" | "openrouter";
             /** Usd */
             usd: number;
         };

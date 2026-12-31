@@ -29693,6 +29693,17 @@
             "type": "string"
           },
           "provider": {
+            "description": "a provider's account id; any other is refused (422)",
+            "enum": [
+              "anthropic",
+              "gemini",
+              "xai",
+              "openai",
+              "vertex",
+              "bedrock",
+              "azure",
+              "openrouter"
+            ],
             "maxLength": 40,
             "minLength": 1,
             "title": "Provider",

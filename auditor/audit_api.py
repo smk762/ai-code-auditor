@@ -192,7 +192,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, governance_surfaces, limits, mcp_server
+from auditor import action_log, governance_surfaces, limits, mcp_server, providers
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
@@ -1891,7 +1891,8 @@ def post_agent_token_rotate(sha_prefix: str, body: _TokenRotate | None = None) -
 
 
 class _CreditReading(BaseModel):
-    provider: str = Field(min_length=1, max_length=40)
+    provider: str = Field(min_length=1, max_length=40, description="a provider's account id; any other is refused (422)",
+                          json_schema_extra={"enum": list(providers.BY_ID)})
     usd: float = Field(ge=0, allow_inf_nan=False)
     note: str = Field(default="", max_length=200)
 

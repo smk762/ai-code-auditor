@@ -19,6 +19,7 @@ from auditor.agent_pack import PACK_STATUSES
 from auditor.api_models import Shape, answers
 from auditor.api_models.search import SearchAnswer, SearchHit
 from auditor.audit_api import app
+from auditor.providers import BY_ID
 from scripts import ui_contract as script
 
 FIXTURES = script.ROOT / "web" / "fixtures"
@@ -115,6 +116,12 @@ def test_a_decision_request_names_the_statuses_its_answer_can_hold() -> None:
     """pack-ai-code-auditor-f897f218b9"""
     for asked, answered in (("_CycleDecision", "CycleDecided"), ("_ExtractionDecision", "ExtractionDecided")):
         assert _field(asked, "status").get("enum") == _field(answered, "decision")["enum"] == ["approved", "dismissed"]
+
+
+def test_the_credit_request_names_the_provider_accounts() -> None:
+    """pack-ai-code-auditor-5e451e7cbe, pack-ai-code-auditor-e9ac67f640: any string passed the contract, and the
+    server refuses all but these."""
+    assert _field("_CreditReading", "provider").get("enum") == list(BY_ID)
 
 
 class _Seeded(Shape):
