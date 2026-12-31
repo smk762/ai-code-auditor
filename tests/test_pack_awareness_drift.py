@@ -332,7 +332,9 @@ def test_a_refresh_leaves_a_block_the_repo_reworded_and_updates_an_older_generat
         "# Agent coding packs\n", "# Agent coding packs\n\nOnly when the user asks.\n\nNever fetch.\n\nThe steps are here.\n")
     pinned = older(agents).replace("https://<host>", "https://audit.example.com")
     short = pa.MARKER_START + "\nWork a pack only when the user asks. The process is in docs/.\n" + pa.MARKER_END + "\n"
-    for a, c in ((older(agents), own), (pinned, older(rule)), (short, older(rule))):
+    one_rule = older(rule).replace("# Agent coding packs\n", "# Agent coding packs\n\nOnly when the user asks.\n", 1)
+    assert one_rule != older(rule)
+    for a, c in ((older(agents), own), (pinned, older(rule)), (short, older(rule)), (older(agents), one_rule)):
         files, why = m.stub_files("argus-x", a, c)
         assert files == {} and "reworded" in why
 

@@ -188,12 +188,12 @@ def _recent(at: Any, now: datetime) -> bool:
 
 def gave_up(output_dir: str | Path, pack_id: str, agent: str, *, now: datetime | None = None) -> bool:
     """Whether *agent* (the asking token's) left stop feedback on the pack in the last :data:`HOLD_DAYS` days. A report that isn't a
-    verdict (``root_example``) doesn't count: it may come with a fix."""
+    verdict (``root_example``) doesn't count: it may come with a fix. Nor does a block that has ended."""
     from auditor import pack_feedback
 
     now = now or datetime.now(UTC)
     return bool(agent) and any(f.get("agent") == agent and f.get("category") in pack_feedback.STOP_CATEGORIES
-                               and _recent(f.get("at"), now) for f in pack_feedback.for_pack(output_dir, pack_id))
+                               and _recent(f.get("at"), now) for f in pack_feedback.standing(output_dir, pack_id, now=now))
 
 
 def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip: list[str] | None = None,

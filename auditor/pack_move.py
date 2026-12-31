@@ -79,7 +79,7 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
             Finding(
                 id=f"{re.sub(r'[^a-z0-9]+', '-', owner_repo.lower()).strip('-')}-{digest}",
                 type=str(said.get("finding_type") or ""), severity=str(pack.priority.get("severity") or "MEDIUM"),
-                repo=owner_repo, file_path=str(known[owner_repo] / rel) if rel else "", line=int(lines.split("-", 1)[0]) if lines else (1 if rel else 0),
+                repo=owner_repo, file_path=str(known[owner_repo] / rel) if rel else "", line=int(lines.split("-", 1)[0]) if lines else 0,
                 title=str(said.get("title") or ""),
                 description=f"{said.get('description') or ''}\n\nFound in {source_repo} at "
                             f"{_relative(loc.get('file_path'), pack.repo.get('path')) or 'no file'} ({pack_id}). "
@@ -91,6 +91,8 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
             # no scan of the owner reports this wording again, so a scan kind would be closed as "not rescanned"
             kind=pack.kind if pack.kind in TTL_KINDS else "diff_audit",
             public_base_url=public_base_url)
+        if not lines:  # the file's first lines are nobody's citation: GC would close the pack when they change
+            new.location["code_snippet"] = ""
         new.provenance["moved_from"] = pack_id
         keeper = new.work_item_id
         gone = (None, "obsolete")  # nobody's work: a move opens it (again), or GC would close this pack straight after

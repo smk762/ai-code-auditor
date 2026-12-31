@@ -90,7 +90,8 @@ def _own_wording(current: str | None, new: str) -> bool:
     if _PINNED_HOST.search(current):
         return True
     theirs, ours = ({ln for ln in text.splitlines() if ln.strip()} for text in (current, new))
-    return max(len(theirs - ours), len(ours - theirs)) > _OLD_STUB_LINES  # lines added, or generated ones dropped
+    added, dropped = len(theirs - ours), len(ours - theirs)
+    return added != dropped or added > _OLD_STUB_LINES  # an older stub words the same lines differently, none more or less
 
 
 def stub_files(repo: str, agents: str | None, rule: str | None) -> tuple[dict[str, str], str]:

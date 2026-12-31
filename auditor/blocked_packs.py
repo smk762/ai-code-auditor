@@ -6,7 +6,8 @@ those already merged, and no repo that owned a fix had been told. :mod:`auditor.
 owns its fix. For one that does wait for something, two things here:
 
 * :func:`refresh` reads, once a night, which of the PRs and issues that blocked packs name have closed.
-  :func:`auditor.pack_feedback.lapsed` ends a block by that, or by age when the report names none.
+  :func:`auditor.pack_feedback.lapsed` ends a block by that, or by age when the report names none or GitHub has no
+  such PR or issue.
 * :func:`expiry_from` keeps the 30-day expiry from closing a pack while it is blocked, and gives it the whole time
   again after. Feedback can keep a pack open that way. It never closes one.
 """
@@ -16,7 +17,7 @@ import json
 import logging
 import subprocess
 from collections.abc import Callable, Iterable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -29,27 +30,49 @@ logger = logging.getLogger(__name__)
 MOVABLE = frozenset({"open", "unverified", "claimed", "in_progress"})  # a pack somebody may still work
 
 
-def _latest(output_dir: str | Path, pack_ids: Iterable[str] | None = None) -> dict[str, dict[str, Any]]:
-    """Each pack's latest verdict, where it is ``blocked_on_repo``, lapsed or not."""
-    root = Path(output_dir) / pack_feedback.DIR_NAME
-    if pack_ids is None:
-        logs = [pack_feedback.verdicts(pack_feedback.read_log(p)) for p in (sorted(root.glob("*.jsonl")) if root.is_dir() else [])]
-        found = {str(log[-1].get("pack_id") or ""): log[-1] for log in logs if log}
-    else:
-        found = {pid: log[-1] for pid in pack_ids
-                 if (log := pack_feedback.verdicts(pack_feedback.for_pack(output_dir, pid)))}
-    return {pid: e for pid, e in found.items() if e.get("category") == "blocked_on_repo"}
+def _blocks(entries: list[dict[str, Any]]) -> list[tuple[dict[str, Any], datetime | None]]:
+    """The ``blocked_on_repo`` reports among a pack's *entries*, each with when a later verdict replaced it."""
+    said = pack_feedback.verdicts(entries)
+    return [(e, when(said[i + 1].get("at")) if i + 1 < len(said) else None)
+            for i, e in enumerate(said) if e.get("category") == "blocked_on_repo"]
 
 
 def expiry_from(output_dir: str | Path, *, now: datetime) -> dict[str, datetime]:
-    """When each pack ever left blocked may start to expire: *now* while it is still blocked, else when that ended."""
+    """When each pack ever left blocked may start to expire: *now* while it is still blocked, else when its last block
+    ended or a later verdict replaced it. A report whose time can't be read holds nothing back."""
     closed = pack_feedback.closed_refs(output_dir)
-    return {pid: pack_feedback.lapsed(e, closed, now=now) or now for pid, e in _latest(output_dir).items()}
+    root = Path(output_dir) / pack_feedback.DIR_NAME
+    found: dict[str, datetime] = {}
+    for path in sorted(root.glob("*.jsonl")) if root.is_dir() else []:
+        for e, replaced in _blocks(pack_feedback.read_log(path)):
+            if when(e.get("at")) is None:
+                continue
+            pid, end = str(e.get("pack_id") or ""), pack_feedback.lapsed(e, closed, now=now) or now
+            end = min(end, replaced) if replaced else end
+            found[pid] = max(end, found.get(pid, end))
+    return found
+
+
+def _named(output_dir: Path, pack_ids: Iterable[str]) -> dict[str, datetime | None]:
+    """Every PR and issue a block of these packs names, and when it was last named. Replaced reports count too:
+    :func:`pack_feedback.standing` still reads them."""
+    named: dict[str, datetime | None] = {}
+    for pid in pack_ids:
+        for e, _ in _blocks(pack_feedback.for_pack(output_dir, pid)):
+            if url := str(e.get("blocked_on") or ""):
+                at, last = when(e.get("at")), named.get(url)
+                named[url] = max(at, last) if at and last else at or last
+    return named
+
+
+def _missing(exc: Exception) -> bool:
+    """Whether ``gh`` said GitHub has no such PR or issue (or none this login may see), not that the read failed."""
+    return isinstance(exc, subprocess.CalledProcessError) and "HTTP 404" in str(exc.stderr or "")
 
 
 def refresh(output_dir: str | Path, *, api: Api = gh_api, now: datetime | None = None) -> dict[str, Any]:
     """Read the state of every PR and issue an open pack's block names, and keep those that closed and when. One that
-    can't be read keeps what was last known."""
+    can't be read keeps what was last known; one GitHub doesn't have ends its block by age, as if it named none."""
     from auditor import work
 
     now = now or datetime.now(timezone.utc)
@@ -58,8 +81,8 @@ def refresh(output_dir: str | Path, *, api: Api = gh_api, now: datetime | None =
     before = pack_feedback.closed_refs(out)
     closed: dict[str, str] = {}
     unread: list[str] = []
-    urls = {str(e.get("blocked_on") or "") for e in _latest(out, ids).values()} - {""}
-    for url in sorted(urls):
+    named = _named(out, ids)
+    for url, named_at in sorted(named.items(), key=lambda kv: kv[0]):
         try:
             ref = pack_feedback.clean_blocked_on(url)
             owner, repo, kind, number = ref.removeprefix("https://github.com/").split("/")
@@ -70,11 +93,13 @@ def refresh(output_dir: str | Path, *, api: Api = gh_api, now: datetime | None =
             unread.append(url)
             if url in before:
                 closed[url] = before[url].isoformat()
+            elif _missing(exc) and named_at and (end := named_at + timedelta(days=pack_feedback.RECHECK_DAYS)) <= now:
+                closed[url] = end.isoformat()
             continue
         if row.get("state") == "closed":
             closed[url] = (when(row.get("closed_at")) or now).isoformat()
     atomic_write_text(out / pack_feedback.REFS_NAME, json.dumps({"at": now.isoformat(), "closed": closed}, indent=1))
-    return {"named": len(urls), "closed": len(closed), "unread": unread}
+    return {"named": len(named), "closed": len(closed), "unread": unread}
 
 
 def run_quietly(output_dir: str | Path, *, run: Callable[..., dict[str, Any]] = refresh) -> dict[str, Any]:

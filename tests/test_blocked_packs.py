@@ -256,3 +256,64 @@ def test_a_failed_refresh_never_fails_the_night(tmp_path: Path) -> None:
         raise RuntimeError("no gh")
 
     assert blocked_packs.run_quietly(tmp_path, run=boom) == {"error": "no gh"}
+
+
+def _say(out: Path, pid: str, days: float, category: str = "blocked_on_repo", **kw) -> None:
+    pack_feedback.record(out, pid, category=category, message=MSG, **kw)
+    _age(out, pid, days)
+
+
+def test_a_replaced_block_still_ends_when_its_pr_closes(suite) -> None:
+    """The loop and the triage list read every report, so the PR an older one names is read each night too."""
+    out, _ = suite
+    _say(out, "pack-one", 5, blocked_on=PR)
+    _say(out, "pack-one", 1, "unclear")
+    for _ in range(2):  # and what is known of it is kept on later nights
+        assert blocked_packs.refresh(out, api=_api("closed", "2026-12-29T00:00:00Z"), now=NOW)["closed"] == 1
+        assert [f["category"] for f in pack_feedback.standing(out, "pack-one", now=NOW)] == ["unclear"]
+
+
+def test_a_replaced_block_still_gave_the_pack_its_time_again(suite) -> None:
+    out, _ = suite
+    _say(out, "pack-one", 40, blocked_on=PR)
+    _say(out, "pack-one", 2, "unclear")
+    assert blocked_packs.expiry_from(out, now=NOW) == {"pack-one": NOW - timedelta(days=2)}
+
+
+def test_a_report_with_no_readable_time_holds_no_expiry_back(suite) -> None:
+    out, _ = suite
+    _say(out, "pack-one", 1)
+    log = out / pack_feedback.DIR_NAME / "pack-one.jsonl"
+    log.write_text(json.dumps({**json.loads(log.read_text(encoding="utf-8")), "at": "not a time"}) + "\n", encoding="utf-8")
+    assert blocked_packs.expiry_from(out, now=NOW) == {}
+
+
+@pytest.mark.parametrize("days, blocked", [(5, True), (15, False)])
+def test_a_block_on_a_pr_github_does_not_have_ends_by_age(suite, days: float, blocked: bool) -> None:
+    out, _ = suite
+    _say(out, "pack-one", days, blocked_on=PR)
+
+    def gone(path: str, jq: str) -> list[dict]:
+        raise subprocess.CalledProcessError(1, "gh", stderr="gh: Not Found (HTTP 404)")
+
+    for _ in range(2):
+        assert blocked_packs.refresh(out, api=gone, now=NOW)["unread"] == [PR]
+        assert bool(pack_feedback.blocked_on_repo(out, "pack-one", now=NOW)) is blocked
+
+
+def test_a_move_that_names_no_line_cites_no_code(suite) -> None:
+    """The file's first lines would be read as the cited ones, and GC closes a pack whose cited lines change."""
+    out, _ = suite
+    there = load_pack(out, _move(suite, path="src/server.py")["moved_to"]) or {}
+    assert there["location"]["file_path"].endswith("src/server.py")
+    assert not there["location"]["line"] and not there["location"]["code_snippet"]
+
+
+def test_an_agents_own_block_stops_holding_the_pack_once_it_ended(suite) -> None:
+    from auditor import clear_packs
+
+    out, _ = suite
+    _say(out, "pack-one", 5, blocked_on=PR, agent="a:b")
+    assert clear_packs.gave_up(out, "pack-one", "a:b", now=NOW)
+    blocked_packs.refresh(out, api=_api("closed", "2026-12-30T00:00:00Z"), now=NOW)
+    assert not clear_packs.gave_up(out, "pack-one", "a:b", now=NOW)
