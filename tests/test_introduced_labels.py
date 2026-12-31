@@ -397,3 +397,18 @@ def test_a_failed_git_prefix_is_not_an_empty_offset(tmp_path: Path, monkeypatch)
     (c,) = TestClient(audit_api.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
     assert "WRONG" not in c["code"] and snippet in c["code"]
     assert c["code_from"] == "the pack (read at detection)" and c["pr_number"] is None
+
+
+def test_the_page_hides_a_host_directory_named_like_the_repo(world) -> None:
+    """A host directory above the mirror with the repo's name: the page used to show the path from there on. The
+    repo's last directory counts, so a package named after its repo loses that part rather than leak the host's."""
+    out, api = world
+    index = out / "agent_packs" / "INDEX.json"
+    d = json.loads(index.read_text())
+    d["packs"][0]["file_path"] = "/srv/demo/mirrors/demo/src/a.py"
+    index.write_text(json.dumps(d))  # not under the pack's own repo path, so only the repo's name places it
+    (c,) = api.get("/audit/introduced-labels.json").json()["items"]
+    assert c["file"] == "src/a.py"
+    assert il.shown_file("/srv/mirrors/demo/demo/a.py", "demo", "") == "a.py"
+    # a sibling directory that only starts like the repo path isn't under it
+    assert il.shown_file("/srv/mirrors/demo-host/a.py", "demo", "/srv/mirrors/demo") == "a.py"

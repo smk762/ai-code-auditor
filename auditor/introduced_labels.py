@@ -352,13 +352,15 @@ def origin_of(entry: dict[str, Any], output_dir: str | Path, pack: dict[str, Any
 
 def shown_file(mirror_path: str, repo: str, repo_root: str) -> str:
     """The item's file as the page shows it, relative to its repo. The page is public, so a host path never shows:
-    without the pack's repo path, the part after the repo's own directory name, else the file name alone."""
-    if repo_root and mirror_path.startswith(repo_root):
-        return mirror_path[len(repo_root):].lstrip("/")
+    without the pack's repo path, the part after the last directory named like the repo (a host directory above it
+    can have that name too), else the file name alone."""
+    path = Path(mirror_path)
+    if repo_root and path.is_relative_to(repo_root):
+        return path.relative_to(repo_root).as_posix()
     marker = f"/{repo}/"
     if repo and marker in mirror_path:
-        return mirror_path.split(marker, 1)[1]
-    return Path(mirror_path).name
+        return mirror_path.rsplit(marker, 1)[1]
+    return path.name
 
 
 # --- the page's queue ---------------------------------------------------------------------------------------------
