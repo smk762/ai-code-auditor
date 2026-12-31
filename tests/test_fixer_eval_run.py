@@ -276,3 +276,9 @@ def test_pilot_per_run_reads_a_ledger_whose_path_has_uri_characters(tmp_path: Pa
     monkeypatch.setattr(fr.stats, "load", lambda path: [{"run": "run-1"}])
     assert fr.pilot_per_run(ledger, tmp_path / "pilot.jsonl") == [0.25]
     assert not (tmp_path / "led").exists()  # the read-only open did not reach for a different file
+
+
+def test_scale_refuses_a_pilot_with_a_zero_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fr, "model_rates", lambda model: (0.0, 0.0) if model == fr.PILOT_MODEL else (1.0, 2.0))
+    with pytest.raises(SystemExit, match="don't scale alike"):
+        fr.scale("claude-sonnet-5-6")

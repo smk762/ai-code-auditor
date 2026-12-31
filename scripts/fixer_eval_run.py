@@ -80,7 +80,7 @@ def pilot_per_run(ledger_db: Path, pilot: Path) -> list[float]:
 def scale(model: str) -> float:
     """*model*'s list price against the pilot model's; input and output must scale alike for this to hold."""
     (pi, po), (mi, mo) = model_rates(PILOT_MODEL), model_rates(model)
-    if abs(mi / pi - mo / po) > 1e-9:
+    if not pi or not po or abs(mi / pi - mo / po) > 1e-9:
         raise SystemExit(f"{model}: input and output prices don't scale alike, so the pilot can't price it")
     return mo / po
 
