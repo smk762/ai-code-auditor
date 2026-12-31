@@ -1854,6 +1854,25 @@ def test_a_pr_closed_without_merging_is_recorded_closed_not_merged(tmp_path, mon
     assert json.loads((out / "pack_loop" / "prs.json").read_text())[_url(91)]["state"] == "closed"
 
 
+def test_a_pr_already_closed_by_someone_else_is_recorded_closed_without_a_close_call(tmp_path, monkeypatch) -> None:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    _seed_pack(out, PACK_LOW, status="resolved")
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({_url(91): {
+        "pack_id": PACK_LOW, "repo": "demo", "checkout": str(tmp_path), "model": "claude-haiku-5-5",
+        "fixes": pack_loop.MAX_CI_FIXES, "state": "red", "needs_human": False}}), encoding="utf-8")
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: pytest.fail("a closed PR needs nobody"))
+    closed: list[str] = []
+    res = pack_loop.ci_pass(
+        out, binary="claude", per_pack_usd=3.0, budget_left=lambda *_a: 10.0,
+        view=lambda _u: _red_view(state="CLOSED"),
+        fixer=lambda *_a, **_k: pytest.fail("no session"), close_pr=lambda u, *_a: closed.append(u) or True,
+        routing_cfg=_routing_cfg(), sync=lambda _r: "")
+    assert closed == []
+    assert all(r.state != "merged" for r in res)
+    assert json.loads((out / "pack_loop" / "prs.json").read_text())[_url(91)]["state"] == "closed"
+
+
 @pytest.mark.parametrize("state, result", [("merged", "ended"), ("closed", "ended"), ("", "ended")])
 def test_awaiting_evidence_leaves_a_pr_that_merged_during_its_run(tmp_path, state, result) -> None:
     """The list is read once at the start; a PR merged since compares as an empty diff."""

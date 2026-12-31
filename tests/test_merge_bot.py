@@ -275,6 +275,29 @@ def test_the_api_client_sends_the_agents_own_token_only_where_asked_and_reads_a_
         merge_bot.api("file:///etc")
 
 
+def test_oversized_api_response_and_refusal_are_unanswered(monkeypatch) -> None:
+    import io
+    import urllib.error
+
+    oversized = b'{"x": "' + (b"a" * merge_bot.MAX_RESPONSE_BYTES) + b'"}'
+
+    def urlopen_ok(_req, timeout):
+        return io.BytesIO(oversized)
+
+    monkeypatch.setattr("auditor.http_open.urlopen", urlopen_ok)
+    with pytest.raises(merge_bot.Unanswered):
+        merge_bot.api("http://audit.example")("GET", "/x", None, "")
+
+    def urlopen_409(req, timeout):
+        raise urllib.error.HTTPError(
+            req.full_url, 409, "no", {}, io.BytesIO(b'{"detail": ' + oversized + b"}")
+        )
+
+    monkeypatch.setattr("auditor.http_open.urlopen", urlopen_409)
+    with pytest.raises(merge_bot.Unanswered):
+        merge_bot.api("http://audit.example")("POST", "/y", {"a": 1}, "")
+
+
 # ── a PR the route refused because dev moved next to it (auditor/dev_moved.py) ──────────────────────────────────
 
 class MovedServer(Server):
