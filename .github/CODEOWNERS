@@ -103,6 +103,7 @@ guard_seeds.yaml @smk762
 /auditor/change_kinds.py @smk762
 /auditor/finding_match.py @smk762
 /config/models.yaml @smk762
+/config/comparisons.yaml @smk762
 /auditor/model_registry.py @smk762
 /config/limits.yaml @smk762
 agents.yaml @smk762

@@ -108,7 +108,9 @@ class FakeHub:
         self.pinned.append(f"{base}...{sha}")
         if sha == TEST_MERGE:
             return dict(self.on_dev or {"diff": self.world["diff"], "files": None})
-        return dict(self.change or {"diff": self.world["diff"], "files": self.world.get("files")})
+        if self.change is not None:  # a pinned empty change is still the change: only None means the world's diff
+            return dict(self.change)
+        return {"diff": self.world["diff"], "files": self.world.get("files")}
 
     def tip(self, slug: str, branch: str) -> str:
         return self.dev if branch == "dev" else ""
@@ -499,8 +501,10 @@ def test_the_ci_rollup_is_read_for_the_exact_head(world, monkeypatch) -> None:
 
 def test_every_refusal_code_is_a_listed_condition() -> None:
     src = Path(server_merge.__file__).read_text(encoding="utf-8")
-    codes = set(re.findall(r'refuse\(\s*"([a-z_]+)"', src)) | set(re.findall(r'"([a-z_]+)" if m is False else', src))
+    codes = (set(re.findall(r"""refuse\(\s*["']([a-z_]+)["']""", src))
+             | set(re.findall(r"""["']([a-z_]+)["'] if m is False else""", src)))
     codes |= {"mergeable_unknown"}
+    assert {"pr_unreadable", "not_open", "head_moved"} <= codes, "the scan found too few refusal codes to mean anything"
     assert codes <= set(server_merge.CONDITIONS), codes - set(server_merge.CONDITIONS)
 
 
@@ -1046,9 +1050,11 @@ def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> N
                                   "auditor/agent_tokens.py", "auditor/github_auth.py",
                                   "config/models.yaml", "auditor/model_registry.py", "config/limits.yaml",
                                   "auditor/merge_app.py", "auditor/merge_enforcement.py"])
-def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str) -> None:
+def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str, tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)  # the paths are the repo's, so the check must not depend on where pytest was started
     assert autonomy.policy_reason([path])
-    assert Path(path).is_file()
+    assert (Path(__file__).resolve().parents[1] / path).is_file()
 
 
 # ── logging, and no secret anywhere ──────────────────────────────────────────
@@ -1117,9 +1123,9 @@ class ReadHub:
     def get(self, path: str) -> tuple[int, object]:
         self.requests.append(("GET", path))
         self.paths.append(path)
-        for prefix, ans in self.answers.items():
-            if path.startswith(prefix):
-                return ans
+        hits = [p for p in self.answers if path.startswith(p)]  # the longest prefix wins, whatever the order
+        if hits:
+            return self.answers[max(hits, key=len)]
         return 404, {}
 
 
@@ -1185,6 +1191,13 @@ def test_the_real_hub_keeps_github_s_error_body_so_a_ruleset_only_dev_reads_as_k
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_read_fake_answers_a_longer_path_with_its_own_answer_whatever_the_order() -> None:
+    hub = ReadHub({"/repos/o/a/branches/dev": (200, {"short": True}),
+                   "/repos/o/a/branches/dev/protection": (403, {"long": True})})  # the shorter prefix is first
+    assert hub.get("/repos/o/a/branches/dev/protection") == (403, {"long": True})
+    assert hub.get("/repos/o/a/branches/dev") == (200, {"short": True})
 
 
 def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path: Path) -> None:
@@ -1615,6 +1628,11 @@ def test_what_github_says_dev_changed_names_both_sides_of_a_rename_and_never_a_c
     assert hub.test_merge("o/d", 7) == ("", [])
 
 
+def test_a_pinned_empty_change_is_read_as_empty_not_as_the_world_diff(world) -> None:
+    world["hub"].change = {}  # GitHub pinned to the head says there is no change: it must not become the world's diff
+    _refused(world, "diff_not_head")
+
+
 @pytest.mark.parametrize("pinned", [{"diff": "", "files": None}, RuntimeError("compare failed")])
 def test_a_change_that_cant_be_pinned_to_the_head_refuses(world, pinned, monkeypatch) -> None:
     if isinstance(pinned, Exception):
@@ -1770,10 +1788,11 @@ def test_a_minted_token_and_the_key_appear_in_no_log_and_no_reason(app_world, mo
 
     merge_app.reset()
     _refused(app_world, "merge_credential_failed")
-    key_line = app_world["pem"].splitlines()[1]
+    key_lines = [ln for ln in app_world["pem"].splitlines()[1:-1] if ln]  # every line of the key's body, not one
     text = (json.dumps(body) + server_merge.log_path(app_world["out"]).read_text()
             + Path(action_log.log_path()).read_text() + caplog.text)
-    assert APP_TOKEN not in text and key_line not in text and "PRIVATE KEY" not in text
+    assert APP_TOKEN not in text and "PRIVATE KEY" not in text
+    assert not any(ln in text for ln in key_lines)
     assert "[redacted]" in json.dumps(body)
 
 

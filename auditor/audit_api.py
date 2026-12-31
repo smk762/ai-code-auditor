@@ -192,7 +192,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, governance_surfaces, limits, mcp_server
+from auditor import action_log, governance_surfaces, limits, mcp_server, providers
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
@@ -203,10 +203,11 @@ from auditor.api_models.packs import StatusSaved
 from auditor.api_models.review import PrReport
 from auditor.api_models.search import SearchAnswer
 from auditor.api_models.spend import Account
-from auditor.api_models.structure import CycleDecided, DecisionWithdrawn, ExtractionDecided
+from auditor.api_models.structure import CycleDecided, DecisionStatus, DecisionWithdrawn, ExtractionDecided
 from auditor.api_models.trust import GrantRevoked, MergeGrant, MergeGrants, TagGrant, TagGrants
 from auditor.api_models.wiki import AskAnswer, AskRefused, RegenerateStarted, ReportedBug
-from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
+from auditor.agent_pack import (
+    BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY, PackStatus)
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.locks import release_lock
@@ -1526,8 +1527,8 @@ def post_wiki_report(repo: str, request: _ReportRequest) -> JSONResponse:
 
 
 class _ExtractionDecision(BaseModel):
-    status: str  # approved | dismissed
-    target_repo: str = "argus-cortex"
+    status: DecisionStatus
+    target_repo: str = Field(default="", description="where the shared code goes; required to approve")
     target_module: str = ""
     units: list[str] | None = None  # repo:path:symbol keys; None = the suggested copies
     note: str = ""
@@ -1589,7 +1590,7 @@ def delete_extraction_decision(candidate_id: str) -> JSONResponse:
 
 
 class _CycleDecision(BaseModel):
-    status: str  # approved | dismissed
+    status: DecisionStatus
     note: str = ""  # what to move; required to approve
 
 
@@ -1890,7 +1891,8 @@ def post_agent_token_rotate(sha_prefix: str, body: _TokenRotate | None = None) -
 
 
 class _CreditReading(BaseModel):
-    provider: str = Field(min_length=1, max_length=40)
+    provider: str = Field(min_length=1, max_length=40, description="a provider's account id; any other is refused (422)",
+                          json_schema_extra={"enum": list(providers.BY_ID)})
     usd: float = Field(ge=0, allow_inf_nan=False)
     note: str = Field(default="", max_length=200)
 
@@ -4990,7 +4992,7 @@ SHARED_TOKEN_CLAIM_REFUSED = ("a pack is claimed only with an agent's own token:
 
 
 class _PackStatusRequest(BaseModel):
-    status: Literal["open", "claimed", "in_progress", "unverified", "resolved", "wontfix", "obsolete"]
+    status: PackStatus
     note: str = ""
     # Compare-and-set: apply only if the pack is currently in one of these (else 409).
     expect_status: list[str] | None = None
