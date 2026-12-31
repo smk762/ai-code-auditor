@@ -2440,11 +2440,13 @@ def _fit(text: str, limit: int) -> str:
     of them: they are the verdict, and :func:`_refused_first` reads pytest's."""
     if len(text) <= limit:
         return text
+    if limit <= 0:
+        return ""
     m = _VERDICT_RE.match(text)
-    if m is None:
+    if m is None or limit < 3:
         return text[-limit:]
     head = m[0][:-1][:limit // 2] + "\n"
-    return head + text[m.end():][-max(limit - len(head), 1):]
+    return head + text[m.end():][-(limit - len(head)):]
 
 
 def _shares(lengths: list[int], limit: int) -> list[int]:
