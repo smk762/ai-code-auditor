@@ -267,13 +267,23 @@ def test_the_api_client_sends_the_agents_own_token_only_where_asked_and_reads_a_
 
     monkeypatch.setattr("auditor.http_open.urlopen", urlopen)
     monkeypatch.setattr("auditor.agent_tokens.session_token", lambda agent: f"tok-{agent}")
-    call = merge_bot.api("http://audit.example")
+    call = merge_bot.api("https://audit.example")
     assert call("GET", "/x", None, "") == {"route": {}}
     assert call("POST", "/y", {"a": 1}, GROK) == {"merged": False, "reasons": ["r"]}
     assert [r.get_header("X-api-token") for r in sent] == [None, f"tok-{GROK}"]
     assert sent[0].get_header("X-audit-origin") == "merge-bot"
     with pytest.raises(ValueError):
         merge_bot.api("file:///etc")
+
+
+def test_the_api_client_sends_no_token_over_plain_http_to_another_host(monkeypatch) -> None:
+    sent: list = []
+    monkeypatch.setattr("auditor.http_open.urlopen", lambda req, timeout: sent.append(req))
+    monkeypatch.setattr("auditor.agent_tokens.session_token", lambda agent: f"tok-{agent}")
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    with pytest.raises(ValueError, match="ARGUS_PLAIN_HTTP_KEY_HOSTS"):
+        merge_bot.api("http://audit.example")("POST", "/y", {"a": 1}, GROK)
+    assert sent == []
 
 
 def test_oversized_api_response_and_refusal_are_unanswered(monkeypatch) -> None:

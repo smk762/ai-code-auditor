@@ -116,12 +116,6 @@
   },
   {
    "rule": "credential-plain-http",
-   "path": "auditor/merge_bot.py",
-   "text": "headers[\"X-API-Token\"] = agent_tokens.session_token(agent)",
-   "count": 1
-  },
-  {
-   "rule": "credential-plain-http",
    "path": "auditor/pack_loop.py",
    "text": "headers={\"Content-Type\": \"application/json\", \"X-API-Token\": self.token,",
    "count": 1
