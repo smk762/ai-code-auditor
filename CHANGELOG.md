@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Stranded work:** a `git` command pointed at another checkout after other global options (`git --no-pager -C …`),
+  or through `GIT_DIR` / `GIT_WORK_TREE`, is no longer read as touching the shared checkout's files.
 - **Security scanners:** a scanner that stops with an error but still leaves a report (semgrep on a broken rule) now
   makes the night's scan incomplete and is named in it. It used to read as clean. What it did find is kept.
 - **Stranded work:** a command that moved elsewhere with `pushd`, `git --git-dir`/`--work-tree` or `git -c … -C` no
