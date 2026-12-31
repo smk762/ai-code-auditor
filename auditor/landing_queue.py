@@ -168,7 +168,7 @@ def owned(codeowners: str, path: str) -> bool:
             continue
         pattern, owners = words[0], words[1:]
         if set(pattern) & set("*?[\\") or ("/" in pattern and not pattern.startswith("/")):
-            hit = hit or bool(owners)
+            hit = bool(owners)
         elif "/" not in pattern:
             hit = bool(owners) if pattern in path.split("/") else hit
         elif f"/{path}" == pattern or f"/{path}".startswith(pattern.rstrip("/") + "/"):
