@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A validation slot for every repo:** when `validate.max_concurrent` validations run, one more still starts for a repo
+  that has none running, up to `validate.repo_floor_slots` (4 here, 0 by default). One repo's burst no longer keeps the
+  others waiting. Both limits now apply without an API restart.
 - **PRs merged on an agent's rank go through the landing queue (#2660):** where the queue takes a repo's PRs (`by_rank` in
   `config/landing_queue.yaml`, on for this repo), `POST /audit/autonomy/merge` no longer merges a PR that meets every
   condition: it answers 202 with `outcome: queued`, and the queue tests the PR with the others on current `dev`, asks the

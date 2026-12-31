@@ -160,7 +160,6 @@ def test_validations_over_the_cap_get_429_not_a_queue(monkeypatch, set_limits) -
     import threading
 
     set_limits({"validate.max_concurrent": 1})
-    monkeypatch.setattr(audit_api, "_validate_slots", None)
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
     started, release = threading.Event(), threading.Event()
 
