@@ -6,6 +6,7 @@ import pytest
 
 from conductor.briefing import render_speakable_markdown
 from conductor.publish import count_words
+from conductor.scanner_failures import repeated_scanners
 from conductor.schemas import DecisionNeeded, FindingsSummary, MithrandirStatus, RestWindowInfo, TopFinding
 from conductor.wrapup import build_status
 
@@ -54,3 +55,12 @@ def test_short_decisions_are_said_whole() -> None:
 def test_a_very_long_finding_title_gives_way_to_the_window() -> None:
     said = render_speakable_markdown(_status(top="word " * 300))
     assert count_words(said) <= LIMIT and said.endswith(TAIL)
+
+
+def test_decisions_are_announced_when_the_rest_leaves_them_no_room() -> None:
+    status = _status("Repo path missing for argus-ci")
+    status.scanner_errors = [f"argus-ci: unexpected failure {name}" for name in (a + b for a in "abc" for b in "abcdefghijklmnop")]
+    status.scanner_repeated = repeated_scanners(status.scanner_errors, status.scanner_errors)
+    said = render_speakable_markdown(status)
+    assert count_words(said) <= LIMIT
+    assert said.endswith(f"Decisions are waiting. More is on the night page. {TAIL}")

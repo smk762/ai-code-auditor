@@ -307,9 +307,10 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         "Check it against the current code. If it is wrong or blocked, say why with "
         f"POST {base}/audit/packs/<id>/feedback with JSON {{\"category\": \"<{'|'.join(pack_feedback.STOP_CATEGORIES)}>\", "
         "\"message\": \"<what you saw and tried, 10+ characters>\", \"agent\": \"<tool>:<model>\"} (blocked_on_repo when the "
-        "fix lives in another repo: name it, and add \"blocked_on\": \"<URL>\" of the PR or issue there that "
-        "unblocks this pack, when there is one), then set status \"wontfix\" (wrong) or back to \"open\" "
-        "(blocked) with a note, and move on. If it is already fixed on dev, prove it: validate_patch with the fixing "
+        "fix waits on a PR or issue: add \"blocked_on\": \"<URL>\" of it, or \"owner_repo\" when there is none), then set status \"wontfix\" (wrong) or back to \"open\" "
+        "(blocked) with a note, and move on. If the finding is real but its fix lives in another repo scanned here, hand it "
+        f"over: POST {base}/audit/packs/<id>/move with {{\"owner_repo\": \"<repo>\", \"path\": \"<path:line there, if known>\", "
+        "\"reason\": \"<why there, 20+ characters>\"}. That closes this pack, so set no status. If it is already fixed on dev, prove it: validate_patch with the fixing "
         "commit's diff as the patch and \"base_ref\" set to that commit's parent. Never set \"resolved\" yourself: "
         "the API refuses it, because a pack resolves only with evidence.",
         "Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all. If the flagged code "
