@@ -17,6 +17,7 @@ import shutil
 import sys
 from datetime import datetime, timezone
 from html import escape
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote
 
@@ -50,6 +51,29 @@ def e(text: object) -> str:
 def md(text: object) -> str:
     """Escaped text with its `code` spans as <code>, the only markup the packs' prose uses."""
     return re.sub(r"`([^`\n]+)`", r"<code>\1</code>", e(text))
+
+
+class _InlineCode(HTMLParser):
+    """Collects what the CSP in ``_headers`` blocks. Parsed, not matched: a tag or attribute counts however it is
+    cased or quoted, and page text that only shows markup doesn't."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        names = [name for name, _ in attrs]
+        if tag == "style" or (tag == "script" and "src" not in names):
+            self.found.append(f"<{tag}>")
+        self.found += [f"{n}= on <{tag}>" for n in names if n == "style" or n.startswith("on")]
+
+
+def inline_code(html: str) -> list[str]:
+    """Each inline style, script or event handler in *html*, in order."""
+    parser = _InlineCode()
+    parser.feed(html)
+    parser.close()
+    return parser.found
 
 
 def when(iso: str, with_date: bool = True) -> str:
@@ -434,9 +458,8 @@ def build(out: Path, tape: dict) -> None:
         "  Permissions-Policy: camera=(), microphone=(), geolocation=()\n",
         encoding="utf-8")
     for f in out.rglob("*.html"):  # a page with inline style or script would break under the CSP
-        text = f.read_text(encoding="utf-8")
-        if re.search(r"<style|style=\"|<script>(?!</script>)|<script(?![^>]*\bsrc=)", text):
-            raise SystemExit(f"{f.relative_to(out)} has inline style or script")
+        if found := inline_code(f.read_text(encoding="utf-8")):
+            raise SystemExit(f"{f.relative_to(out)} has inline style or script: {', '.join(found)}")
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
     print(f"built {out} ({len(packs)} pack pages, {size / 1e3:.0f} KB)")
 

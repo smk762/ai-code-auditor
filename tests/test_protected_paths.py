@@ -211,6 +211,17 @@ def test_the_walk_sees_each_way_a_gate_imports() -> None:
     assert "auditor/pack_gc.py" not in got[AUDIT_API]  # another route's
 
 
+@pytest.mark.parametrize("bound", [
+    "X, Y = import_module('auditor.db'), 1",
+    "[Y, (X, *Z)] = 1, (import_module('auditor.db'), 2)",
+    "X = []\nX += [import_module('auditor.db')]",
+    "X = [import_module('auditor.db')]\nX += [1]",  # the later statement doesn't hide the first
+])
+def test_the_walk_follows_each_way_a_module_level_name_is_bound(bound: str) -> None:
+    route = "@app.get('/audit/autonomy/x')\ndef route():\n    return X\n"
+    assert _imports(*_autonomy_routes(ast.parse(f"app = FastAPI()\n{bound}\n{route}"))) == {"auditor/db.py"}
+
+
 @pytest.mark.parametrize("binds", [
     "check = make()", "check: object = make()", "check, other = make()", "[other, (check, *rest)] = make()",
     "check = None\ncheck += make()", "check = make()\ncheck = check or None",
