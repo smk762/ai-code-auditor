@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import sys
 import types
 from pathlib import Path
@@ -1048,6 +1049,25 @@ def test_rankings_real_lifecycle_cost_integration(tmp_path: Path) -> None:
     assert (row["initial_usd"], row["cleanup_usd"], row["total_lifecycle_usd"], row["plan_usd_estimate"]) == (
         pytest.approx(0.05), pytest.approx(0.15), pytest.approx(0.20), pytest.approx(0.50),
     )
+
+
+def test_rankings_falls_back_when_sample_comparisons_loader_raises_value_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A ValueError from load_sample_comparisons falls back instead of crashing rankings."""
+    bad_yaml = tmp_path / "comparisons.yaml"
+    bad_yaml.write_text(f"comparisons:\n  - name: demo\n    sample: {'1' * 5000}\n", encoding="utf-8")
+    monkeypatch.setenv("AI_AUDIT_COMPARISONS_CONFIG", str(bad_yaml))
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", [
+        _session_row("lc-fb-1", agent="fix-loop:gpt-5.6-luna", model="gpt-5.6-luna", severity="LOW", cost_usd=0.05),
+    ])
+
+    with caplog.at_level(logging.WARNING, logger="auditor.rankings"):
+        rep = rankings.compute_rankings(tmp_path, by="task_severity")
+
+    assert rep["source"] == "pack_loop_fallback"
+    assert rep["summary"]["total_records"] == 1
+    assert "using fallback" in caplog.text
 
 
 def test_empty_harm_list_does_not_hide_later_harm_sources(tmp_path: Path) -> None:
