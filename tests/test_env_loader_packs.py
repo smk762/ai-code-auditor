@@ -102,17 +102,18 @@ def test_the_example_file_leaves_no_credential_blank() -> None:
 
 
 def test_the_example_file_leaves_no_auth_setting_blank() -> None:
-    """The same for what switches auth on or off, or names where a credential is: a blank
+    """The same for what switches auth on or off: a blank
     AI_AUDIT_REFUSE_SHARED_TOKEN_ON_WORK_ROUTES turned off a protection the suite file had on
     (pack-ai-code-auditor-91e313d5d6)."""
-    words = {"AUTH", "TOKEN", "KEY", "SECRET", "PASSWORD", "JWT"}
+    words = {"AUTH", "TOKEN", "TOKENS", "KEY", "KEYS", "SECRET", "SECRETS", "PASSWORD", "JWT"}
+    meant = {"AI_AUDIT_EMBEDDER_API_KEY_ENV"}  # blank says "send no key"
     lines = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8").splitlines()
     blank = [
         name.strip()
         for name, sep, value in (line.partition("=") for line in lines if not line.lstrip().startswith("#"))
         if sep and not value.strip().strip("\"'").strip() and words & set(name.strip().split("_"))
     ]
-    assert blank == [], "comment these out"
+    assert set(blank) - meant == set(), "comment these out"
 
 
 def test_argus_env_file_off_reads_no_suite_file(suite_env, monkeypatch):
