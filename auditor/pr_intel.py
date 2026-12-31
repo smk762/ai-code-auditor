@@ -80,7 +80,7 @@ query($owner: String!, $name: String!, $prs: Int!, $prAfter: String, $issueAfter
         labels(first: 10) { nodes { name } }
         closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
         commits(last: 1) { nodes { commit { statusCheckRollup { state
-          contexts(first: 50) { nodes {
+          contexts(first: 100) { pageInfo { hasNextPage } nodes {
             __typename
             ... on CheckRun { name conclusion status detailsUrl """ + check_runs.RUN_FIELDS + """ }
             ... on StatusContext { context state targetUrl }
@@ -176,6 +176,13 @@ def _checks(node: dict[str, Any]) -> tuple[list[dict[str, str]], int]:
                 failed.append({"name": c.get("context") or "status", "url": c.get("targetUrl") or ""})
             elif check_runs.pending(c):
                 pending += 1
+    # More checks than were read: GitHub's state for the whole commit says whether an unread one failed or still runs.
+    if ((rollup.get("contexts") or {}).get("pageInfo") or {}).get("hasNextPage"):
+        state = str(rollup.get("state") or "").upper()
+        if state in ("FAILURE", "ERROR") and not failed:
+            failed.append({"name": "a check that was not read", "url": ""})
+        elif state in ("PENDING", "EXPECTED"):
+            pending = max(pending, 1)
     return failed, pending
 
 
