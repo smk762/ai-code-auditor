@@ -44,6 +44,8 @@ from typing import Any
 
 import yaml
 
+from argus_cortex.limits import TooLarge, read_response
+
 from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_credential, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
                      standing_agents, suspension, unblock)
 from auditor.textio import read_text_lenient
@@ -54,6 +56,7 @@ logger = logging.getLogger(__name__)
 NAME = "merge_bot"
 HOSTED = (CLAUDE_CODE_TOOL, pack_loop.OUTSIDE_TOOL)  # the harnesses whose sessions this host launches
 TIMEOUT_S = 180
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 # A pass asks about no further PR after this, so the last one's two calls (TIMEOUT_S each) still end inside the unit's
 # TimeoutStartSec (30min), which would kill the pass with nothing recorded and its lease left behind.
 START_WITHIN_S = 1200
@@ -84,15 +87,17 @@ def api(base: str) -> Api:
             data=None if body is None else json.dumps(body).encode())
         try:
             with http_open.urlopen(req, timeout=TIMEOUT_S) as r:
-                got = json.loads(r.read().decode("utf-8", "replace"))
+                raw = read_response(r, MAX_RESPONSE_BYTES, deadline=TIMEOUT_S, what="audit API response")
+                got = json.loads(raw.decode("utf-8", "replace"))
         except urllib.error.HTTPError as exc:
             if exc.code != 409:
                 raise Unanswered(f"{method} {path.split('?')[0]} answered {exc.code}") from exc
             try:
-                got = json.loads(exc.read().decode("utf-8", "replace")).get("detail")
-            except (ValueError, AttributeError) as bad:
+                raw = read_response(exc, MAX_RESPONSE_BYTES, deadline=TIMEOUT_S, what="audit API refusal")
+                got = json.loads(raw.decode("utf-8", "replace")).get("detail")
+            except (ValueError, AttributeError, TooLarge) as bad:
                 raise Unanswered("the merge route's refusal can't be read") from bad
-        except (OSError, ValueError, http.client.HTTPException) as exc:  # the last: an answer cut off part way
+        except (OSError, ValueError, TooLarge, http.client.HTTPException) as exc:  # the last: an answer cut off part way
             raise Unanswered(f"{method} {path.split('?')[0]}: {type(exc).__name__}") from exc
         if not isinstance(got, dict):
             raise Unanswered(f"{method} {path.split('?')[0]} answered no object")
