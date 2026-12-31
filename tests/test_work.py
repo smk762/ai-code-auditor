@@ -402,6 +402,12 @@ def test_an_interactive_handoff_names_its_agent_on_every_write(tmp_path: Path) -
                                                                   loop=True)["prompt"]
 
 
+def test_the_loop_hand_off_never_tells_a_session_to_replace_its_own_token() -> None:
+    """In the agent box there is no suite file: loading from it would empty the token the loop gave the session."""
+    note = work.api_note("http://h", loop=True)
+    assert "So load your line" not in note and "So where you load your line" in note
+
+
 def test_each_listed_model_names_the_line_its_token_is_issued_under() -> None:
     from auditor import agent_tokens
 

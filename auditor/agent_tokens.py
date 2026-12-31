@@ -168,9 +168,11 @@ SUITE_TOKEN_COMMAND = suite_token_command()
 # another agent's (audit_api._refuse_other_agent), instead of crediting that agent.
 AGENT_HEADER = "X-Audit-Agent"
 # Without it an agent exported its token once and its next command, a fresh shell, was back on the one its settings set.
+# "Where you load": a pack-loop session already holds its own, and in the agent box has no suite file to load from.
 SAME_COMMAND = (
     "A shell variable may not last: Claude Code runs each command in a fresh shell, back on the token its settings "
-    "set. So load your line in the same command as every write, and inside every script and background loop.")
+    "set. So where you load your line, load it in the same command as every write, and inside every script and "
+    "background loop.")
 SUITE_TOKEN_STEP = (
     "Use the work token of the model you are running as. Say which model that is. " + LISTED_ONLY + " Then check "
     "the token you hold: every claim and validate_patch answer names the agent it credits (`attribution.agent`), which "
