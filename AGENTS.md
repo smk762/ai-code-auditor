@@ -57,13 +57,15 @@ connect a client.
    passes with the fix**; for structural packs (`module_cycle`, `private_import`), the violation gone with none added
    or moved, and the tests run (a waiver can replace the tests, never the structure); for shared-helper copies
    (`cortex_dedupe`), the same, with the copy not renamed or exempted either. Otherwise the pack becomes `unverified` and `pack.reason` says what's missing;
-   `"evidence_waiver": "<why no test can exercise it>"` resolves it anyway, recorded on the pack.
+   `"evidence_waiver": "<why no test can exercise it>"` resolves it anyway, recorded on the pack and counted. For a
+   bug or security pack do not waive your own evidence: leave it `unverified`, open the PR as a draft, and ask a
+   person. The waiver is sent only once they accept the reason.
    The "fails on `dev`" run uses your patched test files whole (anything under `tests/` too), so a helper defined
    inside a test file runs its fixed version on `dev` as well and can't show the failure. A patch that changes only
    test files resolves as `test_only` without that run, except for a bug or security pack that cites code: a test
    alone doesn't fix that (it stays `unverified`; an earlier fix is proven with its own commit, below). If the patch
-   also changes code and the proof needs the old helper, move the helper out of the test file into code, or send a
-   waiver that says so.
+   also changes code and the proof needs the old helper, move the helper out of the test file into code, or waive
+   it as above, saying so.
    One patch that fixes several packs: add `"pack_ids": ["<id>", ...]` (up to 25). The suite runs once, each pack
    is judged on its own evidence, and `packs` in the response lists every result. A pack's evidence is only the
    tests whose file names its cited module, whether it is validated alone or with others: another pack's test
@@ -160,7 +162,8 @@ ai-audit packs --status open --layer specialist --json       # filter
 Closure is automatic where possible: `POST /audit/validate_patch` with `"pack_id": "<id>"` marks
 the pack `resolved` when `passed=true` *and* the evidence fits the pack, else `unverified`
 (`auditor/evidence.py`: a failing-then-passing test for bug/security packs, tests for other code
-changes, nothing extra for docs/config-only patches on other packs, or an `evidence_waiver`); a conductor draft PR marks its pack `in_progress` and stores
+changes, nothing extra for docs/config-only patches on other packs, or an `evidence_waiver`, which a person accepts
+first on a bug or security pack); a conductor draft PR marks its pack `in_progress` and stores
 `repair.draft_pr_url`. Status survives re-emits. Pack docs are slim-ingested to RAG by default
 (`AI_AUDIT_PACK_RAG_INGEST=0` / `--no-rag` to disable).
 
