@@ -30,6 +30,13 @@ def test_the_served_flow_bars_an_agent_from_waiving_its_own_bug_or_security_evid
     assert 'for a bug or security pack, `"evidence_waiver":"<why>"` resolves it only after a human reviewer' in flat
 
 
+def test_this_repos_agent_notes_bar_it_too() -> None:
+    """AGENTS.md said a waiver "resolves it anyway", with no exception (pack-ai-code-auditor-ce9231e648)."""
+    flat = _flat((ROOT / "AGENTS.md").read_text(encoding="utf-8"))
+    assert "For a bug or security pack do not waive your own evidence" in flat
+    assert "The waiver is sent only once they accept the reason." in flat
+
+
 def test_the_copy_installed_in_argus_cortex_says_the_same() -> None:
     flat = _flat(CORTEX_RULE.read_text(encoding="utf-8"))
     assert "do not waive your own evidence" in flat

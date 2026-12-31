@@ -149,7 +149,7 @@ def test_the_merge_bot_stops_before_its_pass_at_a_plain_http_base(
     passes: list[object] = []
     monkeypatch.setattr("conductor.publish.public_base_url", lambda: LAN)
     monkeypatch.setattr(merge_bot, "run", lambda *args, **kwargs: passes.append(args))
-    with pytest.raises(SystemExit, match="merge-bot: the agent token is not sent over plain http to 192.0.2.10:8765"):
+    with pytest.raises(SystemExit, match="merge-bot: .*the agent's audit API token is not sent over plain http to 192.0.2.10:8765"):
         cli._run_merge_bot(cli._build_parser().parse_args(["merge-bot"]), str(tmp_path))
     assert passes == [] and nothing_sent == []
 

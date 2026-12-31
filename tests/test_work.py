@@ -317,7 +317,8 @@ def test_the_token_command_reads_the_first_suite_file_that_has_the_models_line(t
     (home / ".config/argus").mkdir(parents=True)
     user = home / ".config/argus/suite.env"
     user.write_text("AI_AUDIT_API_TOKEN=shared\nAUDIT_WORK_OPUS=\"aat_user_opus\"\nXAUDIT_WORK_FABLE=no\n")
-    etc.write_text("AUDIT_WORK_OPUS=aat_etc_opus\nAUDIT_WORK_FABLE='aat_etc_fable'\nAUDIT_WORK_FABLE=second\n")
+    etc.write_text("AI_AUDIT_API_TOKEN=shared\nAUDIT_WORK_OPUS=aat_etc_opus\n"
+                   "AUDIT_WORK_FABLE='aat_etc_fable'\nAUDIT_WORK_FABLE=second\n")
     assert _load(tmp_path, home, "AUDIT_WORK_OPUS", etc).stdout == "aat_user_opus"   # the user's file first, unquoted
     assert _load(tmp_path, home, "AUDIT_WORK_FABLE", etc).stdout == "aat_etc_fable"  # not there: the next file
     user.unlink()

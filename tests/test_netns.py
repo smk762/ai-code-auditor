@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -22,9 +21,8 @@ def test_a_node_modules_link_out_of_bounds_is_not_made_readable(tmp_path, monkey
     ro, rw = netns.fs_paths(tmp_path / "tree", [sys.executable])
     out_of_bounds = (tmp_path / target).resolve()
     # What a grant opens is where it leads, so a link counts as its target: the target itself, or a directory that holds
-    # it. The one exception is the system temp dir, granted to a run with no tripwire, which holds all of tmp_path.
-    temp = Path(tempfile.gettempdir()).resolve()
-    exposing = [p for p in ro + rw if out_of_bounds.is_relative_to(Path(p).resolve()) and Path(p).resolve() != temp]
+    # it. No exception for the system temp dir: here it holds the stand-in HOME, so fs_paths must not grant it either.
+    exposing = [p for p in ro + rw if out_of_bounds.is_relative_to(Path(p).resolve())]
     assert exposing == []
 
 

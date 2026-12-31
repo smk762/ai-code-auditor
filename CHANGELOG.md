@@ -28,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **PR intel:** a PR with more than 50 checks was read only up to the 50th, so a failing one past it was missed. It now
+  reads 100, and past that goes by the state GitHub gives the whole commit.
+- **A failed `ai-audit repair` run now exits non-zero:** an error event, a stream that ends without a final result, or an
+  `--apply`, `--commit` or `--push` that did not happen used to be printed and exit 0.
+- **Night briefing:** when the rest of the briefing leaves no room for a pending decision, it now says decisions are
+  waiting instead of leaving them out.
+- **Verification targets:** a C++ function with a trailing return type (`auto f() -> State`) is read by that type,
+  so one that returns the next state is found.
 - **A validation now treats the agents' work tokens as this host's secrets:** the check that a patch's code printed no
   credential of the API's own went by words in a variable's name, and `AUDIT_WORK_<MODEL>` has none of them.
 - **`validate_patch`:** a confined run may open only the standard devices (null, zero, full, random, urandom, terminals,
@@ -50,6 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failing run is now compared with the same run on the base commit, and only what the patch broke counts.
 - **Security scanners:** a scanner that stops with an error but still leaves a report (semgrep on a broken rule) now
   makes the night's scan incomplete and is named in it. It used to read as clean. What it did find is kept.
+- **Merge bot token:** the merge bot no longer sends an agent's token over plain http to another host. Use an https
+  audit API URL, or list the host in `ARGUS_PLAIN_HTTP_KEY_HOSTS`.
+- **Pack loop token:** `ai-audit pack-loop` and `ai-audit compare run` no longer send the audit API's token over plain http
+  to another host.
 - **Remote embedder key:** the API key is no longer sent over plain http to another host. Use an https endpoint, or list
   the host in `ARGUS_PLAIN_HTTP_KEY_HOSTS`.
 - **Re-validation's GitHub token:** it is no longer sent over plain http to another host.
@@ -139,6 +151,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The cleanup crew's three PR bots run every 15 minutes, not hourly:** a blocked agent PR waits less for its fix or
+  review session. The 30 minutes between two sessions on one PR, the two sessions a pass and the $10 a day are
+  unchanged. On the host: `scripts/install_overnight_timers.sh --cleanup-crew`.
 - **Spend caps moved out of git:** `config/limits.yaml` now holds only the default `spend` values. Before upgrading, put
   your own in `~/.config/ai-code-auditor/limits/limits.yaml` ([docs/cost-control.md](docs/cost-control.md)). Without
   that file the default caps apply, and the nightly pack loop skips its run, since its default night budget is null.
@@ -186,10 +201,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it. The other commands don't check the address yet (#1148), so prefer `https://`.
   v0.3.0's `.env.example` set `AI_AUDIT_PUBLIC_BASE_URL=http://<AGENT_HOST>:8765`, so an install that kept that line is
   affected. At an unlisted plain-http address these stop: the merge refreshes `ai-audit merge-poll` and `merge-refresh`
-  schedule and the calls of `ai-audit revalidate` (a token set), a status webhook with a token (skipped), search and
-  repair with a `RAG_CHAT_API_KEY`, an LLM or embedding endpoint on the LAN with an API key, and the audit API calls of
-  the pack loop and the merge bot. This machine (`localhost`,
-  `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or, if you trust that network, list
+  schedule and the calls of `ai-audit revalidate` (a token set), `ai-audit pack-loop` and `ai-audit compare run` (they
+  refuse to start with a token set), `ai-audit merge-bot` (it refuses to start), a status webhook with a token
+  (skipped), search and repair with a `RAG_CHAT_API_KEY`, and an LLM or embedding endpoint on the LAN with
+  an API key. This machine (`localhost`, `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or, if you trust that network, list
   its `host:port` (comma-separated) in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, in the suite file or `.env`. `merge-poll` now exits
   1 when it could send none of the merges it found for this reason; it keeps them, and the next poll after the fix
   sends them.

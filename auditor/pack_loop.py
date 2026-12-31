@@ -382,7 +382,8 @@ decide, act, and finish.
   don't create another worktree or switch branch.
 - Work exactly one pack, {pack_id}, by the instructions below. Say who you are as "{agent}".
 - If you can't resolve it (wrong, blocked, too big), record pack feedback with the reason, set the pack back to
-  "open" with a note, and stop. Don't commit a partial fix.
+  "open" with a note, and stop. Don't commit a partial fix. If its fix lives in another repo and you moved the pack
+  there, the move closed it: leave its status as it is, and stop with RESULT: blocked.
 - If validate_patch resolves it: commit (TZ=UTC, with the pr-summary trailers), push, open the PR into dev ready
   for review (a draft only if it touches auth, secrets, migrations, data deletion or another sensitive area), and
   stop. If it leaves the pack unverified (the fix passes, the evidence is missing) and you can't add the evidence:
@@ -1580,7 +1581,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if not _validatable(Path(checkout), repo, str(e.get("file_path") or "")):
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
             continue
-        blocking = [f for f in pack_feedback.for_pack(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
+        blocking = [f for f in pack_feedback.standing(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
         if blocking:
             skip(e, f"feedback says {blocking[-1].get('category')}: {str(blocking[-1].get('message') or '')[:120]}")
             continue
@@ -1624,11 +1625,21 @@ class Api:
     def __init__(self, base: str, token: str, timeout: float = 30):
         self.base, self.token, self.timeout = base.rstrip("/"), token, timeout
 
+    def refused(self) -> str:
+        """Why no call of this client would be sent (its token stays off a plain-http network), or "". Asked before a
+        run starts: found call by call, it reads as sessions that failed and ends each provider's night."""
+        try:
+            http_credential.with_header(self.base, "X-API-Token", self.token)
+        except http_credential.CredentialRefused as exc:
+            return str(exc)
+        return ""
+
     def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         data = json.dumps(body).encode() if body is not None else None
-        req = http_credential.request(self.base + path, credential=("X-API-Token", self.token), data=data, method=method,
-                                      headers={"Content-Type": "application/json",
-                                               **action_log.origin_headers("pack-loop")})
+        # over https or to this machine only (http_credential): the token never crosses a network in the clear
+        req = http_credential.request(self.base + path, credential=("X-API-Token", self.token), data=data,
+                                      method=method, headers={"Content-Type": "application/json",
+                                                              **action_log.origin_headers("pack-loop")})
         with http_open.urlopen(req, timeout=self.timeout) as r:
             return json.loads(r.read().decode() or "{}")
 
@@ -2429,7 +2440,7 @@ def _model_usage(res: dict[str, Any]) -> dict[str, Any]:
 def session_metrics(path: Path | None) -> tuple[dict[str, Any], list[str]]:
     """Counts and minutes of each kind of command the session ran, and each breach of :data:`TEST_RULES`."""
     counts: dict[str, int] = {}
-    minutes: dict[str, float] = {}
+    seconds: dict[str, float] = {}
     if path is None or not path.exists():
         return {}, []
     started: dict[str, tuple[datetime, str]] = {}
@@ -2453,9 +2464,10 @@ def session_metrics(path: Path | None) -> tuple[dict[str, Any], list[str]]:
             elif (c.get("type") == "tool_result" and c.get("tool_use_id")
                   and str(c["tool_use_id"]) in started):
                 t0, kind = started.pop(str(c.get("tool_use_id")))
-                minutes[kind] = round(minutes.get(kind, 0.0) + (ts - t0).total_seconds() / 60, 1)
+                seconds[kind] = seconds.get(kind, 0.0) + (ts - t0).total_seconds()
     counts.pop("other", None)
-    minutes.pop("other", None)
+    seconds.pop("other", None)
+    minutes = {kind: round(s / 60, 1) for kind, s in seconds.items()}  # once: a short command alone rounds to 0
     breaches = []
     if counts.get("full_suite"):
         breaches.append(f"ran the whole suite {counts['full_suite']}x (validate_patch or CI runs it)")
@@ -2515,6 +2527,12 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     box_ran = False  # the boxed session started: a clone it may have committed to
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
     pr_unknown = False  # the session ran and GitHub couldn't say whether it opened a PR: one may hold the pack
+    asked = False  # GitHub was asked for that PR: a session that raised never got that far
+
+    def find_pr() -> str | None:
+        since = datetime.fromisoformat(o.started_at)
+        return agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+
     try:
         if pick.stale_claim:
             api.release_stale(pick, stale_days)
@@ -2532,7 +2550,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         else:
             wt, branch = make_worktree(pick.checkout, pick.id)
             o.worktree, o.branch = str(wt), branch
-        o.started = True  # also when what follows raises: it may have run
+        o.started = pr_unknown = True  # also when what follows raises: it may have run, and opened a PR
         if outside:
             from auditor import fix_loop
 
@@ -2559,9 +2577,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 box_ran = False
             o.box_refused = bool(res.get("box_fault"))
             o.started = not (res.get("box_refused") or o.box_refused)
-        since = datetime.fromisoformat(o.started_at)
-        pr_unknown = o.started  # until GitHub answers: a session that started may have opened one
-        found = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+        pr_unknown, asked = o.started, True  # until GitHub answers: a session that started may have opened one
+        found = find_pr()
         o.pr_url, pr_unknown = found or "", pr_unknown and found is None
         o.limited = o.billing == "plan" and usage_limited(res)
         o.refused = provider_refused(res)
@@ -2596,6 +2613,12 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.box_refused = isinstance(exc, agent_box.BoxRefused)
     finally:
         freed = True
+        if pr_unknown and not asked:  # the session raised: what it pushed before that still counts
+            try:
+                found = find_pr()
+                o.pr_url, pr_unknown = found or "", found is None
+            except Exception as exc:  # still unknown: the claim is kept below
+                logger.warning("pack-loop: couldn't look for %s's PR: %s", pick.id, exc, exc_info=True)
         if handed and not o.pr_url:
             # the session stopped (its cap, an error, a crash here) holding the claim: free it for the next agent.
             # Guarded, so a failed release never masks the error that brought us here.
@@ -2727,7 +2750,7 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
         url, name = str(c.get("detailsUrl") or c.get("targetUrl") or ""), str(c.get("name") or c.get("context") or "")
         head.append(f"- {name}: {url}")
         if m := _JOB_URL.match(url):
-            jobs.setdefault(m.group(2), (m.group(1), name, outcome not in ("FAILURE", "TIMED_OUT")))
+            jobs.setdefault(m.group(2), (m.group(1), name, outcome == "CANCELLED"))
     seen: dict[str, int] = {}
     ranked = []
     for job, (slug, name, cancelled) in jobs.items():
@@ -2875,11 +2898,21 @@ def branch_worktree(checkout: str | Path, branch: str, *, detached: bool = False
         return get(Path(checkout), plain_branch(branch))
 
 
+def _forget_missing(checkout: Path, path: Path) -> None:
+    """Drop git's record of a worktree at *path* whose folder is gone: git refuses to add one there again while it is
+    kept. Only this path's record, not ``git worktree prune``, which would drop every other missing one too."""
+    with suppress(subprocess.CalledProcessError):  # no such record: the usual case
+        _git(checkout, "worktree", "remove", "--force", str(path))
+
+
 def _detached_worktree(checkout: Path, branch: str) -> Path:
-    path = checkout.parent / f"{checkout.name}-pr-{safe_name(branch.replace('/', '-'), label='branch')}"
+    # the hash keeps feat/x and feat-x apart: one folder for both would let one's session reset the other's edits
+    name = f"{safe_name(branch.replace('/', '-'), label='branch')}-{hashlib.sha256(branch.encode()).hexdigest()[:8]}"
+    path = checkout.parent / f"{checkout.name}-pr-{name}"
     _git(checkout, "fetch", "-q", "origin", branch)
     tip = f"origin/{branch}"
     if not path.exists():
+        _forget_missing(checkout, path)
         _git(checkout, "worktree", "add", "-q", "--detach", str(path), tip)
         return path
     if _git(path, "rev-parse", "--abbrev-ref", "HEAD").strip() != "HEAD":
@@ -2908,6 +2941,7 @@ def _branch_worktree(checkout: Path, branch: str) -> Path:
     path = checkout.parent / f"{checkout.name}-pl-{branch.removeprefix(BRANCH_PREFIX)}"
     _git(checkout, "fetch", "-q", "origin", branch)
     if not path.exists():
+        _forget_missing(checkout, path)
         # ``-B`` would reset an existing local branch to origin, dropping commits whose
         # worktree is gone. Check the branch out as it is, and refuse when it is ahead.
         try:

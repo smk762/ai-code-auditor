@@ -178,6 +178,7 @@ SUITE_TOKEN_STEP = (
 WORK_ROUTES = frozenset({
     ("POST", "/audit/packs/{pack_id}/status"),
     ("POST", "/audit/packs/{pack_id}/feedback"),
+    ("POST", "/audit/packs/{pack_id}/move"),  # to the repo that owns the fix: a wontfix here, a pack there
     ("POST", "/audit/validate_patch"),
     ("POST", "/audit/cycles/{cycle_id}/proposal"),
     ("POST", "/audit/autonomy/merge"),  # the server merges only what decide (or a person's grant) allows (#546)
