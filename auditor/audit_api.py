@@ -5167,8 +5167,13 @@ def post_pack_move(pack_id: str, request: _PackMoveRequest, background_tasks: Ba
     except ValueError as exc:  # MoveRefused, and a refused keeper or bulk note
         action_log.refuse("move_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    out = _output_dir()
+
+    def _refresh(pid: str) -> None:
+        refresh_pack_rag(out, load_pack(out, pid))
+
     for pid in (pack_id, moved["moved_to"]):
-        background_tasks.add_task(refresh_pack_rag, _output_dir(), load_pack(_output_dir(), pid))
+        background_tasks.add_task(_refresh, pid)
     return JSONResponse({**moved, "attribution": _attribution()})
 
 
