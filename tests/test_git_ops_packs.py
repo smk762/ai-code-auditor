@@ -305,3 +305,32 @@ def test_a_branch_named_like_an_option_is_never_passed_to_checkout(tmp_path: Pat
     _run(repo, "update-ref", "refs/heads/--orphan=x", "HEAD")
     git_ops._best_effort_checkout(repo, "--orphan=x")
     assert _run(repo, "symbolic-ref", "HEAD").strip() == "refs/heads/main"
+
+
+@pytest.mark.parametrize("body", [b"mirrors: [unclosed", b"- a list\n", b"\xff\xfe\x00"],
+                         ids=["bad_yaml", "not_a_mapping", "not_utf8"])
+@pytest.mark.parametrize("name", ["repo_mirrors.yaml", "ecosystem.yaml"])
+def test_an_unreadable_config_refuses_the_write(tmp_path: Path, monkeypatch, name: str, body: bytes) -> None:
+    # pack-ai-code-auditor-a9996387d8: the file was skipped, so the mirrors it names were open to a write
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "repo_mirrors.yaml").write_text("mirrors: []\n")
+    (config / "ecosystem.yaml").write_text("repos: []\n")
+    monkeypatch.setattr("auditor.profile.config_path", lambda filename, default=None: config / filename)
+    git_ops.refuse_scan_source(tmp_path / "clone")
+    (config / name).write_bytes(body)
+    with pytest.raises(git_ops.ScanSourceError, match=name):
+        git_ops.refuse_scan_source(tmp_path / "clone")
+
+
+def test_credential_files_are_not_staged(tmp_path: Path) -> None:  # pack-ai-code-auditor-5d636fed14
+    repo = _init(tmp_path / "r")
+    secret = [".netrc", "home/_netrc", ".git-credentials", ".npmrc", "web/.npmrc", ".pypirc", "id_dsa", "kubeconfig",
+              "deploy/kubeconfig.yaml", "prod.kubeconfig", ".kube/config"]
+    plain = ["config", "app/kubeconfig_loader.py", "docs/netrc.md"]
+    for f in [*secret, *plain]:
+        (repo / f).parent.mkdir(parents=True, exist_ok=True)
+        (repo / f).write_text("x\n")
+    commit_repair(repo, "m", paths=[*secret, *plain])
+    named = set(_run(repo, "show", "--name-only", "--format=", "HEAD").split())
+    assert named == set(plain)

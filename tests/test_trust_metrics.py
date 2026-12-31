@@ -50,6 +50,12 @@ PYTEST = "validate_patch passed (repo=x, tool=pytest)"
 
 # ── false resolve / reopen ───────────────────────────────────────────────────
 
+@pytest.mark.parametrize(("line", "want"), [("42", 42), (42, 42), ("42-45", 0), ("12.5", 0), ("N/A", 0), ([7], 0), (None, 0)])
+def test_a_line_that_is_not_a_number_reads_as_no_line_and_does_not_fail_the_view(line: object, want: int) -> None:
+    view = tm.pack_view({"work_item_id": "w", "repo": {"name": "r"}, "location": {"file_path": "a.py", "line": line}})
+    assert view.line == want
+
+
 def test_false_resolve_counts_validator_tools_and_manual() -> None:
     packs = [
         pack("a", status="resolved", history=[("claimed", 1, ""), ("resolved", 2, LINT)]),
@@ -788,6 +794,8 @@ def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, mem
     [one_of_three] = tm.lost_inputs({"inputs": {"scans": 3}}, {"inputs": {"scans": 1}})
     assert "1" in one_of_three and "3" in one_of_three
     assert tm.lost_inputs({"inputs": {"scans": 2}}, {"inputs": {"scans": 1}}) == []
+    [unreadable] = tm.lost_inputs({"inputs": {"scans": 32}}, {"inputs": {"scans": "abc"}})
+    assert "abc" in unreadable and "32" in unreadable and "under half" in unreadable
 
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     mirrors = tmp_path / "mirrors.yaml"
@@ -961,6 +969,69 @@ def test_an_undatable_rereport_closed_wontfix_still_disputes_the_later_scan() ->
                   history=[("wontfix", 13, "false positive")])]
     m = tm.recurrence_metric(packs, [scan("s2", 20, [("app.py", title, 10)])], read_at={"a2": None})
     assert (m["observed"], m["regressed"], m["disputed"]) == (1, 0, 1)
+
+
+def test_every_fix_in_the_recent_rate_has_had_the_same_week_to_fail() -> None:
+    day, now = 24, T0 + timedelta(days=40)
+
+    def fixed(name: str, on: float, back: float | None) -> list[tm.PackView]:
+        path, title = f"/m/x/{name}.py", "Timeout missing on outbound call"
+        out = [pack(name, title=title, path=path, status="resolved", history=[("resolved", on * day, PYTEST)])]
+        if back is not None:
+            out.append(pack(f"{name}2", title=title, path=path, detected=back * day, run="r9", recurrence_of=name))
+        return out
+
+    packs = [*fixed("held", 30, None), *fixed("failed", 30, 32), *fixed("failed-late", 27, 38),
+             *fixed("too-new", 36, 37), *fixed("older", 15, 16)]
+    m = tm.recurrence_metric(packs, [scan("s", 39 * day)], now=now)
+    assert (m["observed"], m["regressed"]) == (5, 4)
+    assert m["recent"] == {"days": 14, "settle_days": 7, "observed": 3, "regressed": 1, "rate": 0.3333}
+    assert m["recent_30"] == {"days": 30, "settle_days": 7, "observed": 4, "regressed": 2, "rate": 0.5}
+
+
+def test_marking_a_pack_resolved_again_does_not_hide_a_return() -> None:
+    """The fix at hour 10 came back at 20; a second "resolved" at 30 is not a second fix. Reopened in between, it is."""
+    title = "Timeout missing on outbound call"
+
+    def back(*history) -> int:
+        packs = [pack("a", title=title, status="resolved", history=list(history)),
+                 pack("a2", title=title, detected=20, run="r9", recurrence_of="a")]
+        return tm.recurrence_metric(packs, [scan("s", 40)])["regressed"]
+
+    assert back(("resolved", 10, PYTEST), ("resolved", 30, PYTEST)) == 1
+    assert back(("resolved", 10, PYTEST), ("open", 22, "came back"), ("resolved", 30, PYTEST)) == 0
+
+
+def test_marking_an_untraced_pack_resolved_again_does_not_move_its_landing() -> None:
+    """No commit names the pack, so its landing is the first change to its file after the fix, not after the re-mark."""
+    title = "Timeout missing on outbound call"
+    packs = [pack("a", title=title, status="resolved", history=[("resolved", 10, PYTEST), ("resolved", 30, "by hand")]),
+             pack("a2", title=title, detected=20, run="r9", recurrence_of="a")]
+    for later_change in ([], [(T0 + timedelta(hours=40), {"app.py"})]):
+        changes = {"x": [(T0 + timedelta(hours=12), {"app.py"}), *later_change]}
+        assert tm.fix_landings(packs, changes) == {"a": T0 + timedelta(hours=12)}
+        got = tm.dev_landings(packs, {"x": tm.DevHistory()}, changes=changes)
+        m = tm.recurrence_metric(packs, [scan("s", 50)], got.landed, untraced=got.untraced)
+        assert (m["regressed"], m["unlanded"]) == (1, 0)
+
+
+def test_a_fix_that_came_back_within_its_week_fails_whatever_better_evidence_follows() -> None:
+    title, now = "Timeout missing on outbound call", T0 + timedelta(days=20)
+    fix = pack("a", title=title, status="resolved", history=[("resolved", 240, PYTEST)])
+    early = pack("early", title=f"{title} here", detected=240 + 72, run="r8")
+    linked = pack("linked", title="Requests can hang", detected=240 + 220, run="r9", recurrence_of="a")
+    dismissed = pack("early", title=f"{title} here", detected=240 + 72, run="r8", status="wontfix",
+                     history=[("wontfix", 320, "false positive")])
+
+    def recent(*later: tm.PackView) -> tuple[int, int]:
+        m = tm.recurrence_metric([fix, *later], [scan("s", 479)], now=now)
+        return m["recent"]["regressed"], m["recent"]["observed"]
+
+    assert recent(early) == recent(early, linked) == (1, 1)
+    back: dict = {}
+    tm.recurrence_metric([fix, early, linked], [scan("s", 479, [("app.py", f"{title} here", 10)])], came_back=back, now=now)
+    assert (back["a"]["later"], back["a"]["first_later"]) == ("linked", "early")
+    assert recent(linked) == recent(dismissed, linked) == (0, 1)  # back after the week; a dismissed report shows nothing
 
 
 def test_a_rereport_closed_wontfix_is_a_dispute_not_a_regression() -> None:
@@ -1165,6 +1236,12 @@ def test_unit_metric_keeps_the_latest_event_by_time_not_input_order() -> None:
     for events in (from_history, store_order):
         got = tm.unit_metric(packs, events, {}, [row])["cursor/LOW"]["prs"][0]
         assert got["unproven"] == ["p-waiver"], events
+
+    lint = "validate_patch passed (repo=a, tool=lint_only, evidence=test_only)"
+    packs = [newest_proven, view("p-lint", resolutions(lint, proven)), newest_waiver]
+    scoped = {**row, "mature": True, "verified_packs": [p.id for p in packs]}
+    [scope] = tm.scope_metric(packs, tm.resolution_events(packs), {}, [scoped]).values()
+    assert (scope["packs"], scope["unproven"], scope["no_tests"]) == (3, 1, 1)  # the waiver; the lint-only run
 
     def prior_packs(one: tm.PackView, events: list[dict]) -> int:
         prior_row = {"url": "u2", "repo": "a", "number": 2, "merged_at": "2026-11-03T00:00:00+00:00",

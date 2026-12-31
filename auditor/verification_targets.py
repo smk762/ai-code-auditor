@@ -223,7 +223,7 @@ _DEFS = {
                       r"(?:\[[^\]\n]*\]\s*)?(?P<paren>\()", re.MULTILINE),),
     # indented too, after an access specifier: a C++ method inside its class or namespace
     "c": (re.compile(r"^[ \t]*(?:(?:public|private|protected)[ \t]*:[ \t]*)?(?:[A-Za-z_][\w:<>,~]*[ \t*&]+)+"
-                     r"(?P<name>[A-Za-z_]\w*(?:::~?\w+)?)[ \t]*(?P<paren>\()", re.MULTILINE),),
+                     r"(?P<name>[A-Za-z_]\w*(?:::~?\w+)*)[ \t]*(?P<paren>\()", re.MULTILINE),),
 }
 _DEFS["javascript"] = _DEFS["typescript"]
 _DEFS["cpp"] = _DEFS["c"]
@@ -517,6 +517,31 @@ def _line_at(text: str, off: int, base: int) -> int:
     return base + text.count("\n", 0, off)
 
 
+def _trailing_return(tail: str) -> str:
+    """The type after the ``->`` of a C++ signature's *tail* (what follows its parameters), or "". A ``->`` inside
+    brackets (``noexcept(noexcept(a->b))``) is member access."""
+    i = 0
+    while i < len(tail):
+        if tail.startswith("->", i):
+            return tail[i + 2:]
+        i = (_skip_group(tail, i) or len(tail)) if tail[i] in _CLOSE else i + 1
+    return ""
+
+
+def _brace_outside_types(head: str) -> bool:
+    """Whether *head*, the text before a parameter list, opens a ``{`` outside its type parameters (``[...]`` or
+    ``<...>``): that brace is a body's, so the ``(`` after it isn't the parameter list."""
+    depth = 0
+    for i, c in enumerate(head):
+        if c in "[<":
+            depth += 1
+        elif c in "]>" and depth and head[i - 1] not in "-=":  # -> and => close nothing
+            depth -= 1
+        elif c == "{" and not depth:
+            return True
+    return False
+
+
 def _return_type(u: Unit, lang: str) -> str:
     """The text of *u*'s declared return type ("" when it has none, or the signature can't be read)."""
     b = u.bare
@@ -526,12 +551,13 @@ def _return_type(u: Unit, lang: str) -> str:
         return m.group("t") if m else ""
     go = _DEFS["go"][0].match(b) if lang == "go" else None
     paren = go.start("paren") if go else b.find("(")
-    if paren < 0 or "{" in b[:paren]:
+    if paren < 0 or _brace_outside_types(b[:paren]):
         return ""
-    if lang in ("c", "cpp"):  # the type comes before the name
-        return re.sub(rf"(?:\w+::)?~?{re.escape(u.name)}\s*$", "", b[:paren])
     after, body = _skip_group(b, paren), _body_open(b, paren)
-    return b[after:body] if after is not None and body is not None else ""
+    tail = b[after:body] if after is not None and body is not None else ""
+    if lang in ("c", "cpp"):  # the type comes before the name, unless it trails (``auto f() -> T``)
+        return _trailing_return(tail) or re.sub(rf"(?:\w+::)*~?{re.escape(u.name)}\s*$", "", b[:paren])
+    return tail
 
 
 def _is_state_type(name: str, enums: dict[str, int]) -> bool:

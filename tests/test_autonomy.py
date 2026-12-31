@@ -100,8 +100,10 @@ def test_a_forged_trailer_earns_nothing() -> None:
     assert units["unknown/LOW"]["rank"] == "pr" and "no agent" in units["unknown/LOW"]["reason"]
     assert (units[f"{CC}/LOW"]["rank"], units[f"{CC}/LOW"]["run"]) == ("pr", 0)
     # even a row that says verified counts only under the agent the server credited
-    rows[0].update(attribution="verified", verified_packs=["p0"])
-    assert set(tm.unit_metric(packs, tm.resolution_events(packs), {}, rows)) == {f"{CC}/LOW", "unknown/LOW"}
+    rows[0].update(attribution="verified", pack_ids=["p0", "p1"], verified_packs=["p0"])
+    by_unit = tm.unit_metric(packs, tm.resolution_events(packs), {}, rows)
+    assert [(p["url"], p["packs"]) for p in by_unit[f"{CC}/LOW"]["prs"]] == [("u0", ["p0"])]
+    assert [p["url"] for p in by_unit["unknown/LOW"]["prs"]] == ["u1", "u2", "u3", "u4"]
 
 
 def test_an_immature_pr_is_pending_and_unproven_prs_never_earn() -> None:

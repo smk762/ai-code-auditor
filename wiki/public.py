@@ -91,7 +91,8 @@ def load_denylist(path: str | Path | None = None) -> list[str]:
         raise FileNotFoundError(
             f"opsec deny-list not found at {p}: the public export won't run without it. "
             "Create it (one private term per line) or set AI_AUDIT_OPSEC_DENYLIST.")
-    terms = [t for t in (ln.split("#", 1)[0].strip() for ln in p.read_text(encoding="utf-8").splitlines()) if t]
+    # utf-8-sig: a byte-order mark some editors write would stick to the first term, which would then match nothing
+    terms = [t for t in (ln.split("#", 1)[0].strip() for ln in p.read_text(encoding="utf-8-sig").splitlines()) if t]
     if not terms:  # an empty or comment-only file filters nothing: fail closed as for a missing one
         raise ValueError(f"opsec deny-list at {p} contains no terms: the public export won't run without them.")
     return terms

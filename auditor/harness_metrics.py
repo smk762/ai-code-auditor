@@ -207,8 +207,25 @@ METRICS: dict[str, Metric] = {
 }
 
 
+def _starts(since: datetime, until: datetime) -> list[datetime]:
+    day = timedelta(days=1)
+    return [since + i * day for i in range((until - since) // day)]
+
+
+def _whole(logs: Logs, kind: str, at: datetime) -> bool:
+    """Whether the log already ran at both ends of the day starting at *at*. One it begins partway through is a
+    truncated sample, not a day."""
+    day = timedelta(days=1)
+    return logs.covers(kind, at) and logs.covers(kind, at + day - timedelta(microseconds=1))
+
+
 def read(logs: Logs, name: str, since: datetime, until: datetime) -> dict[str, Any]:
+    """The metric over [*since*, *until*), from the first whole day the log covers. A day the log begins partway
+    through is not a day (:func:`_days`), and its rows are not in the reading: left in, they move the value while the
+    margin, taken from the whole days, stays 0."""
     m = METRICS[name]
+    whole = [at for at in _starts(since, until) if _whole(logs, m.kind, at)]
+    since = whole[0] if whole else until
     value, n = m.read(getattr(logs, m.kind)(since, until), since, until)
     return {"value": None if value is None else round(value, 4), "n": n}
 
@@ -248,11 +265,10 @@ _T95 = {4: 2.132, 5: 2.015, 6: 1.943, 7: 1.895, 8: 1.860, 9: 1.833, 10: 1.812, 1
 
 
 def _days(logs: Logs, name: str, since: datetime, until: datetime) -> list[list[Row]]:
-    """A window's rows by whole 24-hour day (a part day at its end isn't one). A day before the log began is no day; a
-    later one with no rows is."""
+    """A window's rows by whole 24-hour day (a part day at its end isn't one). A day before the log began, or one it
+    begins partway through, is no day; a later one with no rows is."""
     kind, day = METRICS[name].kind, timedelta(days=1)
-    starts = [since + i * day for i in range((until - since) // day)]
-    return [getattr(logs, kind)(at, at + day) for at in starts if logs.covers(kind, at + day - timedelta(microseconds=1))]
+    return [getattr(logs, kind)(at, at + day) for at in _starts(since, until) if _whole(logs, kind, at)]
 
 
 def _enough(days: list[list[Row]]) -> bool:

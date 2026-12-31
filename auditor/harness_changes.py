@@ -88,7 +88,7 @@ COUNTED = {"evidence.lint_only": "lint_only", "evidence.waiver_rate": "waived"}
 POINT = GATE_REPORTS
 # Gates counted over everything so far, or a lookback far longer than a change's wait: the rows before a change are
 # still in the reading that judges it.
-RUNNING = frozenset({"trust.regressed", "trust.reverted", "gc.reopen_rate", "scan.persistence"})
+RUNNING = frozenset({"trust.reverted", "gc.reopen_rate", "scan.persistence"})
 # Gates whose formula changed: when the first reading under each new one was taken, and what it reads (the report's
 # field, where the gate reads one). A baseline is compared only with a reading of the same quantity, so a gate switched
 # and switched back keeps its earlier baselines. Changing what a gate counts means adding an entry here.
@@ -110,6 +110,8 @@ REDEFINED: dict[str, tuple[tuple[datetime, str], ...]] = {
         # Pack 2597140e05: a merge review's re-report is dated by the commit it read, not by when it ran. The time is a
         # few days after this was written: a new-style reading taken before it is live only waits.
         (datetime(2027, 1, 3, tzinfo=UTC), "rate by commit read x its measured same-defect share"),
+        # Fixes 7 to 14 days old only, failed within 7 days (owner's decision, 2026-12-30). Dated as above.
+        (datetime(2027, 1, 6, tzinfo=UTC), "recent rate x its measured same-defect share"),
     ),
 }
 
@@ -257,6 +259,13 @@ def _when(value: str | datetime | None, what: str) -> datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
+def _finite(reading: dict[str, Any] | None, what: str) -> None:
+    """Refuse a typed-in NaN or infinity: NaN compares False with everything, so :func:`verdict` would call it steady."""
+    value = (reading or {}).get("value")
+    if value is not None and not math.isfinite(value):
+        raise HarnessChangeError(f"{what} must be a number")
+
+
 def _spend_query(*, at: datetime, judge_after: datetime, lanes: list[str] | None, note_prefix: str,
                  since: str | datetime | None, until: str | datetime | None,
                  usd: float | None) -> dict[str, Any] | None:
@@ -366,6 +375,7 @@ def add(output_dir: str | Path | None, *, component: str, change: str, rationale
     if metric.startswith(MANUAL):
         if better not in ("up", "down"):
             raise HarnessChangeError("a manual metric needs --better up or down")
+        _finite(before, "--before")
         reading = {k: (before or {}).get(k) for k in ("value", "n", "min_n")}
         name = metric.removeprefix(MANUAL)
         if name in harness_metrics.METRICS:
@@ -516,6 +526,7 @@ def _observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, 
     if change["metric"].startswith(MANUAL):
         if after is None:
             raise HarnessChangeError("a manual metric is observed with --value, --n and --min-n")
+        _finite(after, "--value")
     else:
         if after is not None:
             # a gate metric's value is the gate's reading: never one a caller types in, whatever source or flag it names

@@ -237,3 +237,12 @@ def test_a_pr_of_many_commits_lists_its_first_ones_too(tmp_path: Path) -> None:
     (out / PRS_CACHE_NAME).write_text(json.dumps({"prs": [{"url": url, "merge_sha": _git(repo, "rev-parse", "HEAD").strip()}]}))
     got = harm_context.pr_commits({"pr": url, "repo": "demo"}, out, mirrors={"demo": repo})
     assert [c["sha"] for c in got] == shas
+
+
+def test_a_reference_to_another_repos_pr_with_a_hyphenated_owner_is_not_this_repos() -> None:
+    """``some-org/repo#12`` names another repo's PR: the slug must start after a boundary, not after a hyphen."""
+    from auditor import harm_context
+
+    assert harm_context.named("some-org/repo#12 fixed it.", 12, "org/repo") == ""
+    assert harm_context.named("org/repo#12 is the one.", 12, "org/repo") == "org/repo#12 is the one."
+    assert harm_context.named("See #12 here.", 12, "org/repo") == "See #12 here."

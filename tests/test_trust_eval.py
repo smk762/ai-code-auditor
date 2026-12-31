@@ -25,7 +25,7 @@ def trust(**kw) -> dict:
     base = {
         "false_resolve": {"by_evidence": {"repro": 18, "tests": 4, "waiver": 2}, "lint_only_since_bar": 1,
                           "direct": {"days": 14, "resolutions": 24, "overrides": 1, "manual": 0}},
-        "recurrence": {"rate": 0.02, "observed": 120},
+        "recurrence": {"rate": 0.02, "observed": 900, "recent": {"days": 14, "rate": 0.02, "observed": 120}},
         "agent_prs": {"mature_rate": 0.0, "mature": 25},
         "scan_persistence": {"rate": 0.91, "findings": 3000},
         "gc": {"rate": 0.05, "closed": 40},
@@ -65,7 +65,7 @@ def test_all_built_gates_pass_on_good_numbers() -> None:
 
 
 def test_failing_and_insufficient() -> None:
-    g = by_id(build_gates(trust(recurrence={"rate": 0.2, "observed": 120},
+    g = by_id(build_gates(trust(recurrence={"rate": 0.01, "observed": 900, "recent": {"rate": 0.2, "observed": 120}},
                                 scan_persistence={"rate": 0.95, "findings": 10}), seeded(fix=(True, False) * 3)))
     assert g["trust.regressed"].status == "fail"
     assert g["scan.persistence"].status == "insufficient"  # good value, too few findings
@@ -400,6 +400,16 @@ def test_arch_contracts_eval_reads_the_real_rules_and_reports_a_broken_file(tmp_
     assert gate.status == "insufficient" and "gateway" in gate.note
 
 
+@pytest.mark.parametrize("text", ["rules: [", "\trules: []\n", "- a rule\n", "just words\n"])
+def test_a_rules_file_that_does_not_parse_leaves_the_gate_insufficient(tmp_path: Path, text: str) -> None:
+    """pack-ai-code-auditor-8c5709d172: a YAML error or a file that isn't a mapping ended the whole evaluation."""
+    bad = tmp_path / "rules.yaml"
+    bad.write_text(text)
+    rep = trust_eval.arch_contracts_eval(bad)
+    assert rep["n"] == 0 and rep["rules"] == [] and rep["error"]
+    assert by_id(build_gates(trust(), seeded(), arch_contracts=rep))["arch.contracts"].status == "insufficient"
+
+
 # ── #271: confidence bounds on gate rates ──
 
 def test_zero_of_n_is_bounded_by_the_rule_of_three():
@@ -492,7 +502,7 @@ def test_regressed_counts_the_same_defect_only_from_a_fresh_measured_share(tmp_p
 
     from auditor import recurrence_labels as rl
 
-    trust = {"recurrence": {"rate": 0.06, "observed": 1000}}
+    trust = {"recurrence": {"rate": 0.01, "observed": 9000, "recent": {"days": 14, "rate": 0.06, "observed": 1000}}}
 
     def gate(share):
         return {g.id: g for g in trust_eval.build_gates(trust, None, regressed_share=share)}["trust.regressed"]
@@ -500,7 +510,7 @@ def test_regressed_counts_the_same_defect_only_from_a_fresh_measured_share(tmp_p
     g = gate({"share": 0.62, "ci95": [0.48, 0.74], "n": 50, "at": "2026-12-12"})
     assert g.value == 0.0372 and g.status == "pass" and "x 62% the same defect" in g.note
     g = gate({"why": "not measured"})
-    assert g.value == 0.06 and g.status == "fail" and g.note == "not measured"
+    assert g.value == 0.06 and g.status == "fail" and g.note.startswith("not measured")
 
     now = datetime(2026, 12, 12, tzinfo=UTC)
     assert "not measured" in trust_eval.regressed_share_eval(tmp_path, now=now)["why"]
@@ -515,6 +525,17 @@ def test_regressed_counts_the_same_defect_only_from_a_fresh_measured_share(tmp_p
     assert (got["share"], got["n"], got["at"]) == (0.5, 40, "2026-12-12")
     stale = trust_eval.regressed_share_eval(tmp_path, now=now + timedelta(days=61))
     assert "older than 60 days" in stale["why"]
+
+
+def test_the_regressed_gate_reads_recent_fixes_and_shows_the_slower_rates_beside_them() -> None:
+    rec = {"rate": 0.049, "observed": 11622, "recent": {"days": 14, "rate": 0.033, "observed": 2241},
+           "recent_30": {"days": 30, "rate": 0.052, "observed": 5764}}
+    g = by_id(build_gates(trust(recurrence=rec), None))["trust.regressed"]
+    assert (g.value, g.n, g.status) == (0.033, 2241, "pass")
+    assert "last 30 days 5.20% matched, all time 4.90% matched" in g.note
+    # a week with too few fixes, or a report from before the window, is no pass: the all-time rate never stands in
+    for thin in ({**rec, "recent": {"days": 14, "rate": 0.0, "observed": 12}}, {"rate": 0.01, "observed": 11622}):
+        assert by_id(build_gates(trust(recurrence=thin), None))["trust.regressed"].status == "insufficient"
 
 
 @pytest.mark.parametrize("generated_at", [

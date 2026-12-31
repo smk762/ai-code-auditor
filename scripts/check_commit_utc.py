@@ -30,6 +30,8 @@ ENFORCED_FROM = int(datetime(2026, 12, 23, tzinfo=UTC).timestamp())
 _UTC_OFFSETS = frozenset({"+0000", "-0000"})
 _SEP = "\x1f"
 _SUBJECT_MAX = 120
+# Never --reset-author: a branch can hold other people's commits, and only the zone is wrong.
+_REDATE = 'TZ=UTC git commit --amend --no-edit --date="$(git show -s --format=@%at HEAD) +0000"'
 
 
 class Commit(NamedTuple):
@@ -87,8 +89,10 @@ def check(repo: str, base: str, head: str) -> str | None:
         return None
     lines = "\n".join(f"  {c.sha[:12]} {why}: {shown(c.subject)}" for c, why in bad)
     return (f"{len(bad)} commit(s) not dated in UTC:\n{lines}\n"
-            "Commit and merge with TZ=UTC. Not pushed yet: `TZ=UTC git commit --amend --no-edit --reset-author` on "
-            "each. Already pushed: leave it, never force the branch (house rules).")
+            f"Commit and merge with TZ=UTC. Not pushed yet: rebase the branch onto `{base}`, which rewrites the commits "
+            f"in {base}..{head} with their dates in UTC and keeps each one's author and the moment it was written: "
+            f"`git rebase --exec '{_REDATE}' {base}`. "
+            "Already pushed: leave it, never force the branch (house rules).")
 
 
 def main(argv: list[str] | None = None) -> int:

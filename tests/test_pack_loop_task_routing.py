@@ -438,6 +438,8 @@ def test_record_routing_outcome_trips_on_consecutive_failures_and_is_downward_on
     )
     assert after_reset is not None and not after_reset.tripped
     assert after_reset.metrics["consecutive_failures"] == 1
+    # the resolved rows above would hold the streak at 1 by themselves: only the count shows the reset drops them
+    assert after_reset.metrics["n_completed"] == 1
 
 
 def test_record_routing_outcome_trips_on_low_resolve_rate_from_daily_log(tmp_path: Path) -> None:
@@ -967,8 +969,10 @@ def test_outside_model_test_missing_skips_tidy_shortcircuit_and_uses_dedicated_p
     user_text = first_msgs[1]["content"]
     before_fence = user_text.split("```untrusted-repo-data", 1)[0]
     assert "labelled test-missing" in before_fence
-    assert "```untrusted-repo-data" in user_text
-    assert "Waiting for regression test." in user_text
+    # the changed-files block comes first: take the fence that follows the context heading
+    fenced = user_text.split("PR and pack context:", 1)[1].split("```untrusted-repo-data", 1)[1].split("\n```", 1)[0]
+    assert "Waiting for regression test." in fenced
+    assert user_text.count("Waiting for regression test.") == 1
     assert "read_diff" in {t["function"]["name"] for t in seen_payloads[0]["tools"]}
     # Commit subject uses regression-test prefix, not "fix CI".
     subject = subprocess.run(
@@ -1364,7 +1368,7 @@ def test_record_routing_outcome_upserts_over_stale_daily_log_row(tmp_path: Path)
             "deal": {"pool": "standby", "task_type": "bug_security", "tier": "MEDIUM", "agent": "fix-loop:grok-4.7"},
             "started": True,
             "cost_usd": 0.2,
-            "status_after": "in_progress",
+            "status_after": "resolved",
             "is_error": False,
             "pr_url": _url(11),
         },

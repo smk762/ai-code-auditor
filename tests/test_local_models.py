@@ -387,7 +387,7 @@ def test_no_share_deals_to_a_local_model():
 @pytest.mark.parametrize("on", [True, False])
 def test_its_red_pr_gets_a_session_with_no_budget_left_anywhere_but_not_with_no_address(tmp_path, monkeypatch, on):
     if not on:
-        monkeypatch.delenv(local_models.URL_VAR)
+        monkeypatch.delenv(local_models.URL_VAR, raising=False)
     out, sent = tmp_path / "out", []
     (out / "pack_loop").mkdir(parents=True)
     (out / "pack_loop" / "prs.json").write_text(json.dumps({
@@ -415,13 +415,13 @@ def test_the_cli_says_when_no_local_model_can_run(monkeypatch):
 
     args = argparse.Namespace(assign=[("p", MODEL)], model=None, ids=None, nightly=False, ci_only=False, claude_only=False)
     assert cli._assigned(args, {}) == {"p": MODEL}
-    monkeypatch.delenv(local_models.URL_VAR)
+    monkeypatch.delenv(local_models.URL_VAR, raising=False)
     with pytest.raises(SystemExit, match=local_models.URL_VAR):
         cli._assigned(args, {})
 
 
 def test_the_suites_ollama_is_used_when_the_fix_loop_has_none_and_is_vetted_the_same(monkeypatch):
-    monkeypatch.delenv(local_models.URL_VAR)
+    monkeypatch.delenv(local_models.URL_VAR, raising=False)
     monkeypatch.setenv("ARGUS_OLLAMA_URL", "http://10.0.0.7:11434")
     server = Ollama({"done": {}})
     assert _run(_chat(server)).outcome == "done" and server.sent[0]["url"] == "http://10.0.0.7:11434/api/chat"
