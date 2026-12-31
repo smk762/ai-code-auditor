@@ -705,6 +705,21 @@ def outside_keys(monkeypatch) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "gk")
 
 
+@pytest.mark.parametrize("held", [b'{"u/1": {"fixes": 3, "needs_hu', b"[]", b"\xff\xfe", None])
+def test_a_prs_json_that_cannot_be_read_stops_the_pass_and_is_never_written_over(tmp_path, held):
+    """Taken for empty, it was rebuilt from the run logs and saved: every attempt count and needs_human gone."""
+    out = tmp_path / "out"
+    prs = out / "pack_loop" / "prs.json"
+    prs.parent.mkdir(parents=True)
+    (prs.parent / "2026-12-30.jsonl").write_text(json.dumps({"pr_url": "u/1", "pick": {"id": "p-1", "repo": "r"}}) + "\n")
+    prs.mkdir() if held is None else prs.write_bytes(held)  # None: there, and the read itself fails
+    with pytest.raises(RuntimeError, match="prs.json"):
+        pack_loop.ci_pass(out, binary="claude", per_pack_usd=1, budget_left=lambda *_a: 9.0, view=lambda _u: {"state": "OPEN"})
+    with pytest.raises(RuntimeError, match="prs.json"):
+        pack_loop.set_dev_red(out, "u/1", {}, ["tests"])
+    assert prs.is_dir() if held is None else prs.read_bytes() == held
+
+
 def test_ci_pass_fixes_red_waits_for_pending_and_leaves_green(tmp_path, monkeypatch):
     out = tmp_path / "out"
     _follow(out, {"u/1": {}, "u/2": {}, "u/3": {}, "u/4": {"state": "merged"}})

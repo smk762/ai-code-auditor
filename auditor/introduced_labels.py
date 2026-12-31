@@ -355,7 +355,7 @@ def shown_file(mirror_path: str, repo: str, repo_root: str) -> str:
     without the pack's repo path, the part after the last directory named like the repo (a host directory above it
     can have that name too), else the file name alone."""
     path = Path(mirror_path)
-    if repo_root and path.is_relative_to(repo_root):
+    if repo_root and path.is_relative_to(repo_root):  # whole directories: demo is no root of demo-tools
         return path.relative_to(repo_root).as_posix()
     marker = f"/{repo}/"
     if repo and marker in mirror_path:
