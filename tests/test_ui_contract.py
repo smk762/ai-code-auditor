@@ -111,6 +111,12 @@ def test_a_pack_status_and_a_severity_name_their_values_wherever_they_are_served
     assert _field(schema, field).get("enum") == want
 
 
+def test_a_decision_request_names_the_statuses_its_answer_can_hold() -> None:
+    """pack-ai-code-auditor-f897f218b9"""
+    for asked, answered in (("_CycleDecision", "CycleDecided"), ("_ExtractionDecision", "ExtractionDecided")):
+        assert _field(asked, "status").get("enum") == _field(answered, "decision")["enum"] == ["approved", "dismissed"]
+
+
 class _Seeded(Shape):
     n: int
 

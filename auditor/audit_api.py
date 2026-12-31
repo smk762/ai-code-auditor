@@ -203,7 +203,7 @@ from auditor.api_models.packs import StatusSaved
 from auditor.api_models.review import PrReport
 from auditor.api_models.search import SearchAnswer
 from auditor.api_models.spend import Account
-from auditor.api_models.structure import CycleDecided, DecisionWithdrawn, ExtractionDecided
+from auditor.api_models.structure import CycleDecided, DecisionStatus, DecisionWithdrawn, ExtractionDecided
 from auditor.api_models.trust import GrantRevoked, MergeGrant, MergeGrants, TagGrant, TagGrants
 from auditor.api_models.wiki import AskAnswer, AskRefused, RegenerateStarted, ReportedBug
 from auditor.agent_pack import (
@@ -1527,7 +1527,7 @@ def post_wiki_report(repo: str, request: _ReportRequest) -> JSONResponse:
 
 
 class _ExtractionDecision(BaseModel):
-    status: str  # approved | dismissed
+    status: DecisionStatus
     target_repo: str = "argus-cortex"
     target_module: str = ""
     units: list[str] | None = None  # repo:path:symbol keys; None = the suggested copies
@@ -1590,7 +1590,7 @@ def delete_extraction_decision(candidate_id: str) -> JSONResponse:
 
 
 class _CycleDecision(BaseModel):
-    status: str  # approved | dismissed
+    status: DecisionStatus
     note: str = ""  # what to move; required to approve
 
 

@@ -29719,6 +29719,10 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "approved",
+              "dismissed"
+            ],
             "title": "Status",
             "type": "string"
           }
@@ -29737,6 +29741,10 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "approved",
+              "dismissed"
+            ],
             "title": "Status",
             "type": "string"
           },

@@ -11690,8 +11690,11 @@ export interface components {
              * @default
              */
             note: string;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "approved" | "dismissed";
         };
         /** _ExtractionDecision */
         _ExtractionDecision: {
@@ -11700,8 +11703,11 @@ export interface components {
              * @default
              */
             note: string;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "approved" | "dismissed";
             /**
              * Target Module
              * @default
