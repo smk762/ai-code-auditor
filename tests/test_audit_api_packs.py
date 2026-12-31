@@ -597,3 +597,90 @@ def test_report_reads_only_the_runs_known_report_files(client: TestClient, tmp_p
     (tmp_path / "run_eco-new.json").write_text("{}")
     r = client.get("/audit/reports/eco-new")
     assert r.status_code == 200 and "# Eco" in r.text and "not a report" not in r.text
+
+
+def test_validate_repo_500_does_not_leak_exception_text(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor import validator
+    from auditor.config import EcosystemConfig, RepoConfig
+
+    cfg = EcosystemConfig(output_dir=str(tmp_path), repos=[RepoConfig(name="demo", path=str(tmp_path))])
+    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda *a, **kw: cfg)
+    monkeypatch.setattr(
+        validator,
+        "validate_repo",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("secret /home/smk/token=hunter2")),
+    )
+    r = client.post("/audit/validate", json={"repo": "demo"})
+    assert r.status_code == 500
+    assert "hunter2" not in r.text and "/home/smk" not in r.text
+
+
+def test_audit_diff_500_does_not_leak_exception_text(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor import diff_auditor
+    from auditor.config import EcosystemConfig, RepoConfig
+
+    cfg = EcosystemConfig(output_dir=str(tmp_path), repos=[RepoConfig(name="demo", path=str(tmp_path))])
+    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda *a, **kw: cfg)
+    monkeypatch.setattr(
+        diff_auditor,
+        "run_diff_audit",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("secret /home/smk/diff=hunter2")),
+    )
+    r = client.post("/audit/diff", json={"repo": "demo", "diff": "diff --git a/x.py b/x.py\n"})
+    assert r.status_code == 500
+    assert "hunter2" not in r.text and "/home/smk" not in r.text
+
+
+def test_git_create_branch_500_does_not_leak_exception_text(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor import git_ops
+    from auditor.config import EcosystemConfig, RepoConfig
+
+    cfg = EcosystemConfig(output_dir=str(tmp_path), repos=[RepoConfig(name="demo", path=str(tmp_path))])
+    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda *a, **kw: cfg)
+    monkeypatch.setattr(
+        git_ops,
+        "create_repair_branch",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("secret /home/smk/branch=hunter2")),
+    )
+    r = client.post("/audit/git/branch", json={"repo": "demo", "slug": "fix-1"})
+    assert r.status_code == 500
+    assert "hunter2" not in r.text and "/home/smk" not in r.text
+
+
+def test_git_push_500_does_not_leak_exception_text(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor import git_ops
+    from auditor.config import EcosystemConfig, RepoConfig
+
+    cfg = EcosystemConfig(output_dir=str(tmp_path), repos=[RepoConfig(name="demo", path=str(tmp_path))])
+    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda *a, **kw: cfg)
+    monkeypatch.setattr(
+        git_ops,
+        "push_repair_branch",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("secret https://u:hunter2@git.internal/repo")),
+    )
+    r = client.post("/audit/git/push", json={"repo": "demo", "branch": "fix-1", "remote": "origin"})
+    assert r.status_code == 500
+    assert "hunter2" not in r.text and "git.internal" not in r.text
+
+
+def test_ingest_success_does_not_return_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    leak = "ingested into http://admin:hunter2@10.0.0.7:6333/audit_docs"
+    monkeypatch.setattr(
+        audit_api.subprocess,
+        "run",
+        lambda args, **kw: subprocess.CompletedProcess(args, 0, stdout=leak, stderr=""),
+    )
+    r = TestClient(audit_api.app, raise_server_exceptions=False).post("/audit/ingest")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
+    assert "hunter2" not in r.text and "10.0.0.7" not in r.text
