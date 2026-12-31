@@ -412,7 +412,7 @@ def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[
                 qual = prefix + sub.name
                 if qual == owner or (owner == last and sub.name == last):
                     a = sub.args
-                    takes = a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}
+                    takes = a.kwarg is not None or name in {p.arg for p in [*a.args, *a.kwonlyargs]}
                     out[rel, qual] = out.get((rel, qual), False) or takes
                 visit(rel, sub, f"{qual}.<locals>.")
             elif isinstance(sub, ast.ClassDef):
