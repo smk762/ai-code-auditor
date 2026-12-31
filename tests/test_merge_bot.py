@@ -897,3 +897,32 @@ def test_a_merge_refused_for_a_red_dev_starts_the_failed_run_again(out: Path, mo
     rep = _run(out, ask)
     assert asked == [("acme/a", {"pytest": "d1"})] and "started again, once" in rep.left[_url(1, "a")]
     assert rep.merged == []
+
+
+def test_http_error_response_is_closed_on_409_path(monkeypatch) -> None:
+    import io
+    import urllib.error
+    from email.message import Message
+
+    from auditor import http_open
+
+    class TrackingBody(io.BytesIO):
+        def __init__(self, data: bytes) -> None:
+            super().__init__(data)
+            self.was_closed = False
+
+        def close(self) -> None:
+            self.was_closed = True
+            super().close()
+
+    body = TrackingBody(json.dumps({"detail": {"merged": False, "outcome": "refused", "reasons": ["conflict"]}}).encode())
+    err = urllib.error.HTTPError("https://audit.example/audit/autonomy/merge", 409, "Conflict", Message(), body)
+
+    def fake_urlopen(_req, timeout=None):
+        raise err
+
+    monkeypatch.setattr(http_open, "urlopen", fake_urlopen)
+    call = merge_bot.api("https://audit.example")
+    got = call("POST", "/audit/autonomy/merge", {"repo": "demo", "pr": 1}, "")
+    assert got == {"merged": False, "outcome": "refused", "reasons": ["conflict"]}
+    assert body.was_closed
