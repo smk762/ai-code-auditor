@@ -359,6 +359,13 @@ def _split_shell_commands(line: str) -> Iterator[tuple[str, list[str]]]:
     cur: list[str] = []
     skip_redir_target = False
     for tok in tokens:
+        if tok in ("<(", ">("):
+            if cur:
+                yield "cmd", cur
+                cur = []
+            skip_redir_target = False
+            yield "(", []
+            continue
         if set(tok) <= set(";&|()"):
             if cur:
                 yield "cmd", cur
@@ -645,6 +652,13 @@ _STARTS_BOMBADIL = re.compile(
     r"""|["']?\$\{?\w+\}?["']?[ \t]+browser[ \t]+test\b)""", re.IGNORECASE | re.MULTILINE)
 
 
+def _uploads_bombadil(with_: dict[str, Any]) -> bool:
+    """Whether an upload-artifact step names Bombadil or uploads a Bombadil path. A negated path (``!bombadil/**``)
+    excludes it, so it doesn't count."""
+    kept = [p.strip() for p in str(with_.get("path") or "").splitlines() if p.strip() and not p.strip().startswith("!")]
+    return "bombadil" in f"{with_.get('name')} {' '.join(kept)}".lower()
+
+
 def _meant_for_bombadil(text: str, filename: str) -> bool:
     """Whether a workflow :func:`parse_workflow` found no Bombadil command in is still a Bombadil nightly: it is
     scheduled, and its file name, or what it is called, runs or uploads, says so. A mention anywhere else (a comment,
@@ -666,7 +680,7 @@ def _meant_for_bombadil(text: str, filename: str) -> bool:
         for step in map(_as_dict, _as_list(job.get("steps"))):
             uses, with_ = str(step.get("uses") or "").lower(), _as_dict(step.get("with"))
             if called(step.get("id"), step.get("name")) or "bombadil" in uses or (
-                    "upload-artifact" in uses and "bombadil" in f"{with_.get('name')} {with_.get('path')}".lower()):
+                    "upload-artifact" in uses and _uploads_bombadil(with_)):
                 return True
             if _STARTS_BOMBADIL.search(str(step.get("run") or "")):
                 return True

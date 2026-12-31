@@ -385,6 +385,28 @@ def test_a_non_utf8_awareness_file_is_left_to_a_person_instead_of_crashing(tmp_p
     assert (work / pa.RULE_RELPATH).read_text(encoding="utf-8").endswith(pa.MARKER_END + "\n")
 
 
+def test_a_directory_at_a_stub_path_is_left_to_a_person_instead_of_crashing(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-79bcc2b7e2: a directory where AGENTS.md belongs was read as an absent file, so the
+    write raised IsADirectoryError and took the run down. Skip the repo and say why."""
+    m = _migrate()
+    work = tmp_path / "clone"
+    (work / "AGENTS.md").mkdir(parents=True)
+    written, why = m.write_stub(work, "argus-x")
+    assert written == [] and "not a regular file" in why, why
+    assert (work / "AGENTS.md").is_dir()
+
+
+def test_a_file_where_a_stub_directory_belongs_is_left_to_a_person(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-79bcc2b7e2: a regular file where the rule's directory belongs made mkdir raise
+    FileExistsError mid-run. The migration says why and writes nothing it can keep."""
+    m = _migrate()
+    work = tmp_path / "clone"
+    work.mkdir()
+    (work / ".cursor").write_text("not a directory\n", encoding="utf-8")
+    written, why = m.write_stub(work, "argus-x")
+    assert written == [] and "could not be written" in why, why
+
+
 def test_an_unknown_repo_is_said_so_and_fails_before_any_work(monkeypatch, capsys) -> None:
     """pack-ai-code-auditor-feb2bf4d4b: a misspelled or retired --repo matched nothing, so the loop
     never ran and main returned 0, which a caller reads as "the migration succeeded"."""
@@ -491,6 +513,53 @@ def test_a_broken_error_body_keeps_the_status_and_closes_the_response(monkeypatc
     monkeypatch.setattr(check._OPENER, "open", fake_open)
     assert check._get(check.repo_url("o/r")) == (500, b"")
     assert closed == [True]
+
+
+def _checker_with_opener(monkeypatch, fake_open):
+    """The checker loaded with a fake opener: its module builds the one opener at load, so patch that first."""
+    class FakeOpener:
+        def open(self, req, timeout=0):
+            return fake_open(req)
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: FakeOpener())
+    return _script()
+
+
+def test_a_cut_short_body_is_a_read_failure_not_a_raw_http_error(monkeypatch) -> None:
+    """pack-ai-code-auditor-cf2593d077: a body that stops short raised http.client.IncompleteRead, which is not an
+    OSError, so it escaped the ReadFailure every other read failure becomes."""
+    import http.client
+
+    class Cut:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, *a):
+            raise http.client.IncompleteRead(b"part")
+
+    check = _checker_with_opener(monkeypatch, lambda req: Cut())
+    with pytest.raises(check.ReadFailure):
+        check.fetch_file("o/r", "dev", pa.AWARENESS_FILES[0])
+
+
+def test_a_cut_short_error_body_keeps_the_status_in_the_read_failure(monkeypatch) -> None:
+    import http.client
+
+    class Cut(io.BytesIO):
+        def read(self, *a):
+            raise http.client.IncompleteRead(b"part")
+
+    def fake_open(req):
+        raise urllib.error.HTTPError(req.full_url, 500, "Server Error", {}, Cut(b"part"))
+
+    check = _checker_with_opener(monkeypatch, fake_open)
+    with pytest.raises(check.ReadFailure, match="HTTP 500"):
+        check.fetch_file("o/r", "dev", pa.AWARENESS_FILES[0])
 
 
 def test_flow_served_caps_the_response(monkeypatch) -> None:

@@ -114,6 +114,25 @@ def test_repo_order_is_kept(github: GitHub) -> None:
     assert [p.repo for p in GhForgeClient(repos=("b", "a")).list_open_prs()] == ["b"] + ["a"] * 5
 
 
+def test_a_repo_payload_without_its_pull_requests_is_unread_alone(github: GitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-68f58347d4: a repo whose payload had no pullRequests raised KeyError, and the error path
+    then read a name never set, so the whole open listing died instead of marking that one repo unread."""
+    answer = github.answer
+
+    def without_a_pulls(token: str, query: str, v: dict[str, Any]) -> dict[str, Any]:
+        out = answer(token, query, v)
+        for alias, body in out.items():
+            if v.get(f"n{alias[1:]}") == "a" and isinstance(body, dict):
+                body.pop("pullRequests", None)
+        return out
+
+    monkeypatch.setattr(github, "answer", without_a_pulls)
+    with pytest.raises(FeedUnread) as got:
+        GhForgeClient(repos=("a", "b")).list_open_prs()
+    assert list(got.value.reasons) == ["smk762/a"]
+    assert {p.repo for p in got.value.records} == {"b"}
+
+
 @pytest.mark.parametrize(("exc", "reason"), [
     (urllib.error.HTTPError("https://user:hunter2@api.github.com", 401, "Bearer hunter2", Message(), None),
      "GitHub answered HTTP 401"),
@@ -174,6 +193,12 @@ def test_a_single_pr_respects_repo_visibility(github: GitHub) -> None:
     with pytest.raises(GraphQLError, match="Could not resolve to a Repository"):
         github.answer("tok", "query($number: Int!) { repository { pullRequest { number } } }",
                       {"owner": "smk762", "name": "missing", "number": 3})
+    # the positive half: a token the repo is not hidden from still resolves that same PR
+    query = "query($number: Int!, $owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { number } } }"
+    got = github.answer("other", query, {"owner": "smk762", "name": "a", "number": 3})
+    assert got["repository"]["pullRequest"]["number"] == 3
+    with pytest.raises(GraphQLError, match="Could not resolve to a Repository"):
+        github.answer("tok", query, {"owner": "smk762", "name": "a", "number": 3})
 
 
 def test_the_merged_window_is_read_whole_then_only_what_moved(tmp_path: Path, github: GitHub) -> None:

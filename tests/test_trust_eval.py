@@ -400,6 +400,16 @@ def test_arch_contracts_eval_reads_the_real_rules_and_reports_a_broken_file(tmp_
     assert gate.status == "insufficient" and "gateway" in gate.note
 
 
+@pytest.mark.parametrize("text", ["rules: [", "\trules: []\n", "- a rule\n", "just words\n"])
+def test_a_rules_file_that_does_not_parse_leaves_the_gate_insufficient(tmp_path: Path, text: str) -> None:
+    """pack-ai-code-auditor-8c5709d172: a YAML error or a file that isn't a mapping ended the whole evaluation."""
+    bad = tmp_path / "rules.yaml"
+    bad.write_text(text)
+    rep = trust_eval.arch_contracts_eval(bad)
+    assert rep["n"] == 0 and rep["rules"] == [] and rep["error"]
+    assert by_id(build_gates(trust(), seeded(), arch_contracts=rep))["arch.contracts"].status == "insufficient"
+
+
 # ── #271: confidence bounds on gate rates ──
 
 def test_zero_of_n_is_bounded_by_the_rule_of_three():

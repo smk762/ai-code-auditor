@@ -213,3 +213,12 @@ def test_the_prs_pack_commits_are_listed_oldest_first_with_their_files(tmp_path:
             harm_context.full_fix(rows, cid, wrong, out, mirrors={"demo": repo})
     assert harm_labels.add(cid, "harmful", by="token", fix=full, output_dir=out)["fix"] == second
     assert harm_labels.candidates(out)[0]["fix"] == second
+
+
+def test_a_reference_to_another_repos_pr_with_a_hyphenated_owner_is_not_this_repos() -> None:
+    """``some-org/repo#12`` names another repo's PR: the slug must start after a boundary, not after a hyphen."""
+    from auditor import harm_context
+
+    assert harm_context.named("some-org/repo#12 fixed it.", 12, "org/repo") == ""
+    assert harm_context.named("org/repo#12 is the one.", 12, "org/repo") == "org/repo#12 is the one."
+    assert harm_context.named("See #12 here.", 12, "org/repo") == "See #12 here."

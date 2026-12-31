@@ -75,6 +75,15 @@ def test_awaiting_evidence_hub_refuses_a_file_api_base(opened: list[str]) -> Non
     assert opened == []
 
 
+def test_awaiting_evidence_hub_sends_no_token_over_plain_http_to_another_host(opened: list[str], monkeypatch) -> None:
+    from auditor.awaiting_evidence import GitHubHub
+
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    with pytest.raises(ValueError, match="ARGUS_PLAIN_HTTP_KEY_HOSTS"):
+        GitHubHub(token="t", api="http://github.example").pr_head("o/r", 1)
+    assert opened == []
+
+
 def test_cli_merge_refresh_refuses_a_file_base(opened: list[str]) -> None:
     import cli
 

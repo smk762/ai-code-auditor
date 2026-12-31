@@ -496,6 +496,28 @@ def test_issues_audit_settings_reads_agents_yaml(tmp_path: Path, monkeypatch: py
         pr_scanner.bot("red_ci_bot")
 
 
+@pytest.mark.parametrize("bad_retry", [None, 0, -5, 1.5, "5", True])
+def test_pr_scanner_bot_rejects_invalid_retry_minutes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_retry: object
+) -> None:
+    custom_agents = tmp_path / "custom-agents.yaml"
+    red_entry = {
+        **_minimal_agent("pr_lifecycle_worker"),
+        "aliases": ["red_ci_bot"],
+        "runtime": {"enabled": True, "retry_minutes": 10, "max_sessions": 1, "commit_policy": "in_family"},
+    }
+    custom_agents.write_text(yaml.safe_dump({"agents": {"red-ci-bot": red_entry}}), encoding="utf-8")
+    bad_entry = SimpleNamespace(runtime=SimpleNamespace(enabled=True, retry_minutes=bad_retry, max_sessions=1))
+
+    class _FakeCfg:
+        def resolve(self, _name: str) -> object:
+            return bad_entry
+
+    monkeypatch.setattr(agents_config, "load_agents_config", lambda _path: _FakeCfg())
+    with pytest.raises(ValueError, match="retry_minutes must be a whole number from 1"):
+        pr_scanner.bot("red_ci_bot", custom_agents)
+
+
 def test_nothing_names_the_two_files_agents_yaml_replaced() -> None:
     """``enabled: false`` in either did nothing once ``config/agents.yaml`` existed, while messages still sent people
     there. CHANGELOG.md keeps its history."""

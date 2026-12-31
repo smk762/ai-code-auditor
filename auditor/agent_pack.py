@@ -1464,18 +1464,21 @@ def update_pack_status(
                 status, note = validated_progress(pack, note or "validate_patch passed")
         # The notes lock covers the read, the in-memory filter and the rewrite. pack_lock serialises
         # status updates; this one is the log's own, so an append that takes it cannot land in the gap.
-        rewriting_notes = bool(status == "wontfix" and note and note.strip())
+        # No note counts as one shared note: it says nothing about this pack's code either.
+        rewriting_notes = status == "wontfix"
         with _wontfix_notes_lock(output_dir) if rewriting_notes else nullcontext():
             if rewriting_notes:
                 now = datetime.now(UTC)
+                note = (note or "").strip()
                 key = _wontfix_key(note)
                 uses, bulk_log = _bulk_wontfix_uses(output_dir, key, pack_id, now)
                 if uses >= BULK_WONTFIX_MAX:
                     reason = (override_reason or "").strip()
                     if len(reason) < MIN_OVERRIDE_CHARS:
-                        raise BulkWontfixRefused(f"not wontfix: this note closed {uses} other packs in the last "
+                        same = "this note" if note else "a wontfix without a note"
+                        raise BulkWontfixRefused(f"not wontfix: {same} closed {uses} other packs in the last "
                                                  f"{BULK_WONTFIX_HOURS}h; {BULK_WONTFIX_REFUSAL}")
-                    note = OVERRIDE_PREFIX + reason + f" ({note.strip()})"
+                    note = OVERRIDE_PREFIX + reason + (f" ({note})" if note else "")
                 bulk_log.append(json.dumps({"at": now.isoformat(), "key": key, "pack": pack_id}))
             if not keep_status:
                 pack.apply_status(status, (note or "")[:2000])

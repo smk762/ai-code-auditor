@@ -800,20 +800,38 @@ def test_every_caller_of_the_re_validation_reads_the_diff_for_a_hold() -> None:
     """Without *held* only the PR's own labels hold it: the nightly run and the CLI pass the diff check."""
     import ast
 
-    for f in ("pipelines/nightly_repo_audit.py", "cli.py"):
-        code = (ROOT / f).read_text(encoding="utf-8")
-        tree = ast.parse(code, filename=f)
-        found = False
+    def callee(node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return f"{callee(node.value)}.{node.attr}"
+        return ""
+
+    # Resolve the local names used by each file instead of relying on a hard-coded
+    # spelling: the nightly imports run_quietly under an alias, while the CLI
+    # imports the module and calls its run attribute.
+    expected_calls = {"pipelines/nightly_repo_audit.py": 1, "cli.py": 1}
+    for f, expected in expected_calls.items():
+        tree = ast.parse((ROOT / f).read_text(encoding="utf-8"), filename=f)
+        targets: set[str] = set()
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                for keyword in node.keywords:
-                    if keyword.arg == "held":
-                        val = keyword.value
-                        if isinstance(val, ast.Name) and val.id == "held_for":
-                            found = True
-                        elif isinstance(val, ast.Attribute) and isinstance(val.value, ast.Name) and val.value.id == "pr_labeller" and val.attr == "held_for":
-                            found = True
-        assert found, f"Call to re-validation function in {f} does not have held=held_for or held=pr_labeller.held_for"
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            module = node.module or ""
+            for imported in node.names:
+                source = f"{module}.{imported.name}"
+                if source == "auditor.awaiting_evidence" or module == "auditor.awaiting_evidence":
+                    targets.add(imported.asname or imported.name)
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and callee(n.func) in targets
+                 or isinstance(n, ast.Call) and callee(n.func).startswith(tuple(f"{target}." for target in targets))]
+        assert len(calls) == expected, f"{f} has {len(calls)} calls to the re-validation, expected {expected}"
+        for call in calls:
+            held = [k.value for k in call.keywords if k.arg == "held"]
+            ok = bool(held) and (
+                (isinstance(held[0], ast.Name) and held[0].id == "held_for")
+                or (isinstance(held[0], ast.Attribute) and isinstance(held[0].value, ast.Name)
+                    and held[0].value.id == "pr_labeller" and held[0].attr == "held_for"))
+            assert ok, f"{f}:{call.lineno} calls the re-validation without held=held_for or held=pr_labeller.held_for"
 
     held = awaiting_evidence.labels_hold({"labels": [pr_labels.TOUCHES_AUTH, pr_labels.NEEDS_EVIDENCE]})
     assert held("") == {pr_labels.TOUCHES_AUTH: "labelled touches-auth"}
