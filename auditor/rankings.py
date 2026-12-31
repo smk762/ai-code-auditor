@@ -432,7 +432,7 @@ def _load_fallback_lifecycles(
 
     # Group initial + follow-up sessions per (pack_id, agent, model), preserving chronological order.
     lifecycles: dict[tuple[str, str, str], dict[str, Any]] = {}
-    by_pack_latest: dict[str, tuple[str, str, str]] = {}
+    by_pack_keys: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
     by_pr_owner: dict[str, tuple[str, str, str]] = {}
 
     def _row_sort_key(row: dict[str, Any]) -> str:
@@ -441,8 +441,6 @@ def _load_fallback_lifecycles(
     initial_rows.sort(key=_row_sort_key)
     for seq, row in enumerate(initial_rows):
         started_at = str(row.get("started_at") or row.get("at") or "")
-        if started_at and not _within_window(started_at, since=since, until=until):
-            continue
         raw_pick = row.get("pick")
         pick: dict[str, Any] = raw_pick if isinstance(raw_pick, dict) else {}
         pack_id = str(pick.get("id") or row.get("pack_id") or "").strip()
@@ -455,6 +453,12 @@ def _load_fallback_lifecycles(
 
         key_pack = pack_id or str(row.get("session_id") or f"anon-{seq}")
         lc_key = (key_pack, agent, model)
+        # Track all known lifecycles per pack (even outside the date window) so filtered views
+        # never mistake a multi-model pack for a single-model pack on pack_id-only CI rows.
+        if pack_id:
+            by_pack_keys[pack_id].add(lc_key)
+        if started_at and not _within_window(started_at, since=since, until=until):
+            continue
         idx = index.get(pack_id) or {}
         cost = _safe_float(row.get("cost_usd"))
         is_plan = str(row.get("billing") or "api").strip().lower() == "plan"
@@ -520,12 +524,12 @@ def _load_fallback_lifecycles(
             if pr_url and not entry["pr_url"]:
                 entry["pr_url"] = pr_url
 
-        if pack_id:
-            by_pack_latest[pack_id] = lc_key
         if pr_url:
             by_pr_owner[pr_url] = lc_key
 
-    # Join CI / follow-up cleanup sessions onto the owning initial lifecycle by pr_url or pack_id.
+    # Join CI / follow-up cleanup sessions onto the owning initial lifecycle by pr_url, or by
+    # pack_id only when exactly one lifecycle exists for that pack (never guess across models)
+    # and the PR URLs do not conflict.
     ci_rows.sort(key=_row_sort_key)
     for row in ci_rows:
         started_at = str(row.get("started_at") or row.get("at") or "")
@@ -535,7 +539,27 @@ def _load_fallback_lifecycles(
         pack_id = str(row.get("pack_id") or "").strip()
         owner = by_pr_owner.get(pr_url) if pr_url else None
         if owner is None and pack_id:
-            owner = by_pack_latest.get(pack_id)
+            candidates = by_pack_keys.get(pack_id)
+            if candidates and len(candidates) == 1:
+                candidate = next(iter(candidates))
+                if candidate in lifecycles:
+                    owner_pr = lifecycles[candidate]["pr_url"]
+                    if not pr_url or not owner_pr or owner_pr == pr_url:
+                        owner = candidate
+                    else:
+                        logger.debug(
+                            "rankings: skipping conflicting pr_url CI cleanup attribution for %s (%r != %r)",
+                            pack_id,
+                            pr_url,
+                            owner_pr,
+                        )
+            elif candidates:
+                logger.debug(
+                    "rankings: skipping ambiguous pack_id CI cleanup attribution for %s (%d lifecycles, pr_url=%r)",
+                    pack_id,
+                    len(candidates),
+                    pr_url,
+                )
         if owner is not None:
             ci_cost = _safe_float(row.get("cost_usd"))
             if str(row.get("billing") or "api").strip().lower() == "plan":
