@@ -7657,6 +7657,15 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -7702,6 +7711,13 @@
             "type": "string"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
@@ -7778,6 +7794,13 @@
             "type": "string"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
@@ -15499,10 +15522,26 @@
             "type": "number"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -29495,10 +29534,26 @@
             "title": "Score"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -30267,6 +30322,15 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           }

@@ -206,7 +206,8 @@ from auditor.api_models.spend import Account
 from auditor.api_models.structure import CycleDecided, DecisionWithdrawn, ExtractionDecided
 from auditor.api_models.trust import GrantRevoked, MergeGrant, MergeGrants, TagGrant, TagGrants
 from auditor.api_models.wiki import AskAnswer, AskRefused, RegenerateStarted, ReportedBug
-from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
+from auditor.agent_pack import (
+    BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY, PackStatus)
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.locks import release_lock
@@ -4990,7 +4991,7 @@ SHARED_TOKEN_CLAIM_REFUSED = ("a pack is claimed only with an agent's own token:
 
 
 class _PackStatusRequest(BaseModel):
-    status: Literal["open", "claimed", "in_progress", "unverified", "resolved", "wontfix", "obsolete"]
+    status: PackStatus
     note: str = ""
     # Compare-and-set: apply only if the pack is currently in one of these (else 409).
     expect_status: list[str] | None = None

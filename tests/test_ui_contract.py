@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from pydantic import ConfigDict
 
 from auditor import ui_contract
+from auditor.agent_pack import PACK_STATUSES
 from auditor.api_models import Shape, answers
 from auditor.api_models.search import SearchAnswer, SearchHit
 from auditor.audit_api import app
@@ -95,6 +96,19 @@ def test_every_fixture_has_the_shape_of_the_route_it_stands_for(name: str) -> No
 def test_every_fixture_file_is_listed() -> None:
     files = {str(p.relative_to(FIXTURES)) for p in FIXTURES.rglob("*.json") if p.name != "index.json"}
     assert files == set(_fixtures()) and files
+
+
+def _field(schema: str, field: str) -> dict:
+    return ui_contract.document(app)["components"]["schemas"][schema]["properties"][field]
+
+
+@pytest.mark.parametrize("schema, field", [
+    ("PackDetail", "status"), ("WorkRow", "status"), ("FindingRow", "severity"), ("PackDetail", "severity"),
+    ("WorkRow", "severity")])
+def test_a_pack_status_and_a_severity_name_their_values_wherever_they_are_served(schema: str, field: str) -> None:
+    """pack-ai-code-auditor-c59fe3c8e4: free strings here, while the status request named every value."""
+    want = list(PACK_STATUSES) if field == "status" else ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+    assert _field(schema, field).get("enum") == want
 
 
 class _Seeded(Shape):

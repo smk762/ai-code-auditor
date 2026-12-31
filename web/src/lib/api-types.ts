@@ -4787,8 +4787,11 @@ export interface components {
             merged_prs: components["schemas"]["MergedPr"][];
             /** Recommendation Html */
             recommendation_html: string;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
             /** Title */
             title: string;
         };
@@ -4804,8 +4807,11 @@ export interface components {
             path: string;
             /** Repo */
             repo: string;
-            /** Severity */
-            severity: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
             /** Source */
             source: string;
             /** Title */
@@ -4831,8 +4837,11 @@ export interface components {
             path: string;
             /** Repo */
             repo: string;
-            /** Severity */
-            severity: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
             /** Source */
             source: string;
             /** Title */
@@ -7191,10 +7200,16 @@ export interface components {
             run_id: string;
             /** Score */
             score: number;
-            /** Severity */
-            severity: string;
-            /** Status */
-            status: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
             /** Title */
             title: string;
             /** Wiki */
@@ -11606,10 +11621,16 @@ export interface components {
             repo: string;
             /** Score */
             score: number | null;
-            /** Severity */
-            severity: string;
-            /** Status */
-            status: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
             /** Status Updated At */
             status_updated_at: string | null;
             /** Title */
@@ -11975,8 +11996,11 @@ export interface components {
             id: string;
             /** Kind */
             kind: string;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
         };
         /** Split */
         auditor__api_models__labelling__Split: {
