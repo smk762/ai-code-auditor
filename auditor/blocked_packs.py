@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -102,10 +102,10 @@ def refresh(output_dir: str | Path, *, api: Api = gh_api, now: datetime | None =
     return {"named": len(named), "closed": len(closed), "unread": unread}
 
 
-def run_quietly(output_dir: str | Path, *, run: Callable[..., dict[str, Any]] = refresh) -> dict[str, Any]:
+def run_quietly(output_dir: str | Path) -> dict[str, Any]:
     """Pipeline step: never fail the caller over housekeeping."""
     try:
-        return run(output_dir)
+        return refresh(output_dir)
     except Exception as exc:  # pipeline step: never fail the caller over housekeeping
         logger.warning("blocked packs failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}

@@ -251,11 +251,12 @@ def test_the_nightly_gc_reads_the_blocks(suite, monkeypatch) -> None:
     assert seen["expiry_from"] is seen["from"]
 
 
-def test_a_failed_refresh_never_fails_the_night(tmp_path: Path) -> None:
+def test_a_failed_refresh_never_fails_the_night(tmp_path: Path, monkeypatch) -> None:
     def boom(_out: Path) -> dict:
         raise RuntimeError("no gh")
 
-    assert blocked_packs.run_quietly(tmp_path, run=boom) == {"error": "no gh"}
+    monkeypatch.setattr(blocked_packs, "refresh", boom)
+    assert blocked_packs.run_quietly(tmp_path) == {"error": "no gh"}
 
 
 def _say(out: Path, pid: str, days: float, category: str = "blocked_on_repo", **kw) -> None:
