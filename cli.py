@@ -2567,7 +2567,11 @@ def _run_autonomy_switch(args: argparse.Namespace, out: str) -> None:
 
     try:
         if args.action == "suspend":
-            parts = (args.scope.split("/") + ["*", "*", "*"])[:3]
+            parts = [p.strip() for p in args.scope.split("/")]
+            if len(parts) > 3 or not all(parts):
+                raise ValueError(f"--scope {args.scope!r}: want repo/class/agent, * for any (the parts left off the "
+                                 "end are any)")
+            parts += ["*"] * (3 - len(parts))
             row = suspension.suspend(reason=args.reason, repo=parts[0], finding_class=parts[1], agent=parts[2],
                                      by=_suspended_by(), output_dir=out)
             print(f"{row['id']}: suspended {row['repo']}/{row['finding_class']}/{row['agent']}")
@@ -3651,6 +3655,8 @@ def _run_repair(
             # the autonomy gate and the repair run must judge the pack's own repo
             raise SystemExit(f"--repo {repo_name} does not match {pack_id}'s repo ({pack_repo}).")
         repo_name = repo_name or pack_repo
+        if push and not repo_name:
+            raise SystemExit(f"Pack {pack_id} names no repo: pass --repo, so the autonomy gate judges the right one.")
 
     if push:
         # Trust-gated autonomy (#61): a pushed repair branch is a step towards a PR, with a pack or without
@@ -4196,7 +4202,7 @@ def main() -> None:
         cfg = load_ecosystem_config()
         out = cfg.output_dir
         # Reads (bundle, brief, list) and dry runs need no role; anything that writes packs is admin.
-        if args.guard or args.exempt or args.set_status or (
+        if args.guard or args.exempt or args.set_status or args.reindex or (
                 (args.classes or args.class_recheck or args.classify or args.gc or args.dedupe) and not args.dry_run) or (
                 args.link_duplicates and args.apply):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
