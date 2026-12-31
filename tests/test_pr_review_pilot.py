@@ -305,6 +305,28 @@ def test_score_counts_a_recorded_skip_apart_from_errors(tmp_path, capsys):
     assert summary["reviewed"] == 1 and summary["errors"] == 0
 
 
+def test_score_prefers_success_over_later_error_or_skip(tmp_path, capsys):
+    import argparse
+    import json
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "plan.json").write_text(json.dumps({"prs": [{"number": 1, "oracle": []}]}))
+    rows = [
+        {"number": 1, "is_error": False, "findings": [], "cost_usd": 0.1},
+        {"number": 1, "is_error": True, "findings": None, "cost_usd": None},
+        {"number": 1, "skipped": True, "is_error": False, "findings": None, "cost_usd": None},
+    ]
+    (out / "results-high.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    args = argparse.Namespace(out=str(out), level="high", min_severity="MEDIUM")
+    assert pilot.cmd_score(args) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["reviewed"] == 1
+    assert summary["errors"] == 0
+    assert summary["skipped"] == 0
+
+
 def test_load_diff_packs_reads_a_pack_however_its_yaml_is_written(tmp_path: Path) -> None:
     """pack-ai-code-auditor-02293457bf: CRLF line endings, a quoted name or the name on the last line are the same
     pack to the parsed YAML, so the raw-text skip must not drop them; another repo's pack still drops."""

@@ -453,12 +453,19 @@ def cmd_run(a: argparse.Namespace) -> int:
 def cmd_score(a: argparse.Namespace) -> int:
     out = Path(a.out)
     plan = {p["number"]: p for p in json.loads((out / "plan.json").read_text(encoding="utf-8"))["prs"]}
-    # Keep the latest row per PR so a successful retry supersedes an earlier error row.
-    rows = list({
-        (row := json.loads(x))["number"]: row
-        for x in (out / f"results-{a.level}.jsonl").read_text(encoding="utf-8").splitlines()
-        if x.strip()
-    }.values())
+    # Keep a successful row per PR: a later error or skip must not discard an earlier success.
+    rows_by_pr = {}
+    for x in (out / f"results-{a.level}.jsonl").read_text(encoding="utf-8").splitlines():
+        if not x.strip():
+            continue
+        row = json.loads(x)
+        previous = rows_by_pr.get(row["number"])
+        success = not row.get("skipped") and not row["is_error"] and row["findings"] is not None
+        previous_success = (previous is not None and not previous.get("skipped")
+                            and not previous["is_error"] and previous["findings"] is not None)
+        if previous is None or success or not previous_success:
+            rows_by_pr[row["number"]] = row
+    rows = list(rows_by_pr.values())
     skipped = [r for r in rows if r.get("skipped")]
     rows = [r for r in rows if not r.get("skipped")]
     ok = [r for r in rows if not r["is_error"] and r["findings"] is not None]
