@@ -94,6 +94,8 @@ MERGE_POLICY: tuple[str, ...] = (
     "auditor/change_kinds.py", "auditor/finding_match.py",
     # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
     "config/models.yaml", "auditor/model_registry.py",
+    # which model gets which packs, and so whose record they count in: an agent could deal itself more work
+    "config/comparisons.yaml",
     # the highest token scope each model may hold (tokens.max_scope_by_model). A host's spend caps are not in it
     "config/limits.yaml",
     # centralized agent registry & germline routing policy (#2265, Weismann Barrier) and its loader
