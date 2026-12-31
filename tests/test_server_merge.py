@@ -1119,9 +1119,9 @@ class ReadHub:
     def get(self, path: str) -> tuple[int, object]:
         self.requests.append(("GET", path))
         self.paths.append(path)
-        for prefix, ans in self.answers.items():
-            if path.startswith(prefix):
-                return ans
+        hits = [p for p in self.answers if path.startswith(p)]  # the longest prefix wins, whatever the order
+        if hits:
+            return self.answers[max(hits, key=len)]
         return 404, {}
 
 
@@ -1187,6 +1187,13 @@ def test_the_real_hub_keeps_github_s_error_body_so_a_ruleset_only_dev_reads_as_k
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_read_fake_answers_a_longer_path_with_its_own_answer_whatever_the_order() -> None:
+    hub = ReadHub({"/repos/o/a/branches/dev": (200, {"short": True}),
+                   "/repos/o/a/branches/dev/protection": (403, {"long": True})})  # the shorter prefix is first
+    assert hub.get("/repos/o/a/branches/dev/protection") == (403, {"long": True})
+    assert hub.get("/repos/o/a/branches/dev") == (200, {"short": True})
 
 
 def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path: Path) -> None:
