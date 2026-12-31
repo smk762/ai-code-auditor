@@ -223,6 +223,13 @@ def test_a_rerun_that_never_ends_goes_to_a_person_after_the_wait() -> None:
     assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT)[0] == "person"
 
 
+def test_a_check_that_never_ends_beside_one_dev_has_passed_goes_to_a_person_after_the_wait() -> None:
+    api = _api([*FAILED, _run("deploy", "", "06:46", "waiting")], [_run("bake", "success", "07:57")])
+    failed = datetime(2026, 12, 22, 6, 46, 30, tzinfo=UTC)
+    assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT - timedelta(minutes=1))[0] == "wait"
+    assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT)[0] == "person"
+
+
 def test_a_pr_a_person_could_not_be_given_stays_parked(out: Path, monkeypatch) -> None:
     """needs-human first, or neither label is on and the PR gets paid sessions again."""
     def refused(*_a, **_k):

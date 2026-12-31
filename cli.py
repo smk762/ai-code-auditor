@@ -866,7 +866,7 @@ def _build_parser() -> argparse.ArgumentParser:
                            "has left); required unless --dry-run or --nightly")
     crun.add_argument("--nightly", action="store_true",
                       help="Before the nightly loop (ai-audit-pack-loop.service): the Claude budget is "
-                           "spend.compare_night_usd in config/limits.yaml (null: no Claude session)")
+                           "spend.compare_night_usd in ~/.config/ai-code-auditor/limits/limits.yaml (null: no Claude session)")
     crun.add_argument("--until", default="", help="Start no session after this local time (HH:MM): the hard stop")
     crun.add_argument("--window-minutes", type=_positive_int, default=None,
                       help="Start no session more than this many minutes after the run starts (--nightly: "
@@ -902,7 +902,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--dry-run", action="store_true", help="List the packs it would work, most severe first; spends nothing")
     pl.add_argument("--nightly", action="store_true",
                     help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
-                         "from config/limits.yaml (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
+                         "from the limits, `ai-audit budget` (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
                          "pack_loop.night_packs_per_severity, pack_loop.hand_over_packs_per_severity, and for Claude's "
                          "MEDIUM and LOW packs spend.pack_loop_below_high_night_usd) unless given here; a null night budget skips the run. To "
                          "stop it early: systemctl --user kill --kill-whom=main -s INT ai-audit-pack-loop.service "
@@ -954,6 +954,10 @@ def _build_parser() -> argparse.ArgumentParser:
     mb = sub.add_parser("merge-bot", help="One pass of merge_bot (auditor/merge_bot.py): ask the server to merge each "
                         "green pack-loop PR it says its agent may merge (no LLM)")
     mb.add_argument("--dry-run", action="store_true", help="Say what it would ask for; merge nothing")
+
+    lq = sub.add_parser("landing-queue", help="One pass of the landing queue (auditor/landing_queue.py), on the server: "
+                        "test the PRs a person labelled approved-to-land together on dev, merge a batch that passed (no LLM)")
+    lq.add_argument("--status", action="store_true", help="Print what is queued and the trial's numbers; run nothing")
 
     es = sub.add_parser("error-signatures", help="A night's session errors per provider, by signature "
                         "(auditor/error_signatures.py): how many, and which are new; reads the logs, no LLM")
@@ -1645,11 +1649,18 @@ def _run_agent_user(args) -> None:
 
 @contextlib.contextmanager
 def stop_on_interrupt():
-    """Within it, a first SIGINT only asks for a stop: yields whether one came. A second one interrupts as usual."""
+    """Within it, a first SIGINT only asks for a stop: yields whether one came. A second one interrupts as usual.
+
+    Only the main thread can set a signal handler: elsewhere no handler is installed and the flag stays unset.
+    A handler that Python did not install reads back as None, so it is restored as the default one.
+    """
     import signal
     import threading
 
     asked = threading.Event()
+    if threading.current_thread() is not threading.main_thread():
+        yield asked.is_set
+        return
 
     def ask(_sig, _frame) -> None:
         if asked.is_set():
@@ -1660,7 +1671,7 @@ def stop_on_interrupt():
     try:
         yield asked.is_set
     finally:
-        signal.signal(signal.SIGINT, before)
+        signal.signal(signal.SIGINT, signal.SIG_DFL if before is None else before)
 
 
 def _assignment(value: str) -> tuple[str, str]:
@@ -1674,7 +1685,7 @@ def _assignment(value: str) -> tuple[str, str]:
 def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
     """``pack-loop --assign``'s packs, each with its model, or an exit that says what is wrong: a run that starts
     works every pair it was given, so nothing that could be told beforehand is left to be passed over in it."""
-    from auditor import local_models
+    from auditor import limits, local_models
     from auditor.providers import LOCAL, is_free_variant, provider_of
 
     given = getattr(args, "assign", None) or []
@@ -1697,7 +1708,7 @@ def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
                 raise SystemExit(f"pack-loop: {model}: {why}")
         elif provider != "anthropic" and not budgets.get(provider):
             raise SystemExit(f"pack-loop: {model}: no night budget for {provider or 'its provider'} "
-                             "(spend.pack_loop_night_usd in config/limits.yaml)")
+                             f"(spend.pack_loop_night_usd in {limits.spend_file()})")
     return assign
 
 
@@ -1738,7 +1749,7 @@ def _work_packs(args, out: str) -> str:
         # `ai-audit compare run` (a comparison's fixed sample) shares tonight's budgets: take off what it spent
         night = comparison_sample.night_budgets(out, anthropic=args.budget_usd)
         if night.get("anthropic") is None:
-            why = "skipped: spend.pack_loop_night_usd.anthropic is null in config/limits.yaml"
+            why = f"skipped: spend.pack_loop_night_usd.anthropic is null (set it in {limits.spend_file()})"
             print(f"pack-loop: {why}")
             return why
         if (ran := comparison_sample.spent_tonight(out)):
@@ -1842,7 +1853,7 @@ def _run_pr_scanner(args, out: str) -> None:
 
     day = limits.usd("spend.pr_scanner_day_usd")
     if day is None:
-        print("pr-scanner: skipped: spend.pr_scanner_day_usd is null in config/limits.yaml")
+        print(f"pr-scanner: skipped: spend.pr_scanner_day_usd is null (set it in {limits.spend_file()})")
         return
     if not args.dry_run and not public_base_url():
         raise SystemExit("pr-scanner: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
@@ -1874,6 +1885,18 @@ def _run_merge_bot(args, out: str) -> None:
         raise SystemExit("merge-bot: AI_AUDIT_PUBLIC_BASE_URL is unset; it asks the audit API")
     rep = merge_bot.run(out, pr_scanner.bot(merge_bot.NAME), ask=merge_bot.api(base), dry_run=args.dry_run)
     print(merge_bot.render(rep, dry_run=args.dry_run))
+
+
+def _run_landing_queue(args) -> None:
+    from auditor import landing_queue
+    from conductor.publish import public_base_url
+
+    if not (base := public_base_url()):
+        raise SystemExit("landing-queue: AI_AUDIT_PUBLIC_BASE_URL is unset; it asks the audit API")
+    got = landing_queue.ask_server(base, status=args.status)
+    print(json.dumps(got, indent=2))
+    if failed := [f"{r}: {a['failed']}" for r, a in got["repos"].items() if a.get("failed")]:
+        raise SystemExit(f"landing-queue: the pass failed for {'; '.join(failed)} (the API's log says more)")
 
 
 def _run_issues_audit(args, out: str) -> None:
@@ -1931,7 +1954,7 @@ def _run_watchdog(args, out: str) -> None:
             print(f"watchdog: timers snapshot not written: {exc}", file=sys.stderr)
     checks = watchdog.run_checks(only, container=container)
     if not args.no_alert:
-        watchdog.write_report(checks, out, partial=bool(args.only))
+        watchdog.write_report(checks, out, partial=set(only) != set(watchdog.CHECKS))
         watchdog.alert(checks, out)
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
@@ -4488,7 +4511,11 @@ def main() -> None:
         # --schedule: detect changes here, POST each into audit-api worker.
         # --local / default: enqueue into this process and wait for it to drain.
         dispatch = None
-        if args.schedule:
+        if not args.schedule:  # this process's worker closes the packs a merge made obsolete, as the API's does
+            from auditor import pack_gc
+
+            get_scheduler().after_audit = pack_gc.after_merge
+        else:
             def dispatch(event):  # closure over args.api_base and the accepted login
                 return _post_merge_refresh(
                     args.api_base,
@@ -4791,6 +4818,8 @@ def main() -> None:
         _run_pack_loop(args, _output_dir_default())
     elif args.command == "merge-bot":
         _run_merge_bot(args, _output_dir_default())
+    elif args.command == "landing-queue":
+        _run_landing_queue(args)
     elif args.command == "error-signatures":
         from datetime import UTC, datetime
 

@@ -59,7 +59,29 @@ def test_ledger_measures_falls_back_when_opening_the_ledger_fails(tmp_path: Path
         raise he.sqlite3.OperationalError("ledger disappeared")
 
     monkeypatch.setattr(he.sqlite3, "connect", fail_connect)
-    assert he.ledger_measures(db) == (None, [], [])
+    assert he.ledger_measures(db, model="m", judge_model="j") == (None, [], [])
+
+
+def test_a_run_is_priced_from_its_own_models_earlier_costs(tmp_path: Path) -> None:
+    from auditor.spend_ledger import SpendLedger
+
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    db = tmp_path / "spend.db"
+    ledger = SpendLedger(db)
+    turns = [ledger.record("hunter_loop", "anthropic/claude-sonnet-5-5", 10_000, 1000, note="hunter_eval:r1:loop:t1")
+             for _ in range(2)]
+    dear = ledger.record("hunter_loop", "claude-opus-5-5", 10_000, 1000, note="hunter_eval:r2:loop:t1")
+    judge = ledger.record("eval", "claude-opus-5-5", 5000, 500, note="hunter_eval:r1 judge")
+    ledger.record("eval", "claude-sonnet-5-5", 5000, 500, note="hunter_eval:r0 judge")
+
+    def measures(model: str, judge_model: str = "claude-opus-5-5") -> tuple[list[float], list[float]]:
+        return he.ledger_measures(db, model=model, judge_model=judge_model)[1:]
+
+    assert measures("claude-sonnet-5-5") == ([pytest.approx(sum(turns))], [pytest.approx(judge)])
+    assert measures("anthropic/claude-opus-5-5")[0] == [pytest.approx(dear)]
+    assert measures("claude-opus-5-6", "claude-opus-5-6") == ([], [])  # never run: the estimate says "assumed"
 
 
 def test_run_spent_does_not_count_other_runs_sharing_an_id_prefix(tmp_path: Path) -> None:
@@ -145,12 +167,14 @@ def test_judge_budget_reservation_blocks_concurrent_overspend(tmp_path: Path, mo
              for i in range(3)]
     rows = [{"task_id": t.id, "arm": "single", "findings": []} for t in tasks]
     calls = []
+    in_ledger = []
     release = threading.Event()
-    monkeypatch.setattr(he, "run_spent", lambda *args: 0.0)
+    monkeypatch.setattr(he, "run_spent", lambda *args: sum(in_ledger))
 
     def fake_judge(*args):
         calls.append(args[1].id)
         release.wait(1)
+        in_ledger.append(0.5)
         return {"labels": {}, "judgement": "ok"}
 
     monkeypatch.setattr(he, "judge_task", fake_judge)
@@ -159,9 +183,31 @@ def test_judge_budget_reservation_blocks_concurrent_overspend(tmp_path: Path, mo
     out = tmp_path / "out"
     out.mkdir()
 
-    he.judge_and_summarize(SimpleNamespace(model="m", effort="e", seed=1, max_usd=2.5, concurrency=3),
+    he.judge_and_summarize(SimpleNamespace(model="m", effort="e", seed=1, max_usd=1.0, concurrency=3),
                            None, tasks, rows, out, tmp_path / "spend.db", "r1", 0.0)
 
     assert len(calls) == 1
     judged = [json.loads(line) for line in (out / "judgements.jsonl").read_text().splitlines()]
     assert sum(j.get("error") == "run reached --max-usd" for j in judged) == 2
+
+
+def test_a_dry_run_never_prices_a_model_from_another_models_tasks(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from auditor.hunter_eval_stats import MIN_MEASURED
+    from auditor.spend_ledger import SpendLedger
+
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    db = tmp_path / "spend.db"
+    ledger = SpendLedger(db)
+    for i in range(MIN_MEASURED):
+        ledger.record("hunter_loop", "claude-sonnet-5-5", 10_000, 1000, note=f"hunter_eval:r1:loop:t{i}")
+        ledger.record("eval", "claude-sonnet-5-5", 5000, 500, note=f"hunter_eval:r1:t{i} judge")
+    monkeypatch.setattr(he, "eligible_repos", lambda: [("r", tmp_path)])
+    monkeypatch.setattr(he, "build_tasks", lambda *_: [SimpleNamespace(mission="bughunt", repo="r")])
+
+    assert he.main(["--dry-run", "--ledger", str(db), "--model", "claude-opus-5-6"]) == 0
+    out = capsys.readouterr().out
+    assert "(assumed" in next(line for line in out.splitlines() if line.strip().startswith("loop"))
+    assert "(assumed" in next(line for line in out.splitlines() if line.strip().startswith("judge"))

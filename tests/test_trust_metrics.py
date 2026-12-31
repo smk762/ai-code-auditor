@@ -50,6 +50,12 @@ PYTEST = "validate_patch passed (repo=x, tool=pytest)"
 
 # ── false resolve / reopen ───────────────────────────────────────────────────
 
+@pytest.mark.parametrize(("line", "want"), [("42", 42), (42, 42), ("42-45", 0), ("12.5", 0), ("N/A", 0), ([7], 0), (None, 0)])
+def test_a_line_that_is_not_a_number_reads_as_no_line_and_does_not_fail_the_view(line: object, want: int) -> None:
+    view = tm.pack_view({"work_item_id": "w", "repo": {"name": "r"}, "location": {"file_path": "a.py", "line": line}})
+    assert view.line == want
+
+
 def test_false_resolve_counts_validator_tools_and_manual() -> None:
     packs = [
         pack("a", status="resolved", history=[("claimed", 1, ""), ("resolved", 2, LINT)]),
@@ -788,6 +794,8 @@ def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, mem
     [one_of_three] = tm.lost_inputs({"inputs": {"scans": 3}}, {"inputs": {"scans": 1}})
     assert "1" in one_of_three and "3" in one_of_three
     assert tm.lost_inputs({"inputs": {"scans": 2}}, {"inputs": {"scans": 1}}) == []
+    [unreadable] = tm.lost_inputs({"inputs": {"scans": 32}}, {"inputs": {"scans": "abc"}})
+    assert "abc" in unreadable and "32" in unreadable and "under half" in unreadable
 
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     mirrors = tmp_path / "mirrors.yaml"
@@ -905,6 +913,125 @@ def test_what_came_back_on_a_pack_dated_by_its_run_is_counted_apart() -> None:
     m = tm.recurrence_metric(packs, [scan("r2", 30), scan("r3", 50)])
     assert (m["observed"], m["regressed"], m["run_dated"], m["regressed_run_dated"]) == (3, 2, 1, 1)
     assert m["rate"] == round(2 / 3, 4)  # in no rate: the run-dated return still counts
+
+
+def test_a_merge_review_is_dated_by_the_commit_it_read() -> None:
+    """By the commit the audit log names; before that log, by dev's tip when the run started."""
+    start = int(T0.timestamp())
+    h = tm.DevHistory(arrival={"old": T0 - timedelta(hours=5), "side": T0 - timedelta(hours=1),
+                               "tip": T0 - timedelta(hours=1), "next": T0 + timedelta(hours=1)},
+                      arrived_via={"old": "old", "side": "tip", "tip": "tip", "next": "next"})
+    packs = [pack("logged", kind="diff_audit", detected=3, run=f"merge-x-{start}-0a1b2c3d"),
+             pack("before-the-log", kind="diff_audit", detected=3, run=f"merge-x-{start}"),
+             pack("older-than-dev", kind="diff_audit", detected=3, run=f"merge-x-{start - 86400}"),
+             pack("by-hand", kind="diff_audit", detected=3, run="diff-x-20261201"),
+             pack("scan", detected=3, run="nightly-1"),
+             pack("no-mirror", kind="diff_audit", detected=3, run=f"merge-y-{start}", repo="y"),
+             pack("not-synced", kind="diff_audit", detected=3, run=f"merge-x-{start}-4e5f6a7b")]
+    got = tm.review_read_times(packs, {"x": h}, [
+        {"run_id": f"merge-x-{start}-0a1b2c3d", "repo": "x", "after": "old"},
+        {"run_id": f"merge-x-{start}-4e5f6a7b", "repo": "x", "after": "newer-than-the-mirror"}])
+    assert got == {"logged": T0 - timedelta(hours=5), "before-the-log": T0 - timedelta(hours=1),
+                   "older-than-dev": None, "by-hand": None}
+    # "no-mirror" and "not-synced" are not answered for: the mirror can't say, and its tip is older than the code read
+
+
+def _fixed_then_reviewed() -> list[tm.PackView]:
+    return [pack("a", title="Timeout missing on outbound call", status="resolved", history=[("resolved", 10, PYTEST)]),
+            pack("a2", title="Timeout missing on outbound call here", kind="diff_audit", detected=12, run="merge-x-1")]
+
+
+def test_a_rereport_that_read_the_code_before_the_fix_is_not_a_return() -> None:
+    """The review finished two hours after the fix; what decides is whether the code it read had the fix."""
+    later = [scan("s2", 20)]
+    before = tm.recurrence_metric(_fixed_then_reviewed(), later, read_at={"a2": T0 + timedelta(hours=9)})
+    assert (before["observed"], before["regressed"], before["undated"], before["run_dated"]) == (1, 0, 0, 0)
+    after = tm.recurrence_metric(_fixed_then_reviewed(), later, read_at={"a2": T0 + timedelta(hours=11)})
+    assert (after["observed"], after["regressed"], after["undated"], after["run_dated"]) == (1, 1, 0, 0)
+
+
+def test_an_undatable_rereport_is_reported_and_in_no_rate() -> None:
+    packs = [*_fixed_then_reviewed(),
+             pack("b", title="Token compared with ==", path="/m/x/b.py", status="resolved", history=[("resolved", 10, PYTEST)]),
+             pack("b2", title="Secret equality check", path="/m/x/b.py", kind="diff_audit", detected=12, run="merge-x-1",
+                  recurrence_of="b")]
+    m = tm.recurrence_metric(packs, [scan("s2", 20)], read_at={"a2": None, "b2": None})
+    assert (m["observed"], m["regressed"], m["undated"], m["rate"]) == (2, 0, 2, 0.0)
+    # a mirror that couldn't be read answers for no pack: the returns stay in, dated by their run
+    m = tm.recurrence_metric(packs, [scan("s2", 20)], read_at={})
+    assert (m["regressed"], m["undated"], m["run_dated"]) == (2, 0, 2)
+
+
+def test_an_undatable_rereport_closed_wontfix_still_disputes_the_later_scan() -> None:
+    title = "Timeout missing on outbound call"
+    packs = [pack("a", title=title, status="resolved", history=[("resolved", 10, PYTEST)]),
+             pack("a2", title=title, kind="diff_audit", detected=12, run="diff-x-1", status="wontfix",
+                  history=[("wontfix", 13, "false positive")])]
+    m = tm.recurrence_metric(packs, [scan("s2", 20, [("app.py", title, 10)])], read_at={"a2": None})
+    assert (m["observed"], m["regressed"], m["disputed"]) == (1, 0, 1)
+
+
+def test_every_fix_in_the_recent_rate_has_had_the_same_week_to_fail() -> None:
+    day, now = 24, T0 + timedelta(days=40)
+
+    def fixed(name: str, on: float, back: float | None) -> list[tm.PackView]:
+        path, title = f"/m/x/{name}.py", "Timeout missing on outbound call"
+        out = [pack(name, title=title, path=path, status="resolved", history=[("resolved", on * day, PYTEST)])]
+        if back is not None:
+            out.append(pack(f"{name}2", title=title, path=path, detected=back * day, run="r9", recurrence_of=name))
+        return out
+
+    packs = [*fixed("held", 30, None), *fixed("failed", 30, 32), *fixed("failed-late", 27, 38),
+             *fixed("too-new", 36, 37), *fixed("older", 15, 16)]
+    m = tm.recurrence_metric(packs, [scan("s", 39 * day)], now=now)
+    assert (m["observed"], m["regressed"]) == (5, 4)
+    assert m["recent"] == {"days": 14, "settle_days": 7, "observed": 3, "regressed": 1, "rate": 0.3333}
+    assert m["recent_30"] == {"days": 30, "settle_days": 7, "observed": 4, "regressed": 2, "rate": 0.5}
+
+
+def test_marking_a_pack_resolved_again_does_not_hide_a_return() -> None:
+    """The fix at hour 10 came back at 20; a second "resolved" at 30 is not a second fix. Reopened in between, it is."""
+    title = "Timeout missing on outbound call"
+
+    def back(*history) -> int:
+        packs = [pack("a", title=title, status="resolved", history=list(history)),
+                 pack("a2", title=title, detected=20, run="r9", recurrence_of="a")]
+        return tm.recurrence_metric(packs, [scan("s", 40)])["regressed"]
+
+    assert back(("resolved", 10, PYTEST), ("resolved", 30, PYTEST)) == 1
+    assert back(("resolved", 10, PYTEST), ("open", 22, "came back"), ("resolved", 30, PYTEST)) == 0
+
+
+def test_marking_an_untraced_pack_resolved_again_does_not_move_its_landing() -> None:
+    """No commit names the pack, so its landing is the first change to its file after the fix, not after the re-mark."""
+    title = "Timeout missing on outbound call"
+    packs = [pack("a", title=title, status="resolved", history=[("resolved", 10, PYTEST), ("resolved", 30, "by hand")]),
+             pack("a2", title=title, detected=20, run="r9", recurrence_of="a")]
+    for later_change in ([], [(T0 + timedelta(hours=40), {"app.py"})]):
+        changes = {"x": [(T0 + timedelta(hours=12), {"app.py"}), *later_change]}
+        assert tm.fix_landings(packs, changes) == {"a": T0 + timedelta(hours=12)}
+        got = tm.dev_landings(packs, {"x": tm.DevHistory()}, changes=changes)
+        m = tm.recurrence_metric(packs, [scan("s", 50)], got.landed, untraced=got.untraced)
+        assert (m["regressed"], m["unlanded"]) == (1, 0)
+
+
+def test_a_fix_that_came_back_within_its_week_fails_whatever_better_evidence_follows() -> None:
+    title, now = "Timeout missing on outbound call", T0 + timedelta(days=20)
+    fix = pack("a", title=title, status="resolved", history=[("resolved", 240, PYTEST)])
+    early = pack("early", title=f"{title} here", detected=240 + 72, run="r8")
+    linked = pack("linked", title="Requests can hang", detected=240 + 220, run="r9", recurrence_of="a")
+    dismissed = pack("early", title=f"{title} here", detected=240 + 72, run="r8", status="wontfix",
+                     history=[("wontfix", 320, "false positive")])
+
+    def recent(*later: tm.PackView) -> tuple[int, int]:
+        m = tm.recurrence_metric([fix, *later], [scan("s", 479)], now=now)
+        return m["recent"]["regressed"], m["recent"]["observed"]
+
+    assert recent(early) == recent(early, linked) == (1, 1)
+    back: dict = {}
+    tm.recurrence_metric([fix, early, linked], [scan("s", 479, [("app.py", f"{title} here", 10)])], came_back=back, now=now)
+    assert (back["a"]["later"], back["a"]["first_later"]) == ("linked", "early")
+    assert recent(linked) == recent(dismissed, linked) == (0, 1)  # back after the week; a dismissed report shows nothing
 
 
 def test_a_rereport_closed_wontfix_is_a_dispute_not_a_regression() -> None:
@@ -1131,3 +1258,19 @@ def test_pack_commit_metric_uses_earliest_fix_regardless_of_order() -> None:
     assert res["packs"] == 1 and res["mature"] == 1
     cross = tm.pack_commit_metric({"r2": [newer], "r1": [older]}, lambda _r, _c: [], now=now, window_days=14)
     assert cross["packs"] == 1 and cross["mature"] == 1
+
+
+def test_a_reverted_revert_does_not_count_its_pack_as_reverted() -> None:
+    """The fix is older than the commits read, so only the revert that repeats its trailer names the pack."""
+    now = T0 + timedelta(days=30)
+
+    def commit(sha: str, days: int, message: str) -> dict:
+        return {"sha": sha * 40, "date": (now - timedelta(days=days)).isoformat(), "message": message}
+
+    pack = "pack-x-1111111111"
+    revert = commit("b", 5, f'Revert "fix"\n\nThis reverts commit {"a" * 40}.\n\nPack: {pack}')
+    back = commit("c", 4, f'Revert "Revert \\"fix\\""\n\nThis reverts commit {"b" * 40}.')
+    assert tm.pack_commit_metric({"r": [back, revert]}, lambda _r, _c: [], now=now)["reverted_packs"] == []
+    fix = commit("a", 6, f"fix\n\nPack: {pack}")
+    [got] = tm.pack_commit_metric({"r": [revert, fix]}, lambda _r, _c: [], now=now)["reverted_packs"]
+    assert (got["pack"], got["revert"]) == (pack, "b" * 40)  # a plain revert still counts

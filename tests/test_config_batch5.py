@@ -32,3 +32,31 @@ def test_bare_keys_take_the_defaults(tmp_path) -> None:
     assert (r.branch, r.provider, r.local_cache_path, r.access_token_env) == (
         d.branch, d.provider, d.local_cache_path, d.access_token_env)
     assert os.path.basename(cfg.log_file_path) != "None"
+
+
+def test_a_blank_env_variable_counts_as_unset(tmp_path, monkeypatch) -> None:
+    # pack-ai-code-auditor-a2bf931d03: AI_AUDIT_OUTPUT_DIR= sent the reports to the current directory
+    from auditor.config import load_ecosystem_config
+
+    p = tmp_path / "ecosystem.yaml"
+    p.write_text("repos:\n  - {name: a, path: /a}\n" + "".join(f"{k}: from-{k}\n" for k in _KEYS))
+    want = load_ecosystem_config(p)
+    for k in _KEYS:
+        monkeypatch.setenv({"architecture_memory_path": "AI_AUDIT_ARCH_MEMORY_PATH"}.get(k, f"AI_AUDIT_{k.upper()}"), " ")
+    monkeypatch.setenv("AI_AUDIT_LOG_FILE_PATH", "")
+    got = load_ecosystem_config(p)
+    assert got.log_file_path == ""  # blank turns the log file off
+    for k in set(_KEYS) - {"log_file_path"}:
+        assert getattr(got, k) == getattr(want, k), k
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", "/elsewhere")
+    assert load_ecosystem_config(p).output_dir == "/elsewhere"
+
+
+def test_an_approved_rule_that_is_not_a_mapping_is_named_in_the_log(tmp_path, caplog) -> None:
+    # pack-ai-code-auditor-9dcc14a2b6: it was dropped without a word
+    from auditor.config import approved_rules
+
+    p = tmp_path / "rules.json"
+    p.write_text('{"rules": ["use_httpx", null, {"name": "ok", "forbid": ["x"]}]}')
+    assert [r["name"] for r in approved_rules(p)] == ["ok"]
+    assert "use_httpx" in caplog.text and len(caplog.records) == 2

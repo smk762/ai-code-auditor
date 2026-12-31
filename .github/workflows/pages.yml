@@ -21,6 +21,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   deploy:
@@ -45,6 +46,33 @@ jobs:
           prod-from: tag
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Require passing Tests for tag deploy
+        if: >-
+          steps.plan.outputs.go == 'true' &&
+          (github.event_name == 'push' || startsWith(github.ref, 'refs/tags/') || steps.plan.outputs.environment == 'production')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          check_runs() {
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/tests.yml/runs?head_sha=${SHA}&per_page=50" \
+              | python3 -c '
+          import json, sys
+          runs = json.load(sys.stdin).get("workflow_runs") or []
+          in_flight = next((str(r["id"]) for r in runs if r.get("status") != "completed" and r.get("id")), "")
+          passed = any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in runs)
+          print(f"{int(passed)} {in_flight}")
+          '
+          }
+          read -r passed in_flight <<< "$(check_runs)"
+          if [ "$passed" != "1" ] && [ -n "$in_flight" ]; then
+            gh run watch "$in_flight" --exit-status
+            read -r passed _ <<< "$(check_runs)"
+          fi
+          if [ "$passed" != "1" ]; then
+            echo "::error::Refusing production tag deploy: commit ${SHA} has no successful Tests workflow run."
+            exit 1
+          fi
 
       - if: steps.plan.outputs.go == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -127,7 +127,7 @@ test.describe("budget", () => {
   test("says what is spent, left and unknown", async ({ page }) => {
     await page.goto("/ui/usage");
     const kpis = page.getByRole("group", { name: "This budget month" });
-    for (const s of ["$50.40", "56% of $90.00 cap", "$39.60", "$2.35/day", "$73.89"]) await expect(kpis).toContainText(s);
+    for (const s of ["$50.40", "56% of $90.00 cap", "$39.60", "$2.35/day", "$76.23"]) await expect(kpis).toContainText(s);
     const title = "Budget and credit left, per provider";
     await expect(row(page, title, "Google Gemini")).toContainText("$1.07 over of $8.00");
     await expect(row(page, title, "Google Gemini")).toContainText("unknown"); // no reading is never $0
@@ -600,7 +600,7 @@ test.describe("cost efficiency", () => {
     const waste = card(page, "Waste: spend that achieved nothing");
     await expect(waste.getByRole("img", { name: "18% of backed session spend achieved nothing" })).toBeVisible();
     await expect(waste).toContainText("$15.26 of $86.65 · 18%");
-    await expect(waste).toContainText("22 of 134 ended in nothing");
+    await expect(waste).toContainText("20 of 134 ended in nothing");
     await expect(waste).toContainText("the cited code has changed since the finding");
     await waste.getByRole("button", { name: "About the pre-flight" }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: /^A free check, just before a paid session/ })).toBeVisible();

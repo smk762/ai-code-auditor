@@ -1,5 +1,8 @@
 """Regression tests for wiki/sources.py audit packs."""
+import importlib
 from pathlib import Path
+
+import pytest
 
 from wiki import sources
 
@@ -56,3 +59,15 @@ def test_the_structure_block_renders_exports_as_documented(tmp_path: Path):
     assert "- exports: null" in block
     assert "- exports: a, b" in block
     assert "None" not in block and "['a', 'b']" not in block
+
+
+@pytest.mark.parametrize("module", ["wiki.sources", "scripts.wiki_eval"])
+def test_a_file_whose_only_imports_are_lazy_is_in_the_structure_block(tmp_path: Path, module: str):
+    from auditor.config import RepoConfig
+
+    mod = importlib.import_module(module)
+    (tmp_path / "run.py").write_text("if True:\n    def load():\n        import yaml\n        return yaml\n", encoding="utf-8")
+    (tmp_path / "blank.py").write_text("print('x')\n", encoding="utf-8")
+    block = mod.structure_block(RepoConfig("svc", str(tmp_path)))
+    assert "### run.py" in block and "- lazy imports: yaml" in block
+    assert "blank.py" not in block

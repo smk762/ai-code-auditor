@@ -270,3 +270,9 @@ def test_an_agent_is_told_to_name_the_pr_before_it_labels() -> None:
                                                             "state": "red"}))
     assert text.index("Waiting for #<that PR>") < text.index("then add waiting-for-pr")
     assert "waiting-for-pr or blocked-by-dev, only release" in text
+
+
+def test_a_reference_the_line_cap_cuts_is_read_whole_not_as_another_pr() -> None:
+    """The read is capped at a fixed length: a ``#123`` that straddled the cap was read as ``#1``, another PR."""
+    body = "We are waiting for " + "a " * 249 + "#123 to land."
+    assert waiting_pr.waits_for(body, owner="o", repo="r") == [("o/r", 123)]

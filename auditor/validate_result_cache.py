@@ -50,7 +50,6 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, is_dataclass
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -77,9 +76,9 @@ def enabled() -> bool:
     return os.getenv("AI_AUDIT_VALIDATE_REUSE_RESULTS", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-@lru_cache(maxsize=1)
-def validator_version() -> str:
-    here = Path(__file__).parent
+def hash_validator_sources() -> str:
+    """Hash the validator sources beside this file, as they are on disk now."""
+    here = Path(__file__).parent  # read, not imported: validator imports this module
     h = hashlib.sha256()
     for name in _CODE:
         try:
@@ -87,6 +86,16 @@ def validator_version() -> str:
         except OSError:
             h.update(name.encode() + b"\0missing")
     return h.hexdigest()[:16]
+
+
+# Hashed once, at import, so it describes the code this process loaded. Read on the first call instead, an edit or
+# pull after start would label this process's runs with code that never ran them, and the label would stick.
+_VALIDATOR_VERSION = hash_validator_sources()
+
+
+def validator_version() -> str:
+    """A hash of the code that runs and judges a patched suite run: any change to it starts afresh."""
+    return _VALIDATOR_VERSION
 
 
 def network_allowances() -> str:

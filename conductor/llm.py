@@ -388,7 +388,10 @@ def tool_turn(
                 usd = ledger.record_usage_or_refuse(lane, name, {"input_tokens": guess, "output_tokens": max_tokens},
                                                     note=f"{note} (timed out, estimate)")
                 raise TurnTimedOut(str(exc), usd) from exc
-            return resp, ledger.record_usage_or_refuse(lane, name, resp.usage, note=note)
+            usage = getattr(resp, "usage", None)
+            if not usage:
+                usage = {"input_tokens": guess, "output_tokens": max_tokens}
+            return resp, ledger.record_usage_or_refuse(lane, name, usage, note=note)
         try:
             if first:
                 once = client.with_options(max_retries=0)
@@ -400,4 +403,7 @@ def tool_turn(
                 ledger.record_usage_or_refuse(lane, name, {"input_tokens": guess, "output_tokens": max_tokens},
                                               note=f"{note} (failed after send, estimate)".strip())
             raise
-        return resp, ledger.record_usage_or_refuse(lane, name, getattr(resp, "usage", None) or {}, note=note)
+        usage = getattr(resp, "usage", None)
+        if not usage:
+            usage = {"input_tokens": guess, "output_tokens": max_tokens}
+        return resp, ledger.record_usage_or_refuse(lane, name, usage, note=note)

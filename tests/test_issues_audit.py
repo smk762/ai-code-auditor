@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -706,6 +707,23 @@ def test_structured_epic_detected_via_schema_and_child_refs_ignore_code_fences()
     assert not ia.is_epic_issue(_schema_issue(10, itype="bug", title="Fix widget"))
 
 
+def test_a_task_after_a_commented_out_fence_still_counts() -> None:
+    epic = _issue(7, title="Epic: Fleet", body="- [x] first\n<!--\n```\n-->\n- [ ] #12 second")
+    assert ia.child_issue_numbers(epic) == (12,)
+    assert "still open: #12" in ia.unfinished(epic)
+
+
+def test_a_pr_that_two_pages_repeat_counts_once() -> None:
+    first = [_pr(n, "x") for n in range(1, 101)]
+    pages = {1: first, 2: [first[-1], _pr(101, "x")]}
+
+    def call(method: str, path: str, body: Any = None) -> Any:
+        return pages[int(path.rpartition("page=")[2])]
+
+    got = ia.merged_prs(call, "o/r", datetime(2000, 1, 1, tzinfo=UTC))
+    assert sorted(p["number"] for p in got) == list(range(1, 102))
+
+
 def test_epic_with_open_child_sub_issues_is_never_closable_and_reports_progress(out: Path, root: Path) -> None:
     epic = _schema_issue(
         2259,
@@ -829,6 +847,19 @@ def test_gh_issue_state_lookup_caches_and_handles_offline_errors(monkeypatch: py
     assert prog.open_children == (2326,)
     assert prog.unknown_children == (2327,)
     assert "still open: #2326; unverified: #2327" in prog.summary
+
+
+def test_settings_rejects_invalid_stale_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = agents_config.load_agents_config()
+    entry = cfg.resolve(ia.NAME)
+    assert entry.runtime is not None
+    invalid_runtime = replace(entry.runtime, stale_days=0)
+    invalid_entry = replace(entry, runtime=invalid_runtime)
+    invalid_cfg = replace(cfg, agents={**cfg.agents, entry.id: invalid_entry})
+    monkeypatch.setattr(ia.agents_config, "load_agents_config", lambda _: invalid_cfg)
+
+    with pytest.raises(ValueError, match="stale_days"):
+        ia.settings(Path("agents.yaml"))
 
 
 def test_stale_and_deprecated_triage_categories_and_stale_days_setting(

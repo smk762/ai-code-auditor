@@ -137,6 +137,15 @@ def test_a_regenerate_that_left_pages_stale_says_why() -> None:
         "failed: interfaces", "left for a later run, over the wiki budget: integration", "stopped early: wiki budget spent"]
 
 
+def test_the_internal_pages_skip_reason_wins_over_the_public_one() -> None:
+    """Both skipped: the public reason ("not needed") must not hide the internal one that says why nothing was written."""
+    got = ui_wiki.last_regenerate({"repos": ["svc"], "finished_at": "2026-11-14T05:00:00+00:00",
+                                   "skipped": {"svc": "not needed", "svc/internal": "built 2d ago (every 7d at most)"}},
+                                  "svc")
+    assert got is not None
+    assert got["not_rebuilt"] == ["built 2d ago (every 7d at most)"]
+
+
 def test_search_links_stay_on_this_site(monkeypatch) -> None:
     from auditor import rag_client
     from auditor.audit_api import app

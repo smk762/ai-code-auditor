@@ -906,6 +906,25 @@ def test_one_wontfix_note_on_many_packs_is_refused_as_a_bulk_close(tmp_path: Pat
     assert len(log.read_text().splitlines()) == 1  # expired lines are dropped on the next write
 
 
+@pytest.mark.parametrize("empty", ["", "  \n "])
+def test_a_wontfix_without_a_note_counts_as_one_shared_note(tmp_path: Path, monkeypatch, empty: str):
+    from auditor import agent_pack as ap
+
+    monkeypatch.setattr(ap, "BULK_WONTFIX_MAX", 2)
+    for i in range(4):
+        write_pack(_mk_pack(f"pack-{i}"), tmp_path)
+    rebuild_index(tmp_path)
+    for i in range(2):
+        assert ap.update_pack_status(tmp_path, f"pack-{i}", "wontfix", empty)["status"] == "wontfix"
+    with pytest.raises(ap.BulkWontfixRefused, match="without a note closed 2 other packs"):
+        ap.update_pack_status(tmp_path, "pack-2", "wontfix", empty)
+    assert load_pack(tmp_path, "pack-2")["status"] == "open"
+    assert ap.update_pack_status(tmp_path, "pack-2", "wontfix", "line 40 already checks the scheme")
+    reason = "checked each of these against dev by hand"
+    got = ap.update_pack_status(tmp_path, "pack-3", "wontfix", empty, override_reason=reason)
+    assert got["status_note"] == ap.OVERRIDE_PREFIX + reason
+
+
 def test_a_naive_wontfix_log_timestamp_counts_as_utc_and_does_not_abort_the_scan(tmp_path: Path, monkeypatch):
     """A stored ``at`` without a UTC offset used to raise TypeError against the aware window, aborting
     every later bulk-wontfix check. The line never aged out, because it could not be compared. Treat
@@ -959,8 +978,8 @@ def test_wontfix_log_rows_without_a_pack_do_not_count_as_another_pack(tmp_path: 
     log = next(p for p in (tmp_path / "agent_packs").iterdir() if p.name.endswith(".jsonl"))
     seed = _json.loads(log.read_text(encoding="utf-8").splitlines()[0])
     now = datetime.now(UTC).isoformat()
-    rows = [{**seed, "at": now, "pack": None}, {**seed, "at": now, "pack": ""},
-            {"at": now, "key": seed["key"]}]
+    rows = [seed, {**seed, "at": now, "pack": None}, {**seed, "at": now, "pack": ""},
+            {"at": now, "key": seed["key"]}]  # one real other pack: any junk row counted reaches the limit
     log.write_text("".join(_json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     resp = client.post("/audit/packs/pack-new/status", json={"status": "wontfix", "note": note})
     assert resp.status_code == 200, resp.text
@@ -1142,19 +1161,18 @@ def test_a_re_report_refreshes_detected_at_but_keeps_when_it_was_first_made(tmp_
 def test_duplicate_note_rejects_chain_longer_than_walk_limit(tmp_path: Path) -> None:
     """pack-ai-code-auditor-20fc3cbab5: a duplicate_of chain exceeding the walk cap must not be accepted.
 
-    The stored links are a strict, acyclic chain of 55 links that ends at pack-a56, a pack that is nobody's
-    duplicate: the walk cap alone is what refuses the link. (A short cycle's own rejection is covered by
-    ``test_link_duplicate_notes_backfills_only_on_apply_and_only_once``.)
+    The stored links are a strict, acyclic chain of links exceeding _DUPLICATE_CHAIN_MAX that ends at the terminal pack,
+    a pack that is nobody's duplicate: the walk cap alone is what refuses the link.
     """
     from auditor import agent_pack as ap
 
-    links = 55  # pack-a1 -> pack-a2 -> ... -> pack-a56, where pack-a56 carries no duplicate_of
+    links = 51  # pack-a1 -> pack-a2 -> ... -> pack-a52, where pack-a52 carries no duplicate_of
     note = _mk_pack("pack-a0", status="wontfix")
     note.status_note = "Duplicate of pack-a1"
     write_pack(note, tmp_path, preserve_status=False)
-    for i in range(1, links + 1):
+    for i in range(1, links + 2):
         p = _mk_pack(f"pack-a{i}", status="wontfix")
-        if i < links:
+        if i < links + 1:
             p.governance["duplicate_of"] = f"pack-a{i + 1}"
         write_pack(p, tmp_path, preserve_status=False)
     rebuild_index(tmp_path)

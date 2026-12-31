@@ -69,7 +69,7 @@ READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 ORIGIN_HEADER = "X-Audit-Origin"
 SESSION_HEADER = "X-Audit-Session"
 # What this repo's own clients send as their origin. Another client may send any label: it is a claim either way.
-ORIGINS = ("cli", "pack-loop", "revalidate", "awaiting-evidence", "mcp", "merge-bot")
+ORIGINS = ("cli", "pack-loop", "revalidate", "awaiting-evidence", "mcp", "merge-bot", "landing-queue")
 LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,79}\Z")
 _UA_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,39}")
 DETAIL_KEYS_MAX = 40
@@ -203,8 +203,9 @@ def phase(name: str) -> Iterator[None]:
             key = f"ms_{name}"
             if key in detail or len(detail) < DETAIL_KEYS_MAX:
                 before = detail.get(key)
+                # kept to the microsecond: rounding the running total to whole ms drops every sub-ms step
                 detail[key] = round((before if isinstance(before, int | float) else 0)
-                                    + (time.perf_counter() - started) * 1000)
+                                    + (time.perf_counter() - started) * 1000, 3)
 
 
 def set_caller(caller: str, *, agent: str = "", scope: str = "", token_sha: str = "") -> None:

@@ -434,6 +434,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                     fh.write(json.dumps(skipped) + "\n")
                 continue
             _sh("git", "checkout", "-q", "--detach", "--force", commit, cwd=clone)
+            _sh("git", "clean", "-q", "-ffdx", cwd=clone)  # what the last review wrote is not part of this PR
             res = pack_loop.run_session(a.binary, PROMPT.format(level=a.level, pr=pr["number"]), clone,
                                         budget_usd=a.cap, model=a.model, timeout_s=a.timeout_s,
                                         note=f"pr-review-pilot:{pr['number']}:{a.level}", billing=a.billing)

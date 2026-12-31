@@ -26,6 +26,7 @@ reports/*
 index/*
 !index/.gitkeep
 audit.db
+*.migrate.lock
 extraction-candidates-report.md
 tmp-chat.txt
 # Approved architecture rules (the Approve button / approve-extraction): local, merged on load
