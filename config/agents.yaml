@@ -100,7 +100,7 @@ agents:
       spend_cap_usd: 10
 
   red-ci-bot:
-    started: 2026-12-19
+    started: 2027-01-01T01:00:00+00:00  # restarted: CI logs it could not read stopped it on 2026-12-31
     archetype: pr_lifecycle_worker
     aliases:
       - red_ci_bot
