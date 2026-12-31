@@ -151,13 +151,23 @@ def test_a_clean_patch_still_resolves_under_the_decoy_home(mono) -> None:
 def test_credential_names_beyond_token_key_and_password_are_host_secrets() -> None:
     val = "Zr8kQ2vN5xW7mT1pL9sB"
     named = ["AI_AUDIT_AUTH_CODE", "GOOGLE_CREDENTIALS", "SESSION_COOKIE", "BEARER", "GITHUB_PAT", "PAT_FOR_CI",
-             "npm_config__auth", "BASIC_AUTH", "AI_AUDIT_AUTH_CODE_INPUT"]
+             "npm_config__auth", "BASIC_AUTH", "AI_AUDIT_AUTH_CODE_INPUT", "DB_PASS", "MYSQL_PWD", "SIGNING_KEY",
+             "APP_ENCRYPTION_KEY"]
     assert set(tripwire.host_secrets({n: val + n for n in named}).values()) == set(named)
     # secret-shaped values under names that only contain those letters: never a credential, and a false hit
     # would fail every run whose output shows one
     benign = ["PATH", "PYTHONPATH", "SSH_AUTH_SOCK", "XAUTHORITY", "AI_AUDIT_AUTH_MODE", "XDG_SESSION_ID",
-              "DBUS_SESSION_BUS_ADDRESS", "LORA_API_AUTH_HEADER"]
+              "DBUS_SESSION_BUS_ADDRESS", "LORA_API_AUTH_HEADER", "PWD", "OLDPWD", "GPG_KEY"]
     assert tripwire.host_secrets({n: "/run/user/1000/" + n.lower() for n in benign}) == {}
+
+
+def test_every_models_work_token_is_a_host_secret() -> None:
+    """The API's environment holds the suite file, one AUDIT_WORK_ line per model, and no word in the name says token."""
+    from auditor.agent_tokens import LISTED_MODELS
+
+    names = {var for _, _, var in LISTED_MODELS}
+    val = "Zr8kQ2vN5xW7mT1pL9sB"
+    assert set(tripwire.host_secrets({n: val + n for n in names}).values()) == names
 
 
 def test_arm_refuses_decoy_symlink_outside_home(tmp_path: Path) -> None:

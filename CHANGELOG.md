@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A validation now treats the agents' work tokens as this host's secrets:** the check that a patch's code printed no
+  credential of the API's own went by words in a variable's name, and `AUDIT_WORK_<MODEL>` has none of them.
 - **`validate_patch`:** a confined run may open only the standard devices (null, zero, full, random, urandom, terminals,
   shared memory), no longer everything under `/dev`. A test that needs the GPU now finds none, as on a CI runner.
 - **The PR review pilot** cleans its clone before each review, so one session's files are not in the next one's tree.
