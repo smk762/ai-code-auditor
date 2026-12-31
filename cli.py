@@ -3648,6 +3648,8 @@ def _run_repair(
             # the autonomy gate and the repair run must judge the pack's own repo
             raise SystemExit(f"--repo {repo_name} does not match {pack_id}'s repo ({pack_repo}).")
         repo_name = repo_name or pack_repo
+        if push and not repo_name:
+            raise SystemExit(f"Pack {pack_id} names no repo: pass --repo, so the autonomy gate judges the right one.")
 
     if push:
         # Trust-gated autonomy (#61): a pushed repair branch is a step towards a PR, with a pack or without
