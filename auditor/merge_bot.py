@@ -37,7 +37,6 @@ import subprocess
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,7 +44,7 @@ from typing import Any
 
 import yaml
 
-from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
+from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_credential, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
                      standing_agents, suspension, unblock)
 from auditor.textio import read_text_lenient
 from auditor.trailers import CLAUDE_CODE_TOOL, parse_agent
@@ -78,10 +77,11 @@ def api(base: str) -> Api:
 
     def call(method: str, path: str, body: dict[str, Any] | None, agent: str) -> dict[str, Any]:
         headers = {"Content-Type": "application/json", **action_log.origin_headers("merge-bot")}
-        if agent:
-            headers["X-API-Token"] = agent_tokens.session_token(agent)
-        req = urllib.request.Request(base.rstrip("/") + path, method=method, headers=headers,
-                                     data=None if body is None else json.dumps(body).encode())
+        # CredentialRefused (a ValueError) is raised here, before anything is sent: never an Unanswered
+        req = http_credential.request(
+            base.rstrip("/") + path, method=method, headers=headers,
+            credential=("X-API-Token", agent_tokens.session_token(agent)) if agent else None,
+            data=None if body is None else json.dumps(body).encode())
         try:
             with http_open.urlopen(req, timeout=TIMEOUT_S) as r:
                 got = json.loads(r.read().decode("utf-8", "replace"))
