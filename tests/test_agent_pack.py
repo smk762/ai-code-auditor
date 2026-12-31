@@ -1132,6 +1132,20 @@ def test_link_duplicate_notes_backfills_only_on_apply_and_only_once(tmp_path: Pa
     assert again["planned"] == 0 and again["linked"] == 0
 
 
+def test_link_duplicate_notes_finds_candidates_when_the_index_is_missing(tmp_path: Path):
+    """pack-ai-code-auditor-3e65d020a6: with no INDEX.json the backfill reported zero links without looking at a pack."""
+    from auditor import agent_pack as ap
+
+    write_pack(_mk_pack("pack-k1", status="resolved"), tmp_path)
+    dup = _mk_pack("pack-d1", status="wontfix")
+    dup.status_note = "Duplicate of pack-k1: same finding"
+    write_pack(dup, tmp_path, preserve_status=False)
+    assert not (tmp_path / "agent_packs" / "INDEX.json").exists()
+
+    dry = ap.link_duplicate_notes(tmp_path)
+    assert [d["id"] for d in dry["links"]] == ["pack-d1"] and dry["planned"] == 1
+
+
 def test_the_world_model_is_not_counted_as_open_packs(tmp_path: Path):
     """#657: the world model packs are context every bundle opens with, always "open": the open count isn't them."""
     write_pack(_mk_pack("pack-world-x", kind="world_model"), tmp_path)

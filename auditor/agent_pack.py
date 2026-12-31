@@ -1277,11 +1277,12 @@ def link_duplicate_notes(output_dir: str | Path, *, apply: bool = False,
                          public_base_url: str = "") -> dict[str, Any]:
     """Backfill ``governance.duplicate_of`` on wontfix packs whose note says "Duplicate of pack-<id>" (#657).
 
-    Read-only unless *apply*. Idempotent: a pack that already carries a link is not a candidate. A note naming a
+    Read-only unless *apply* (a missing INDEX.json is rebuilt first, as every reader does). Idempotent: a pack that
+    already carries a link is not a candidate. A note naming a
     missing keeper, the pack itself, or a pack that leads back to it is skipped and reported. ``keeper_closed`` counts
     the linked packs whose keeper is resolved or obsolete: the ones pack GC's ``keeper_closed`` rule then closes.
     """
-    entries = _index_entries(output_dir) if index_path(output_dir).exists() else []
+    entries = _index_entries(output_dir)  # a missing index is rebuilt first, as every reader does
     status_of = {str(e.get("id")): str(e.get("status") or DEFAULT_PACK_STATUS) for e in entries}
     links = {str(e.get("id")): str(e.get("duplicate_of")) for e in entries if e.get("duplicate_of")}
     planned: list[dict[str, Any]] = []
