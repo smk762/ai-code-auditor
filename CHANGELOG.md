@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Publishing the docs bundle** refuses a bundle that holds a `.git` entry, before the checkout is touched.
 - **`verification-targets` reads the return type past a brace in type parameters:** a Go or TypeScript function with a
   `{ ... }` in its type parameters is no longer read as having no return type.
 - **A PR parked on a broken `dev`** goes to a person after 48 hours also when `dev` has passed its red checks and another check of its own never finishes.
