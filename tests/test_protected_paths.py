@@ -44,6 +44,10 @@ def test_an_ordinary_file_still_merges_at_that_rank(tmp_path: Path) -> None:
     assert not pr_labeller.sensitive(["auditor/work.py"], "tidy up")
 
 
+def test_the_models_shares_are_never_merged_by_the_server(tmp_path: Path) -> None:
+    assert _rank("config/comparisons.yaml", tmp_path) == "pr"
+
+
 def test_the_list_protects_itself() -> None:
     assert autonomy.policy_reason(["auditor/protected_paths.py"])
     assert person_packs.person_only({"file_path": "auditor/protected_paths.py"})  # nor may the loop work on it
