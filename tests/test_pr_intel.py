@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -215,6 +216,40 @@ def test_fetch_pages_every_open_pr_and_issue() -> None:
     assert [i.number for i in issues] == [9, 10]
     assert any(c.get("prAfter") == "c1" for c in calls)
     assert any(c.get("issueAfter") == "i1" for c in calls)
+
+
+def _busy_repo(limit: int, code: int = 504):
+    """A repo of 30 open PRs whose read times out when a page asks for more than *limit* of them."""
+    asked: list[int] = []
+
+    def gql(query, variables):
+        asked.append(variables["prs"])
+        if variables["prs"] > limit:
+            raise urllib.error.HTTPError("https://api.github.com/graphql", code, "Gateway Timeout", {}, None)
+        start = int(variables["prAfter"] or 0)
+        end = min(start + variables["prs"], 30)
+        return {"repository": {"defaultBranchRef": {"name": "dev"}, "pullRequests": {
+            "pageInfo": {"hasNextPage": end < 30, "endCursor": str(end)},
+            "nodes": [_node(n + 1, "MERGEABLE") for n in range(start, end)]}}}
+
+    return gql, asked
+
+
+@pytest.mark.parametrize("limit", [20, 5, 1])
+def test_a_repo_too_big_for_one_query_is_read_in_smaller_pages(limit: int) -> None:
+    # pack-ai-code-auditor-45063b4f67: the page never shrank, so a busy repo timed out every hour and counted as empty
+    gql, asked = _busy_repo(limit)
+    report = build_report([("busy", "smk762/busy")], gql, now=NOW, retry_wait_s=0)
+    assert report["errors"] == [] and sorted(p["number"] for p in report["prs"]) == list(range(1, 31))
+    assert asked[-1] == limit
+
+
+@pytest.mark.parametrize(("limit", "code", "asks"), [(0, 504, 3), (0, 401, 1)])
+def test_a_repo_that_still_fails_is_reported_and_said(limit: int, code: int, asks: int) -> None:
+    gql, asked = _busy_repo(limit, code)
+    report = build_report([("busy", "smk762/busy")], gql, now=NOW, retry_wait_s=0)
+    assert [e["repo"] for e in report["errors"]] == ["busy"] and len(asked) == asks
+    assert report["spoken"] == "Not read, so not counted: busy."
 
 
 def test_partial_graphql_errors_are_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
