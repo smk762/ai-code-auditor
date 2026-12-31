@@ -1423,15 +1423,17 @@ def _run_eval_classes(args) -> None:
         from auditor import finding_class_council as council
 
         first = review.load_gold(reviewed=False)
-        clients, scope = [], None
-        if args.outside and not args.dry_run:
+        clients, scope, models = [], None, []
+        if args.outside:
             from auditor import outside_models as om
-            from auditor import public_scope
 
             models = om.configured_models()
             if not models:
                 raise SystemExit("--outside: no outside model has its key set (AI_AUDIT_OUTSIDE_MODELS; "
                                  "AI_AUDIT_GEMINI_API_KEY, else the suite's GEMINI_API_KEY)")
+        if models and not args.dry_run:
+            from auditor import public_scope
+
             scope = public_scope.PublicScope()
             cache = Path(_output_dir_default()) / "_classes"
             clients = [om.OutsideClient(m, cache, lane=council.LANE) for m in models]
@@ -1440,6 +1442,9 @@ def _run_eval_classes(args) -> None:
                           outside=clients, scope=scope)
         if args.dry_run:
             print(f"council: {out['n']} findings, {out['requests']} requests, estimated ${out['est_usd']:.4f}")
+            if models:  # which findings they may see is only known once the real run looks each repo up
+                print(f"not in that estimate: {', '.join(models)}, up to {-(-out['n'] // council.CHUNK)} "
+                      "requests each (public repos only)")
             return
         oc = out["outcomes"]
         print(f"council on {out['n']} held-out labels: confirmed {oc.get('confirmed', 0)}, relabelled "

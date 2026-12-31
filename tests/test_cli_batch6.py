@@ -148,3 +148,19 @@ def test_the_watchdog_runs_its_checks_whatever_breaks_the_timers_snapshot(monkey
     assert ran == ["checks", "report", "alert"]
     (said,) = [r for r in caplog.records if "timers snapshot not written" in r.getMessage()]
     assert said.exc_info and said.exc_info[1] is error  # reported with its traceback
+
+
+def test_a_council_dry_run_says_what_the_outside_models_add(monkeypatch, tmp_path, capsys) -> None:
+    from auditor import finding_class_council, outside_models
+
+    monkeypatch.setattr(finding_class_council, "run",
+                        lambda *a, **k: {"n": 21, "requests": 9, "est_usd": 0.5} if k["dry_run"] else pytest.fail("sent"))
+    monkeypatch.setattr(outside_models, "configured_models", lambda: ["gemini/a", "xai/b"])
+    _argv(monkeypatch, tmp_path, "eval", "classes", "--council", "--outside", "--dry-run")
+    cli.main()
+    out = capsys.readouterr().out
+    assert "estimated $0.5000" in out
+    assert "not in that estimate: gemini/a, xai/b, up to 3 requests each" in out
+    monkeypatch.setattr(outside_models, "configured_models", list)
+    with pytest.raises(SystemExit, match="no outside model has its key set"):  # as the real run would
+        cli.main()
