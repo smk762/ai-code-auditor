@@ -35,6 +35,13 @@ def test_worker_summary_gets_the_same_redaction_as_the_finding(monkeypatch: pyte
     assert "/home/someone" not in body and "10.9.8.7" not in body
 
 
+def test_no_mention_in_the_worker_summary_notifies_anyone() -> None:
+    summary = "Reported by @someone, see @some-org/some-team"
+    body = _body({"title": "t"}, summary)
+    assert not re.search(r"@\w", body.split("### Finding")[0])
+    assert summary in body.replace("\u200b", "")  # still readable
+
+
 def test_host_paths_in_free_text_and_nested_fields_are_made_relative() -> None:
     finding = {
         "title": f"Traversal in {ROOT}/app/up.py",

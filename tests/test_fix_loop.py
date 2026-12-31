@@ -188,6 +188,61 @@ def test_a_write_is_refused_anywhere_but_a_plain_file_inside_the_worktree(tree: 
     assert not (tree / "pkg" / "big.py").exists()
 
 
+def test_a_small_edit_lands_in_a_file_larger_than_one_write(tree: Path) -> None:
+    """cli.py and audit_api.py are over the write limit: a one-line fix in them was refused (about a dozen packs)."""
+    big = tree / "pkg" / "big.py"
+    filler = "# filler\n" * (fix_loop.MAX_WRITE_BYTES // 9 + 1)
+    big.write_text(filler + "LIMIT = 1\n")
+    assert big.stat().st_size > fix_loop.MAX_WRITE_BYTES
+    wt = fix_loop.Worktree(tree)
+    wt.replace_in_file("pkg/big.py", "LIMIT = 1", "LIMIT = 2")
+    assert big.read_text() == filler + "LIMIT = 2\n"
+    with pytest.raises(ToolError, match="more than"):
+        wt.replace_in_file("pkg/big.py", "LIMIT = 2", "x" * (fix_loop.MAX_WRITE_BYTES + 1))
+    with pytest.raises(ToolError, match="replace_in_file"):
+        wt.write_file("pkg/big.py", big.read_text())
+    assert big.read_text() == filler + "LIMIT = 2\n"
+
+
+def test_directory_symlinks_cannot_bypass_confinement_into_git_or_harness_files(tree: Path) -> None:
+    (tree / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (tree / ".github" / "workflows" / "ci.yml").write_text("name: ci\n")
+    orig_git_cfg = (tree / ".git" / "config").read_text()
+    orig_prompts = (tree / "config" / "prompts.yaml").read_text()
+    orig_pkg = (tree / "pkg" / "m.py").read_text()
+
+    os.symlink(".git", tree / "notgit")
+    os.symlink(".github", tree / "notgithub")
+    os.symlink("config", tree / "notcfg")
+    os.symlink("pkg", tree / "notpkg")
+    _git(tree, "add", "notgit", "notgithub", "notcfg", "notpkg", ".github/workflows/ci.yml")
+    _git(tree, "commit", "-q", "-m", "committed directory symlinks")
+
+    wt = fix_loop.Worktree(tree, harness_paths=("*config/prompts.yaml",))
+    refused = {
+        "notgit/config": ("refus", "[core]"),
+        "notgit/hooks/post-checkout": ("refus", ""),
+        "notgithub/workflows/ci.yml": ("refus", "name: ci"),
+        "notcfg/prompts.yaml": ("needs a person", "a: 1"),
+        "notpkg/m.py": ("symlink", "n // size"),
+    }
+    for path, (why, existing_snippet) in refused.items():
+        with pytest.raises(ToolError, match=why):
+            wt.write_file(path, "pwned\n")
+        if existing_snippet:
+            with pytest.raises(ToolError, match=why):
+                wt.replace_in_file(path, existing_snippet, "pwned")
+        with pytest.raises(ToolError, match=why):
+            wt.restore_file(path)
+
+    assert (tree / ".git" / "config").read_text() == orig_git_cfg
+    assert not (tree / ".git" / "hooks" / "post-checkout").exists()
+    assert (tree / ".github" / "workflows" / "ci.yml").read_text() == "name: ci\n"
+    assert (tree / "config" / "prompts.yaml").read_text() == orig_prompts
+    assert (tree / "pkg" / "m.py").read_text() == orig_pkg
+    assert wt.tidy(only=["notpkg/m.py", "notcfg/prompts.yaml"]) == []
+
+
 def test_a_write_holds_no_placeholder_the_file_does_not_hold_already(tree: Path) -> None:
     """Which placeholders, not how many: a kind the file does not hold is a credential the session was never shown,
     and one more of a kind it does hold is that placeholder put where the file has no value."""
@@ -787,6 +842,17 @@ def test_a_new_file_is_tidied_only_beside_python_files_the_branch_keeps_clean(tr
     assert wt.tidy() == ["pkg/new.py", "raw/new.py"]
     assert (tree / "pkg/new.py").read_text() == TIDY and (tree / "alone/new.py").read_text() == UNTIDY
     assert (tree / "raw/new.py").read_text() == "def pages(n,size):\n    return -(-n//size)\n"
+
+
+def test_an_edit_in_a_file_larger_than_one_write_is_tidied_too(tree: Path) -> None:
+    clean = "# filler\n" * (fix_loop.MAX_WRITE_BYTES // 9 + 1) + "LIMIT = 1\n"
+    (tree / "pkg" / "big.py").write_text(clean)
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "a big file")
+    wt = fix_loop.Worktree(tree)
+    wt.replace_in_file("pkg/big.py", "LIMIT = 1", "LIMIT   =   2")
+    assert wt.tidy() == ["pkg/big.py"]
+    assert (tree / "pkg" / "big.py").read_text() == clean.replace("LIMIT = 1", "LIMIT = 2")
 
 
 def test_the_repos_own_ruff_config_decides_and_what_it_excludes_is_left(tree: Path) -> None:

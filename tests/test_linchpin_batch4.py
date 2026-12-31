@@ -3,11 +3,13 @@ instead of being overwritten, and renaming the label back keeps ownership. No ne
 GitHub call goes through a fake *rest*."""
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 
 import pytest
 
+from auditor import linchpin, pr_intel
 from auditor.linchpin import apply_labels
 
 
@@ -65,3 +67,23 @@ def test_a_hand_applied_label_is_still_never_taken_off(tmp_path: Path, monkeypat
                  rest=lambda m, p, b=None: calls.append((m, p)))
     apply_labels({"linchpins": []}, output_dir=tmp_path, rest=lambda m, p, b=None: calls.append((m, p)))
     assert all("argus-h" not in p for _m, p in calls)
+
+
+def test_a_label_in_a_repo_that_was_not_read_stays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pack-ai-code-auditor-45063b4f67: a repo GitHub timed out on had no linchpins in the report, so its labels came off
+    monkeypatch.setattr(pr_intel, "github_graphql", lambda tok: None)
+    monkeypatch.setattr("auditor.merge_poll.list_poll_targets", lambda path: [("argus-a", "smk762/Argus-A"), ("argus-b", "smk762/argus-b")])
+    monkeypatch.setattr(pr_intel, "build_report", lambda targets, gql: {
+        "linchpins": [], "errors": [{"repo": "argus-a", "error": "HTTP Error 504: Gateway Timeout"}]})
+    calls: list[str] = []
+
+    def urlopen(req, **kw):
+        calls.append(f"{req.get_method()} {req.full_url.removeprefix('https://api.github.com')}")
+        return io.BytesIO(b"[]")
+
+    monkeypatch.setattr(linchpin.http_open, "urlopen", urlopen)
+    ledger = tmp_path / linchpin.LEDGER_NAME
+    ledger.write_text(json.dumps({"label": "P0", "applied": {"smk762/Argus-A#1": "t", "smk762/argus-b#2": "t"}}))
+    pr_intel.refresh(output_dir=tmp_path, token="t", label=True)
+    assert calls == ["DELETE /repos/smk762/argus-b/issues/2/labels/P0"]
+    assert list(json.loads(ledger.read_text())["applied"]) == ["smk762/Argus-A#1"]

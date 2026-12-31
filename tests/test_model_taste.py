@@ -108,6 +108,13 @@ def test_cases_skips_a_commit_whose_git_show_fails_without_aborting_other_repos(
     assert [(c.repo, c.pack_id) for c in got] == [("bad", "pack-r-small"), ("good", "pack-r-small")]
 
 
+@pytest.mark.parametrize("name", ["..", "."])
+def test_a_model_named_only_by_dots_keeps_its_results_in_its_own_folder(tmp_path, name):
+    p = model_taste.result_path(tmp_path, name, "pack-x")
+    assert p.parent.parent == tmp_path / model_taste.DIR
+    assert p.parent.name not in ("..", ".")
+
+
 def test_eligible_needs_public_and_opted_in(monkeypatch):
     monkeypatch.setattr(model_scope, "opted_in", lambda r: r != "closed")
     vis = {"pub": "public", "priv": "private", "closed": "public", "lost": None}
@@ -155,6 +162,21 @@ def test_report_sums_results(env, tmp_path):
                        post=Router([_call("give_up", category="wrong_pack", message="the brief names no file")]))
     (row,) = model_taste.report(tmp_path)
     assert row["model"] == MODEL and row["outcomes"] == {"gave_up": 1} and row["same_files"] == 0
+
+
+def test_a_session_without_a_seconds_figure_is_left_out_of_the_mean(env, tmp_path):
+    case = model_taste.cases(["r"], env)[0]
+    model_taste.replay(case, MODEL, output_dir=tmp_path, mirror=env,
+                       post=Router([_call("give_up", category="wrong_pack", message="the brief names no file")]))
+    timed = model_taste.result_path(tmp_path, MODEL, case.pack_id)
+    res = json.loads(timed.read_text())
+    res["seconds"] = 10.0
+    timed.write_text(json.dumps(res))
+    older = timed.with_name("older-session.json")
+    res.pop("seconds")
+    older.write_text(json.dumps(res))
+    (row,) = model_taste.report(tmp_path)
+    assert row["sessions"] == 2 and row["mean_seconds"] == 10.0
 
 
 def test_every_models_session_is_charged_on_its_own(env, tmp_path):

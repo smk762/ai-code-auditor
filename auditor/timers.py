@@ -53,13 +53,20 @@ MSG_JOB_DONE = "39f53479d3a045ac8e11786248231fbf"
 MSG_UNIT_FAILED = "d9b373ed55a64feb8242e02dbe79a49c"
 MSG_SKIPPED = "0e4284a0caca4bfc81c0bb6786972673"
 MSG_RESOURCES = "ae8f7b866b0347b9af31fe1c80b127c0"
+# what runs() reads; journalctl keeps only these, so a job that logs megabytes a day costs no more than a quiet one
+RUN_MESSAGES = (MSG_STARTING, MSG_JOB_DONE, MSG_UNIT_FAILED, MSG_SKIPPED, MSG_RESOURCES)
 _CPU = re.compile(r"Consumed (.+?) CPU time")
 
 Runner = Callable[[list[str]], str]
 
 
 def _run(cmd: list[str]) -> str:
-    return subprocess.run(cmd, capture_output=True, timeout=60, check=False, **LENIENT_TEXT).stdout
+    """*cmd*'s output. A call that failed raises: read as empty, it would say every timer is off and no job ever ran."""
+    done = subprocess.run(cmd, capture_output=True, timeout=60, check=False, **LENIENT_TEXT)
+    if done.returncode:
+        raise subprocess.SubprocessError(  # the type the watchdog reports and goes on from
+            f"{' '.join(cmd[:4])} exited {done.returncode}: {done.stderr.strip()[-300:] or 'no output'}")
+    return done.stdout
 
 
 def unit_names(unit_dir: Path = UNIT_DIR, runner: Runner = _run) -> list[str]:
@@ -111,7 +118,8 @@ def timer_times(runner: Runner = _run) -> dict[str, tuple[str, str]]:
 def runs(unit: str, runner: Runner = _run, *, days: int = RUN_DAYS) -> list[dict[str, Any]]:
     """The unit's runs in the last *days* days from the journal, newest first."""
     out = runner(["journalctl", "--user", "-u", f"{unit}.service", "--since", f"-{days}d", "-o", "json",
-                  "--output-fields=MESSAGE,MESSAGE_ID,JOB_RESULT,UNIT_RESULT"])
+                  "--output-fields=MESSAGE,MESSAGE_ID,JOB_RESULT,UNIT_RESULT",
+                  *(f"MESSAGE_ID={m}" for m in RUN_MESSAGES)])
     done: list[dict[str, Any]] = []
     cur: dict[str, Any] | None = None
     for line in out.splitlines():
@@ -283,6 +291,10 @@ STATS: dict[str, Callable[[Path], dict[str, str]]] = {
 }
 
 
+# A path on this site. Browsers read "/\" as "//" and drop tabs, line breaks and control chars, so none may be in it.
+_OWN_PAGE = re.compile(r"/(?!/)[^\\\x00-\x20\x7f]*\Z")
+
+
 def _stats(unit: str, out: Path) -> dict[str, str]:
     fn = STATS.get(unit)
     if not fn:
@@ -290,12 +302,8 @@ def _stats(unit: str, out: Path) -> dict[str, str]:
     try:
         stats = fn(out)
         link = stats.get("link")
-        if link is not None:
-            norm = "".join(ch for ch in str(link) if ord(ch) > 0x20 and ord(ch) != 0x7F).replace("\\", "/")
-            if not isinstance(link, str) or not norm.startswith("/") or norm.startswith("//") or "\\" in link or any(
-                ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in link
-            ):
-                stats.pop("link")
+        if link is not None and (not isinstance(link, str) or not _OWN_PAGE.match(link)):
+            stats.pop("link")
         return stats
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         logger.info("timers: no stats for %s: %s", unit, exc)

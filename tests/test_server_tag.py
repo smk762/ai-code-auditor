@@ -547,7 +547,7 @@ def test_harm_in_nightly_shows_a_came_back_pack_or_an_unlabelled_fix_forward_and
 
 
 @pytest.mark.parametrize("breaks", ["no_pr", "not_merged", "base_dev", "head_not_dev", "other_merge_commit",
-                                    "fork_head"])
+                                    "fork_head", "deleted_fork_head"])
 def test_main_not_release_merge(world, breaks: str) -> None:
     world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
     _grant(world)
@@ -562,8 +562,10 @@ def test_main_not_release_merge(world, breaks: str) -> None:
         pr["head_ref"] = "feat/x"
     elif breaks == "other_merge_commit":
         pr["merge_commit_sha"] = "7" * 40
-    else:
+    elif breaks == "fork_head":
         pr["head_repo"] = "someone/demo"
+    else:
+        pr["head_repo"] = ""  # what GitHubTagHub.pull reads when GitHub answers head.repo null
     _refused(world, "release", "main_not_release_merge")
 
 

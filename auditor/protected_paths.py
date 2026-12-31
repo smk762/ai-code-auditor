@@ -35,7 +35,7 @@ MERGE_POLICY: tuple[str, ...] = (
     # the server-side merge (#546 task 5): the route's gate and the grants it honours
     "auditor/server_merge.py", "auditor/merge_grants.py", "auditor/authority_log.py",
     # the landing queue (#2660): it merges what a person labelled, and its config says whose label counts
-    "auditor/landing_queue.py", "config/landing_queue.yaml",
+    "auditor/landing_queue.py", "auditor/landing_entries.py", "config/landing_queue.yaml",
     "auditor/fsutil.py",  # append_line: every row of the suspension and grant logs is written by it
     # the server-side tags (#608): the tag route's gate and the tag grants it honours
     "auditor/server_tag.py", "auditor/tag_grants.py",
@@ -45,7 +45,7 @@ MERGE_POLICY: tuple[str, ...] = (
     "auditor/repo_readiness.py", "auditor/agent_tokens.py", "auditor/github_auth.py", "auditor/merge_app.py",
     "auditor/merge_enforcement.py",
     # whether CI is green on a head, and the one check in that rollup this repo decides itself, with how it counts a PR's
-    # size (the floor it compares with is in config/limits.yaml, which isn't held)
+    # size (the floor it compares with is in config/limits.yaml, held below)
     "auditor/check_runs.py", "auditor/pre_merge_review.py", "auditor/diff_size.py",
     # which host the merge credential is sent to, first and after a redirect; pr_intel's github_graphql sends it to read
     # the CI rollup and a person's holds
@@ -63,6 +63,21 @@ MERGE_POLICY: tuple[str, ...] = (
     "dockerfile",
     "docker-compose.yml", "docker-compose.yaml", "docker-compose.override.yml", "docker-compose.override.yaml",
     "compose.yaml", "compose.yml", "compose.override.yaml", "compose.override.yml",
+    # the files those two take the container's syscall rules, its dependency install and its semgrep from
+    "docker/seccomp-userns.json", "docker/semgrep.sh", "docker/semgrep-requirements.txt", "scripts/install_locked.sh",
+    # what the images are built from: the API's locked dependencies and geo tools, the web image and the proxy rules it
+    # sends requests to the API by, the agent box and its egress proxy. "uv.lock" is each repo's own, at its root
+    "uv.lock", "docker/geo/geo-linux-64.lock", "docker/geo/proj-grids.sha256", "docker/geo/wrap.sh",
+    "web/dockerfile", "web/nginx.conf", "web/nginx-headers.conf", "web/nginx-proxy.conf",
+    "docker/agent-box/dockerfile", "docker/agent-box/proxy.dockerfile",
+    # what the web image's build runs and makes nginx's routes from, and what decides the hosts a boxed session reaches
+    "web/package.json", "web/package-lock.json", "web/routes.mjs", "web/scripts/nginx-routes.mjs", "web/scripts/csp.mjs",
+    "docker/agent-box/proxy-entry.sh", "config/agent_box.yaml", "auditor/agent_box.py",
+    # next build runs the first of these it finds, before the build scripts
+    "web/next.config.js", "web/next.config.mjs", "web/next.config.ts", "web/next.config.mts",
+    # the live check that the box still holds, and the tests that the loop starts a session no way but the box module's
+    "auditor/agent_box_probe.py", "auditor/agent_box_probe_inner.py",
+    "tests/test_agent_box_boundary.py", "tests/test_agent_launcher_guard.py", "tests/repo_files.py",
     # which GitHub repo a merge or a tag acts on, from the name its grant covers (merge_trust.github_slug)
     "auditor/merge_poll.py", "conductor/mirrors.py", "config/repo_mirrors.yaml",
     # which directory reverts and readiness are read from, and which commit in it says that CI runs the tests
@@ -79,6 +94,8 @@ MERGE_POLICY: tuple[str, ...] = (
     "auditor/change_kinds.py", "auditor/finding_match.py",
     # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
     "config/models.yaml", "auditor/model_registry.py",
+    # the highest token scope each model may hold (tokens.max_scope_by_model). A host's spend caps are not in it
+    "config/limits.yaml",
     # centralized agent registry & germline routing policy (#2265, Weismann Barrier) and its loader
     "agents.yaml", "*/agents.yaml", "routing.yaml", "*/routing.yaml", "auditor/agents_config.py",
     # a person's harm labels move ranks (#546): the module and its store

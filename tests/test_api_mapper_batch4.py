@@ -29,3 +29,11 @@ def test_test_modules_and_conftest_are_skipped(tmp_path):
     for name in ("test_api.py", "api_test.py", "conftest.py"):
         assert _src(tmp_path, '@app.get("/alpha")\nr = "GET /admin"\n', name) == []
     assert _src(tmp_path, '@app.get("/alpha")\n', "api.py") == ["GET /alpha"]
+
+
+def test_only_a_route_is_quoted_in_the_scan_prompt(tmp_path):
+    """pack-ai-code-auditor-d9f0cd9a32: any text after the slash in a decorator went into every prompt of the repo."""
+    text = ('@app.get("/items/{item_id:int}.json")\n@app.get("/v1/files/{name:path}")\n'
+            '@app.get("/v1 some words that are not a route")\n@app.get("/v1\nmore text")\n'
+            f'@app.get("/{"a" * 400}")\n')
+    assert _src(tmp_path, text) == ["GET /items/{item_id:int}.json", "GET /v1/files/{name:path}"]

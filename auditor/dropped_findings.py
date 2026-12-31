@@ -173,7 +173,7 @@ def _rel(obj: Any) -> str:
 def _int(v: Any) -> int:
     try:
         return int(v or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: JSON's Infinity
         return 0
 
 

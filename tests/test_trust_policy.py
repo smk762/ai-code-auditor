@@ -42,9 +42,10 @@ def test_every_config_field_is_a_setting_with_its_value_meaning_and_source(polic
 
 
 def test_duplicate_setting_definition_fails_the_drift_check(policy: dict) -> None:
-    # A second, wrong copy listed first: a dict keeps only the last entry, so a silent collapse would let it pass.
+    # An identical second copy listed first, so the duplicate is the only violation: a dict keeps only the last
+    # entry, so a silent collapse would let it pass.
     settings = policy["defines"]["settings"]
-    policy["defines"]["settings"] = [dict(settings[0], meaning="")] + settings
+    policy["defines"]["settings"] = [dict(settings[0])] + settings
     with pytest.raises(AssertionError):
         test_every_config_field_is_a_setting_with_its_value_meaning_and_source(policy)
 
@@ -169,6 +170,7 @@ def test_every_evidence_kind_has_a_description(policy: dict) -> None:
 def test_every_gate_is_shown_with_its_threshold_and_minimum_sample(policy: dict) -> None:
     defined = trust_eval.build_gates(None, None)
     shown = {g["id"]: g for g in policy["gates"]["gates"]}
+    assert defined and shown, "no gate is defined or shown, so nothing is checked"
     assert list(shown) == [g.id for g in defined]
     for g in defined:
         assert (shown[g.id]["op"], shown[g.id]["threshold"], shown[g.id]["min_n"]) == (g.op, g.threshold, g.min_n)

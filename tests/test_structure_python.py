@@ -83,13 +83,24 @@ def _scan_python_step(text: str) -> str:
 
 def _pinned_tarball(text: str, step: str) -> bool:
     """True when the step fetches the interpreter, checks that tarball against a recorded sha256, and only then
-    unpacks it: the hash may be written out or come from the ARG (the micromamba shape)."""
+    unpacks it: the hash may be written out or come from the ARG (the micromamba shape). The three are commands of one
+    ``&&`` chain, in that order, so a failed check stops the build before anything is unpacked. Between the check and
+    the unpack only ``mkdir -p`` may run: any other command could replace the tarball that was checked."""
     sha = re.search(r"^ARG SCAN_PYTHON_SHA256=([0-9a-f]{64})$", text, re.M)
-    fetched = re.search(r"wget\b[^\n]*-O (\S+)[^\n]*python-build-standalone", step)  # the final image has no curl
-    if not (sha and fetched and "sha256sum -c -" in step):
+    if not sha or ";" in step or "||" in step:
         return False
-    verified = [f'{sha[1]}  {fetched[1]}', f'${{SCAN_PYTHON_SHA256}}  {fetched[1]}']
-    return any(v in step for v in verified) and bool(re.search(r"tar\b[^\n]*" + re.escape(fetched[1]), step))
+    commands = [c.strip() for c in step.removeprefix("RUN ").split("&&")]
+    fetches = [(i, m[1]) for i, c in enumerate(commands)
+               if (m := re.match(r"wget .*-O (\S+) .*python-build-standalone", c))]  # the final image has no curl
+    if len(fetches) != 1:
+        return False
+    fetched, tarball = fetches[0]
+    checks = [i for i, c in enumerate(commands) if c in {
+        f'echo "{digest}  {tarball}" | sha256sum -c -' for digest in (sha[1], "${SCAN_PYTHON_SHA256}")}]
+    unpacks = [i for i, c in enumerate(commands) if c.startswith("tar ") and tarball in c.split()]
+    if not (checks and unpacks and fetched < checks[0] < unpacks[0]):
+        return False
+    return all(re.fullmatch(r"mkdir -p [\w./-]+", c) for c in commands[checks[0] + 1:unpacks[0]])
 
 
 def test_the_scan_python_download_is_pinned_by_sha256() -> None:
@@ -112,3 +123,24 @@ def test_a_scan_python_download_without_its_hash_is_caught() -> None:
         re.sub(r"^ARG SCAN_PYTHON_SHA256=[0-9a-f]{64}$", "ARG SCAN_PYTHON_SHA256=", text, flags=re.M),
     ):
         assert not _pinned_tarball(loose, _scan_python_step(loose))
+
+
+_CHECK = 'echo "${SCAN_PYTHON_SHA256}  /tmp/scan-python.tar.gz" | sha256sum -c -'
+_UNPACK = "tar -xzf /tmp/scan-python.tar.gz -C /opt/scan-python --strip-components=1"
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    (f"&& {_CHECK}", f"&& {_UNPACK} && {_CHECK}"),  # unpacked first, checked later
+    (f"&& {_UNPACK}", "&& true"),  # nothing unpacks it
+    (f"&& {_CHECK}", f"&& {_CHECK} || true"),  # a failed check doesn't stop the step
+    (f"&& {_CHECK}", f"; {_CHECK} ;"),
+    (f"&& {_CHECK}", f"&& {_CHECK} && curl -o /tmp/scan-python.tar.gz https://example.invalid/x"),  # replaced
+    (f"&& {_CHECK}", f"&& {_CHECK} && mkdir -p /opt | cp /etc/hostname /tmp/scan-python.tar.gz"),
+    (f"&& {_CHECK}", '&& echo "${SCAN_PYTHON_SHA256}  /tmp/scan-python.tar.gz" && echo sha256sum -c -'),  # only printed
+])
+def test_a_scan_python_step_that_does_not_check_before_it_unpacks_is_caught(old: str, new: str) -> None:
+    text = (ROOT / "Dockerfile").read_text()
+    step = _scan_python_step(text)
+    assert _pinned_tarball(text, step)
+    loose = step.replace(old, new)
+    assert loose != step and not _pinned_tarball(text, loose)

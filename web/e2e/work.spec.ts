@@ -19,6 +19,23 @@ test("with no repo picked, every repo's packs are listed, each with its repo", a
   await expect(rows(page)).toHaveCount(fixture<Queue>("work/queue-harbour.json").rows.length);
 });
 
+test("two tabs on different repos leave each other's kept repo alone", async ({ page, context }) => {
+  // Each kept-repo change is heard by the other tab: answering it with a write of its own never ends, and freezes both.
+  await context.addInitScript(() => {
+    window.addEventListener("storage", (e) => { if (e.key === "work-repo") document.documentElement.dataset.heard = String(Number(document.documentElement.dataset.heard ?? 0) + 1); });
+  });
+  await page.goto("/ui/work?repo=forge");
+  await expect(rows(page)).toHaveCount(100);
+  const other = await context.newPage();
+  await other.goto("/ui/work?repo=harbour"); // its API calls have no mock: the repo it keeps comes from its address
+  await expect(page.locator("html")).toHaveAttribute("data-heard", "1");
+  await page.waitForTimeout(500); // time for an answer, had there been one
+  expect(await page.locator("html").getAttribute("data-heard")).toBe("1");
+  expect(await other.locator("html").getAttribute("data-heard")).toBeNull();
+  expect(await other.evaluate(() => localStorage.getItem("work-repo"))).toBe("harbour"); // the one opened last
+  await expect(page).toHaveURL(/repo=forge$/);
+});
+
 test("the repo picked is kept for the other Work pages, and the list itself opens on every repo", async ({ page }) => {
   await page.goto("/ui/work");
   await page.getByLabel(/^Repo/).selectOption("forge");

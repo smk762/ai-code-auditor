@@ -26,7 +26,10 @@ from __future__ import annotations
 import ast
 import functools
 import re
+from collections.abc import Iterator
 from pathlib import Path
+
+import pytest
 
 from tests import repo_files as tree
 
@@ -92,16 +95,28 @@ def _module(path: Path, root: Path) -> str:
     return ".".join(rel.parts[:-1] if rel.name == "__init__" else rel.parts)
 
 
+def _module_level(body: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """Every statement that runs when the module is imported: *body* and what its ``if``, ``try``, ``with``, loop and
+    ``match`` blocks hold. A function's or a class's body binds no module-level name."""
+    for stmt in body:
+        yield stmt
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for part in (stmt, *getattr(stmt, "handlers", []), *getattr(stmt, "cases", [])):
+            for block in ("body", "orelse", "finalbody"):
+                yield from _module_level(getattr(part, block, []))
+
+
 def _url_names(parsed: ast.Module) -> set[str]:
-    """Module-level names assigned a value holding a provider URL."""
+    """Module-level names assigned a value holding a provider URL. Every name an unpacking binds counts."""
     out = set()
-    for stmt in parsed.body:
+    for stmt in _module_level(parsed.body):
         targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] if isinstance(
             stmt, ast.AnnAssign) and stmt.value is not None else []
         value = getattr(stmt, "value", None)
         if value is not None and any(isinstance(n, ast.Constant) and isinstance(n.value, str)
                                      and PROVIDER_URL.search(n.value) for n in ast.walk(value)):
-            out |= {t.id for t in targets if isinstance(t, ast.Name)}
+            out |= {n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     return out
 
 
@@ -202,6 +217,26 @@ def test_catches_raw_http_to_a_provider_and_through_a_shared_endpoint_table() ->
     assert found["raw_http.py"] == ["6: raw HTTP to api.x.ai"]
     assert found["endpoints.py"] == ["2: raw HTTP to generativelanguage.googleapis.com"]
     assert found["uses_endpoints.py"] == ["4: imports provider URL endpoints.URLS"]
+
+
+@pytest.mark.parametrize("bound", [
+    'if True:\n    URL = "https://api.x.ai/v1"\nelse:\n    URL = ""\n',
+    'try:\n    import nothing\nexcept ImportError:\n    URL = "https://api.x.ai/v1"\n',
+    'URL, OTHER = "https://api.x.ai/v1", "x"\n',
+    'match 1:\n    case 1:\n        URL = "https://api.x.ai/v1"\n',
+])
+def test_catches_a_shared_url_however_the_module_binds_it(tmp_path: Path, bound: str) -> None:
+    """pack-ai-code-auditor-b894efd7d4: only a plain top-level assignment to one name was seen."""
+    (tmp_path / "shared.py").write_text(bound, encoding="utf-8")
+    (tmp_path / "poster.py").write_text("from shared import URL\n", encoding="utf-8")
+    assert scan(sorted(tmp_path.glob("*.py")), tmp_path)["poster.py"] == ["1: imports provider URL shared.URL"]
+
+
+def test_a_url_local_to_a_function_or_class_is_no_module_level_name(tmp_path: Path) -> None:
+    (tmp_path / "shared.py").write_text(
+        'URL = ""\ndef f():\n    URL = "https://api.x.ai/v1"\nclass C:\n    URL = "https://api.x.ai/v1"\n', encoding="utf-8")
+    (tmp_path / "reader.py").write_text("from shared import URL\n", encoding="utf-8")
+    assert "reader.py" not in scan(sorted(tmp_path.glob("*.py")), tmp_path)
 
 
 def test_quiet_on_a_file_that_goes_through_the_gateway() -> None:

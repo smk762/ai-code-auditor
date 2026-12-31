@@ -151,7 +151,8 @@ def test_an_agent_session_gets_no_verdict_from_deciding_a_gate_again(tmp_path: P
             pg.main([str(tmp_path)])
         assert path.read_text() == text  # refused before a verdict is written: the file still says fail
     monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN")
-    assert pg.main([str(tmp_path)]) == 1  # a person's shell decides, without the kept waiver (the test above)
+    # a person's shell decides; the waiver kept in the file is still there and must not count, so the gate fails
+    assert pg.main([str(tmp_path)]) == 1
 
 
 def test_the_trust_gate_is_informational_and_insufficient_without_a_run(tmp_path: Path) -> None:

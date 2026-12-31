@@ -13,7 +13,18 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, http_open, landing_queue, merge_trust, profile, server_merge, suspension
+from auditor import (
+    agent_tokens,
+    audit_api,
+    github_auth,
+    http_open,
+    landing_queue,
+    merge_trust,
+    pr_labels,
+    profile,
+    server_merge,
+    suspension,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 T0 = datetime(2026, 12, 30, 8, 0, tzinfo=UTC)
@@ -52,7 +63,7 @@ class FakeGitHub:
         self.commits[head] = ((f"c{number}",), ["base"])
         self.prs[number] = {"number": number, "head": head, "state": "open", "draft": False, "mergeable": True, "ci": "SUCCESS",
                             "labels": [landing_queue.LABEL], "reviews": [], "fork": False, "pushed": pushed,
-                            "events": events or [_label(at=-30 + number)], "retargeted": [], "files": {f"src/f{number}.py", *files}, **kw}
+                            "events": events or [_label(at=-30 + number)], "retargeted": [], "forced": [], "files": {f"src/f{number}.py", *files}, **kw}
         return self.prs[number]
 
     def land_by_hand(self, change: str) -> None:
@@ -71,6 +82,7 @@ class FakeGitHub:
         return {"nodes": [{
             "number": n, "title": f"Change {n}", "isCrossRepository": p["fork"], "headRefOid": p["head"], "headRefName": f"b{n}",
             "timelineItems": {"nodes": p["events"]}, "retargets": {"nodes": [{"createdAt": _at(t)} for t in p["retargeted"]]},
+            "forced": {"nodes": [{"createdAt": _at(t)} for t in p["forced"]]},
             "labels": {"nodes": [{"name": x} for x in p["labels"]]},
             "commits": {"nodes": [{"commit": {"oid": p["head"], "checkSuites": {"nodes": [
                 suite("Tests", "pull_request", p["pushed"], f"b{n}"), suite("PR schema", "pull_request", 5, f"b{n}"),
@@ -511,6 +523,7 @@ def test_a_batch_ci_never_answers_is_built_again(world) -> None:
     ({"events": [_label(at=-20), _label(at=-5, actor={"__typename": "Bot", "login": "helper"})]}, "not_an_approver"),
     ({"pushed": -5}, "pushed_since"),
     ({"pushed": -29}, "pushed_since"),
+    ({"forced": [-5]}, "pushed_since"),  # back to a commit whose CI ran before the approval: no new run
     ({"fork": True}, "fork"),
     ({"retargeted": [-5]}, "retargeted"),
     ({"mergeable": False}, "conflict"),
@@ -532,6 +545,10 @@ def test_what_isnt_a_persons_approval_of_this_commit_leaves_and_never_lands(worl
     ({"reviews": ["CHANGES_REQUESTED"]}, "changes_requested"),
     ({"events": [_label(at=-20), _label("needs-human", at=-10)], "labels": [landing_queue.LABEL, "needs-human"]}, "held"),
     ({"events": [_label(at=-20), _label("human-only", at=-10)], "labels": [landing_queue.LABEL, "human-only"]}, "held"),
+    ({"events": [_label(at=-20), _label("test-failing", at=-10)], "labels": [landing_queue.LABEL, "test-failing"]}, "held"),
+    ({"events": [_label(at=-20), _label("needs-evidence", at=-10)], "labels": [landing_queue.LABEL, "needs-evidence"]}, "held"),
+    ({"events": [_label(at=-20), _label("waiting-for-pr", at=-10)], "labels": [landing_queue.LABEL, "waiting-for-pr"]}, "parked"),
+    ({"events": [_label(at=-20), _label("blocked-by-dev", at=-10)], "labels": [landing_queue.LABEL, "blocked-by-dev"]}, "parked"),
 ], ids=lambda v: v if isinstance(v, str) else None)
 def test_a_pr_that_isnt_ready_waits_with_its_label_on(world, kw: dict, code: str) -> None:
     world.hub.pr(1, **kw)
@@ -539,14 +556,55 @@ def test_a_pr_that_isnt_ready_waits_with_its_label_on(world, kw: dict, code: str
     assert world.hub.ci_runs == [] and world.told == [] and world.why(1) == code
 
 
-def test_a_hold_the_approval_answered_doesnt_stop_it(world) -> None:
-    world.hub.pr(1, events=[_label("needs-human", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "needs-human"])
+@pytest.mark.parametrize("name", ["needs-human", "human-only", "waiting-for-pr", "blocked-by-dev", "needs-evidence",
+                                  "test-failing", "evidence-stale", "awaiting-evidence", "Needs-Human"])
+@pytest.mark.parametrize("dated", [-40, -20, None], ids=["before", "the same second", "event not shown"])
+def test_a_blocking_label_already_on_turns_the_approval_down(world, caplog, name: str, dated: float | None) -> None:
+    """The label comes off (``told`` is the call that does it), once, and the log says which label was in the way."""
+    world.hub.pr(1, events=[*([_label(name, at=dated)] if dated else []), _label(at=-20)], labels=[landing_queue.LABEL, name],
+                 ci="PENDING")
+    world.hub.pr(2)
+    world.run(3)
+    assert world.hub.dev == ("c2",)
+    [(number, why)] = world.told
+    [row] = world.events("left")
+    assert number == row["pr"] == 1 and row["code"] == "blocked" and row["by"] == "Owner" and name.lower() in why
+    assert f"owner/demo#1 left (blocked): {why}" in caplog.text
+
+
+def test_once_the_blocking_label_is_off_a_new_approval_lands(world) -> None:
+    p = world.hub.pr(1, events=[_label("needs-human", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "needs-human"])
+    world.run()
+    p["labels"].remove("needs-human")
+    p["events"].append(_label(at=1))
+    world.run(2)
+    assert world.hub.dev == ("c1",)
+
+
+def test_the_turn_down_says_what_gets_past_the_label_and_that_is_true(world) -> None:
+    """``needs-evidence`` taken off by hand comes back though the PR is approved, and ``needs-human`` doesn't with
+    ``hold-lifted`` on: what the labeller does decides which advice works."""
+    back = pr_labels.Verdict(want={"needs-evidence": "x", "test-env-error": "x", "needs-human": "x", "touches-auth": "x"},
+                             evidence_known=True)
+    assert pr_labels.plan([landing_queue.LABEL, "hold-lifted"], back)[0] == ["needs-evidence", "test-env-error"]
+    assert "needs-human" in pr_labels.plan(["touches-auth"], back)[0]
+    for n, name in enumerate(["needs-evidence", "needs-human", "waiting-for-pr"], 1):
+        world.hub.pr(n, events=[_label(name, at=-40), _label(at=-20)], labels=[landing_queue.LABEL, name])
+    world.run()
+    told = dict(world.told)
+    assert "merges it on GitHub" in told[1] and "hold-lifted" not in told[1]
+    assert "hold-lifted" in told[2] and "merges it on GitHub" not in told[2]
+    assert told[3] == "it was labelled waiting-for-pr when it was approved"
+
+
+def test_what_a_pr_touches_doesnt_block_it(world) -> None:
+    world.hub.pr(1, events=[_label("touches-auth", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "touches-auth", "hold-lifted"])
     world.run(2)
     assert world.hub.dev == ("c1",)
 
 
 def test_a_hold_lifted_again_and_a_change_of_base_before_the_approval_dont_stop_it(world) -> None:
-    world.hub.pr(1, events=[_label(at=-20), _label("needs-human", at=-10)], retargeted=[-25])
+    world.hub.pr(1, events=[_label(at=-20), _label("needs-human", at=-10)], retargeted=[-25], forced=[-25])
     world.run(2)
     assert world.hub.dev == ("c1",)
 
@@ -559,11 +617,24 @@ def _push(p: dict) -> None:
     p["pushed"] = 1
 
 
+def _forced_back(p: dict) -> None:
+    p["forced"] = [1]
+
+
+def _tests_fail(p: dict) -> None:
+    p["labels"].append("test-failing")
+    p["events"].append(_label("test-failing", at=1))
+
+
+def _waits(p: dict) -> None:
+    p["labels"].append("waiting-for-pr")
+
+
 def _new_head(p: dict) -> None:
     p["head"] = "head9"
 
 
-@pytest.mark.parametrize("change", [_relabel, _push, _new_head, lambda p: p["reviews"].append("CHANGES_REQUESTED")])
+@pytest.mark.parametrize("change", [_relabel, _push, _forced_back, _tests_fail, _waits, _new_head, lambda p: p["reviews"].append("CHANGES_REQUESTED")])
 def test_a_pr_that_changed_while_its_batch_was_tested_doesnt_land(world, change) -> None:
     world.hub.pr(1)
     world.hub.pr(2)
@@ -590,7 +661,7 @@ def test_an_answer_github_owes_us_for_a_moment_keeps_the_tested_batch(world) -> 
 @pytest.mark.parametrize(("rules", "path", "want"), [
     ("/a/ @o", "a/b/c.py", True), ("/a/ @o", "b/a/c.py", False), ("/a.py @o", "a.py", True), ("/a.py @o", "a.pyi", False),
     ("x.yaml @o", "config/x.yaml", True), ("/a/ @o\n/a/b.py", "a/b.py", False), ("# /a.py @o", "a.py", False),
-    ("*.js @o", "a.py", True), ("docs/ @o", "a.py", True), ("", "a.py", False),
+    ("*.js @o", "a.py", True), ("docs/ @o", "a.py", True), ("/src/ @team\n*.py", "src/x.py", False), ("", "a.py", False),
 ])
 def test_code_owners_are_read_as_github_reads_them_and_an_unknown_pattern_owns(rules: str, path: str, want: bool) -> None:
     assert landing_queue.owned(rules, path) is want
@@ -638,13 +709,15 @@ def test_a_second_pass_at_the_same_time_does_nothing(world) -> None:
 
 def test_the_configs_workflows_are_those_that_run_on_a_batch() -> None:
     on_batches = set()
-    for f in (ROOT / ".github/workflows").glob("*.yml"):
+    flows = (ROOT / ".github/workflows").glob("*.yml"), (ROOT / ".github/workflows").glob("*.yaml")  # GitHub reads both
+    for f in (f for batch in flows for f in batch):
         flow = yaml.safe_load(f.read_text(encoding="utf-8"))
         push = (flow.get("on") or flow.get(True) or {}).get("push") or {}
         branches = push.get("branches") or []
         assert not any(b.startswith(landing_queue.BUILD_BRANCH) for b in branches)
         if landing_queue.BRANCH + "**" in branches:
-            assert "paths" not in push, f"{f.name}: a filtered run would leave the batch waiting"
+            filtered = {"paths", "paths-ignore", "branches-ignore"} & set(push)
+            assert not filtered, f"{f.name}: a filtered run would leave the batch waiting ({sorted(filtered)})"
             on_batches.add(flow["name"])
     assert landing_queue.load_config().workflows == on_batches
     assert not landing_queue.BUILD_BRANCH.startswith(landing_queue.BRANCH)
@@ -676,22 +749,23 @@ def test_only_the_hosts_jobs_and_people_may_start_a_pass_and_anyone_may_read_it(
 
 
 def test_a_pr_is_told_why_with_the_labels_token_never_the_merge_identity(world, monkeypatch) -> None:
-    from auditor import awaiting_evidence
+    labels_token = "ghp_" + "l" * 30
+    monkeypatch.setattr(github_auth, "github_token", lambda: labels_token)
+    sent: list[tuple[str, str, str, str]] = []
 
-    calls: list[tuple[str, str]] = []
+    def urlopen(req, timeout: float = 0):
+        body = json.loads(req.data)["body"] if req.data else ""
+        sent.append((req.get_method(), req.full_url.removeprefix("https://api.github.com"),
+                     req.get_header("Authorization"), body))
+        return io.BytesIO(b"{}")
 
-    class Hub:
-        def _call(self, method: str, path: str, body: object = None) -> None:
-            calls.append((method, path))
-
-        def comment(self, slug: str, number: int, body: str) -> None:
-            calls.append(("comment", body))
-
-    monkeypatch.setattr(awaiting_evidence, "GitHubHub", Hub)
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
     world.hub.pr(7, mergeable=False)
     landing_queue.run(world.out, cfg=CFG, hub=world.hub, now=T0)
-    assert "it conflicts with dev" in calls[0][1]
-    assert calls[1] == ("DELETE", "/repos/owner/demo/issues/7/labels/approved-to-land")
+    issue = "/repos/owner/demo/issues/7"
+    assert [call[:2] for call in sent] == [("POST", f"{issue}/comments"), ("DELETE", f"{issue}/labels/approved-to-land")]
+    assert "it conflicts with dev" in sent[0][3]
+    assert {call[2] for call in sent} == {f"Bearer {labels_token}"}  # world sets AI_AUDIT_MERGE_TOKEN to another one
 
 
 def test_the_hubs_calls_are_githubs(monkeypatch) -> None:

@@ -84,12 +84,13 @@ import re
 import shlex
 import subprocess
 import sys
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from pathlib import Path
 from typing import Any
 
@@ -190,6 +191,25 @@ class PackView:
         return None
 
 
+    def resolved_marks(self) -> list[dict[str, Any]]:
+        """The history's ``resolved`` entries since the pack was last anything else, newest first."""
+        return list(takewhile(lambda h: h.get("status") == "resolved", reversed(self.history)))
+
+    def resolved_since(self) -> datetime | None:
+        """When the pack was first resolved since it was last anything else. Marking it resolved again doesn't move
+        it, so a return in between still counts; a reopened pack is dated by the fix that came after."""
+        marks = [at for h in self.resolved_marks() if (at := _parse_ts(h.get("at")))]
+        return marks[-1] if marks else self.last_resolved_at()
+
+
+def _line(value: Any) -> int:
+    """A finding's line as an int; a value that isn't one (an LLM's "42-45", "N/A") reads as no line, 0."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def pack_view(data: dict[str, Any]) -> PackView:
     repo = str((data.get("repo") or {}).get("name") or "")
     loc = data.get("location") or {}
@@ -202,7 +222,7 @@ def pack_view(data: dict[str, Any]) -> PackView:
         repo=repo,
         path=rel_path(repo, str(loc.get("file_path") or "")),
         path_anchored=anchored(repo, str(loc.get("file_path") or "")),
-        line=int(loc.get("line") or 0),
+        line=_line(loc.get("line")),
         title=str((data.get("narrative") or {}).get("title") or ""),
         description=str((data.get("narrative") or {}).get("description") or ""),
         severity=str((data.get("priority") or {}).get("severity") or "") if isinstance(data.get("priority"), dict) else "",
@@ -550,9 +570,10 @@ def gc_metric(packs: Iterable[PackView]) -> dict[str, Any]:
 
 
 def _patched(p: PackView) -> bool:
-    """Resolved with a validated patch, so the fix ships only when that patch reaches dev."""
-    note = next((str(h.get("note") or "") for h in reversed(p.history) if h.get("status") == "resolved"), "")
-    return note.startswith("validate_patch passed")
+    """Resolved with a validated patch, so the fix ships only when that patch reaches dev. A later mark by hand doesn't
+    change that."""
+    marks = p.resolved_marks() or [h for h in p.history if h.get("status") == "resolved"][-1:]
+    return any(str(h.get("note") or "").startswith("validate_patch passed") for h in marks)
 
 
 Changes = list[tuple[datetime, set[str]]]
@@ -578,7 +599,7 @@ def fix_landings(packs: Iterable[PackView], changes_by_repo: dict[str, Changes],
     for p in packs:
         if not p.is_finding or p.status != "resolved" or not p.path or not _patched(p):
             continue
-        t = p.last_resolved_at()
+        t = p.resolved_since()
         changes = changes_by_repo.get(p.repo)
         if t is None or changes is None or (since is not None and t < since):
             continue
@@ -730,7 +751,7 @@ def dev_landings(packs: Iterable[PackView], history: dict[str, DevHistory], prs:
     for p in packs_:
         if not p.is_finding or p.status != "resolved" or not p.path or not _patched(p):
             continue
-        t = p.last_resolved_at()
+        t = p.resolved_since()
         h = history.get(p.repo)
         if t is None or h is None or (since is not None and t < since):
             continue
@@ -753,12 +774,70 @@ def dev_landings(packs: Iterable[PackView], history: dict[str, DevHistory], prs:
     return out
 
 
+# What the trust.regressed gate counts (owner's decision, 2026-12-30): fixes that reached dev between SETTLE_DAYS and
+# GATE_DAYS ago, each failed when it came back within SETTLE_DAYS. Every fix gets the same time to fail, so a new one
+# doesn't look good only for being new. TREND_DAYS is the slower reading shown beside it.
+SETTLE_DAYS = 7
+GATE_DAYS = 14
+TREND_DAYS = 30
+
+
+def fix_in_window(fixed: datetime, now: datetime, days: int) -> bool:
+    """Whether a fix from *fixed* has had SETTLE_DAYS to fail and is at most *days* old."""
+    return timedelta(days=SETTLE_DAYS) <= now - fixed <= timedelta(days=days)
+
+
+def soon_back(fixed: datetime, seen: datetime) -> bool:
+    """Whether a return the code of *seen* shows came within SETTLE_DAYS of the fix."""
+    return seen - fixed <= timedelta(days=SETTLE_DAYS)
+
+
+def _recent(fixes: list[tuple[datetime, datetime | None]], now: datetime, days: int) -> dict[str, Any]:
+    """The regressed rate over *fixes* ``(when fixed, when a regression showed or None)`` in the window."""
+    got = [seen is not None and soon_back(fixed, seen) for fixed, seen in fixes if fix_in_window(fixed, now, days)]
+    return {"days": days, "settle_days": SETTLE_DAYS, "observed": len(got), "regressed": sum(got),
+            "rate": _rate(sum(got), len(got))}
+
+
+def review_read_times(packs: Iterable[PackView], history: dict[str, DevHistory],
+                      audits: Iterable[dict[str, Any]]) -> dict[str, datetime | None]:
+    """Per pack a merge review emitted, when the code that review read reached dev; None when it can't be told.
+
+    A merge review reads an export of the merge commit, which ``merge_audits.jsonl`` names by run id. A run from
+    before that log is dated by dev's tip when it started (the time in its run id). Checked on 2026-12-30 against the
+    661 runs whose commit is recorded: the same commit for 627, and at most 2.3 hours late for the rest.
+
+    Only a repo in *history* is answered for: with its mirror unreadable nothing was looked up, and calling its packs
+    undatable would drop every return they show. A run whose recorded commit the mirror doesn't have yet is left out
+    too, so its packs are dated by when they were detected until the mirror syncs."""
+    after = {(str(r.get("run_id")), str(r.get("repo"))): str(r.get("after") or "") for r in audits}
+    tips: dict[str, list[datetime]] = {}
+    out: dict[str, datetime | None] = {}
+    for p in packs:
+        if p.kind != "diff_audit" or (h := history.get(p.repo)) is None:
+            continue
+        sha = after.get((p.run_id, p.repo), "")
+        at = h.arrival.get(sha)
+        if at is None and sha:
+            continue  # newer than the mirror's last sync: dev's tip here is older than the code it read
+        started = re.fullmatch(rf"merge-{re.escape(p.repo)}-(\d{{10}})(?:-[0-9a-f]+)?", p.run_id)
+        if at is None and started:
+            if p.repo not in tips:
+                tips[p.repo] = sorted(t for sha, t in h.arrival.items() if h.arrived_via.get(sha) == sha)
+            i = bisect_right(tips[p.repo], datetime.fromtimestamp(int(started[1]), UTC))
+            at = tips[p.repo][i - 1] if i else None
+        out[p.id] = at
+    return out
+
+
 def recurrence_metric(packs: list[PackView], scans: list[Scan],
                       landed: dict[str, datetime | None] | None = None, *,
                       outcomes: dict[str, str] | None = None,
                       came_back: dict[str, dict[str, Any]] | None = None,
                       untraced: set[str] | None = None,
-                      reverted: dict[str, datetime] | None = None) -> dict[str, Any]:
+                      reverted: dict[str, datetime] | None = None,
+                      read_at: dict[str, datetime | None] | None = None,
+                      now: datetime | None = None) -> dict[str, Any]:
     """Resolved finding packs whose issue came back after the resolution.
 
     Evidence is a later pack linked by ``recurrence_of`` (definitive), a later pack in the same
@@ -782,12 +861,20 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     commit or PR names it, so when it shipped is unknown) is counted apart too. A return seen at or after a
     *reverted* time is ``reverted``, not ``regressed``: the fix was taken back out, it didn't fail to hold.
 
+    *read_at* dates the packs of runs with no scan here (:func:`review_read_times`). A pack it holds as None can't be
+    dated, so it is no evidence: ``undated`` counts the resolutions only such a pack says came back. A pack it doesn't
+    hold is dated by when it was detected, later than its code, and ``run_dated`` counts what rests on that.
+
+    A pack marked resolved more than once is judged from the first time since it was last open
+    (:meth:`PackView.resolved_since`). ``rate`` is over every fix; ``recent`` (what the gate reads) and ``recent_30``
+    are over the fixes of a window ending *now* (:data:`GATE_DAYS`, :data:`TREND_DAYS`).
+
     *outcomes*, when given, is filled with each observed pack's ``held``, ``regressed`` or
     ``disputed`` (for ``scope_metric``). *came_back*, when given, gets each pack that came back: its ``kind``
     (``regressed`` or ``disputed``), the evidence's ``source`` (``link``: a later pack's ``recurrence_of``;
     ``pack``: a later pack in the same file with a matching title; ``scan``: a later scan's finding), ``at``,
-    when the code that showed it was committed (for the trust ranks, ``unit_metric``), and ``later``, the later
-    pack's id (empty for a scan finding), so a person can check the match by hand."""
+    when the code that showed it was committed (for the trust ranks, ``unit_metric``), ``first_at`` and
+    ``first_later``, the same two for the earliest evidence (``at`` and ``later`` are the best match's), ``fixed_at``, when the fix is judged from, and ``later``, the later pack's id (empty for a scan finding), so a person can check the match."""
     linked: dict[str, list[PackView]] = defaultdict(list)
     by_file: dict[tuple[str, str], list[PackView]] = defaultdict(list)
     for p in packs:
@@ -799,13 +886,17 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     found_in: dict[tuple[str, str], list[tuple[Scan, dict[str, Any]]]] = defaultdict(list)
     code_time = {(s.run_id, s.repo): s.code_time for s in scans}
 
+    now = now or datetime.now(UTC)
+    read_at = read_at or {}
+    undated_for: set[int] = set()  # resolutions a pack that can't be dated says came back
     run_dated: set[str] = set()  # packs dated by when their run was, for want of the code it read
 
     def pack_seen(q: PackView) -> datetime | None:
-        """When the code *q* read was committed. A pack whose run has no scan here (a diff review, a hunt) is dated by
-        when it was detected: later than its code wherever the mirror lagged, so what rests on it is counted apart."""
+        """When the code *q* read was committed (*read_at* for a run with no scan here), None when it can't be told."""
         if at := code_time.get((q.run_id, q.repo)):
             return at
+        if q.id in read_at:
+            return read_at[q.id]
         if q.detected_at:
             run_dated.add(q.id)
         return q.detected_at
@@ -829,15 +920,16 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
 
     # A wontfix pack dismisses its own id whenever it is the evidence. Its scan key dismisses a later
     # re-report only when this pack was seen after the resolution: an earlier duplicate shares the title
-    # and must not turn a real regression into a dispute.
+    # and must not turn a real regression into a dispute. One whose code can't be dated goes by when it was detected.
     wontfix_ids = {q.id for q in packs if q.status == "wontfix" and q.is_finding}
     wontfix_scans = [(("scan", q.repo, q.path, q.title), seen)
-                     for q in packs if q.status == "wontfix" and q.is_finding and (seen := pack_seen(q))]
+                     for q in packs if q.status == "wontfix" and q.is_finding
+                     and (seen := pack_seen(q) or q.detected_at)]
 
     for p in packs:
         if not p.is_finding or p.status != "resolved" or not p.path:
             continue
-        t = p.last_resolved_at()
+        t = p.resolved_since()
         if t is None:
             continue
         if p.id in untraced and (landed is None or p.id not in landed):
@@ -852,11 +944,18 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         i = len(resolved)
         resolved.append((p, t))
         for q in linked.get(p.id, []):
-            if (seen := pack_seen(q)) and seen > t and _link_holds(p, q):
+            if (seen := pack_seen(q)) is None:
+                if q.detected_at and q.detected_at > t and _link_holds(p, q):
+                    undated_for.add(i)
+            elif seen > t and _link_holds(p, q):
                 cands.append((2.0, i, pack_keys(q), f"pack {q.id} (recurrence_of)", "link", seen, q.id))
         for q in by_file.get((p.repo, p.path), []):
-            if (q.id != p.id and (seen := pack_seen(q)) and seen > t and q.run_id != p.run_id
+            when = (seen := pack_seen(q)) or q.detected_at
+            if (q.id != p.id and when and when > t and q.run_id != p.run_id
                     and (sc := _match_score(p.title, p.line, q.title, q.line)) > 0):
+                if seen is None:
+                    undated_for.add(i)
+                    continue
                 cands.append((sc, i, pack_keys(q), f"pack {q.id}: {q.title[:80]}", "pack", seen, q.id))
         for s, f in found_in.get((p.repo, p.path), []):
             if s.code_time > t and (sc := _match_score(p.title, p.line, f["title"], f["line"])) > 0:
@@ -866,17 +965,28 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     assigned: dict[int, str] = {}
     source: dict[int, tuple[str, datetime, str]] = {}
     rereport_dismissed: set[int] = set()
-    used: set[tuple] = set()
+    used: dict[tuple, int] = {}  # which resolution each piece of evidence explains
+
+    def dismissed(i: int, keys: tuple[tuple, ...]) -> bool:
+        return (any(k[0] == "pack" and k[1] in wontfix_ids for k in keys)
+                or any(seen > resolved[i][1] and key in keys for key, seen in wontfix_scans))
+
     for _sc, i, keys, text, src, seen_at, later in sorted(cands, key=lambda c: -c[0]):
-        if i in assigned or used.intersection(keys):
+        if i in assigned or any(k in used for k in keys):
             continue
         assigned[i] = text
         source[i] = (src, seen_at, later)
-        used.update(keys)
-        resolved_at = resolved[i][1]
-        if (any(k[0] == "pack" and k[1] in wontfix_ids for k in keys)
-                or any(seen > resolved_at and key in keys for key, seen in wontfix_scans)):
+        used.update(dict.fromkeys(keys, i))
+        if dismissed(i, keys):
             rereport_dismissed.add(i)
+    # The best match says which later pack is the return; the earliest one says when it came back. Evidence that explains
+    # another resolution, or was dismissed, says nothing here.
+    first_seen = {i: (at, later) for i, (_src, at, later) in source.items()}
+    for _sc, i, keys, _text, _src, seen_at, later in cands:
+        # of two from the same code, the pack: a person can read it, a scan finding has none to show
+        if (i in source and (seen_at, not later) < (first_seen[i][0], not first_seen[i][1])
+                and all(used.get(k, i) == i for k in keys) and not dismissed(i, keys)):
+            first_seen[i] = seen_at, later
 
     observed = regressed = disputed = disputed_rereports = reverted_n = 0
     estimated = estimated_regressed = 0  # dated by the file rule: no commit or PR names the pack
@@ -885,6 +995,7 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     examples: list[dict[str, Any]] = []
     by_repo: dict[str, dict[str, int]] = defaultdict(lambda: {"observed": 0, "regressed": 0, "disputed": 0,
                                                               "reverted": 0})
+    fixes: list[tuple[datetime, datetime | None]] = []  # each observed fix, and when a regression showed
     for i, (p, t) in enumerate(resolved):
         evidence = assigned.get(i, "")
         if not evidence and not any(s.code_time > t for s in scans_by_repo.get(p.repo, [])):
@@ -896,6 +1007,7 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         estimated += guessed
         outcomes[p.id] = "held"
         if not evidence:
+            fixes.append((t, None))
             continue
         note = next((str(h.get("note") or "") for h in reversed(p.history) if h.get("status") == "resolved"), "")
         own = bool(_DISPUTE_RE.search(note)) and not note.startswith("validate_patch passed")
@@ -907,9 +1019,11 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         run_dated_regressed += soft and kind == "regressed"
         disputed_rereports += kind == "disputed" and not own
         outcomes[p.id] = kind
+        fixes.append((t, first_seen[i][0] if kind == "regressed" else None))
         if came_back is not None:
             came_back[p.id] = {"kind": kind, "source": source[i][0], "at": source[i][1].isoformat(),
-                               "later": source[i][2]}
+                               "first_at": first_seen[i][0].isoformat(), "first_later": first_seen[i][1],
+                               "fixed_at": t.isoformat(), "later": source[i][2]}
         if kind == "disputed":
             disputed += 1
         elif kind == "reverted":
@@ -927,13 +1041,16 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         # on fixes proven to have reached dev only (a commit or PR names them), as #724's follow-up measured
         "rate_traced": _rate(regressed - estimated_regressed, observed - estimated),
         "disputed_rereports": disputed_rereports,
-        # how much of what came back rests on a later pack dated by its run (pack_seen): read-only, in no rate
+        # came back only on a pack whose code can't be dated: no evidence, so in no rate
+        "undated": len(undated_for.difference(assigned)),
+        # how much of what came back rests on a later pack dated by its run (pack_seen)
         "run_dated": run_dated_n, "regressed_run_dated": run_dated_regressed,
         "unlanded": len(unlanded),
         "unlanded_by_repo": dict(sorted(Counter(p.repo for p, _ in unlanded).items())),
         "unlanded_oldest": [{"pack_id": p.id, "repo": p.repo, "path": p.path, "resolved_at": t.isoformat()}
                             for p, t in sorted(unlanded, key=lambda x: x[1])[:20]],
         "rate": _rate(regressed, observed),
+        "recent": _recent(fixes, now, GATE_DAYS), "recent_30": _recent(fixes, now, TREND_DAYS),
         "dispute_rate": _rate(disputed, observed),
         "by_repo": {r: {**c, "rate": _rate(c["regressed"], c["observed"])} for r, c in sorted(by_repo.items())},
         "examples": examples,
@@ -1290,6 +1407,8 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
                     continue
                 members = [t] + [by_sha[s] for s in merged_by(repo, t) if s in by_sha]
                 for m in members:
+                    if m["message"].lstrip().lower().startswith("revert"):
+                        continue  # taking a revert back out restores its fix, whose trailer it may repeat
                     for i in pack_ids(m["message"]):
                         reverted.setdefault(i, {"repo": repo, "revert": c["sha"], "of": t["sha"]})
     mature = [i for i, f in fixes.items() if (at := _parse_ts(f["at"])) and now - at >= timedelta(days=window_days)]
@@ -1926,10 +2045,12 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
             attribution: dict[str, dict[str, Any]] | None = None,
             merge_audits: list[dict[str, Any]] | None = None,
             came_back_out: dict[str, dict[str, Any]] | None = None,
-            pr_fixes: dict[str, Any] | None = None) -> dict[str, Any]:
+            pr_fixes: dict[str, Any] | None = None,
+            read_at: dict[str, datetime | None] | None = None) -> dict[str, Any]:
     """The report. *attribution* is :func:`attribute`'s by PR url; without it every PR is ``unknown``.
     *merge_audits* is :func:`load_merge_audits`'s rows; without them ``introduced`` counts no merges.
-    *came_back_out* gets :func:`recurrence_metric`'s *came_back*. *pr_fixes* is :func:`auditor.pr_fixes.trust`'s block."""
+    *came_back_out* gets :func:`recurrence_metric`'s *came_back*. *pr_fixes* is :func:`auditor.pr_fixes.trust`'s block.
+    *read_at* is :func:`review_read_times`'s."""
     from auditor import outcome_causes, repro_fidelity, runtime_unchecked
 
     now = now or datetime.now(UTC)
@@ -1938,7 +2059,7 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
     came_back: dict[str, dict[str, Any]] = came_back_out if came_back_out is not None else {}
     lands = landed if isinstance(landed, Landings) else Landings(landed=dict(landed or {}))  # {} is no landing data
     recurrence = recurrence_metric(packs, scans, lands.landed, outcomes=outcomes, came_back=came_back,
-                                   untraced=lands.untraced, reverted=lands.reverted)
+                                   untraced=lands.untraced, reverted=lands.reverted, read_at=read_at, now=now)
     pr_rows: list[dict[str, Any]] = []
     prs_metric = (agent_pr_metric([p for p in prs if p.get("trailers")
                                    or is_agent_pr(p.get("title") or "", " ".join(p.get("pack_ids") or []))],
@@ -2101,11 +2222,14 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
                                                          commits=repro_fidelity.fix_commits(commits))
         except Exception as exc:  # the labelling queue is a side output: never the report
             logger.warning("repro fidelity queue failed: %s", exc, exc_info=True)
+    audits = load_merge_audits(out)
+    read_at: dict[str, datetime | None] = {}
     try:
         since = now_ - timedelta(days=lookback_days())
         history = {r: h for r, p in paths.items() if (p / ".git").exists() and (h := dev_history(p)) is not None}
         changes = {r: MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
                    if (p / ".git").exists()}
+        read_at = review_read_times(packs, history, audits)
         landed = dev_landings(packs, history, prs, since=since, changes=changes)
     except Exception as exc:  # without history, recurrence dates fixes by resolution
         logger.warning("fix landing lookup failed: %s", exc, exc_info=True)
@@ -2123,7 +2247,7 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     report = compute(packs, scans, prs, git_log, pr_fixes=fixed, now=now, pack_commits=pc, landed=landed,
                      outcome_labels=load_labels(), outcome_items=outcome_items,
                      fidelity_labels=repro_fidelity.load_labels(), attribution=attribution,
-                     merge_audits=load_merge_audits(out), came_back_out=came_back_out)
+                     merge_audits=audits, came_back_out=came_back_out, read_at=read_at)
     # when the PR list was fetched, apart from generated_at: a failed GitHub listing above keeps the cached list, and
     # the tag route judges harm by the older of the two (server_tag._fresh, #641)
     report["prs_fetched_at"] = prs_cache_fetched_at(out) if prs is not None else None
@@ -2154,7 +2278,7 @@ def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any], *,
     try:
         short = int(has) * 2 < int(had)
     except (TypeError, ValueError):
-        short = not has
+        short = bool(had)
     if had and short:
         if not has:
             out.append(f"the findings DB returned no scans (the last report read {had})")

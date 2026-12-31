@@ -358,6 +358,37 @@ def test_future_dated_watchdog_timestamp_alerts(tmp_path: Path, monkeypatch) -> 
     assert body["alerts"][0]["level"] == "critical"
 
 
+def test_a_few_seconds_of_publisher_clock_skew_is_not_a_stopped_watchdog(tmp_path: Path, monkeypatch) -> None:
+    """A heartbeat published a few seconds ahead (the other host's clock) is still a running watchdog.
+
+    ``GET /audit/alerts.json`` reads that ``watchdog.json``. ``_stopped`` used to require ``now >= ran_at``, so any
+    future timestamp became a critical watchdog-stopped alert.
+    """
+    from auditor import audit_api
+
+    now = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    skewed = now + timedelta(seconds=5)
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz is None else now.astimezone(tz)
+
+    monkeypatch.setattr(alerts, "datetime", _Clock)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    (tmp_path / "watchdog.json").write_text(json.dumps({
+        "ran_at": skewed.isoformat(),
+        "checks": [{"name": "services", "status": "ok"}, {"name": "jobs", "status": "ok"}],
+    }))
+    body = TestClient(audit_api.app).get("/audit/alerts.json").json()
+    assert body["ran_at"] == skewed.isoformat()
+    assert body["alerts"] == []
+    # exactly the bound is fresh; one second further ahead is not a running watchdog
+    assert alerts.open_alerts(tmp_path, now=skewed - timedelta(seconds=alerts.SKEW_S))["alerts"] == []
+    past = alerts.open_alerts(tmp_path, now=skewed - timedelta(seconds=alerts.SKEW_S + 1))["alerts"]
+    assert [a["kind"] for a in past] == ["watchdog"]
+
+
 def test_the_route_never_reads_a_broken_report_as_all_clear(tmp_path: Path, monkeypatch) -> None:
     from auditor import audit_api
 
@@ -470,3 +501,18 @@ def test_database_probe_returns_a_status_when_the_driver_is_not_installed(monkey
     probe = next(d for d in service_checks.dependencies() if d.id == "database").probe
     out = probe()
     assert "driver" in out and "hunter2" not in out
+
+
+def test_empty_only_is_a_full_run_and_one_check_only_is_partial(tmp_path, monkeypatch) -> None:
+    import cli
+    from auditor import timers, watchdog
+
+    partial: dict[str, bool] = {}
+    monkeypatch.setattr(watchdog, "run_checks", lambda only, **_k: [])
+    monkeypatch.setattr(watchdog, "write_report", lambda checks, out, **kw: partial.update(kw))
+    monkeypatch.setattr(watchdog, "alert", lambda *_a, **_k: None)
+    monkeypatch.setattr(timers, "write", lambda *_a, **_k: None)
+    for only, expected in ((",", False), (" ", False), (watchdog.CHECKS[0], True)):
+        monkeypatch.setattr("sys.argv", ["ai-audit", "watchdog", "--only", only, "--no-container"])
+        cli.main()
+        assert partial["partial"] is expected, only
