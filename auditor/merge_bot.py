@@ -56,7 +56,7 @@ NAME = "merge_bot"
 HOSTED = (CLAUDE_CODE_TOOL, pack_loop.OUTSIDE_TOOL)  # the harnesses whose sessions this host launches
 TIMEOUT_S = 180
 READ_S = 60  # for the body, once the answer has begun
-MAX_ANSWER_BYTES = 10 * 1024 * 1024  # as validate_client's: an answer is a few KB
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024  # an answer is a few KB
 # A pass asks about no further PR after this, so the last one's two calls (TIMEOUT_S and READ_S each) still end inside the unit's
 # TimeoutStartSec (30min), which would kill the pass with nothing recorded and its lease left behind.
 START_WITHIN_S = 1200
@@ -92,19 +92,20 @@ def api(base: str) -> Api:
             data=None if body is None else json.dumps(body).encode(), what="the agent's audit API token")
 
         def read(resp: Any) -> Any:
-            return json.loads(read_response(resp, MAX_ANSWER_BYTES, deadline=READ_S,
+            return json.loads(read_response(resp, MAX_RESPONSE_BYTES, deadline=READ_S,
                                             what="the audit API's answer").decode("utf-8", "replace"))
 
         try:
             with http_open.urlopen(req, timeout=TIMEOUT_S) as r:
                 got = read(r)
         except urllib.error.HTTPError as exc:
-            if exc.code != 409:
-                raise Unanswered(f"{method} {path.split('?')[0]} answered {exc.code}") from exc
-            try:
-                got = read(exc).get("detail")
-            except (OSError, ValueError, AttributeError, http.client.HTTPException) as bad:
-                raise Unanswered("the merge route's refusal can't be read") from bad
+            with exc:
+                if exc.code != 409:
+                    raise Unanswered(f"{method} {path.split('?')[0]} answered {exc.code}") from exc
+                try:
+                    got = read(exc).get("detail")
+                except (OSError, ValueError, AttributeError, http.client.HTTPException) as bad:
+                    raise Unanswered("the merge route's refusal can't be read") from bad
         except (OSError, ValueError, http.client.HTTPException) as exc:  # the last: an answer cut off part way
             raise Unanswered(f"{method} {path.split('?')[0]}: {type(exc).__name__}") from exc
         if not isinstance(got, dict):
@@ -191,9 +192,9 @@ def _gh_json(path: str, *args: str) -> Any:
 
 def rerun_dev(slug: str, red: dict[str, str], *, gh: Callable[..., Any] = _gh_json) -> list[int]:
     """Rerun the failed jobs of the ``dev`` push runs behind *red* (``{check: dev commit}``, the merge route's
-    ``red_on_dev``), each once ever: only a run on its first attempt, and only while the newest run of its workflow on
-    ``dev`` isn't running. That one answers by itself, and a rerun would cancel it in a repo whose workflows keep one
-    run per branch. The runs it started again. Never raises: the hold stands either way."""
+    ``red_on_dev``), each once ever: only a run on its first attempt, and only while no recent run of its workflow on
+    ``dev``, whatever started it, is unfinished: a rerun would cancel it in a repo whose workflows keep one run per
+    branch. The runs it started again. Never raises: the hold stands either way."""
     started: list[int] = []
     for check, sha in red.items():
         try:
@@ -206,9 +207,10 @@ def rerun_dev(slug: str, red: dict[str, str], *, gh: Callable[..., Any] = _gh_js
                 if (run.get("event"), run.get("head_branch"), run.get("status"), run.get("run_attempt")) != (
                         "push", "dev", "completed", 1):
                     continue
-                newest = gh(f"repos/{slug}/actions/workflows/{run.get('workflow_id')}/runs"
-                            "?branch=dev&event=push&per_page=1").get("workflow_runs") or [{}]
-                if newest[0].get("status") == "completed":
+                # every event's runs: a scheduled or hand-started one can share the push run's one-per-branch group
+                recent = gh(f"repos/{slug}/actions/workflows/{run.get('workflow_id')}/runs"
+                            "?branch=dev&per_page=100").get("workflow_runs") or [{}]
+                if all(r.get("status") == "completed" for r in recent):
                     gh(f"repos/{slug}/actions/runs/{number}/rerun-failed-jobs", "--method", "POST")
                     started.append(number)
         except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as exc:
@@ -410,6 +412,9 @@ def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry
         rep.merged.append(url)
         dev_moved.clear(out, url)
         return True
+    if got.get("outcome") == "queued":  # the landing queue merges it, once it is tested on dev
+        rep.left[url] = "; ".join(map(str, got.get("reasons") or ["handed to the landing queue"]))[:500]
+        return False
     rep.left[url] = _why(got)
     if code := next((c for c in got.get("codes") or [] if c in dev_moved.CODES), ""):
         dev_moved.mark(out, url, str(got.get("head") or item.get("head") or ""), code)

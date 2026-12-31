@@ -165,7 +165,6 @@ import logging
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import threading
 import time
@@ -355,7 +354,7 @@ COUNTERS = {"red": "fixes", "conflict": "conflicts", "test_missing": "fixes", "r
 MAX_VALIDATES = 3
 CI_WAIT_S = 900
 BRANCH_PREFIX = "fix/pack-loop-"
-CACHE_TTL_VAR, CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL", "1h"  # Claude Code takes "5m" or "1h"
+CACHE_TTL_VAR, CACHE_TTL = agent_box.CACHE_TTL_VAR, "1h"
 
 TEST_RULES = """Tests: run one only when a rule here calls for it, and only that one.
 1. Repro: a test you add or change to show the bug. Run that test alone once before the fix (it must fail) and once
@@ -383,7 +382,8 @@ decide, act, and finish.
   don't create another worktree or switch branch.
 - Work exactly one pack, {pack_id}, by the instructions below. Say who you are as "{agent}".
 - If you can't resolve it (wrong, blocked, too big), record pack feedback with the reason, set the pack back to
-  "open" with a note, and stop. Don't commit a partial fix.
+  "open" with a note, and stop. Don't commit a partial fix. If its fix lives in another repo and you moved the pack
+  there, the move closed it: leave its status as it is, and stop with RESULT: blocked.
 - If validate_patch resolves it: commit (TZ=UTC, with the pr-summary trailers), push, open the PR into dev ready
   for review (a draft only if it touches auth, secrets, migrations, data deletion or another sensitive area), and
   stop. If it leaves the pack unverified (the fix passes, the evidence is missing) and you can't add the evidence:
@@ -416,6 +416,8 @@ only here. This is fix session {attempt} of at most {max_fixes} for this PR. The
 
 Tests: run only the failing test(s) the log names, once after your fix, and the tests of a file you resolved in a
 merge. Never the whole suite or a directory of tests: CI runs it. Never re-run a test with nothing changed.
+
+""" + untrusted.NOTE + """
 
 {detail}
 """
@@ -502,7 +504,9 @@ head before it merges (it touches a sensitive path, the merge policy or the work
   never on the PR): FINDINGS: [{{"file": "<path>", "lines": "<12 or 12-30>", "severity": "<LOW|MEDIUM|HIGH|CRITICAL,
   after your re-check>", "status": "<fixed|open|not_real>", "what": "<the bug in a few words>"}}] (FINDINGS: [] when
   there are none), all on that one line.
-- End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence."""
+- End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence.
+
+""" + untrusted.NOTE
 
 
 
@@ -1577,7 +1581,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if not _validatable(Path(checkout), repo, str(e.get("file_path") or "")):
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
             continue
-        blocking = [f for f in pack_feedback.for_pack(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
+        blocking = [f for f in pack_feedback.standing(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
         if blocking:
             skip(e, f"feedback says {blocking[-1].get('category')}: {str(blocking[-1].get('message') or '')[:120]}")
             continue
@@ -1835,31 +1839,16 @@ install either: write the test, and let validate_patch run it. It has the enviro
 def make_box(pick: Pick) -> agent_box.Box:
     """A box for *pick* (:mod:`auditor.agent_box`): the network and proxy up, then a fresh clone on the branch
     :func:`make_worktree` would have made. Raises ``BoxRefused`` (an ``OSError``-free refusal) with the reason."""
-    from auditor.merge_trust import github_slug
-
-    cfg = agent_box.load_config()
-    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), unattended=True)
-    slug = github_slug(pick.repo)
-    if not slug:
-        raise agent_box.BoxRefused(f"{pick.repo} has no GitHub mirror to push to")
     branch = BRANCH_PREFIX + safe_name(pick.id.removeprefix("pack-")[:60], label="pack id")
-    with repo_git_lock(Path(pick.checkout)):  # prepare fetches in the checkout, as make_worktree does
-        return agent_box.prepare(pick.checkout, pick.id, slug, branch, cfg, identity=agent_box.bot_identity(slug))
+    # it fetches in the checkout, as make_worktree does
+    return agent_box.open_box(pick.repo, pick.checkout, pick.id, branch, lock=repo_git_lock(Path(pick.checkout)))
 
 
 def make_pr_box(repo: str, checkout: str, pack_id: str, branch: str) -> agent_box.Box:
     """A box on a PR's own *branch*, for its CI fix or review session (#954): a fresh clone of ``origin/<branch>``,
     pushing back to it."""
-    from auditor.merge_trust import github_slug
-
-    cfg = agent_box.load_config()
-    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), unattended=True)
-    slug = github_slug(repo)
-    if not slug:
-        raise agent_box.BoxRefused(f"{repo} has no GitHub mirror to push to")
-    with repo_git_lock(Path(checkout)):  # prepare fetches in the checkout, as branch_worktree does
-        return agent_box.prepare(checkout, pack_id, slug, branch, cfg, identity=agent_box.bot_identity(slug),
-                                 start=branch)
+    # it fetches in the checkout, as branch_worktree does
+    return agent_box.open_box(repo, checkout, pack_id, branch, lock=repo_git_lock(Path(checkout)), start=branch)
 
 
 WORKTREE_LEFT = "worktree_left"  # the pre-flight reason's code
@@ -2112,7 +2101,7 @@ def session_env(base: dict[str, str] | None = None, *, billing: str = "api", age
     5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
     On a subscription the default is already 1 hour, so this changes nothing there."""
     env = dict(os.environ if base is None else base)
-    env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
+    env[CACHE_TTL_VAR] = env.get(CACHE_TTL_VAR, "").strip() or CACHE_TTL  # set but blank is not set
     for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), local_models.TOKEN_VAR, EFFORT_VAR):  # effort: --effort's, not the host's
         env.pop(var, None)
     for var in [v for v in env if agent_tokens.is_suite_token_var(v)]:  # a session holds its own token, no other's
@@ -2197,35 +2186,6 @@ def session_settings(agent: str) -> tuple[str, Path]:
     return token, path
 
 
-def box_command(box: agent_box.Box, binary: str, args: list[str], *, token: str,
-                 billing: str) -> tuple[list[str], dict[str, str]]:
-    """The ``docker run`` for a boxed session and the docker client's env: the host's PATH and docker settings,
-    plus the box's own variables, which ``-e NAME`` passes on by name (:mod:`auditor.agent_box`)."""
-    if billing != "api":
-        raise agent_box.BoxRefused("plan billing would need the owner's claude.ai login in the box: box sessions "
-                                   "bill the API key")
-    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    if not api_key:
-        raise agent_box.BoxRefused("ANTHROPIC_API_KEY is unset: a box session bills the API key")
-    base = os.getenv(agent_box.BASE_URL_VAR, "").strip()
-    claude_bin = shutil.which(binary)
-    if not claude_bin:
-        raise agent_box.BoxRefused(f"{binary!r} isn't on PATH: the box mounts the host's claude binary")
-    cfg = agent_box.load_config()
-    gh_token = agent_box.push_token(box.slug)
-    settings_path, mcp_path = agent_box.write_session_files(box, agent_token=token, base_url=base,
-                                                            blank=tuple(SHARED_SECRET_VARS))
-    benv = agent_box.box_env(cfg, gh_token=gh_token, agent_token=token, api_key=api_key, base_url=base,
-                             extra={CACHE_TTL_VAR: os.getenv(CACHE_TTL_VAR) or CACHE_TTL})
-    argv = agent_box.command(box, cfg, [*args, "--settings", settings_path, "--mcp-config", mcp_path,
-                                        "--strict-mcp-config"], sorted(benv), claude_bin=claude_bin)
-    host = {k: v for k, v in os.environ.items() if k in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT")}
-    # benv's HOME is the box's: without this the client would look for its config (the current context, so the
-    # daemon ensure_infra used) under /home/agent and fall back to the default socket
-    host.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
-    return argv, {**host, **benv}
-
-
 def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model: str = MODEL,
                 timeout_s: int = 5400, note: str = "", billing: str = "api",
                 box: agent_box.Box | None = None) -> dict[str, Any]:
@@ -2235,7 +2195,8 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
 
     The session signs as Claude Code's agent for *model* (:func:`agent_for`, harness ``claude-code``, whoever made
     or hosts the model) and authenticates with that agent's own work-scoped token, never the shared one
-    (:func:`session_settings`); with no token to give it, it doesn't start."""
+    (:func:`session_settings`); with no token to give it, it doesn't start. Nor does it with no *box* while the box is
+    on: :func:`agent_box.session_command` gives the command, and refuses that one."""
     note = note or f"session:{cwd.name}"
     agent = agent_for(model, CLAUDE_CODE_TOOL)
     try:
@@ -2248,16 +2209,15 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
     sha = {"token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN]}
     args = ["-p", prompt, "--output-format", "json", "--model", model, "--effort", EFFORT, "--permission-mode", "auto",
             "--max-budget-usd", f"{budget_usd:.2f}"]
-    if box is None:
-        cmd, env = [binary, *args, "--settings", str(settings)], session_env(billing=billing, agent_token=token)
-    else:
-        try:
-            cmd, env = box_command(box, binary, args, token=token, billing=billing)
-        except (agent_box.BoxRefused, OSError, ValueError, yaml.YAMLError) as exc:
-            # nothing has started yet, whatever went wrong: the caller may discard the clone
-            why = str(exc) if isinstance(exc, agent_box.BoxRefused) else f"{type(exc).__name__}: {exc}"
-            return {**_unpriced(f"agent box: {why}"[:500], ran=False, budget_usd=budget_usd, model=model, note=note,
-                                billing=billing, agent=agent), **sha, "box_refused": True, "box_fault": True}
+    host_env = session_env(billing=billing, agent_token=token)
+    try:
+        cmd, env = agent_box.session_command(box, binary, args, token=token, billing=billing, settings=settings,
+                                             host_env=host_env, cache_ttl=host_env[CACHE_TTL_VAR])
+    except (agent_box.BoxRefused, OSError, ValueError, yaml.YAMLError) as exc:
+        # nothing has started yet, whatever went wrong: the caller may discard the clone
+        why = str(exc) if isinstance(exc, agent_box.BoxRefused) else f"{type(exc).__name__}: {exc}"
+        return {**_unpriced(f"agent box: {why}"[:500], ran=False, budget_usd=budget_usd, model=model, note=note,
+                            billing=billing, agent=agent), **sha, "box_refused": True, "box_fault": True}
     try:
         proc = _run_group(cmd, cwd=box.dir if box else cwd, timeout_s=timeout_s, env=env)
     except subprocess.TimeoutExpired:
@@ -2397,7 +2357,7 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
             except Exception as exc:  # one bad pack must not stop the others' recovery
                 logger.warning("pack-loop: couldn't read %s, keeping its worktree: %s", pack_id, exc, exc_info=True)
                 continue
-            if others or pr_for(Path(wt.path), branch, since=since):
+            if others or pr_for(Path(wt.path), branch, since=since) != "":  # None: GitHub couldn't say, so ask next run
                 continue
             # release first, remove after: the worktree is what brings this pack back to the next pass, so it
             # goes only once the claim is freed (a failed release keeps it for a retry)
@@ -2418,7 +2378,7 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
     return done
 
 
-def pr_for(worktree: Path, branch: str, *, since: datetime | None = None) -> str:
+def pr_for(worktree: Path, branch: str, *, since: datetime | None = None) -> str | None:
     """The PR a host session opened from *branch* since *since*: :func:`agent_box.pr_for`, in *worktree*'s repo."""
     return agent_box.pr_for("", branch, since=since, cwd=worktree)
 
@@ -2555,6 +2515,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     box: agent_box.Box | None = None
     box_ran = False  # the boxed session started: a clone it may have committed to
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
+    pr_unknown = False  # the session ran and GitHub couldn't say whether it opened a PR: one may hold the pack
     try:
         if pick.stale_claim:
             api.release_stale(pick, stale_days)
@@ -2600,7 +2561,9 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.box_refused = bool(res.get("box_fault"))
             o.started = not (res.get("box_refused") or o.box_refused)
         since = datetime.fromisoformat(o.started_at)
-        o.pr_url = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+        pr_unknown = o.started  # until GitHub answers: a session that started may have opened one
+        found = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+        o.pr_url, pr_unknown = found or "", pr_unknown and found is None
         o.limited = o.billing == "plan" and usage_limited(res)
         o.refused = provider_refused(res)
         o.unanswered = bool(res.get("unanswered"))
@@ -2639,7 +2602,13 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             # Guarded, so a failed release never masks the error that brought us here.
             try:
                 now_status = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
-                if now_status in CLAIMED:
+                if now_status in CLAIMED and pr_unknown:
+                    # Released, the pack would go to a second agent beside a PR that may be open. recover() asks again
+                    # for an empty worktree; any other claim is taken back once it is stale.
+                    freed = False
+                    o.error = (o.error + "; " if o.error else "") + error_signatures.PR_UNKNOWN
+                    logger.warning("pack-loop: %s: %s", pick.id, o.error)
+                elif now_status in CLAIMED:
                     why = o.subtype or (o.error and "error") or "no result"
                     api.release(pick.id, now_status, f"pack-loop: session ended without a PR ({why}); claim released")
             except Exception as exc:  # the worktree stays, so recover() retries it on the next run
@@ -2779,6 +2748,22 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
     for title, log in logs:
         text += f"\n\n{title[:DETAIL_LINE_CHARS]}\n{log[-room:]}"
     return untrusted.NOTE + "\n\n" + untrusted.block(text or "(no failed check found)")
+
+
+def _ci_fix_prompt_detail(detail: str) -> str:
+    """Ensure CI failure *detail* interpolated into :data:`CI_FIX` is wrapped in an untrusted fence without
+    duplicating :data:`untrusted.NOTE`."""
+    text = str(detail or "").strip()
+    if not text:
+        return ""
+    if text.startswith(untrusted.NOTE):
+        text = text[len(untrusted.NOTE):].lstrip()
+        if not text:
+            return ""
+    fence_open = f"{untrusted.FENCE}{untrusted.LABEL}\n"
+    if text.startswith(fence_open):
+        return text
+    return untrusted.block(text)
 
 
 def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
@@ -3639,15 +3624,21 @@ def _worktree_head(wt: Path) -> str:
 
 def boxed_head(wt: Path, branch: str) -> str:
     """The commit *branch* is at in a box's clone, read as a file and never by git; "" when that file holds no
-    commit id. No symlink is followed, and a pipe doesn't block."""
+    commit id. No symlink is followed at any level of the path (``O_NOFOLLOW`` alone guards only the last: a session
+    could point ``.git/refs`` elsewhere), and a pipe doesn't block."""
+    *dirs, name = (".git", "refs", "heads", *branch.split("/"))
+    fds: list[int] = []
     try:
-        fd = os.open(wt / ".git" / "refs" / "heads" / branch, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            got = os.read(fd, 100).strip()
-        finally:
-            os.close(fd)
+        fds.append(os.open(wt, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY))
+        for part in dirs:
+            fds.append(os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=fds[-1]))
+        fds.append(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fds[-1]))
+        got = os.read(fds[-1], 100).strip()
     except OSError:
         return ""
+    finally:
+        for fd in fds:
+            os.close(fd)
     return got.decode("ascii") if re.fullmatch(rb"[0-9a-f]{40}", got) else ""
 
 
@@ -3732,7 +3723,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             counter = COUNTERS.get(r.state, "fixes")
             prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
                                    attempt=p.get(counter) or 1,
-                                   max_fixes=MAX_CONFLICTS if counter == "conflicts" else max_fixes, problem=problem, detail=detail)
+                                   max_fixes=MAX_CONFLICTS if counter == "conflicts" else max_fixes, problem=problem,
+                                   detail=_ci_fix_prompt_detail(detail))
         if output_dir is not None and r.state in pre_escalation.IN_FAMILY_RETRYABLE_STATES:
             consult = pre_escalation.get_consult(output_dir, r.url)
             if consult is not None and consult.verdict == "retry_in_family" and (consult.diagnosis or consult.fix_hint):

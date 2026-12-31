@@ -41,6 +41,7 @@ _DATE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 _PATH = re.compile(r"`((?:auditor|config|docs|scripts|tests|web)/[\w./-]+\.\w+)")
 _WIKILINK = re.compile(r"\[\[([^\]\n]+)\]\]")
 _INDEX_LINK = re.compile(r"\]\(([^)\s]+\.md)\)")
+_STAMP_AHEAD = timedelta(days=1)  # a naive stamp is read as UTC: a local clock can be a day ahead of it
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,7 +79,9 @@ def _note(path: Path) -> Note:
     meta = front.get("metadata")
     try:
         stamp = datetime.fromisoformat(str(meta.get("modified") if isinstance(meta, dict) else ""))
-        written = max(written, stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC))
+        stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
+        if stamp <= datetime.now(UTC) + _STAMP_AHEAD:  # a far-future or mistyped stamp can't move the note forward
+            written = max(written, stamp)
     except ValueError:  # no stamp, or a damaged one: the file's own time stands
         pass
     return Note(path.name, str(front.get("name") or path.stem), str(front.get("description") or ""), body, written)

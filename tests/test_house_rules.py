@@ -515,3 +515,10 @@ def test_pre_merge_review_and_branch_maintenance_check_human_only_before_acting_
     joined_steps = " ".join(unblock.steps("https://audit.example"))
     assert "human-only" in joined_steps and "before pushing" in joined_steps
 
+
+
+def test_the_label_section_leaves_a_persons_answers_to_a_person() -> None:
+    """pack-ai-code-auditor-75110cefcd: §8 lets an agent add a listed label, and lists the two only a person may give."""
+    text = (Path(__file__).resolve().parents[1] / "auditor/house_rules.md").read_text(encoding="utf-8")
+    sec8 = _flat(text.split("\n## 8. ", 1)[1].split("\n## 9. ", 1)[0])
+    assert "Agents never add or remove `hold-lifted` or `approved-to-land`" in sec8

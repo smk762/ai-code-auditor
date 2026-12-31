@@ -266,8 +266,9 @@ async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical
                      skip: list[str] | None = None) -> dict[str, Any]:
     """The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop
     would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back
-    (a fixed comparison sample's packs, stale claims, your skip list). none says why there is nothing to take. It
-    claims nothing: claim it with pack_set_status, and on a 409 ask again with the pack in skip."""
+    (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list). none
+    says why there is nothing to take. It claims nothing: claim it with pack_set_status, and on a 409 ask again with
+    the pack in skip."""
     return (await _call(ctx, "GET", "/audit/work/next", params={
         "repo": repo, "severity": severity, "skip": ",".join(skip or [])})).json()
 
@@ -467,8 +468,8 @@ async def unblock_claim(ctx: Context, repo: str, pr: int, release: bool = False,
 
 @_tool("read")
 async def cleanup_status(ctx: Context) -> dict[str, Any]:
-    """The cleanup crew's bots on the host. Every 5 minutes: conflict_resolution_bot, red_ci_bot, review_bot and
-    merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or
+    """The cleanup crew's bots on the host. Every 15 minutes: conflict_resolution_bot, red_ci_bot and review_bot.
+    Every 20: merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or
     stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left."""
     return (await _call(ctx, "GET", "/audit/cleanup.json")).json()
 
@@ -494,18 +495,29 @@ async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: in
 async def pack_feedback(ctx: Context, pack_id: str,
                         category: FeedbackCategory,
                         message: str, agent: str = "", copied_from: str = "",
-                        blocked_on: str = "") -> dict[str, Any]:
+                        blocked_on: str = "", owner_repo: str = "") -> dict[str, Any]:
     """Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test
-    could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo:
-    name it, with blocked_on the URL of the PR or issue there that unblocks this pack, when there is one; later
-    hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the
+    could reproduce it, the tests can't run (blocked_by_env), the fix waits on something elsewhere (blocked_on_repo:
+    with blocked_on the URL of the PR or issue it waits for, or owner_repo when there is none; hand-offs leave the pack
+    out until that closes, or for two weeks; when the fix lives in another scanned repo, call pack_move instead), it needs more than one PR (too_big), dev already has the
     fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
     brief. It never changes the pack's status, so release your claim separately.
     Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category
     root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/feedback",
                         body={"category": category, "message": message, "agent": agent,
-                              "copied_from": copied_from, "blocked_on": blocked_on})).json()
+                              "copied_from": copied_from, "blocked_on": blocked_on, "owner_repo": owner_repo})).json()
+
+
+@_tool("write")
+async def pack_move(ctx: Context, pack_id: str, owner_repo: str, reason: str, path: str = "") -> dict[str, Any]:
+    """Hand a pack to the scanned repo whose code its fix changes, when that isn't the repo the pack is in: a copied or
+    generated file, a shared library's behaviour, another service's API. The finding becomes a pack there, or joins
+    the one that already says it, and this pack closes as its duplicate, so don't release or close it yourself.
+    Check first that the finding is real: a wrong one is a wontfix, not a move. owner_repo is that repo's name, reason
+    (20-1000 chars) why the fix lives there, path its path[:line] there when you know it."""
+    return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/move",
+                        body={"owner_repo": owner_repo, "reason": reason, "path": path})).json()
 
 
 @_tool("read")
@@ -527,8 +539,8 @@ async def merge_pr(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     """Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a
     person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open,
     not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge
-    signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or
-    every reason it refused; attribution says which agent your connection's token is. A refusal is the answer:
+    signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, outcome
+    queued (the landing queue tests it on dev and merges it: you're done, don't push to it or ask again), or every reason it refused; attribution says which agent your connection's token is. A refusal is the answer:
     don't work around it."""
     return (await _call(ctx, "POST", "/audit/autonomy/merge", body={"repo": repo, "pr": pr})).json()
 

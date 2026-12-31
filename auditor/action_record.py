@@ -106,6 +106,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST " + VALIDATE_ROUTE: "validate",
     "POST /audit/validate": "validate",
     "POST /audit/packs/{pack_id}/feedback": "feedback",
+    "POST /audit/packs/{pack_id}/move": "wontfix",
     "POST /audit/packs/{pack_id}/guard": "guard",
     "POST /audit/run": "scan",
     "POST /audit/runs/{run_id}/cancel": "admin",

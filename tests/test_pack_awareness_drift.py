@@ -7,6 +7,7 @@ scripts/check_pack_awareness.py, run in CI by .github/workflows/pack-awareness.y
 from __future__ import annotations
 
 import importlib.util
+import re
 import io
 import sys
 import urllib.error
@@ -193,18 +194,17 @@ _CHECKER = "python scripts/check_pack_awareness.py"
 
 
 def _workflow_has_required_steps(data) -> tuple[bool, bool]:
-    found_checker = False
-    found_checkout = False
     for job in data.get("jobs", {}).values():
+        found_checkout = False
         for step in job.get("steps", []):
-            if step.get("uses") == _CHECKOUT:
+            if step.get("uses") == _CHECKOUT and not step.get("if"):
                 found_checkout = True
             run = step.get("run")
-            if run and not step.get("if") and any(
+            if found_checkout and run and not step.get("if") and any(
                 line.strip().startswith(_CHECKER) for line in run.splitlines()
             ):
-                found_checker = True
-    return found_checker, found_checkout
+                return True, True
+    return False, False
 
 
 def _target_one_repo(check):
@@ -284,6 +284,14 @@ def test_workflow_checker_guard_ignores_nonexecuting_matches() -> None:
     assert _workflow_has_required_steps(data) == (False, False)
 
 
+def test_workflow_requires_checkout_before_checker_in_one_job() -> None:
+    data = {"jobs": {
+        "checkout": {"steps": [{"uses": _CHECKOUT}]},
+        "checker": {"steps": [{"run": _CHECKER}]},
+    }}
+    assert _workflow_has_required_steps(data) == (False, False)
+
+
 # ── #667: the one-time move onto the stub ───────────────────────────────────────────────────────
 
 def _migrate():
@@ -295,8 +303,8 @@ def _migrate():
 
 def test_the_migration_writes_the_stub_keeps_the_repos_prose_and_then_has_nothing_to_do() -> None:
     m = _migrate()
-    old = "# Mine\n\nKeep me.\n\n" + pa.MARKER_START + "\nthe whole old flow\n" + pa.MARKER_END + "\n\n## After\nstay\n"
-    files, why = m.stub_files("argus-x", old, pa.MARKER_START + "\nold rule\n" + pa.MARKER_END)
+    old = "# Mine\n\nKeep me.\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** the whole old flow\n" + pa.MARKER_END + "\n\n## After\nstay\n"
+    files, why = m.stub_files("argus-x", old, pa.MARKER_START + "\n1. **Bundle (one call):** old rule\n" + pa.MARKER_END)
     assert why == "" and set(files) == {"AGENTS.md", ".cursor/rules/agent-coding-packs.mdc"}
     assert files["AGENTS.md"].startswith("# Mine\n\nKeep me.\n") and files["AGENTS.md"].endswith("## After\nstay\n")
     for rel, text in files.items():
@@ -310,15 +318,36 @@ def test_the_migration_leaves_a_hand_written_rule_to_a_person() -> None:
     assert files == {} and "hand-written" in why
 
 
+def test_a_refresh_leaves_a_block_the_repo_reworded_and_updates_an_older_generated_one() -> None:
+    """2026-12-31: a refresh opened PRs that would have undone five repos' own, stricter wording."""
+    m = _migrate()
+    agents, rule = pa.render_agents_section("argus-x"), pa.render_rule("argus-x")
+
+    def older(text: str) -> str:
+        return "\n".join("`curl -fsS old`" if ln.startswith("`case ") else ln for ln in text.split("\n"))
+
+    files, why = m.stub_files("argus-x", older(agents), older(rule))
+    assert why == "" and len(files) == 2
+    own = rule.replace("alwaysApply: true", "alwaysApply: false").replace(
+        "# Agent coding packs\n", "# Agent coding packs\n\nOnly when the user asks.\n\nNever fetch.\n\nThe steps are here.\n")
+    pinned = older(agents).replace("https://<host>", "https://audit.example.com")
+    short = pa.MARKER_START + "\nWork a pack only when the user asks. The process is in docs/.\n" + pa.MARKER_END + "\n"
+    one_rule = older(rule).replace("# Agent coding packs\n", "# Agent coding packs\n\nOnly when the user asks.\n", 1)
+    assert one_rule != older(rule)
+    for a, c in ((older(agents), own), (pinned, older(rule)), (short, older(rule)), (older(agents), one_rule)):
+        files, why = m.stub_files("argus-x", a, c)
+        assert files == {} and "reworded" in why
+
+
 def test_the_migration_writes_from_the_clone_not_the_cached_raw_read(monkeypatch, tmp_path: Path) -> None:
     """raw.githubusercontent.com caches: writing the plan's read would revert prose committed since. The PR's
     AGENTS.md is the clone's, with only the marked section replaced."""
     import subprocess
 
     m = _migrate()
-    stale = "# Old prose\n\n" + pa.MARKER_START + "\nold flow\n" + pa.MARKER_END + "\n"
-    fresh = "# Fresh prose, committed after the cache\n\n" + pa.MARKER_START + "\nold flow\n" + pa.MARKER_END + "\n"
-    rule = pa.MARKER_START + "\nold rule\n" + pa.MARKER_END + "\n"
+    stale = "# Old prose\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** old flow\n" + pa.MARKER_END + "\n"
+    fresh = "# Fresh prose, committed after the cache\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** old flow\n" + pa.MARKER_END + "\n"
+    rule = pa.MARKER_START + "\n1. **Bundle (one call):** old rule\n" + pa.MARKER_END + "\n"
     monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
     monkeypatch.setattr(m.drift, "fetch_file", lambda _s, _b, rel: stale if rel == "AGENTS.md" else rule)
     monkeypatch.setattr(m, "_open_pr", lambda _s: "")
@@ -370,12 +399,34 @@ def test_a_non_utf8_awareness_file_is_left_to_a_person_instead_of_crashing(tmp_p
     (work / ".cursor" / "rules").mkdir(parents=True)
     (work / "AGENTS.md").write_bytes(b"# Mine\n\n" + pa.MARKER_START.encode() + b"\nold flow\n\xff\n" +
                                     pa.MARKER_END.encode() + b"\n")
-    (work / pa.RULE_RELPATH).write_text(pa.MARKER_START + "\nold rule\n" + pa.MARKER_END + "\n", encoding="utf-8")
+    (work / pa.RULE_RELPATH).write_text(pa.MARKER_START + "\n1. **Bundle (one call):** old rule\n" + pa.MARKER_END + "\n", encoding="utf-8")
     before = (work / "AGENTS.md").read_bytes()
     written, why = m.write_stub(work, "argus-x")
     assert written == [] and "could not be read" in why, why
     assert (work / "AGENTS.md").read_bytes() == before  # nothing overwrote text nobody could read
     assert (work / pa.RULE_RELPATH).read_text(encoding="utf-8").endswith(pa.MARKER_END + "\n")
+
+
+def test_a_directory_at_a_stub_path_is_left_to_a_person_instead_of_crashing(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-79bcc2b7e2: a directory where AGENTS.md belongs was read as an absent file, so the
+    write raised IsADirectoryError and took the run down. Skip the repo and say why."""
+    m = _migrate()
+    work = tmp_path / "clone"
+    (work / "AGENTS.md").mkdir(parents=True)
+    written, why = m.write_stub(work, "argus-x")
+    assert written == [] and "not a regular file" in why, why
+    assert (work / "AGENTS.md").is_dir()
+
+
+def test_a_file_where_a_stub_directory_belongs_is_left_to_a_person(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-79bcc2b7e2: a regular file where the rule's directory belongs made mkdir raise
+    FileExistsError mid-run. The migration says why and writes nothing it can keep."""
+    m = _migrate()
+    work = tmp_path / "clone"
+    work.mkdir()
+    (work / ".cursor").write_text("not a directory\n", encoding="utf-8")
+    written, why = m.write_stub(work, "argus-x")
+    assert written == [] and "could not be written" in why, why
 
 
 def test_an_unknown_repo_is_said_so_and_fails_before_any_work(monkeypatch, capsys) -> None:
@@ -486,6 +537,53 @@ def test_a_broken_error_body_keeps_the_status_and_closes_the_response(monkeypatc
     assert closed == [True]
 
 
+def _checker_with_opener(monkeypatch, fake_open):
+    """The checker loaded with a fake opener: its module builds the one opener at load, so patch that first."""
+    class FakeOpener:
+        def open(self, req, timeout=0):
+            return fake_open(req)
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: FakeOpener())
+    return _script()
+
+
+def test_a_cut_short_body_is_a_read_failure_not_a_raw_http_error(monkeypatch) -> None:
+    """pack-ai-code-auditor-cf2593d077: a body that stops short raised http.client.IncompleteRead, which is not an
+    OSError, so it escaped the ReadFailure every other read failure becomes."""
+    import http.client
+
+    class Cut:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, *a):
+            raise http.client.IncompleteRead(b"part")
+
+    check = _checker_with_opener(monkeypatch, lambda req: Cut())
+    with pytest.raises(check.ReadFailure):
+        check.fetch_file("o/r", "dev", pa.AWARENESS_FILES[0])
+
+
+def test_a_cut_short_error_body_keeps_the_status_in_the_read_failure(monkeypatch) -> None:
+    import http.client
+
+    class Cut(io.BytesIO):
+        def read(self, *a):
+            raise http.client.IncompleteRead(b"part")
+
+    def fake_open(req):
+        raise urllib.error.HTTPError(req.full_url, 500, "Server Error", {}, Cut(b"part"))
+
+    check = _checker_with_opener(monkeypatch, fake_open)
+    with pytest.raises(check.ReadFailure, match="HTTP 500"):
+        check.fetch_file("o/r", "dev", pa.AWARENESS_FILES[0])
+
+
 def test_flow_served_caps_the_response(monkeypatch) -> None:
     # pack-ai-code-auditor-204d592522
     m = _migrate()
@@ -522,3 +620,10 @@ def test_survey_waivers_require_human_review() -> None:
     assert '"evidence_waiver":"<why>"' in rule
     assert "human reviewer signs off on the reason" in rule
     assert "leave the pack `unverified` and ask for that review" in rule
+
+
+def test_the_served_flow_says_to_encode_every_free_text_query_value() -> None:
+    """pack-argus-safelight-5fe3801735: a question with "&" or "#" in it cut the query short."""
+    for para in pa.render_flow("argus-x").replace("\n   ", " ").split("\n\n"):
+        if re.search(r"[?&]q=<", para):
+            assert "URL-encode" in para, para[:200]

@@ -9,7 +9,8 @@ provider's OpenAI-compatible endpoint. It is built so that a weaker or a misled 
   ``validate_patch`` call, the commit, the push and the PR itself, the same way every time.
 - **Writes stay in the worktree** (:class:`Worktree`): a path is repo-relative (``conductor.hunter_tools.confine``),
   never under ``.git`` or ``.github``, never a harness file a person must change (the pack loop's ``HARNESS_PATHS``),
-  never through or onto a symlink, and at most :data:`MAX_WRITE_BYTES`.
+  never through or onto a symlink. One call carries at most :data:`MAX_WRITE_BYTES` of text: the whole file for
+  ``write_file``, the new text for ``replace_in_file``, whatever the size of the file it edits.
 - **No secrets.** The provider key, the agent's audit token and the shared API token stay in this process: none is
   in a prompt, a tool result or the transcript. The model sees the pack's brief and the repo's files, and the repo
   must have opted in to outside models (``model_scope.check``), which is checked again here before anything is sent.
@@ -90,7 +91,7 @@ MAX_TURNS = 30
 MAX_OUTPUT_TOKENS = 8000
 MAX_TOOL_BYTES = 400_000   # tool output handed to the model over one session
 MAX_READ_BYTES = 8_000     # one tool result: every later turn resends it, so a read is kept to what a fix needs
-MAX_WRITE_BYTES = 200_000  # one file the model writes
+MAX_WRITE_BYTES = 200_000  # the text one write or edit carries, not the size of the file an edit lands in
 MAX_SESSION_S = 5400        # wall clock, as a Claude session's (pack_loop.run_session); 487 sessions' longest took 47 min
 EXTRA_TURNS = 10           # once, for a session that has edited a file by MAX_TURNS (see _edited)
 LOW_TURNS = 5              # from here on the model is told to wrap up
@@ -244,7 +245,11 @@ PACK_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
                               "a job, another service's output) and which code lets it through"}}, ["summary"]),
               _fn("give_up", "Stop without a fix, and say why.",
                   {"category": {"type": "string", "enum": list(pack_feedback.STOP_CATEGORIES)},
-                   "message": {"type": "string", "description": "what you saw and tried"}}, ["category", "message"])]
+                   "message": {"type": "string", "description": "what you saw and tried"},
+                   "blocked_on": {"type": "string", "description": "with blocked_on_repo: the URL of the GitHub PR or "
+                                  "issue the fix waits for"},
+                   "owner_repo": {"type": "string", "description": "with blocked_on_repo: the repo the fix lives in"}},
+                  ["category", "message"])]
 CI_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
             _fn("done", "The fix is complete: the loop commits and pushes it.", {"summary": _SUMMARY}, ["summary"]),
             _fn("cant_fix", "Stop without a fix, and say why.", {"reason": {"type": "string"}}, ["reason"])]
@@ -410,8 +415,6 @@ class Worktree(RepoReader):
 
     def _write(self, rel: str, target: Path, content: str) -> str:
         data = content.encode("utf-8", "replace")
-        if len(data) > MAX_WRITE_BYTES:
-            raise ToolError(f"{rel}: {len(data)} bytes, more than the {MAX_WRITE_BYTES} a write may hold")
         # The model saw this repo's credentials as placeholders: a write carrying one back would put the placeholder
         # in place of the value. Edit around those lines instead.
         before = target.read_bytes().decode("utf-8", "replace") if target.is_file() else ""
@@ -424,10 +427,18 @@ class Worktree(RepoReader):
         self.refresh()
         return f"wrote {rel} ({len(data)} bytes)"
 
+    @staticmethod
+    def _check_size(rel: str, text: str) -> None:
+        size = len(text.encode("utf-8", "replace"))
+        if size > MAX_WRITE_BYTES:
+            raise ToolError(f"{rel}: {size} bytes, more than the {MAX_WRITE_BYTES} one call may write "
+                            "(replace_in_file edits a file of any size)")
+
     def write_file(self, path: str, content: str) -> str:
         if not isinstance(content, str):
             raise ToolError("content must be a string")
         rel, target = self._target(path)
+        self._check_size(rel, content)
         return self._write(rel, target, content)
 
     def replace_in_file(self, path: str, old: str, new: str) -> str:
@@ -436,6 +447,7 @@ class Worktree(RepoReader):
         rel, target = self._target(path)
         if not target.is_file():
             raise ToolError(f"no such file: {rel}")
+        self._check_size(rel, new)
         text = target.read_bytes().decode("utf-8", "replace")
         n = text.count(old)
         if n != 1:
@@ -508,7 +520,7 @@ class Worktree(RepoReader):
                     if (got and got[0] == 0 and got[1].strip() and got[1] != data
                             and self._was_clean(rel, clean, base)):
                         data = got[1]
-                if data != first and len(data) <= MAX_WRITE_BYTES:
+                if data != first:
                     self._write_bytes_nofollow(rel, target, data)
                     done.append(rel)
             except (ToolError, OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -566,9 +578,12 @@ class AgentApi:
         self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status",
                    {"status": "claimed", "take_reserved": True})  # the loop, or a person, dealt it this pack
 
-    def feedback(self, pack_id: str, category: str, message: str, agent: str) -> None:
+    def feedback(self, pack_id: str, category: str, message: str, agent: str, *, blocked_on: str = "",
+                 owner_repo: str = "") -> None:
         self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/feedback",
-                   {"category": category, "message": message, "agent": agent})
+                   {"category": category, "message": message, "agent": agent,
+                    **({"blocked_on": blocked_on} if blocked_on else {}),
+                    **({"owner_repo": owner_repo} if owner_repo else {})})
 
     def pr_summary(self, pack_id: str, evidence: str, agent: str) -> dict[str, Any]:
         q = urllib.parse.urlencode({"packs": pack_id, "agent": agent, **({"evidence": evidence} if evidence else {})})
@@ -1299,8 +1314,17 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         message = clean_text(a.get("message"), 1500)
         if len(message) < 10:
             raise ToolError("message: say what you saw and tried, in 10 characters or more")
+        where: dict[str, str] = {}
+        if category == "blocked_on_repo":
+            try:
+                where = {k: v for k, v in (("blocked_on", pack_feedback.clean_blocked_on(str(a.get("blocked_on") or ""))),
+                                           ("owner_repo", pack_feedback.clean_owner_repo(str(a.get("owner_repo") or "")))) if v}
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            if not where:
+                raise ToolError("blocked_on_repo needs blocked_on (the PR or issue) or owner_repo (the repo the fix is in)")
         try:
-            api.feedback(pack_id, category, message, agent)
+            api.feedback(pack_id, category, message, agent, **where)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             logger.warning("fix-loop: couldn't record feedback on %s: %s", pack_id, exc)
         return End("blocked" if category.startswith("blocked") else "gave_up", category)

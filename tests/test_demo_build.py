@@ -137,3 +137,22 @@ def test_the_sitemap_lists_every_page_by_its_canonical_link_and_robots_names_it(
     assert len(canonical) == len(pages) - 1  # every page but the 404
     assert sorted(re.findall(r"<loc>([^<]+)</loc>", (out / "sitemap.xml").read_text())) == sorted(canonical)
     assert (out / "robots.txt").read_text() == f"User-agent: *\nAllow: /\n\nSitemap: {build.ORIGIN}/sitemap.xml\n"
+
+
+@pytest.mark.parametrize("markup", ['<p style="color:red">x</p>', "<p style='color:red'>x</p>", "<p style=color:red>x</p>",
+                                    '<p STYLE = "color:red">x</p>', "<STYLE>p{}</STYLE>", "<SCRIPT>f()</SCRIPT>",
+                                    "<script defer>f()</script>", '<button onclick="f()">x</button>'])
+def test_a_page_with_inline_style_or_script_stops_the_build(tmp_path: Path, monkeypatch, markup: str) -> None:
+    # pack-ai-code-auditor-fd7b676660: only a lower-case tag or a double-quoted style was seen; the CSP blocks them all
+    monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
+    build = _build_module()
+    page = build.page
+    monkeypatch.setattr(build, "page", lambda *a, **kw: page(*a, **kw).replace("</main>", markup + "</main>"))
+    with pytest.raises(SystemExit, match="has inline style or script"):
+        build.build(tmp_path / "out", json.loads(TAPE.read_text()))
+
+
+def test_text_that_only_shows_markup_is_not_inline_code() -> None:
+    build = _build_module()
+    assert build.inline_code(f"<p>{build.md('set `<p style=x>`, a style = b, <script>')}</p>"
+                             '<script src="/a.js" defer></script>') == []

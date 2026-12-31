@@ -866,7 +866,7 @@ def _build_parser() -> argparse.ArgumentParser:
                            "has left); required unless --dry-run or --nightly")
     crun.add_argument("--nightly", action="store_true",
                       help="Before the nightly loop (ai-audit-pack-loop.service): the Claude budget is "
-                           "spend.compare_night_usd in config/limits.yaml (null: no Claude session)")
+                           "spend.compare_night_usd in ~/.config/ai-code-auditor/limits/limits.yaml (null: no Claude session)")
     crun.add_argument("--until", default="", help="Start no session after this local time (HH:MM): the hard stop")
     crun.add_argument("--window-minutes", type=_positive_int, default=None,
                       help="Start no session more than this many minutes after the run starts (--nightly: "
@@ -902,7 +902,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--dry-run", action="store_true", help="List the packs it would work, most severe first; spends nothing")
     pl.add_argument("--nightly", action="store_true",
                     help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
-                         "from config/limits.yaml (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
+                         "from the limits, `ai-audit budget` (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
                          "pack_loop.night_packs_per_severity, pack_loop.hand_over_packs_per_severity, and for Claude's "
                          "MEDIUM and LOW packs spend.pack_loop_below_high_night_usd) unless given here; a null night budget skips the run. To "
                          "stop it early: systemctl --user kill --kill-whom=main -s INT ai-audit-pack-loop.service "
@@ -1685,7 +1685,7 @@ def _assignment(value: str) -> tuple[str, str]:
 def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
     """``pack-loop --assign``'s packs, each with its model, or an exit that says what is wrong: a run that starts
     works every pair it was given, so nothing that could be told beforehand is left to be passed over in it."""
-    from auditor import local_models
+    from auditor import limits, local_models
     from auditor.providers import LOCAL, is_free_variant, provider_of
 
     given = getattr(args, "assign", None) or []
@@ -1708,7 +1708,7 @@ def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
                 raise SystemExit(f"pack-loop: {model}: {why}")
         elif provider != "anthropic" and not budgets.get(provider):
             raise SystemExit(f"pack-loop: {model}: no night budget for {provider or 'its provider'} "
-                             "(spend.pack_loop_night_usd in config/limits.yaml)")
+                             f"(spend.pack_loop_night_usd in {limits.spend_file()})")
     return assign
 
 
@@ -1749,7 +1749,7 @@ def _work_packs(args, out: str) -> str:
         # `ai-audit compare run` (a comparison's fixed sample) shares tonight's budgets: take off what it spent
         night = comparison_sample.night_budgets(out, anthropic=args.budget_usd)
         if night.get("anthropic") is None:
-            why = "skipped: spend.pack_loop_night_usd.anthropic is null in config/limits.yaml"
+            why = f"skipped: spend.pack_loop_night_usd.anthropic is null (set it in {limits.spend_file()})"
             print(f"pack-loop: {why}")
             return why
         if (ran := comparison_sample.spent_tonight(out)):
@@ -1853,7 +1853,7 @@ def _run_pr_scanner(args, out: str) -> None:
 
     day = limits.usd("spend.pr_scanner_day_usd")
     if day is None:
-        print("pr-scanner: skipped: spend.pr_scanner_day_usd is null in config/limits.yaml")
+        print(f"pr-scanner: skipped: spend.pr_scanner_day_usd is null (set it in {limits.spend_file()})")
         return
     if not args.dry_run and not public_base_url():
         raise SystemExit("pr-scanner: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
@@ -1958,7 +1958,7 @@ def _run_watchdog(args, out: str) -> None:
             print(f"watchdog: timers snapshot not written: {exc}", file=sys.stderr)
     checks = watchdog.run_checks(only, container=container)
     if not args.no_alert:
-        watchdog.write_report(checks, out, partial=bool(args.only))
+        watchdog.write_report(checks, out, partial=set(only) != set(watchdog.CHECKS))
         watchdog.alert(checks, out)
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
@@ -3723,6 +3723,9 @@ def _run_repair(
         headers = http_credential.with_bearer(f"{base_url}/api/repair/run", rag_key, what="RAG_CHAT_API_KEY")
     except http_credential.CredentialRefused as exc:
         raise SystemExit(f"repair not run: {exc}") from exc
+    # A run that fails after the stream opened only says so in its events, so the exit status is read from them
+    failures: list[str] = []
+    finished = False
     try:
         with _req.post(
             f"{base_url}/api/repair/run",
@@ -3796,6 +3799,16 @@ def _run_repair(
                                     for e in data["test_validation_errors"][:10]:
                                         print(f"    {e}")
                         elif "final_patch" in data:
+                            finished = True
+                            if apply and not data.get("applied"):
+                                failures.append("the patch was not applied")
+                            elif commit and not data.get("commit_sha"):
+                                failures.append("nothing was committed")
+                            if data.get("git_error"):
+                                failures.append(str(data["git_error"]))
+                            if data.get("error"):
+                                print(f"  Error:         {data['error']}")
+                                failures.append(str(data["error"]))
                             print(f"  Applied:       {data.get('applied')}")
                             if data.get("branch"):
                                 print(f"  Branch:        {data['branch']}")
@@ -3810,6 +3823,7 @@ def _run_repair(
                                 print(data["final_patch"][:4000])
                         elif "message" in data:
                             print(f"  Error: {data['message']}")
+                            failures.append(str(data["message"]))
                     except json.JSONDecodeError:
                         print(line)
     except _req.exceptions.ConnectionError as exc:
@@ -3817,6 +3831,10 @@ def _run_repair(
     except _req.exceptions.RequestException as exc:
         raise SystemExit(f"The repair stream from {base_url} broke off ({type(exc).__name__}: {exc}). "
                          "The remote run may still be in progress: check rag-chat before retrying.") from exc
+    if not finished:
+        failures.append("the stream ended without a final result (check rag-chat before retrying)")
+    if failures:
+        raise SystemExit(f"Repair failed: {'; '.join(failures)}")
 
 
 def _run_diff_audit(
@@ -4515,7 +4533,11 @@ def main() -> None:
         # --schedule: detect changes here, POST each into audit-api worker.
         # --local / default: enqueue into this process and wait for it to drain.
         dispatch = None
-        if args.schedule:
+        if not args.schedule:  # this process's worker closes the packs a merge made obsolete, as the API's does
+            from auditor import pack_gc
+
+            get_scheduler().after_audit = pack_gc.after_merge
+        else:
             def dispatch(event):  # closure over args.api_base and the accepted login
                 return _post_merge_refresh(
                     args.api_base,
