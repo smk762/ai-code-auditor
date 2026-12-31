@@ -20,6 +20,7 @@ import secrets
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,7 +42,7 @@ from auditor.fixer_eval import (
     sample,
 )
 from auditor.spend_ledger import model_rates
-from auditor.textio import LENIENT_TEXT, read_text_lenient
+from auditor.textio import LENIENT_TEXT, decode_lenient
 
 SRC = Path(sys.path[0])
 IMAGE, NET, PROXY = "fixer-eval:pinned", "fixer-eval", "fixer-proxy"
@@ -125,10 +126,23 @@ def proxy_key(path: Path | None = None) -> str:
                 pass
         finally:
             temporary_path.unlink(missing_ok=True)
-    key = read_text_lenient(path).strip()
+    key = _read_key_file(path).strip()
     if not key:
         raise ValueError(f"empty proxy key in {path}")
     return key
+
+
+def _read_key_file(path: Path) -> str:
+    """The key file's text, refused unless it is a regular file that only its owner can read. The mode is
+    checked on the open descriptor (O_NOFOLLOW: a planted symlink is not followed), so a key that a manual
+    copy, a restore or a backup tool left at 0644 is never used."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077:
+            raise ValueError(f"{path} must be a regular file only its owner can read (chmod 600), "
+                             f"not mode {stat.S_IMODE(st.st_mode):o}")
+        return decode_lenient(f.read())
 
 
 _DOCKER_TIMEOUT_S = 120

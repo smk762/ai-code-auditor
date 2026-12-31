@@ -239,6 +239,7 @@ def test_image_id_raises_when_docker_inspect_fails(monkeypatch: pytest.MonkeyPat
 def test_proxy_key_rejects_an_empty_key_file(tmp_path: Path) -> None:
     path = tmp_path / "proxy.key"
     path.write_text("\n")
+    path.chmod(0o600)
     with pytest.raises(ValueError, match="empty proxy key"):
         fr.proxy_key(path)
 
@@ -256,8 +257,29 @@ def test_proxy_key_loses_a_concurrent_create_without_crashing(tmp_path: Path, mo
 
     def concurrent_link(source, destination):
         path.write_text("winner")
+        path.chmod(0o600)  # the winner creates its key 0600, as proxy_key does
         raise FileExistsError(destination)
 
     monkeypatch.setattr(fr.os, "link", concurrent_link)
     assert fr.proxy_key(path) == "winner"
     monkeypatch.setattr(fr.os, "link", real_link)
+
+
+def test_proxy_key_refuses_a_key_other_users_can_read(tmp_path: Path) -> None:
+    path = tmp_path / "proxy.key"
+    path.write_text("secret", encoding="utf-8")
+    path.chmod(0o644)
+    with pytest.raises(ValueError, match="only its owner can read"):
+        fr.proxy_key(path)
+    path.chmod(0o600)
+    assert fr.proxy_key(path) == "secret"
+
+
+def test_proxy_key_does_not_follow_a_symlink_to_a_key(tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere.key"
+    target.write_text("secret", encoding="utf-8")
+    target.chmod(0o600)
+    path = tmp_path / "proxy.key"
+    path.symlink_to(target)
+    with pytest.raises(OSError):
+        fr.proxy_key(path)
