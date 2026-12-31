@@ -5350,7 +5350,7 @@ export interface components {
             /** Repos */
             repos: string[];
             /** Tier Ceiling */
-            tier_ceiling: string | null;
+            tier_ceiling: ("LOW" | "MEDIUM" | "HIGH") | null;
         };
         /** GuardedPack */
         GuardedPack: {
@@ -11736,7 +11736,8 @@ export interface components {
             by: string;
             /**
              * Expires
-             * @description ISO time, at most 30 days ahead
+             * Format: date-time
+             * @description ISO time, at most 30 days ahead: a later one is refused (422)
              */
             expires: string;
             /** Reason */
@@ -11745,10 +11746,11 @@ export interface components {
             repos: string[];
             /**
              * Tier Ceiling
-             * @description LOW, MEDIUM or HIGH; empty for any tier
+             * @description empty for any tier
              * @default
+             * @enum {string}
              */
-            tier_ceiling: string;
+            tier_ceiling: "LOW" | "MEDIUM" | "HIGH" | "";
         };
         /** _GrantRevoke */
         _GrantRevoke: {
@@ -11883,7 +11885,8 @@ export interface components {
             by: string;
             /**
              * Expires
-             * @description ISO time, at most 30 days ahead
+             * Format: date-time
+             * @description ISO time, at most 30 days ahead: a later one is refused (422)
              */
             expires: string;
             /**
@@ -11949,6 +11952,7 @@ export interface components {
             label: string;
             /**
              * Sha Prefix
+             * @description 8 characters or more of a token's sha256; empty: not a filter
              * @default
              */
             sha_prefix: string;

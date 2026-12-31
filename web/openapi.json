@@ -9404,6 +9404,11 @@
           "tier_ceiling": {
             "anyOf": [
               {
+                "enum": [
+                  "LOW",
+                  "MEDIUM",
+                  "HIGH"
+                ],
                 "type": "string"
               },
               {
@@ -29760,7 +29765,8 @@
             "type": "string"
           },
           "expires": {
-            "description": "ISO time, at most 30 days ahead",
+            "description": "ISO time, at most 30 days ahead: a later one is refused (422)",
+            "format": "date-time",
             "maxLength": 40,
             "minLength": 10,
             "title": "Expires",
@@ -29783,8 +29789,13 @@
           },
           "tier_ceiling": {
             "default": "",
-            "description": "LOW, MEDIUM or HIGH; empty for any tier",
-            "maxLength": 10,
+            "description": "empty for any tier",
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH",
+              ""
+            ],
             "title": "Tier Ceiling",
             "type": "string"
           }
@@ -30043,7 +30054,8 @@
             "type": "string"
           },
           "expires": {
-            "description": "ISO time, at most 30 days ahead",
+            "description": "ISO time, at most 30 days ahead: a later one is refused (422)",
+            "format": "date-time",
             "maxLength": 40,
             "minLength": 10,
             "title": "Expires",
@@ -30157,7 +30169,9 @@
           },
           "sha_prefix": {
             "default": "",
+            "description": "8 characters or more of a token's sha256; empty: not a filter",
             "maxLength": 64,
+            "pattern": "^(.{8,})?$",
             "title": "Sha Prefix",
             "type": "string"
           }

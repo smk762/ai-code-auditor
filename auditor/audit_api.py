@@ -210,7 +210,9 @@ from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.locks import release_lock
+from auditor.merge_grants import MAX_DAYS
 from auditor.proc import release, stop
+from auditor.risk import Tier
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG, person
 from auditor.routes import agents as agents_routes
@@ -1798,7 +1800,8 @@ class _TokenIssue(BaseModel):
 
 
 class _TokenRevoke(BaseModel):
-    sha_prefix: str = Field(default="", max_length=64)
+    sha_prefix: str = Field(default="", max_length=64, pattern=r"^(.{8,})?$",
+                            description="8 characters or more of a token's sha256; empty: not a filter")
     agent: str = Field(default="", max_length=100)
     label: str = Field(default="", max_length=64)
 
@@ -4687,13 +4690,17 @@ def _grantor(claimed: str, person: str) -> tuple[str, str]:
     return person, f"{how}:{person}"
 
 
+_GRANT_EXPIRES = Field(..., min_length=10, max_length=40, json_schema_extra={"format": "date-time"},
+                       description=f"ISO time, at most {MAX_DAYS} days ahead: a later one is refused (422)")
+
+
 class _GrantAdd(BaseModel):
     agent: str = Field(..., min_length=1, max_length=100, description="<tool>[:<model>], or * for any agent")
     repos: list[str] = Field(..., min_length=1, max_length=50)
     reason: str = Field(..., min_length=20, max_length=1000)
     by: str = Field(..., min_length=1, max_length=80, description="the person giving the grant")
-    expires: str = Field(..., min_length=10, max_length=40, description="ISO time, at most 30 days ahead")
-    tier_ceiling: str = Field(default="", max_length=10, description="LOW, MEDIUM or HIGH; empty for any tier")
+    expires: str = _GRANT_EXPIRES
+    tier_ceiling: Literal[Tier, ""] = Field(default="", description="empty for any tier")
 
 
 class _GrantRevoke(BaseModel):
@@ -4748,7 +4755,7 @@ class _TagGrantAdd(BaseModel):
     level: Literal["nightly", "rc", "release"]
     reason: str = Field(..., min_length=20, max_length=1000)
     by: str = Field(..., min_length=1, max_length=80, description="the person giving the grant")
-    expires: str = Field(..., min_length=10, max_length=40, description="ISO time, at most 30 days ahead")
+    expires: str = _GRANT_EXPIRES
 
 
 @app.get("/audit/autonomy/tag-grants.json", tags=[UI_TAG], responses=answers(TagGrants))
