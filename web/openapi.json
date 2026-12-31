@@ -1738,12 +1738,18 @@
             ],
             "title": "Source Sha"
           },
+          "status": {
+            "const": "answered",
+            "title": "Status",
+            "type": "string"
+          },
           "truncated": {
             "title": "Truncated",
             "type": "boolean"
           }
         },
         "required": [
+          "status",
           "repo",
           "question",
           "answer_md",
@@ -1760,6 +1766,7 @@
       },
       "AskRefused": {
         "additionalProperties": false,
+        "description": "No answer: ``error`` says why.",
         "properties": {
           "answer_html": {
             "title": "Answer Html",
@@ -1799,9 +1806,15 @@
               }
             ],
             "title": "Source Sha"
+          },
+          "status": {
+            "const": "refused",
+            "title": "Status",
+            "type": "string"
           }
         },
         "required": [
+          "status",
           "repo",
           "question",
           "answer_md",

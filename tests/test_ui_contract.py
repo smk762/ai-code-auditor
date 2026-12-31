@@ -124,6 +124,11 @@ def test_the_credit_request_names_the_provider_accounts() -> None:
     assert _field("_CreditReading", "provider").get("enum") == list(BY_ID)
 
 
+def test_an_answer_and_a_refusal_say_which_they_are() -> None:
+    """pack-ai-code-auditor-d2060747d5"""
+    assert (_field("AskAnswer", "status")["const"], _field("AskRefused", "status")["const"]) == ("answered", "refused")
+
+
 class _Seeded(Shape):
     n: int
 

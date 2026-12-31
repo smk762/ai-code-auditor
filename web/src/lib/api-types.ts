@@ -2976,10 +2976,18 @@ export interface components {
             repo: string;
             /** Source Sha */
             source_sha: string | null;
+            /**
+             * Status
+             * @constant
+             */
+            status: "answered";
             /** Truncated */
             truncated: boolean;
         };
-        /** AskRefused */
+        /**
+         * AskRefused
+         * @description No answer: ``error`` says why.
+         */
         AskRefused: {
             /** Answer Html */
             answer_html: string;
@@ -2997,6 +3005,11 @@ export interface components {
             repo: string;
             /** Source Sha */
             source_sha: string | null;
+            /**
+             * Status
+             * @constant
+             */
+            status: "refused";
         };
         /** AssignStep */
         AssignStep: {
