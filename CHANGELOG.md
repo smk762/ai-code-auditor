@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`validate_patch`:** a confined run may open only the standard devices (null, zero, full, random, urandom, terminals,
+  shared memory), no longer everything under `/dev`. A test that needs the GPU now finds none, as on a CI runner.
 - **The PR review pilot** cleans its clone before each review, so one session's files are not in the next one's tree.
 - **A skip reason no longer stops `validate_patch`'s one-process rerun:** where pytest's workers collect different
   tests, a skip whose reason names an import error is not read as a missing module, so the suite runs again.
