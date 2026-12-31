@@ -2884,7 +2884,9 @@ def _forget_missing(checkout: Path, path: Path) -> None:
 
 
 def _detached_worktree(checkout: Path, branch: str) -> Path:
-    path = checkout.parent / f"{checkout.name}-pr-{safe_name(branch.replace('/', '-'), label='branch')}"
+    # the hash keeps feat/x and feat-x apart: one folder for both would let one's session reset the other's edits
+    name = f"{safe_name(branch.replace('/', '-'), label='branch')}-{hashlib.sha256(branch.encode()).hexdigest()[:8]}"
+    path = checkout.parent / f"{checkout.name}-pr-{name}"
     _git(checkout, "fetch", "-q", "origin", branch)
     tip = f"origin/{branch}"
     if not path.exists():

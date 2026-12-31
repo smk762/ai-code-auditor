@@ -1948,6 +1948,16 @@ def test_a_worktree_whose_folder_was_deleted_is_made_again(tmp_path, detached):
     assert str(other) in git(co, "worktree", "list")
 
 
+def test_two_branches_whose_names_differ_by_a_slash_never_share_a_worktree(tmp_path):
+    co, git = _pr_branches(tmp_path, "feat/x", "feat-x")
+    first = pack_loop.branch_worktree(co, "feat/x", detached=True)
+    (first / "edit").write_text("not committed yet")
+    second = pack_loop.branch_worktree(co, "feat-x", detached=True)
+    assert second != first and (first / "edit").exists()
+    assert git(first, "rev-parse", "HEAD") == git(co, "rev-parse", "origin/feat/x")
+    assert git(second, "rev-parse", "HEAD") == git(co, "rev-parse", "origin/feat-x")
+
+
 def test_a_review_session_for_an_outside_model_never_runs_on_another_model(tmp_path, monkeypatch):
     def fake_run(binary, prompt, cwd, **kw):
         raise AssertionError("a review of a Grok PR ran on another model")
