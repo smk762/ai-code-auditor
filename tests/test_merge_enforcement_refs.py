@@ -5,6 +5,12 @@ A protection ruleset written ``refs/heads/**`` (or ``refs/tags/**``) must apply 
 """
 from __future__ import annotations
 
+import json
+import socketserver
+from threading import Thread
+
+import pytest
+
 from auditor import merge_enforcement
 
 
@@ -115,3 +121,45 @@ def test_github_read_hub_refuses_oversized_response(monkeypatch) -> None:
     )
     hub = merge_enforcement.GitHubReadHub(token="t")
     assert hub.get("/repos/o/d/rulesets") == (0, {})
+
+
+@pytest.mark.parametrize("answer", [
+    b"not http\r\n\r\n",  # no status line
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n40\r\n{",  # cut off in the body
+    b"HTTP/1.1 502 Bad Gateway\r\nTransfer-Encoding: chunked\r\n\r\n40\r\n{",  # cut off in an error's body
+])
+def test_a_broken_answer_for_one_repo_leaves_the_others_checked(tmp_path, answer: bytes) -> None:
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            path = self.rfile.readline().split()[1].decode()
+            while self.rfile.readline().strip():
+                pass
+            if path.startswith("/repos/o/bad/"):
+                self.wfile.write(answer)
+                return
+            body = b"[]" if "/rules/" in path else b'{"protected": false}'
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            hub = merge_enforcement.GitHubReadHub(token="t", api=f"http://127.0.0.1:{server.server_address[1]}")
+            merge_enforcement.check(hub=hub, output_dir=tmp_path, targets=[("bad", "o/bad"), ("good", "o/good")])
+        finally:
+            server.shutdown()
+    rows = json.loads((tmp_path / merge_enforcement.CHECK_NAME).read_text(encoding="utf-8"))["repos"]
+    assert {r["repo"]: r["status"] for r in rows} == {"bad": "unknown", "good": "open"}
+
+
+@pytest.mark.parametrize(("rules", "expected"), [((500, {}), None), ((200, []), True)])
+def test_an_app_classic_protection_lists_is_unknown_while_the_rules_are_unread(rules, expected) -> None:
+    answers = {"/repos/o/r/branches/dev": (200, {"protected": True}),
+               "/repos/o/r/rules/branches/dev": rules,
+               "/repos/o/r/branches/dev/protection": (200, {"restrictions": {"apps": [{"slug": "audit-merge"}]}})}
+
+    class Hub:
+        def get(self, path: str):
+            return answers[path]
+
+    row = merge_enforcement.check_repo("r", "o/r", Hub())
+    assert merge_enforcement.app_bypass(row, 777, "audit-merge") is expected

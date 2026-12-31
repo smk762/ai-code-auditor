@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A validation now treats the agents' work tokens as this host's secrets:** the check that a patch's code printed no
+  credential of the API's own went by words in a variable's name, and `AUDIT_WORK_<MODEL>` has none of them.
+- **`validate_patch`:** a confined run may open only the standard devices (null, zero, full, random, urandom, terminals,
+  shared memory), no longer everything under `/dev`. A test that needs the GPU now finds none, as on a CI runner.
 - **The PR review pilot** cleans its clone before each review, so one session's files are not in the next one's tree.
 - **A skip reason no longer stops `validate_patch`'s one-process rerun:** where pytest's workers collect different
   tests, a skip whose reason names an import error is not read as a missing module, so the suite runs again.
@@ -46,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failing run is now compared with the same run on the base commit, and only what the patch broke counts.
 - **Security scanners:** a scanner that stops with an error but still leaves a report (semgrep on a broken rule) now
   makes the night's scan incomplete and is named in it. It used to read as clean. What it did find is kept.
+- **Remote embedder key:** the API key is no longer sent over plain http to another host. Use an https endpoint, or list
+  the host in `ARGUS_PLAIN_HTTP_KEY_HOSTS`.
 - **Re-validation's GitHub token:** it is no longer sent over plain http to another host.
 - **Stranded work:** a command that moved elsewhere with `pushd`, `git --git-dir`/`--work-tree` or `git -c … -C` no
   longer counts as one run in the main checkout.
@@ -56,6 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time its run began, so it counted for the minutes that were left of the run.
 - **A blank `CLAUDE_CODE_PROMPT_CACHE_TTL` counts as unset:** a session in the agent box lost the one-hour prompt cache.
   A value other than `5m` or `1h` now refuses the boxed session.
+- **`docker compose up`:** both services create and migrate the audit database as they start. Now one does it while the
+  other waits. Before, one could exit with an error, and on SQLite the version table could be left with two rows, which
+  stops every later `alembic upgrade head`. On a file that has them, delete the older row (`ai_audit_alembic_version`).
 - **Pack loop:** packs another session claimed or closed while the loop ran no longer end a provider's night. The
   hand-off's refusal counted as a session without a decision, and a few in a row stopped a provider that was working.
   Such a pack no longer uses up a place under the run's caps either.

@@ -139,3 +139,15 @@ def test_a_free_tier_provider_is_recorded_at_zero_and_not_capped(monkeypatch: py
     assert len(sent) == 1
     [row] = get_ledger().rows_since(0)
     assert (row[4], row[5], row[7]) == (1200, 300, 0.0)
+
+
+def test_an_outside_scan_call_that_cannot_be_recorded_stops_the_next(monkeypatch: pytest.MonkeyPatch) -> None:
+    def record(*_: object, **__: object) -> float:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(type(get_ledger()), "record", record)
+    sent = _posts(monkeypatch, _reply())
+    c = _client("xai", "grok-4.3", "https://api.x.ai/v1/chat/completions")
+    assert c.generate("one", repo=REPO) == "[]"
+    assert c.generate("two", repo=REPO) == ""
+    assert len(sent) == 1
