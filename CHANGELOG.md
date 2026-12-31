@@ -30,12 +30,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A failed test env rebuild is removed under its own lock:** the fallback after a CUDA companion no longer deletes
   the rebuilt env after releasing its lock, where another validation could already be building it.
-
+- **The PR review pilot** cleans its clone before each review, so one session's files are not in the next one's tree.
+- **A skip reason no longer stops `validate_patch`'s one-process rerun:** where pytest's workers collect different
+  tests, a skip whose reason names an import error is not read as a missing module, so the suite runs again.
+- **Stranded work:** a `git` command pointed at another checkout after other global options (`git --no-pager -C …`),
+  or through `GIT_DIR` / `GIT_WORK_TREE`, is no longer read as touching the shared checkout's files.
+- **Red `dev` rerun:** a failed `dev` run is no longer rerun while a scheduled or hand-started run of the same
+  workflow on `dev` is unfinished. A rerun could cancel it.
+- **Publishing the docs bundle** refuses a bundle that holds a `.git` entry, before the checkout is touched.
+- **`verification-targets` reads the return type past a brace in type parameters:** a Go or TypeScript function with a
+  `{ ... }` in its type parameters is no longer read as having no return type.
+- **A PR parked on a broken `dev`** goes to a person after 48 hours also when `dev` has passed its red checks and another check of its own never finishes.
+- **Chancellor digest:** an open pack whose file path is blank or only `./` is no longer listed as covering a
+  proposed ADR's cited files.
 - **`validate_patch` no longer fails a docs, config or workflow patch for the repo's old test failures:** a patch with no
   Python or JS file ran the repo's whole suite (pytest, `go test`, `cargo test`) and was charged with every failure. A
   failing run is now compared with the same run on the base commit, and only what the patch broke counts.
 - **Security scanners:** a scanner that stops with an error but still leaves a report (semgrep on a broken rule) now
   makes the night's scan incomplete and is named in it. It used to read as clean. What it did find is kept.
+- **Re-validation's GitHub token:** it is no longer sent over plain http to another host.
 - **Stranded work:** a command that moved elsewhere with `pushd`, `git --git-dir`/`--work-tree` or `git -c … -C` no
   longer counts as one run in the main checkout.
 - **The fix loop can edit large files:** `replace_in_file` refused any file over 200,000 bytes, so outside models gave up on

@@ -321,11 +321,21 @@ def _names(text: str, token: str) -> bool:
     return token in text and bool(re.search(rf"(?<![\w./-]){re.escape(token)}(?![\w-]|\.\w)", text))
 
 
+_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'])+"""  # one shell word, quoted parts and all
+# git's options before its subcommand: the ones whose value is the next word, else any other flag but -c and -C
+_GIT_OPTION = (rf"(?:(?:-c|--namespace|--config-env)\s+{_VALUE}"
+               rf"|(?!-[cC]\s|--(?:namespace|config-env)\s)--?[A-Za-z][\w-]*(?:={_VALUE})?)\s+")
+_MOVES = re.compile(
+    r"(?:^|[;&|(\n])\s*(?:cd|pushd)\s"
+    rf"|\bgit\s+(?:{_GIT_OPTION})*(?:-C\s|--(?:git-dir|work-tree)[=\s])"
+    # the same through the environment: an assignment before a command, or an export
+    rf"|(?:^|[;&|(\n]|\bexport\s|\benv\s)\s*(?:\w+={_VALUE}[ \t]+)*GIT_(?:DIR|WORK_TREE)=")
+
+
 def _runs_in_main(text: str, main: Path, others: list[Path]) -> bool:
     """A command that works in the main checkout itself: it neither changes directory (``cd``, ``pushd``), points git
-    at another one (``-C``, ``--git-dir``, ``--work-tree``) nor names another worktree."""
-    moves = r"(?:^|[;&|(\n])\s*(?:cd|pushd)\s|\bgit\s+(?:-c\s+\S+\s+)*(?:-C\s|--(?:git-dir|work-tree)[=\s])"
-    return not re.search(moves, text) and not any(str(o) in text for o in others)
+    at another one (``-C``, ``--git-dir``, ``--work-tree``, ``GIT_DIR``, ``GIT_WORK_TREE``) nor names another worktree."""
+    return not _MOVES.search(text) and not any(str(o) in text for o in others)
 
 
 def attributed(wt: Worktree, main: Path, others: list[Path], inputs: list[str], *, base: str) -> list[str]:
