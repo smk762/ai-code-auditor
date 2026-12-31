@@ -145,6 +145,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The cleanup crew's three PR bots run every 15 minutes, not hourly:** a blocked agent PR waits less for its fix or
+  review session. The 30 minutes between two sessions on one PR, the two sessions a pass and the $10 a day are
+  unchanged. On the host: `scripts/install_overnight_timers.sh --cleanup-crew`.
 - **Spend caps moved out of git:** `config/limits.yaml` now holds only the default `spend` values. Before upgrading, put
   your own in `~/.config/ai-code-auditor/limits/limits.yaml` ([docs/cost-control.md](docs/cost-control.md)). Without
   that file the default caps apply, and the nightly pack loop skips its run, since its default night budget is null.

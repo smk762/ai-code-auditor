@@ -64,7 +64,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `cleanup_status()`
 
-**Read-only.** The cleanup crew's bots on the host. Every 5 minutes: conflict_resolution_bot, red_ci_bot, review_bot and merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left.
+**Read-only.** The cleanup crew's bots on the host. Every 15 minutes: conflict_resolution_bot, red_ci_bot and review_bot. Every 20: merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left.
 
 ### `merge_decide(repo, pr)`
 
