@@ -5,6 +5,8 @@ from __future__ import annotations
 import stat
 from pathlib import Path
 
+import pytest
+
 from auditor import tripwire
 from auditor.proc import child_env
 from auditor.proc import run as proc_run
@@ -107,6 +109,27 @@ def test_a_passing_test_that_prints_a_decoy_in_the_repro_run_moves_no_pack(mono)
     assert not body["passed"] and body["tool"] == tripwire.TOOL, body
     assert body["tripwire"] == ["the decoy ~/.config/gh/hosts.yml"] and "gho_" not in str(body)
     assert body["pack"]["updated"] is False and _pack(mono)["status"] == "open"
+
+
+@pytest.mark.parametrize("first", ["no_repro", "bug"])
+def test_a_wire_tripped_in_the_shared_repro_run_moves_none_of_the_listed_packs(mono, first: str) -> None:
+    """A pack whose decision needs no repro run isn't settled before the other pack's run has shown the leak."""
+    from auditor.agent_pack import emit_packs_from_findings, load_pack
+    from auditor.contracts import Finding
+
+    calc = str(Path(mono["out"]).parent / "mono" / "svc/app/calc.py")
+    [other] = emit_packs_from_findings(
+        [Finding(id="llm:calc:9", type="maintainability", severity="LOW", repo="mono", file_path=calc, line=2,
+                 title="sum of positives has no name for its rule", description="d", evidence="e", recommendation="r", source="llm")],
+        output_dir=mono["out"], kind="nightly", run_id="run-2")
+    assert other.work_item_id != mono["pack"]
+    ids = [other.work_item_id, mono["pack"]] if first == "no_repro" else [mono["pack"], other.work_item_id]
+    clean, leak = "assert True", 'print(Path(os.path.expanduser("~/.config/gh/hosts.yml")).read_text())'
+    body = _post(patch=FIX + _test_file(leak), pack_ids=ids)
+    assert body["tool"] == tripwire.TOOL and [p["updated"] for p in body["packs"]] == [False, False], body
+    assert [load_pack(mono["out"], i)["status"] for i in ids] == ["open", "open"]
+    body = _post(patch=FIX + _test_file(clean), pack_ids=ids)  # the same packs do resolve without the leak
+    assert [p["status"] for p in body["packs"]] == ["resolved", "resolved"], body
 
 
 def test_a_host_secret_read_from_disk_fails_the_run_blanked(mono, tmp_path, monkeypatch) -> None:
