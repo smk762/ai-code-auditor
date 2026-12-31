@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A severity filter now holds for rankings grouped by task:** the accuracy floor, primary and standby eligibility and
+  the autonomy rank are those of the requested severity, not of no severity.
+
 - **`validate_patch` no longer fails a docs, config or workflow patch for the repo's old test failures:** a patch with no
   Python or JS file ran the repo's whole suite (pytest, `go test`, `cargo test`) and was charged with every failure. A
   failing run is now compared with the same run on the base commit, and only what the patch broke counts.

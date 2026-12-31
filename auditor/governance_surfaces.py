@@ -846,6 +846,7 @@ def _fallback_compute_rankings(
 
     for (g_task, g_sev), by_model in sorted(grouped.items(), key=lambda kv: (kv[0][0] or "", kv[0][1] or "")):
         ranked_models: list[dict[str, Any]] = []
+        eff_sev = g_sev or want_sev or None  # by="task" groups have none, though the severity filter still holds
         for (agent, model), recs in by_model.items():
             n_total = len(recs)
             if n_total < min_sample:
@@ -867,13 +868,12 @@ def _fallback_compute_rankings(
             )
             sufficient_sample = n_total >= MIN_CONFIDENT_N
             confidence = "high" if sufficient_sample else ("short" if n_total >= SHORT_SAMPLE_N else "low")
-            meets_accuracy_floor = accuracy_bar.could_meet(n_resolved, ci_hi, g_sev)
-            accuracy_proven = sufficient_sample and accuracy_bar.proven(ci_lo, g_sev)
+            meets_accuracy_floor = accuracy_bar.could_meet(n_resolved, ci_hi, eff_sev)
+            accuracy_proven = sufficient_sample and accuracy_bar.proven(ci_lo, eff_sev)
 
             circuit_tripped = False
             circuit_reason = ""
             trip_task = g_task or want_task or None
-            trip_sev = g_sev or want_sev or None
             targets = {model, agent, _canonical_model_id(model)}
             for entry in tripped_entries:
                 ids = {entry["model"], _canonical_model_id(entry["model"]), entry["agent"], entry["key"]}
@@ -881,7 +881,7 @@ def _fallback_compute_rankings(
                     continue
                 if entry["task_type"] and entry["task_type"] != trip_task:
                     continue
-                if entry["severity"] and entry["severity"] != trip_sev:
+                if entry["severity"] and entry["severity"] != eff_sev:
                     continue
                 circuit_tripped = True
                 circuit_reason = entry["reason"]
@@ -895,7 +895,7 @@ def _fallback_compute_rankings(
                 u_tier = str(unit.get("tier") or "").upper()
                 if u_agent and u_agent != agent and _canonical_model_id(u_agent) != _canonical_model_id(model):
                     continue
-                if g_sev and u_tier and u_tier != g_sev:
+                if eff_sev and u_tier and u_tier != eff_sev:
                     continue
                 autonomy_rank = str(unit.get("rank") or "") or autonomy_rank
                 harm_events += int(unit.get("harm_events") or 0)
@@ -915,7 +915,7 @@ def _fallback_compute_rankings(
                     "confidence": confidence,
                     "meets_accuracy_floor": meets_accuracy_floor,
                     "accuracy_proven": accuracy_proven,
-                    "accuracy_floor": accuracy_bar.floor_for(g_sev),
+                    "accuracy_floor": accuracy_bar.floor_for(eff_sev),
                     "initial_usd": initial_usd,
                     "cleanup_usd": cleanup_usd,
                     "total_lifecycle_usd": total_lifecycle_usd,
