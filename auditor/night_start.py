@@ -58,6 +58,15 @@ def night_began(now: datetime, hour: int) -> datetime:
     return began.astimezone()
 
 
+def next_clock(hhmm: str, now: datetime | None = None) -> datetime:
+    """The next time after *now* that the host's clock reads *hhmm* (``HH:MM``): today's, or tomorrow's once that has
+    passed. The offset is that date's own, so a clock change in between doesn't move it."""
+    hh, mm = (int(x) for x in hhmm.split(":"))
+    now = (now or datetime.now()).astimezone()
+    at = now.replace(hour=hh, minute=mm, second=0, microsecond=0, tzinfo=None)
+    return (at if at.astimezone() > now else at + timedelta(days=1)).astimezone()
+
+
 def _path(output_dir: str | Path) -> Path:
     from auditor.pack_loop import REPORT_DIR
 

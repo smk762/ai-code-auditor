@@ -796,6 +796,7 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any],
     if pack.status == "obsolete":
         # Closed because no scan reported it; a scan just did, so it's open work again (#67). The note names
         # GC only when GC closed it: the trust metrics judge GC's rules by these reopenings.
+        pack.governance.pop("duplicate_of", None)  # open again, it is nobody's duplicate: GC skips one that is
         closed_by_gc = re.match(r"gc \((\w+)\)", str(prev.status_note or ""))
         pack.apply_status("open", f"reported again after pack GC closed it ({closed_by_gc.group(1)})" if closed_by_gc
                           else "reported again after it was closed as obsolete (not by pack GC)")
@@ -1912,13 +1913,17 @@ def _status_rank(status: str) -> int:
 def _merge_targets(entries: list[dict[str, Any]]) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """Specialist packs a repeat may merge into, grouped by ``(repo, file_path)``.
 
-    Packs closed as a duplicate are left out: the issue lives on in their keeper."""
+    Packs closed as a duplicate are left out: the issue lives on in their keeper. One whose keeper is in another repo
+    (``pack_move``) stays: no pack here would take the repeat, and a scan reports it until the owner's fix arrives."""
     out: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    repo_of = {str(e.get("id")): str(e.get("repo") or "") for e in entries}
     for e in entries:
-        if (e.get("layer") == "world_model" or e.get("kind") in _NO_TITLE_MATCH_KINDS or e.get("duplicate_of")
+        repo = str(e.get("repo") or "")
+        if (e.get("layer") == "world_model" or e.get("kind") in _NO_TITLE_MATCH_KINDS
+                or (e.get("duplicate_of") and repo_of.get(str(e["duplicate_of"]), repo) == repo)
                 or str(e.get("status") or DEFAULT_PACK_STATUS) not in _MERGE_INTO_STATUSES):
             continue
-        out[(str(e.get("repo") or ""), str(e.get("file_path") or ""))].append(e)
+        out[(repo, str(e.get("file_path") or ""))].append(e)
     return out
 
 

@@ -145,7 +145,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ask.add_argument("query", type=str, help="Natural language query")
     ask.add_argument("--json", action="store_true", help="Output as JSON")
     ask.add_argument("--deep", action="store_true", help="Run iterative deep research mode")
-    ask.add_argument("--iterations", type=int, default=3, help="Deep research iterations")
+    ask.add_argument("--iterations", type=_positive_int, default=3, help="Deep research iterations")
     ask.add_argument(
         "--context-profile",
         choices=("lean", "balanced", "deep"),
@@ -154,7 +154,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     ask.add_argument(
         "--max-context-tokens",
-        type=int,
+        type=_positive_int,
         default=2200,
         help="Maximum tokens to keep in curated context window",
     )
@@ -176,7 +176,7 @@ def _build_parser() -> argparse.ArgumentParser:
     srch.add_argument("query", type=str, help="Natural language query")
     srch.add_argument("--repo", default="", help="Only hits tagged repo:<name>")
     srch.add_argument("--kind", default="", help="Only hits tagged kind:<kind> (wiki, agent_coding_pack, ...)")
-    srch.add_argument("--top-k", type=int, default=5, help="Number of hits (1-20)")
+    srch.add_argument("--top-k", type=_top_k, default=5, help="Number of hits (1-20)")
     srch.add_argument("--json", action="store_true", help="Print rag-chat's JSON response")
 
     qa = sub.add_parser("qa-benchmark", help="Run benchmark dataset for precision/recall")
@@ -1423,15 +1423,17 @@ def _run_eval_classes(args) -> None:
         from auditor import finding_class_council as council
 
         first = review.load_gold(reviewed=False)
-        clients, scope = [], None
-        if args.outside and not args.dry_run:
+        clients, scope, models = [], None, []
+        if args.outside:
             from auditor import outside_models as om
-            from auditor import public_scope
 
             models = om.configured_models()
             if not models:
                 raise SystemExit("--outside: no outside model has its key set (AI_AUDIT_OUTSIDE_MODELS; "
                                  "AI_AUDIT_GEMINI_API_KEY, else the suite's GEMINI_API_KEY)")
+        if models and not args.dry_run:
+            from auditor import public_scope
+
             scope = public_scope.PublicScope()
             cache = Path(_output_dir_default()) / "_classes"
             clients = [om.OutsideClient(m, cache, lane=council.LANE) for m in models]
@@ -1440,6 +1442,9 @@ def _run_eval_classes(args) -> None:
                           outside=clients, scope=scope)
         if args.dry_run:
             print(f"council: {out['n']} findings, {out['requests']} requests, estimated ${out['est_usd']:.4f}")
+            if models:  # which findings they may see is only known once the real run looks each repo up
+                print(f"not in that estimate: {', '.join(models)}, up to {-(-out['n'] // council.CHUNK)} "
+                      "requests each (public repos only)")
             return
         oc = out["outcomes"]
         print(f"council on {out['n']} held-out labels: confirmed {oc.get('confirmed', 0)}, relabelled "
@@ -1735,8 +1740,6 @@ def _run_pack_loop(args, out: str) -> None:
 def _work_packs(args, out: str) -> str:
     """One run of the pack loop; what it did, in one line that holds no error text (it is the run's public note)."""
     from dataclasses import asdict
-    from datetime import datetime, timedelta
-    from datetime import time as dtime
 
     from auditor import pack_loop
     from conductor.publish import public_base_url
@@ -1786,11 +1789,12 @@ def _work_packs(args, out: str) -> str:
         raise SystemExit("pack-loop: --budget-usd is required (run --dry-run first to see the picks)")
     deadline = None
     if args.until:
-        hh, mm = (int(x) for x in args.until.split(":"))
-        now = datetime.now().astimezone()
-        deadline = datetime.combine(now.date(), dtime(hh, mm)).astimezone()
-        if deadline <= now:  # 06:00 asked for in the evening is tomorrow morning, not earlier today
-            deadline += timedelta(days=1)
+        from datetime import datetime
+
+        from auditor.night_start import next_clock
+
+        # 06:00 asked for in the evening is tomorrow morning, not earlier today
+        deadline = next_clock(args.until, datetime.now())
     base = public_base_url()
     if not base and not args.dry_run:
         raise SystemExit("pack-loop: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
@@ -1818,7 +1822,7 @@ def _work_packs(args, out: str) -> str:
                             provider_budgets=provider_budgets if provider_budgets is not None else _limits.pack_loop_night_usd(),
                             budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
                             stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
-                            ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
+                            ids=[i.strip() for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
                             ci_only=args.ci_only, model=args.model or None,
                             assign=assign or None,
                             parallel=_limits.count("pack_loop.night_sessions") if args.nightly or assign else 1,
@@ -1840,6 +1844,13 @@ def _positive_int(value: str) -> int:
     n = int(value)
     if n < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
+def _top_k(value: str) -> int:
+    n = _positive_int(value)
+    if n > 20:  # the most rag_client.search asks for
+        raise argparse.ArgumentTypeError("must be at most 20")
     return n
 
 
@@ -1883,7 +1894,11 @@ def _run_merge_bot(args, out: str) -> None:
 
     if not (base := public_base_url()):
         raise SystemExit("merge-bot: AI_AUDIT_PUBLIC_BASE_URL is unset; it asks the audit API")
-    rep = merge_bot.run(out, pr_scanner.bot(merge_bot.NAME), ask=merge_bot.api(base), dry_run=args.dry_run)
+    try:
+        ask = merge_bot.api(base)
+    except ValueError as exc:
+        raise SystemExit(f"merge-bot: AI_AUDIT_PUBLIC_BASE_URL: {exc}") from exc
+    rep = merge_bot.run(out, pr_scanner.bot(merge_bot.NAME), ask=ask, dry_run=args.dry_run)
     print(merge_bot.render(rep, dry_run=args.dry_run))
 
 
@@ -1942,7 +1957,7 @@ def _run_watchdog(args, out: str) -> None:
         raise SystemExit(f"unknown check(s): {', '.join(unknown)} (have: {', '.join(watchdog.CHECKS)})")
     container = "" if args.no_container else watchdog.container_name()
     if not args.no_alert:
-        import subprocess
+        import logging
 
         from auditor import timers
 
@@ -1950,8 +1965,8 @@ def _run_watchdog(args, out: str) -> None:
         # a failure here must not hide the checks.
         try:
             timers.write(out)
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            print(f"watchdog: timers snapshot not written: {exc}", file=sys.stderr)
+        except Exception:
+            logging.getLogger(__name__).warning("watchdog: timers snapshot not written", exc_info=True)
     checks = watchdog.run_checks(only, container=container)
     if not args.no_alert:
         watchdog.write_report(checks, out, partial=set(only) != set(watchdog.CHECKS))
@@ -2034,6 +2049,8 @@ def _run_readiness(args) -> None:
     if args.doc_refs:
         _print_doc_refs(args)
         return
+    if args.dry_run and not args.packs:  # before the scan, which writes its report
+        raise SystemExit("--dry-run goes with --packs.")
     out = _output_dir_default()
     try:
         rep = rr.load_report(out) if args.cached else rr.run(out, repos=args.repo or None)
@@ -2046,8 +2063,6 @@ def _run_readiness(args) -> None:
         from auditor.readiness_packs import sync_packs
 
         packs = sync_packs(out, dry_run=args.dry_run)
-    elif args.dry_run:
-        raise SystemExit("--dry-run goes with --packs.")
     if args.json:
         print(json.dumps(rep if packs is None else {**rep, "packs": packs}, indent=2, default=str))
         return
@@ -2556,7 +2571,11 @@ def _run_autonomy_switch(args: argparse.Namespace, out: str) -> None:
 
     try:
         if args.action == "suspend":
-            parts = (args.scope.split("/") + ["*", "*", "*"])[:3]
+            parts = [p.strip() for p in args.scope.split("/")]
+            if len(parts) > 3 or not all(parts):
+                raise ValueError(f"--scope {args.scope!r}: want repo/class/agent, * for any (the parts left off the "
+                                 "end are any)")
+            parts += ["*"] * (3 - len(parts))
             row = suspension.suspend(reason=args.reason, repo=parts[0], finding_class=parts[1], agent=parts[2],
                                      by=_suspended_by(), output_dir=out)
             print(f"{row['id']}: suspended {row['repo']}/{row['finding_class']}/{row['agent']}")
@@ -2622,7 +2641,7 @@ def _run_compare(args: argparse.Namespace) -> None:
         if args.compare_cmd == "assign":
             try:
                 got = comparison_report.assign(out, args.pack)
-            except KeyError:
+            except comparison_report.NotFound:
                 sys.exit(f"ai-audit compare assign: no pack {args.pack!r} in the pack index")
             print(json.dumps(got, indent=2) if args.json else comparison_report.render_assign(got))
         elif args.compare_cmd == "report":
@@ -2640,7 +2659,7 @@ def _run_compare(args: argparse.Namespace) -> None:
                 sys.exit("ai-audit compare sample: --per-arm must be at least 1")
             try:
                 got = comparison_report.sample(out, args.comparison, args.per_arm)
-            except KeyError:
+            except comparison_report.NotFound:
                 sys.exit(f"ai-audit compare sample: no comparison {args.comparison!r} in config/comparisons.yaml")
             print(json.dumps(got, indent=2) if args.json else comparison_report.render_sample(got))
     except ComparisonsError as exc:
@@ -2713,18 +2732,14 @@ def _batch_review_plan(args: argparse.Namespace):
 def _compare_deadline(args: argparse.Namespace, now=None):
     """``compare run``'s deadline: the run's window from now (``--window-minutes``, or with ``--nightly``
     ``pack_loop.compare_window_minutes``), cut by ``--until``, the night's hard stop. None: no deadline."""
-    from datetime import datetime, timedelta
-    from datetime import time as dtime
+    from datetime import datetime
 
     from auditor import comparison_sample
+    from auditor.night_start import next_clock
 
     now = now or datetime.now().astimezone()
-    until = None
-    if args.until:
-        hh, mm = (int(x) for x in args.until.split(":"))
-        until = datetime.combine(now.date(), dtime(hh, mm), tzinfo=now.tzinfo)
-        if until <= now:  # the night's hard stop is the next 06:00, including one asked for before midnight
-            until += timedelta(days=1)
+    # the night's hard stop is the next 06:00, including one asked for before midnight
+    until = next_clock(args.until, now) if args.until else None
     minutes = getattr(args, "window_minutes", None)
     if minutes is None and args.nightly:
         from auditor import limits
@@ -3644,6 +3659,8 @@ def _run_repair(
             # the autonomy gate and the repair run must judge the pack's own repo
             raise SystemExit(f"--repo {repo_name} does not match {pack_id}'s repo ({pack_repo}).")
         repo_name = repo_name or pack_repo
+        if push and not repo_name:
+            raise SystemExit(f"Pack {pack_id} names no repo: pass --repo, so the autonomy gate judges the right one.")
 
     if push:
         # Trust-gated autonomy (#61): a pushed repair branch is a step towards a PR, with a pack or without
@@ -3719,6 +3736,9 @@ def _run_repair(
         headers = http_credential.with_bearer(f"{base_url}/api/repair/run", rag_key, what="RAG_CHAT_API_KEY")
     except http_credential.CredentialRefused as exc:
         raise SystemExit(f"repair not run: {exc}") from exc
+    # A run that fails after the stream opened only says so in its events, so the exit status is read from them
+    failures: list[str] = []
+    finished = False
     try:
         with _req.post(
             f"{base_url}/api/repair/run",
@@ -3792,6 +3812,16 @@ def _run_repair(
                                     for e in data["test_validation_errors"][:10]:
                                         print(f"    {e}")
                         elif "final_patch" in data:
+                            finished = True
+                            if apply and not data.get("applied"):
+                                failures.append("the patch was not applied")
+                            elif commit and not data.get("commit_sha"):
+                                failures.append("nothing was committed")
+                            if data.get("git_error"):
+                                failures.append(str(data["git_error"]))
+                            if data.get("error"):
+                                print(f"  Error:         {data['error']}")
+                                failures.append(str(data["error"]))
                             print(f"  Applied:       {data.get('applied')}")
                             if data.get("branch"):
                                 print(f"  Branch:        {data['branch']}")
@@ -3806,6 +3836,7 @@ def _run_repair(
                                 print(data["final_patch"][:4000])
                         elif "message" in data:
                             print(f"  Error: {data['message']}")
+                            failures.append(str(data["message"]))
                     except json.JSONDecodeError:
                         print(line)
     except _req.exceptions.ConnectionError as exc:
@@ -3813,6 +3844,10 @@ def _run_repair(
     except _req.exceptions.RequestException as exc:
         raise SystemExit(f"The repair stream from {base_url} broke off ({type(exc).__name__}: {exc}). "
                          "The remote run may still be in progress: check rag-chat before retrying.") from exc
+    if not finished:
+        failures.append("the stream ended without a final result (check rag-chat before retrying)")
+    if failures:
+        raise SystemExit(f"Repair failed: {'; '.join(failures)}")
 
 
 def _run_diff_audit(
@@ -4171,7 +4206,7 @@ def main() -> None:
         cfg = load_ecosystem_config()
         out = cfg.output_dir
         # Reads (bundle, brief, list) and dry runs need no role; anything that writes packs is admin.
-        if args.guard or args.exempt or args.set_status or (
+        if args.guard or args.exempt or args.set_status or args.reindex or (
                 (args.classes or args.class_recheck or args.classify or args.gc or args.dedupe) and not args.dry_run) or (
                 args.link_duplicates and args.apply):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
@@ -4212,7 +4247,7 @@ def main() -> None:
         elif args.exempt:
             from auditor import class_packs
 
-            if not (args.pack_id and args.repo):
+            if not (args.pack_id and args.repo and args.note.strip()):
                 raise SystemExit("--exempt needs --id <class pack>, --repo and --note <reason>")
             cov = class_packs.record_exemption(out, args.pack_id, repo=args.repo, reason=args.note,
                                                public_base_url=public_base_url())
