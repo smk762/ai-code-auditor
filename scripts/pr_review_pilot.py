@@ -345,7 +345,7 @@ def review_commit(pr: dict[str, Any], clone: Path) -> tuple[str | None, str]:
             env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
             try:
                 _sh("git", "fetch", "-q", "--no-tags", "origin", f"refs/pull/{n}/head", cwd=clone, env=env)
-            except subprocess.CalledProcessError:
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):  # a stalled fetch is a failed fetch
                 fetch_note = f"recorded head is not in the clone and refs/pull/{n}/head could not be fetched"
             else:
                 fetched = _commit("FETCH_HEAD", clone)
