@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import yaml
 
 from auditor import (
     agent_box,
@@ -108,12 +109,19 @@ def test_an_unmarked_draft_is_never_made_ready(gh) -> None:
     assert gh == []
 
 
-def test_the_crew_timers_are_hourly_and_apart() -> None:
-    units = Path(__file__).resolve().parents[1] / "contrib" / "systemd" / "user"
-    at = {"conflict-resolution": "05", "red-ci": "20", "review": "35", "merge": "10,30,50"}
-    for name, minute in at.items():
-        timer = (units / f"ai-audit-{name}-bot.timer").read_text(encoding="utf-8")
-        assert f"OnCalendar=*-*-* *:{minute}:00" in timer and "OnUnitActiveSec" not in timer, name
+def test_the_crew_timers_run_as_often_as_their_jobs_say_and_apart() -> None:
+    root = Path(__file__).resolve().parents[1]
+    jobs = yaml.safe_load((root / "config" / "agents.yaml").read_text(encoding="utf-8"))["agents"]
+    at = {"conflict-resolution": "2/15", "red-ci": "7/15", "review": "12/15", "merge": "10,30,50"}
+    starts: list[int] = []
+    for name, minutes in at.items():
+        timer = (root / "contrib" / "systemd" / "user" / f"ai-audit-{name}-bot.timer").read_text(encoding="utf-8")
+        assert f"OnCalendar=*-*-* *:{minutes}:00" in timer and "OnUnitActiveSec" not in timer, name
+        first, _, step = minutes.partition("/")
+        mine = list(range(int(first), 60, int(step))) if step else [int(m) for m in minutes.split(",")]
+        assert round(1 / len(mine), 4) == jobs[f"{name}-bot"]["cadence"]["every_hours"], name
+        starts += mine
+    assert len(starts) == len(set(starts))
 
 
 def test_the_ci_pass_reads_a_pr_the_host_token_cant_with_the_app(monkeypatch) -> None:

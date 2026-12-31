@@ -468,8 +468,8 @@ async def unblock_claim(ctx: Context, repo: str, pr: int, release: bool = False,
 
 @_tool("read")
 async def cleanup_status(ctx: Context) -> dict[str, Any]:
-    """The cleanup crew's bots on the host. Every 5 minutes: conflict_resolution_bot, red_ci_bot, review_bot and
-    merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or
+    """The cleanup crew's bots on the host. Every 15 minutes: conflict_resolution_bot, red_ci_bot and review_bot.
+    Every 20: merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or
     stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left."""
     return (await _call(ctx, "GET", "/audit/cleanup.json")).json()
 
