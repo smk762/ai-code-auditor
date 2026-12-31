@@ -108,7 +108,9 @@ class FakeHub:
         self.pinned.append(f"{base}...{sha}")
         if sha == TEST_MERGE:
             return dict(self.on_dev or {"diff": self.world["diff"], "files": None})
-        return dict(self.change or {"diff": self.world["diff"], "files": self.world.get("files")})
+        if self.change is not None:  # a pinned empty change is still the change: only None means the world's diff
+            return dict(self.change)
+        return {"diff": self.world["diff"], "files": self.world.get("files")}
 
     def tip(self, slug: str, branch: str) -> str:
         return self.dev if branch == "dev" else ""
@@ -1613,6 +1615,11 @@ def test_what_github_says_dev_changed_names_both_sides_of_a_rename_and_never_a_c
     assert hub.test_merge("o/d", 7) == ("m", ["d", "h"]) and hub.tip("o/d", "dev") == "d"
     answers["/pulls/7"] = {"merge_commit_sha": None}
     assert hub.test_merge("o/d", 7) == ("", [])
+
+
+def test_a_pinned_empty_change_is_read_as_empty_not_as_the_world_diff(world) -> None:
+    world["hub"].change = {}  # GitHub pinned to the head says there is no change: it must not become the world's diff
+    _refused(world, "diff_not_head")
 
 
 @pytest.mark.parametrize("pinned", [{"diff": "", "files": None}, RuntimeError("compare failed")])
