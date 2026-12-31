@@ -123,6 +123,25 @@ def test_the_contract_says_which_credentials_each_route_takes() -> None:
     assert len(seen) == 4  # an open read, the admin's read, a person's write, a write an agent may make
 
 
+def test_a_new_token_is_in_the_answer_to_issuing_or_rotating_it_and_no_other() -> None:
+    """pack-ai-code-auditor-460cc600c4"""
+    schemas = ui_contract.document(app)["components"]["schemas"]
+
+    def reached(node: object, seen: set[str]) -> set[str]:
+        for name in re.findall(r'"#/components/schemas/([^"]+)"', json.dumps(node)):
+            if name not in seen:
+                seen.add(name)
+                reached(schemas[name], seen)
+        return seen
+
+    shown = {"TokenIssued", "TokenRotated"}
+    for name in shown:
+        assert all("in this answer only" in schemas[name]["properties"][f].get("description", "")
+                   for f in ("token", "suite_line"))
+    assert {path for _, path, op in _operations() if reached(op["responses"], set()) & shown} == {
+        "/audit/agents/tokens", "/audit/agents/tokens/{sha_prefix}/rotate"}
+
+
 class _Seeded(Shape):
     n: int
 

@@ -25537,6 +25537,7 @@
       },
       "TokenIssued": {
         "additionalProperties": false,
+        "description": "A new token, answered once, when it is issued. No list answers with this.",
         "properties": {
           "agent": {
             "title": "Agent",
@@ -25563,6 +25564,7 @@
             "type": "string"
           },
           "suite_line": {
+            "description": "holds the token: in this answer only",
             "title": "Suite Line",
             "type": "string"
           },
@@ -25571,6 +25573,7 @@
             "type": "string"
           },
           "token": {
+            "description": "the token itself, in this answer only: the store keeps its sha256",
             "title": "Token",
             "type": "string"
           }
@@ -25631,6 +25634,7 @@
       },
       "TokenRotated": {
         "additionalProperties": false,
+        "description": "A replacement token, answered once, when it is rotated. No list answers with this.",
         "properties": {
           "agent": {
             "title": "Agent",
@@ -25676,6 +25680,7 @@
             "type": "string"
           },
           "suite_line": {
+            "description": "holds the token: in this answer only",
             "title": "Suite Line",
             "type": "string"
           },
@@ -25684,6 +25689,7 @@
             "type": "string"
           },
           "token": {
+            "description": "the token itself, in this answer only: the store keeps its sha256",
             "title": "Token",
             "type": "string"
           }
