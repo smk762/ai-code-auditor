@@ -2876,11 +2876,19 @@ def branch_worktree(checkout: str | Path, branch: str, *, detached: bool = False
         return get(Path(checkout), plain_branch(branch))
 
 
+def _forget_missing(checkout: Path, path: Path) -> None:
+    """Drop git's record of a worktree at *path* whose folder is gone: git refuses to add one there again while it is
+    kept. Only this path's record, not ``git worktree prune``, which would drop every other missing one too."""
+    with suppress(subprocess.CalledProcessError):  # no such record: the usual case
+        _git(checkout, "worktree", "remove", "--force", str(path))
+
+
 def _detached_worktree(checkout: Path, branch: str) -> Path:
     path = checkout.parent / f"{checkout.name}-pr-{safe_name(branch.replace('/', '-'), label='branch')}"
     _git(checkout, "fetch", "-q", "origin", branch)
     tip = f"origin/{branch}"
     if not path.exists():
+        _forget_missing(checkout, path)
         _git(checkout, "worktree", "add", "-q", "--detach", str(path), tip)
         return path
     if _git(path, "rev-parse", "--abbrev-ref", "HEAD").strip() != "HEAD":
@@ -2909,6 +2917,7 @@ def _branch_worktree(checkout: Path, branch: str) -> Path:
     path = checkout.parent / f"{checkout.name}-pl-{branch.removeprefix(BRANCH_PREFIX)}"
     _git(checkout, "fetch", "-q", "origin", branch)
     if not path.exists():
+        _forget_missing(checkout, path)
         # ``-B`` would reset an existing local branch to origin, dropping commits whose
         # worktree is gone. Check the branch out as it is, and refuse when it is ahead.
         try:
