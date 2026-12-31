@@ -7,6 +7,7 @@ scripts/check_pack_awareness.py, run in CI by .github/workflows/pack-awareness.y
 from __future__ import annotations
 
 import importlib.util
+import re
 import io
 import sys
 import urllib.error
@@ -617,3 +618,10 @@ def test_survey_waivers_require_human_review() -> None:
     assert '"evidence_waiver":"<why>"' in rule
     assert "human reviewer signs off on the reason" in rule
     assert "leave the pack `unverified` and ask for that review" in rule
+
+
+def test_the_served_flow_says_to_encode_every_free_text_query_value() -> None:
+    """pack-argus-safelight-5fe3801735: a question with "&" or "#" in it cut the query short."""
+    for para in pa.render_flow("argus-x").replace("\n   ", " ").split("\n\n"):
+        if re.search(r"[?&]q=<", para):
+            assert "URL-encode" in para, para[:200]

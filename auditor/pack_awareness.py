@@ -102,7 +102,7 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
 
 1. **Bundle (one call):** `GET {base}/audit/packs/bundle?repo={repo}`
    (world model + ranked specialist packs + token-capped `briefs_markdown`;
-   optional `&token_budget=2500&q=<keyword>&limit_specialists=5`).
+   optional `&token_budget=2500&q=<keyword>&limit_specialists=5`; URL-encode the keyword).
    CLI equivalent: `ai-audit packs --bundle --repo {repo}`.
 2. **Claim** the specialist pack you pick:
    `POST {base}/audit/packs/<id>/status` `{{"status":"claimed"}}`
@@ -152,7 +152,7 @@ It becomes a pack there and this one closes as its duplicate, so set no status y
 one by one; its brief says how to record the guard.
 
 **Search** before crawling: `GET {base}/audit/search?q=<question>&repo={repo}&kind=wiki`
-(wiki sections and packs with links; CLI `ai-audit search "<question>" --repo {repo}`).
+(wiki sections and packs with links; URL-encode the question, or let curl: `-G --data-urlencode "q=<question>"`; CLI `ai-audit search "<question>" --repo {repo}`).
 
 **MCP:** if your client has the `ai-audit` MCP server (`{base}/mcp`), its tools (`packs_bundle`, `pack_set_status`,
 `validate_patch`, `pr_summary`, `search`, `pack_feedback`, `pack_move`, `merge_decide`, `merge_pr`) do these same steps with the
