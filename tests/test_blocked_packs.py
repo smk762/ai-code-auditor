@@ -27,6 +27,7 @@ from auditor import (
 from auditor.agent_pack import (
     index_path,
     load_pack,
+    merge_into_existing,
     rebuild_index,
     update_pack_status,
     write_pack,
@@ -441,10 +442,11 @@ def test_an_agent_suspended_in_the_owners_repo_cannot_move_a_pack_there(suite, m
     assert work.queue(out, "argus-mint")["total"] == 0
 
 
-def test_the_owners_pack_is_found_by_its_relative_path_and_the_finder_is_kept(suite) -> None:
+@pytest.mark.parametrize("stored", ["src/server.py", "/srv/old/argus-mint/src/server.py"])
+def test_the_owners_pack_is_found_however_its_path_is_stored_and_the_finder_is_kept(suite, stored: str) -> None:
     out, _ = suite
     theirs = _mk_pack("pack-theirs", repo="argus-mint", kind="diff_audit", title="Drafts are readable without a token")
-    theirs.location["file_path"] = "src/server.py"
+    theirs.location["file_path"] = stored
     write_pack(theirs, out)
     mine = _mk_pack("pack-three", repo="argus-assay", kind="diff_audit", title="Another finding")
     mine.provenance["found_by"] = {"model": "m"}
@@ -462,3 +464,42 @@ def test_an_ended_block_no_longer_keeps_the_pack_from_the_agent_that_reported_it
     assert clear_packs.gave_up(out, "pack-one", "a", now=now)
     blocked_packs.refresh(out, api=_api("closed", (now + timedelta(minutes=1)).isoformat()), now=now + timedelta(minutes=2))
     assert not clear_packs.gave_up(out, "pack-one", "a", now=now + timedelta(minutes=2))
+
+
+def _scan(out: Path, run: str, title: str = "Drafts are readable without a token at all") -> str:
+    """What a nightly scan does with a finding: a new id each run, merged into the pack that already says it."""
+    pack = _mk_pack(f"pack-{run}", repo="argus-assay", kind="nightly", title=title)
+    pack.provenance["run_id"] = run
+    pack.location["file_path"] = "docs/api.md"
+    merge_into_existing([pack], out)
+    write_pack(pack, out)
+    rebuild_index(out)
+    return pack.work_item_id
+
+
+def test_a_moved_finding_a_scan_reports_again_lands_on_the_pack_left_behind(suite) -> None:
+    out, _ = suite
+    first = _scan(out, "r1", "Uploads are kept after the delete call")
+    keeper = _move(suite, first)["moved_to"]
+    assert _scan(out, "r2", "Uploads are kept after the delete call returns") == first
+    assert _status(out, first) == "wontfix" and _status(out, keeper) == "open"
+    # the owner fixed it and GC closed this one: a scan that still finds it reopens it, no longer a duplicate
+    update_pack_status(out, keeper, "resolved", override_reason="fixed and released by the owner of the repo")
+    update_pack_status(out, first, "obsolete", "gc (keeper_closed)")
+    assert _scan(out, "r3", "Uploads are kept after the delete call returns") == first
+    again = load_pack(out, first) or {}
+    assert again["status"] == "open" and not again["governance"].get("duplicate_of")
+
+
+def test_a_duplicate_of_a_pack_in_its_own_repo_still_takes_no_repeat(suite) -> None:
+    out, _ = suite
+    first = _scan(out, "r1", "Uploads are kept after the delete call")
+    update_pack_status(out, first, "wontfix", "Duplicate of pack-two: same cause")
+    assert _scan(out, "r2", "Uploads are kept after the delete call returns") == "pack-r2"
+
+
+def test_a_checkout_behind_dev_lends_the_moved_pack_no_code(suite) -> None:
+    out, mirrors = suite
+    (mirrors["argus-mint"] / "src/server.py").write_text("zero\none\ntwo\nthree\n", encoding="utf-8")
+    there = load_pack(out, _move(suite)["moved_to"]) or {}
+    assert there["location"]["line"] == 2 and not there["location"]["code_snippet"]

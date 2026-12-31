@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from auditor import finding_match, model_scope, pack_feedback
+from auditor import finding_match, model_scope, pack_feedback, repo_paths
 from auditor.blocked_packs import MOVABLE
 
 if TYPE_CHECKING:
@@ -38,7 +38,7 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
     pack there. *owner_repo* may carry the suite owner (``owner/name``, as feedback's does). *path* is the
     ``path[:line]`` in that repo, when known. ``LookupError`` when the pack doesn't exist,
     :class:`MoveRefused` when it can't be moved. A second call after a failure finishes the first one's work."""
-    from auditor import repo_paths, work
+    from auditor import work
     from auditor.agent_pack import (
         AgentCodingPack,
         _rekey,
@@ -119,7 +119,9 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
             # keeps its kind, and with it whether it ever expires: a CVE or a person's own finding never does
             kind="diff_audit" if pack.kind in SCAN_KINDS else pack.kind,
             public_base_url=public_base_url)
-        if not lines:  # the file's first lines are nobody's citation: GC would close the pack when they change
+        # The file's first lines are nobody's citation, and a checkout behind its dev shows other lines than dev's:
+        # GC would close the pack when either changes
+        if not lines or (rel and not _in_step(known[owner_repo] / rel, mirror.lines(rel))):
             new.location["code_snippet"] = ""
         new.provenance["moved_from"] = pack_id
         keeper = new.work_item_id
@@ -159,15 +161,22 @@ def _same_finding(entries: list[dict[str, Any]], new: AgentCodingPack) -> str:
     Stricter than a scan's dedupe, which takes a third of the words for a rewording: here a wrong match closes a
     finding that is then on nobody's list. A scanner's rule id names a rule, not a finding, so its line must match
     too. Of several, one still being worked comes first."""
-    root = str(new.repo.get("path") or "").rstrip("/") + "/"
-    title, line = _title(new.narrative.get("title")), new.location["line"]
-    file_path = str(new.location["file_path"]).removeprefix(root)
+    repo, title, line = new.repo["name"], _title(new.narrative.get("title")), new.location["line"]
+    file_path = repo_paths.rel_path(repo, str(new.location["file_path"]))
     same = [e for e in entries
-            if e.get("repo") == new.repo["name"] and str(e.get("file_path") or "").removeprefix(root) == file_path
+            if e.get("repo") == repo and repo_paths.rel_path(repo, str(e.get("file_path") or "")) == file_path
             and _title(e.get("title")) == title and e.get("status") != "resolved" and not e.get("duplicate_of")
             and (not finding_match.is_rule_id(title) or (line and e.get("line") == line))]
     order = ("in_progress", "claimed", "unverified", "open", "wontfix", "obsolete")
     return str(min(same, key=lambda e: order.index(str(e.get("status") or "open")))["id"]) if same else ""
+
+
+def _in_step(file: Path, on_dev: list[str] | None) -> bool:
+    """Whether the checked-out *file*, which a pack's code is read from, is what dev has."""
+    try:
+        return file.read_text(encoding="utf-8", errors="replace").splitlines() == on_dev
+    except OSError:
+        return False
 
 
 def _title(text: Any) -> str:
