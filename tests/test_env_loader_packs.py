@@ -113,6 +113,8 @@ def test_the_example_file_leaves_no_auth_setting_blank() -> None:
         if sep and not value.strip().strip("\"'").strip() and words & set(name.strip().split("_"))
     ]
     assert blank == [], "comment these out"
+    # `false` is no blank, so it wins over the suite file's value on the host too
+    assert not [line for line in lines if line.startswith("AI_AUDIT_AUTH_MODE=")]
 
 
 def test_argus_env_file_off_reads_no_suite_file(suite_env, monkeypatch):
