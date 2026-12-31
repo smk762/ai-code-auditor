@@ -15,7 +15,7 @@ The checked-in `config/` describes the author's deployment. Before running your 
 ## Environment
 
 ```bash
-cp .env.example .env      # replace every <PLACEHOLDER>
+cp .env.example .env      # uncomment the lines you need, and replace their <PLACEHOLDER>s
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"   # extras: semantic (FAISS), conductor (LiteLLM), rules (the pinned semgrep)
 alembic upgrade head
