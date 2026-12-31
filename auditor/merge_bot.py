@@ -90,13 +90,14 @@ def api(base: str) -> Api:
                 raw = read_response(r, MAX_RESPONSE_BYTES, deadline=TIMEOUT_S, what="audit API response")
                 got = json.loads(raw.decode("utf-8", "replace"))
         except urllib.error.HTTPError as exc:
-            if exc.code != 409:
-                raise Unanswered(f"{method} {path.split('?')[0]} answered {exc.code}") from exc
-            try:
-                raw = read_response(exc, MAX_RESPONSE_BYTES, deadline=TIMEOUT_S, what="audit API refusal")
-                got = json.loads(raw.decode("utf-8", "replace")).get("detail")
-            except (ValueError, AttributeError, TooLarge) as bad:
-                raise Unanswered("the merge route's refusal can't be read") from bad
+            with exc:
+                if exc.code != 409:
+                    raise Unanswered(f"{method} {path.split('?')[0]} answered {exc.code}") from exc
+                try:
+                    raw = read_response(exc, MAX_RESPONSE_BYTES, deadline=TIMEOUT_S, what="audit API refusal")
+                    got = json.loads(raw.decode("utf-8", "replace")).get("detail")
+                except (ValueError, AttributeError, TooLarge) as bad:
+                    raise Unanswered("the merge route's refusal can't be read") from bad
         except (OSError, ValueError, TooLarge, http.client.HTTPException) as exc:  # the last: an answer cut off part way
             raise Unanswered(f"{method} {path.split('?')[0]}: {type(exc).__name__}") from exc
         if not isinstance(got, dict):
