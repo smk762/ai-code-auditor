@@ -895,6 +895,15 @@ def _args(call: dict[str, Any]) -> dict[str, Any]:
     return got
 
 
+def _provider_error(exc: Exception) -> str:
+    """*exc*'s type and text for the session's outcome, which is stored and shown. The provider's answer may quote a key:
+    credentials are replaced before the text is cut, and with no screen only the type is said."""
+    try:
+        return f"{type(exc).__name__}: {secret_screen.redact(str(exc), where='fix-loop provider error')}"
+    except secret_screen.ScreenUnavailable:
+        return f"{type(exc).__name__}: its text could not be screened for credentials"
+
+
 def _text(args: dict[str, Any], name: str) -> str:
     """A string argument the model must give."""
     value = args.get(name)
@@ -1021,9 +1030,8 @@ def _converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handl
             return End("context", str(exc)[:300])
         except Exception as exc:  # noqa: BLE001 — a provider error ends this session, never the loop's run
             chat.outage = session_error(exc)
-            # in our own words: the provider's answer may quote a key
-            why = f" ({SPENDING_CAP_WHY})" if chat.outage == SPENDING_CAP else ""
-            return End("error", f"{type(exc).__name__}: {exc}"[:300 - len(why)] + why)
+            why = f" ({SPENDING_CAP_WHY})" if chat.outage == SPENDING_CAP else ""  # in our own words
+            return End("error", _provider_error(exc)[:300 - len(why)] + why)
         calls = msg.get("tool_calls") or []
         if not calls:
             nudges += 1

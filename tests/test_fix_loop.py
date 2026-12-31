@@ -1384,6 +1384,28 @@ def test_a_pr_opened_before_its_create_timed_out_is_found_again(monkeypatch, tmp
     assert ran[1][:5] == ["gh", "pr", "list", "--head", "b"]
 
 
+@pytest.mark.parametrize("screened", [True, False])
+def test_a_providers_error_that_quotes_a_key_is_stored_without_it(tree, tmp_path, keys, outside_models_allowed,
+                                                                  monkeypatch, screened: bool) -> None:
+    key = "AKIA" + "Q3EGR7ZJ4TNPW2XK"
+    real = fix_loop.secret_screen.redact
+
+    def redact(text, *, where=""):
+        if not screened and "provider error" in where:
+            raise fix_loop.secret_screen.ScreenUnavailable("no detector")
+        return real(text, where=where)
+
+    def post(url, **_kw):
+        raise ValueError(f"bad request signed with {key}")
+
+    monkeypatch.setattr(fix_loop.secret_screen, "redact", redact)
+    res, prs = _run(tree, post, Api(), tmp_path)
+    kept = "".join(p.read_text() for p in (tmp_path / "out" / "pack_loop" / fix_loop.TRACE_DIR).glob("*.json"))
+    assert res["is_error"] and prs == [] and "ValueError" in res["result"] and "ValueError" in kept
+    assert key not in json.dumps(res) + kept
+    assert ("bad request signed with" in res["result"]) is screened
+
+
 # ── the pre-merge review ─────────────────────────────────────────────────────
 
 def _pr(tree: Path, text: str = "def pages(n, size):\n    return n // size + 1\n") -> str:
