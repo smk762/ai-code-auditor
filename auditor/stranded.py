@@ -322,8 +322,10 @@ def _names(text: str, token: str) -> bool:
 
 
 def _runs_in_main(text: str, main: Path, others: list[Path]) -> bool:
-    """A command that works in the main checkout itself: it neither changes directory nor names another worktree."""
-    return not re.search(r"(?:^|[;&|(\n])\s*cd\s|\bgit\s+-C\s", text) and not any(str(o) in text for o in others)
+    """A command that works in the main checkout itself: it neither changes directory (``cd``, ``pushd``), points git
+    at another one (``-C``, ``--git-dir``, ``--work-tree``) nor names another worktree."""
+    moves = r"(?:^|[;&|(\n])\s*(?:cd|pushd)\s|\bgit\s+(?:-c\s+\S+\s+)*(?:-C\s|--(?:git-dir|work-tree)[=\s])"
+    return not re.search(moves, text) and not any(str(o) in text for o in others)
 
 
 def attributed(wt: Worktree, main: Path, others: list[Path], inputs: list[str], *, base: str) -> list[str]:
