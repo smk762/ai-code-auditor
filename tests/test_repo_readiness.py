@@ -854,6 +854,26 @@ def test_a_shell_branch_on_known_values_is_cut_to_the_one_that_runs(script: str,
     assert [x.strip() for x in _read_script(script).split("\n")] == want
 
 
+def test_fi_inside_an_echo_string_does_not_end_the_if_early() -> None:
+    """A ``fi`` in an echo string is not a closer. An unanchored search for ``; fi`` used to drop the depth, so the
+    next bare ``fi`` (an inner block's) passed the closing-line check and the branch was cut short."""
+    live = (
+        'if [ "1" != 0 ]; then\n'
+        '  echo "hello fi"\n'
+        '  if x; then\n'
+        '    echo "x; fi"\n'
+        '  fi\n'
+        '  b\n'
+        'fi\n'
+        'c'
+    )
+    assert [x.strip() for x in _read_script(live).split("\n")] == [
+        'echo "hello fi"', "if x; then", 'echo "x; fi"', "fi", "b", "c",
+    ]
+    dead = 'if [ "0" != 0 ]; then\n  echo "note; fi"\n  kept-out\nelse\n  c\nfi\nd'
+    assert [x.strip() for x in _read_script(dead).split("\n")] == ["c", "d"]
+
+
 @pytest.mark.parametrize("script", [
     'if [ "$X" != 0 ]; then\n  a\nfi',                                # not known here
     'if [ 0 != 0 ]; then\n  a\nelif y; then\n  b\nfi',

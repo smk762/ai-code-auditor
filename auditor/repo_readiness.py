@@ -446,8 +446,30 @@ def _with_inputs(text: str, env: dict[str, Any], inputs: dict[str, Any] | None) 
 
 
 _KNOWN_IF_RE = re.compile(r"""^\s*if\s+\[\[?\s+(["']?)([\w.-]*)\1\s+(==?|!=)\s+(["']?)([\w.-]*)\4\s+\]\]?\s*;\s*then\s*$""")
-_IF_RE, _FI_RE = re.compile(r"^\s*if\b"), re.compile(r"(?:^|;)\s*fi\b")
+_IF_RE = re.compile(r"^\s*if\b")
+_FI_RE = re.compile(r"^\s*fi\b")  # anchored like _IF_RE; applied with .match, never .search
 _ELSE_RE, _ELIF_RE = re.compile(r"^\s*else\b(.*)$"), re.compile(r"^\s*elif\b")
+# Semicolons inside quotes are not command separators, and ``#`` starts a comment only outside quotes.
+_SHELL_QUOTED_RE = re.compile(r"'(?:[^']*)'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`")
+_SHELL_COMMENT_RE = re.compile(r"(^|\s)#.*")
+
+
+def _shell_commands(line: str) -> list[str]:
+    """*line* split on ``;`` that are not inside quotes, with comments removed."""
+    text = _SHELL_COMMENT_RE.sub(r"\1", _SHELL_QUOTED_RE.sub(" ", line))
+    return text.split(";")
+
+
+def _has_fi(line: str) -> bool:
+    """A closing ``fi`` keyword, anchored the same way as ``if``: ``_FI_RE.match`` on a command, not a search
+    through the raw line. ``echo "... fi"`` and ``x=$(fi_name)`` do not close the block."""
+    return any(_FI_RE.match(part) for part in _shell_commands(line))
+
+
+def _is_bare_fi(line: str) -> bool:
+    """Closing-line check, same match as the depth count: a ``fi`` keyword and nothing after it."""
+    m = _FI_RE.match(line)
+    return m is not None and line[m.end():].strip() == ""
 
 
 def _live_branches(script: str) -> str:
@@ -470,11 +492,11 @@ def _live_branches(script: str) -> str:
                 break
             if depth == 1 and _ELSE_RE.match(x):
                 split = i
-            depth += bool(_IF_RE.match(x)) - bool(_FI_RE.search(x))
+            depth += bool(_IF_RE.match(x)) - bool(_has_fi(x))
             if depth == 0:
                 end = i
                 break
-        if end is None or rest[end].strip() != "fi":
+        if end is None or not _is_bare_fi(rest[end]):
             out.append(line)
             continue
         cut = end if split is None else split
