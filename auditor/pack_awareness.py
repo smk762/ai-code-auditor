@@ -102,7 +102,7 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
 
 1. **Bundle (one call):** `GET {base}/audit/packs/bundle?repo={repo}`
    (world model + ranked specialist packs + token-capped `briefs_markdown`;
-   optional `&token_budget=2500&q=<keyword>&limit_specialists=5`).
+   optional `&token_budget=2500&q=<keyword>&limit_specialists=5`; URL-encode the keyword).
    CLI equivalent: `ai-audit packs --bundle --repo {repo}`.
 2. **Claim** the specialist pack you pick:
    `POST {base}/audit/packs/<id>/status` `{{"status":"claimed"}}`
@@ -140,7 +140,10 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
 **Stuck?** If the pack is wrong, can't be reproduced, or you're blocked, say so before moving on:
 `POST {base}/audit/packs/<id>/feedback` `{{"category":"false_positive|cant_reproduce|blocked_by_env|blocked_on_repo|too_big|unclear|already_fixed|harness_problem|other","message":"<what you saw and tried>","agent":"<tool>:<model>"}}`.
 It never changes the pack's status (release your claim separately); the next agent sees it in the brief.
-For `blocked_on_repo`, add `"blocked_on":"<URL>"` of the PR or issue there that unblocks the pack, when there is one.
+For `blocked_on_repo`, add `"blocked_on":"<URL>"` of the PR or issue it waits for, or `"owner_repo":"<owner/name>"` when there is none.
+**Real, but fixed in another suite repo** (a copied or generated file, a shared library, another service's API)? Hand it over:
+`POST {base}/audit/packs/<id>/move` `{{"owner_repo":"<repo>","path":"<path:line there, if known>","reason":"<why the fix lives there>"}}`.
+It becomes a pack there and this one closes as its duplicate, so set no status yourself.
 **Copied code?** If the flagged code copies a pattern from elsewhere in the repo, fixed or not, send the same call with
 `"category":"root_example"` and `"copied_from":"<path>:<line>"` of the original, so the root gets fixed, not each copy.
 
@@ -149,10 +152,10 @@ For `blocked_on_repo`, add `"blocked_on":"<URL>"` of the PR or issue there that 
 one by one; its brief says how to record the guard.
 
 **Search** before crawling: `GET {base}/audit/search?q=<question>&repo={repo}&kind=wiki`
-(wiki sections and packs with links; CLI `ai-audit search "<question>" --repo {repo}`).
+(wiki sections and packs with links; URL-encode the question, or let curl: `-G --data-urlencode "q=<question>"`; CLI `ai-audit search "<question>" --repo {repo}`).
 
 **MCP:** if your client has the `ai-audit` MCP server (`{base}/mcp`), its tools (`packs_bundle`, `pack_set_status`,
-`validate_patch`, `pr_summary`, `search`, `pack_feedback`, `merge_decide`, `merge_pr`) do these same steps with the
+`validate_patch`, `pr_summary`, `search`, `pack_feedback`, `pack_move`, `merge_decide`, `merge_pr`) do these same steps with the
 same rules.
 
 **Decisions (ADRs):** before changing anything a recorded decision covers, read `docs/adr/` (this repo's,

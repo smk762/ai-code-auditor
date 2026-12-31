@@ -189,6 +189,22 @@ def test_fetch_retries_while_mergeable_unknown():
     assert prs[0].failed_checks == [{"name": "lint", "url": "u"}] and prs[0].pending_checks == 1
 
 
+@pytest.mark.parametrize(("state", "failed", "pending"), [
+    ("FAILURE", ["a check that was not read"], 0), ("PENDING", [], 1), ("SUCCESS", [], 0),
+])
+def test_more_checks_than_were_read_still_report_the_commits_state(state: str, failed: list, pending: int) -> None:
+    node = _node(1, "MERGEABLE")
+    node["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = {"state": state, "contexts": {
+        "pageInfo": {"hasNextPage": True},
+        "nodes": [{"__typename": "CheckRun", "name": "lint", "conclusion": "SUCCESS", "status": "COMPLETED"}]}}
+
+    def gql(query, variables):
+        return {"repository": {"defaultBranchRef": {"name": "dev"}, "pullRequests": {"nodes": [node]}}}
+
+    prs, _ = pr_intel.fetch_repo(gql, "r", "smk762/r", retry_wait_s=0)
+    assert [c["name"] for c in prs[0].failed_checks] == failed and prs[0].pending_checks == pending
+
+
 def test_fetch_pages_every_open_pr_and_issue() -> None:
     # pack-ai-code-auditor-13a871544a: first: 50 / first: 100 silently dropped the rest.
     # Issue pages are keyed on issueAfter, not prAfter: the second issue appears only for cursor i1.

@@ -89,6 +89,29 @@ def test_the_sample_is_stable_and_a_closed_pack_moves_no_other() -> None:
     assert len(il.sample(pop[:5], 60)) == 5  # a smaller population is taken whole
 
 
+def test_a_file_with_no_repo_path_shows_relative_to_its_repo_never_the_host_path() -> None:
+    """Without the pack's repo path the page used to show the whole mirror path (the host's layout, on a public
+    page). It shows the path under the repo's directory, or the file name alone."""
+    host = "/srv/home/op/mirrors/demo/pkg/app.py"
+    assert il.shown_file(host, "demo", "") == "pkg/app.py"
+    assert il.shown_file(host, "demo", "/srv/home/op/mirrors/demo") == "pkg/app.py"  # the repo path, as before
+    assert il.shown_file("/elsewhere/app.py", "demo", "") == "app.py"
+    assert all("/srv" not in il.shown_file(host, r, "") for r in ("demo", "other", ""))
+
+
+def test_the_page_never_shows_the_host_path_when_the_pack_has_no_repo_path(world, tmp_path: Path) -> None:
+    """The same leak through the page: a pack without its repo path used to show the whole mirror path."""
+    import yaml
+    out, api = world
+    p = out / "agent_packs" / "pack-demo-0000000001.yaml"
+    d = yaml.safe_load(p.read_text())
+    d["repo"] = {"name": "demo"}  # no path
+    p.write_text(yaml.safe_dump(d))
+    got = api.get("/audit/introduced-labels.json").json()
+    (c,) = got["items"]
+    assert c["file"] == "app.py" and str(tmp_path) not in json.dumps(got)
+
+
 def test_the_item_shows_the_pr_the_code_and_escapes_the_finding(world) -> None:
     _, api = world
     got = api.get("/audit/introduced-labels.json").json()

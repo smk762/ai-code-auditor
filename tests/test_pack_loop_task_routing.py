@@ -25,6 +25,8 @@ from auditor import (
     untrusted,
 )
 
+pytestmark = pytest.mark.usefixtures("crew_since_2026_12_19")
+
 NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
 SLUG = "acme/demo"
 

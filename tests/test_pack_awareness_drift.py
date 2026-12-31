@@ -7,6 +7,7 @@ scripts/check_pack_awareness.py, run in CI by .github/workflows/pack-awareness.y
 from __future__ import annotations
 
 import importlib.util
+import re
 import io
 import sys
 import urllib.error
@@ -302,8 +303,8 @@ def _migrate():
 
 def test_the_migration_writes_the_stub_keeps_the_repos_prose_and_then_has_nothing_to_do() -> None:
     m = _migrate()
-    old = "# Mine\n\nKeep me.\n\n" + pa.MARKER_START + "\nthe whole old flow\n" + pa.MARKER_END + "\n\n## After\nstay\n"
-    files, why = m.stub_files("argus-x", old, pa.MARKER_START + "\nold rule\n" + pa.MARKER_END)
+    old = "# Mine\n\nKeep me.\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** the whole old flow\n" + pa.MARKER_END + "\n\n## After\nstay\n"
+    files, why = m.stub_files("argus-x", old, pa.MARKER_START + "\n1. **Bundle (one call):** old rule\n" + pa.MARKER_END)
     assert why == "" and set(files) == {"AGENTS.md", ".cursor/rules/agent-coding-packs.mdc"}
     assert files["AGENTS.md"].startswith("# Mine\n\nKeep me.\n") and files["AGENTS.md"].endswith("## After\nstay\n")
     for rel, text in files.items():
@@ -317,15 +318,36 @@ def test_the_migration_leaves_a_hand_written_rule_to_a_person() -> None:
     assert files == {} and "hand-written" in why
 
 
+def test_a_refresh_leaves_a_block_the_repo_reworded_and_updates_an_older_generated_one() -> None:
+    """2026-12-31: a refresh opened PRs that would have undone five repos' own, stricter wording."""
+    m = _migrate()
+    agents, rule = pa.render_agents_section("argus-x"), pa.render_rule("argus-x")
+
+    def older(text: str) -> str:
+        return "\n".join("`curl -fsS old`" if ln.startswith("`case ") else ln for ln in text.split("\n"))
+
+    files, why = m.stub_files("argus-x", older(agents), older(rule))
+    assert why == "" and len(files) == 2
+    own = rule.replace("alwaysApply: true", "alwaysApply: false").replace(
+        "# Agent coding packs\n", "# Agent coding packs\n\nOnly when the user asks.\n\nNever fetch.\n\nThe steps are here.\n")
+    pinned = older(agents).replace("https://<host>", "https://audit.example.com")
+    short = pa.MARKER_START + "\nWork a pack only when the user asks. The process is in docs/.\n" + pa.MARKER_END + "\n"
+    one_rule = older(rule).replace("# Agent coding packs\n", "# Agent coding packs\n\nOnly when the user asks.\n", 1)
+    assert one_rule != older(rule)
+    for a, c in ((older(agents), own), (pinned, older(rule)), (short, older(rule)), (older(agents), one_rule)):
+        files, why = m.stub_files("argus-x", a, c)
+        assert files == {} and "reworded" in why
+
+
 def test_the_migration_writes_from_the_clone_not_the_cached_raw_read(monkeypatch, tmp_path: Path) -> None:
     """raw.githubusercontent.com caches: writing the plan's read would revert prose committed since. The PR's
     AGENTS.md is the clone's, with only the marked section replaced."""
     import subprocess
 
     m = _migrate()
-    stale = "# Old prose\n\n" + pa.MARKER_START + "\nold flow\n" + pa.MARKER_END + "\n"
-    fresh = "# Fresh prose, committed after the cache\n\n" + pa.MARKER_START + "\nold flow\n" + pa.MARKER_END + "\n"
-    rule = pa.MARKER_START + "\nold rule\n" + pa.MARKER_END + "\n"
+    stale = "# Old prose\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** old flow\n" + pa.MARKER_END + "\n"
+    fresh = "# Fresh prose, committed after the cache\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** old flow\n" + pa.MARKER_END + "\n"
+    rule = pa.MARKER_START + "\n1. **Bundle (one call):** old rule\n" + pa.MARKER_END + "\n"
     monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
     monkeypatch.setattr(m.drift, "fetch_file", lambda _s, _b, rel: stale if rel == "AGENTS.md" else rule)
     monkeypatch.setattr(m, "_open_pr", lambda _s: "")
@@ -377,7 +399,7 @@ def test_a_non_utf8_awareness_file_is_left_to_a_person_instead_of_crashing(tmp_p
     (work / ".cursor" / "rules").mkdir(parents=True)
     (work / "AGENTS.md").write_bytes(b"# Mine\n\n" + pa.MARKER_START.encode() + b"\nold flow\n\xff\n" +
                                     pa.MARKER_END.encode() + b"\n")
-    (work / pa.RULE_RELPATH).write_text(pa.MARKER_START + "\nold rule\n" + pa.MARKER_END + "\n", encoding="utf-8")
+    (work / pa.RULE_RELPATH).write_text(pa.MARKER_START + "\n1. **Bundle (one call):** old rule\n" + pa.MARKER_END + "\n", encoding="utf-8")
     before = (work / "AGENTS.md").read_bytes()
     written, why = m.write_stub(work, "argus-x")
     assert written == [] and "could not be read" in why, why
@@ -598,3 +620,10 @@ def test_survey_waivers_require_human_review() -> None:
     assert '"evidence_waiver":"<why>"' in rule
     assert "human reviewer signs off on the reason" in rule
     assert "leave the pack `unverified` and ask for that review" in rule
+
+
+def test_the_served_flow_says_to_encode_every_free_text_query_value() -> None:
+    """pack-argus-safelight-5fe3801735: a question with "&" or "#" in it cut the query short."""
+    for para in pa.render_flow("argus-x").replace("\n   ", " ").split("\n\n"):
+        if re.search(r"[?&]q=<", para):
+            assert "URL-encode" in para, para[:200]

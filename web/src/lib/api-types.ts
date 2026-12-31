@@ -3115,7 +3115,8 @@ export interface components {
         };
         /**
          * Blocked
-         * @description Why a pack is left out of hand-offs: an agent reported that its fix lives in another repo.
+         * @description Why a pack is left out of hand-offs: an agent reported that its fix waits on something elsewhere. ``recheck_at``
+         *     is when a block that names no PR or issue ends, "" for one that ends when that closes.
          */
         Blocked: {
             /** Agent */
@@ -3126,6 +3127,10 @@ export interface components {
             mentioned: components["schemas"]["ForgeRef"][];
             /** Message */
             message: string;
+            /** Owner Repo */
+            owner_repo: string;
+            /** Recheck At */
+            recheck_at: string;
             unblocked_by: components["schemas"]["ForgeRef"] | null;
         };
         /** BlockedStretches */

@@ -115,12 +115,6 @@
    "count": 1
   },
   {
-   "rule": "credential-plain-http",
-   "path": "auditor/pack_loop.py",
-   "text": "headers={\"Content-Type\": \"application/json\", \"X-API-Token\": self.token,",
-   "count": 1
-  },
-  {
    "rule": "dockerfile-user-copy",
    "path": "tests/test_dockerfile_user.py",
    "text": "elif len(parts) == 2 and parts[0].upper() == \"USER\":",
