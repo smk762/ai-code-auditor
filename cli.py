@@ -1801,7 +1801,7 @@ def _work_packs(args, out: str) -> str:
     from auditor.agent_tokens import job_token
 
     api = pack_loop.Api(base, job_token())  # the loop's own calls: the host jobs' token (#310), never a session's
-    if not args.dry_run and not args.ci_only and (why := api.refused()):
+    if not args.dry_run and (why := api.refused()):  # --ci-only too: its sessions send their agent token there
         raise SystemExit(f"pack-loop: AI_AUDIT_PUBLIC_BASE_URL: {why}")
     binary = args.claude or pack_loop.default_binary()
     if not args.dry_run:

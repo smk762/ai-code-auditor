@@ -3155,7 +3155,7 @@ def test_the_loops_token_never_crosses_a_network_in_the_clear(monkeypatch):
         assert sent.pop().get_header("X-api-token") == "tok"
 
 
-@pytest.mark.parametrize("command", ["pack-loop", "compare run"])
+@pytest.mark.parametrize("command", ["pack-loop", "pack-loop --ci-only", "compare run"])
 def test_a_run_whose_token_would_be_kept_back_never_starts(tmp_path, monkeypatch, command):
     """Refused call by call, every pack would end as a failed session and each provider's night with it."""
     import cli
@@ -3171,8 +3171,8 @@ def test_a_run_whose_token_would_be_kept_back_never_starts(tmp_path, monkeypatch
     monkeypatch.setattr("auditor.comparisons.by_name", lambda _name: SimpleNamespace(name="c"))
     monkeypatch.setattr(comparison_sample, "plan", lambda *_a, **_k: {"complete": False})
     with pytest.raises(SystemExit, match="audit.example.*use an https URL") as refused:
-        if command == "pack-loop":
-            cli._run_pack_loop(cli._build_parser().parse_args(["pack-loop", "--budget-usd", "1"]), str(tmp_path))
+        if command.startswith("pack-loop"):
+            cli._run_pack_loop(cli._build_parser().parse_args([*command.split(), "--budget-usd", "1"]), str(tmp_path))
         else:
             cli._run_compare_sample(cli._build_parser().parse_args(["compare", "run", "c", "--budget-usd", "1"]),
                                     str(tmp_path))
