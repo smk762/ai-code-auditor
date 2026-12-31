@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The PR review pilot** cleans its clone before each review, so one session's files are not in the next one's tree.
+- **A skip reason no longer stops `validate_patch`'s one-process rerun:** where pytest's workers collect different
+  tests, a skip whose reason names an import error is not read as a missing module, so the suite runs again.
 - **Stranded work:** a `git` command pointed at another checkout after other global options (`git --no-pager -C …`),
   or through `GIT_DIR` / `GIT_WORK_TREE`, is no longer read as touching the shared checkout's files.
 - **Red `dev` rerun:** a failed `dev` run is no longer rerun while a scheduled or hand-started run of the same
