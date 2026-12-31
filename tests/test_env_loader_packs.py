@@ -86,6 +86,16 @@ def test_a_blank_dotenv_line_does_not_clear_the_suite_files_key(suite_env, tmp_p
     assert os.environ["SUITEH_BOTH"] == "from-dotenv"
 
 
+def test_the_example_file_leaves_no_credential_blank() -> None:
+    """In docker compose .env is the last env_file, so a blank line copied from the example clears the suite file's
+    value in the container (pack-ai-code-auditor-39bda155bb)."""
+    lines = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8").splitlines()
+    blank = [name for name, sep, value in (line.partition("=") for line in lines if not line.startswith("#"))
+             if sep and not value.strip() and name.endswith(("_TOKEN", "_KEY", "_SECRET", "_CODE", "_PASSWORD"))]
+    assert blank == [], "comment these out"
+    assert not [line for line in lines if line.startswith("ARGUS_GPU_") and line.endswith("=")]
+
+
 def test_argus_env_file_off_reads_no_suite_file(suite_env, monkeypatch):
     import os
 

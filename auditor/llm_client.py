@@ -547,11 +547,9 @@ class LLMClient:
         usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
         tin, tout = billed_tokens(usage)
         rid = body.get("id")
-        try:
-            get_ledger().record(self._lane(), self.ledger_model, tin, tout, note=self._note,
-                                key=f"{self.provider}:{rid}" if isinstance(rid, str) and rid else None)
-        except Exception:  # never fail a paid call over bookkeeping
-            logger.exception("spend ledger record failed")
+        get_ledger().record_usage_or_refuse(self._lane(), self.ledger_model, {"input_tokens": tin, "output_tokens": tout},
+                                            note=self._note,
+                                            key=f"{self.provider}:{rid}" if isinstance(rid, str) and rid else None)
 
     def _do_generate(self, payload: dict[str, Any], headers: dict[str, str]) -> str:
         resp = requests.post(self.endpoint, json=payload, headers=headers, timeout=self.timeout_s)

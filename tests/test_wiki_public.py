@@ -283,6 +283,34 @@ def test_publish_commits_as_bot_only_on_change(wiki: Path, tmp_path: Path) -> No
     assert remote_head == first["commit"]  # not pushed without --push
 
 
+def test_a_write_that_fails_partway_leaves_no_file_to_block_the_next_one(wiki: Path, tmp_path: Path, monkeypatch) -> None:
+    import errno
+    import os
+
+    from wiki import publish as pub
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    co = tmp_path / "co"
+    real_write, failed = os.write, []
+
+    def short_then_full(fd: int, data) -> int:  # the checkout's first real write comes back after one byte, then ENOSPC
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            target = ""
+        if target.startswith(str(co.resolve())) and len(data) > 1 and not failed:
+            failed.append(target)
+            real_write(fd, bytes(data[:1]))
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", short_then_full)
+    with pytest.raises(OSError, match="No space"):
+        pub.publish(wiki / "wiki_public", repo=_bare(tmp_path), checkout=co, denylist_path=deny, visibility=VIS.get)
+    assert failed and not Path(failed[0]).exists()  # the part-written file is gone, not left at its path
+
+
 def test_publish_refuses_a_symlink_before_touching_the_checkout(wiki: Path, tmp_path: Path) -> None:
     from wiki import publish as pub
 
@@ -298,18 +326,19 @@ def test_publish_refuses_a_symlink_before_touching_the_checkout(wiki: Path, tmp_
     assert not (tmp_path / "co").joinpath("stolen.txt").exists()
 
 
-@pytest.mark.parametrize("entry", [".git/hooks/pre-commit", "argus-good/.git/config", ".GIT/info/exclude"])
-def test_publish_refuses_a_bundle_holding_git_metadata(wiki: Path, tmp_path: Path, entry: str) -> None:
-    """pack-ai-code-auditor-a0a1c91f2f: the bundle's hash skips .git, and the copy wrote it into the checkout's own."""
+@pytest.mark.parametrize("entry", [".git/info/planted", ".git/hooks/pre-commit", "argus-good/.git/config",
+                                   "argus-good/.GIT/planted"])
+def test_publish_refuses_git_metadata_in_a_bundle_before_touching_the_checkout(
+        wiki: Path, tmp_path: Path, entry: str) -> None:
     from wiki import publish as pub
 
     deny = wiki.parent / "deny.txt"
     public.export(wiki, denylist_path=deny, visibility=VIS.get)
     planted = wiki / "wiki_public" / entry
     planted.parent.mkdir(parents=True)
-    planted.write_text("planted\n", encoding="utf-8")
+    planted.write_text("planted\n")
     co = tmp_path / "co"
-    with pytest.raises(RuntimeError, match="is git metadata"):
+    with pytest.raises(RuntimeError, match="git metadata"):
         pub.publish(wiki / "wiki_public", repo=_bare(tmp_path), checkout=co, denylist_path=deny, visibility=VIS.get)
     assert not co.exists()
 
@@ -533,6 +562,13 @@ def test_publish_tolerates_a_null_generated_at(wiki: Path, tmp_path: Path) -> No
     (b / "manifest.json").write_text(json.dumps(m))
     res = pub.publish(b, repo=_bare(tmp_path), checkout=tmp_path / "co", denylist_path=deny, visibility=VIS.get)
     assert res["changed"] and res["commit"] and res["repos"] == ["argus-good"]
+
+
+def test_a_denylist_saved_with_a_byte_order_mark_keeps_its_first_term(tmp_path: Path) -> None:
+    path = tmp_path / "deny.txt"
+    path.write_text("secretbox\nsecond\n", encoding="utf-8-sig")
+    terms = public.load_denylist(path)
+    assert terms == ["secretbox", "second"] and public.gate("runs on secretbox", terms, []) == ("deny-listed term", "secretbox")
 
 
 @pytest.mark.parametrize("content", ["", "\n\n", "# only comments\n   # and blanks\n"])

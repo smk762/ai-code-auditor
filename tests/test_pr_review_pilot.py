@@ -190,6 +190,39 @@ def test_run_reviews_squash_merged_prs_and_skips_those_without_a_head(tmp_path, 
     assert "mirror" not in skipped[0]["reason"] and "clone" in skipped[0]["reason"]
 
 
+def test_run_gives_each_review_a_tree_without_the_last_ones_files(tmp_path, monkeypatch):
+    import argparse
+    import json
+
+    from auditor import pack_loop
+
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    _git(mirror, "init", "-q", "-b", "dev")
+    (mirror / ".gitignore").write_text("*.log\n")
+    _git(mirror, "add", ".gitignore")
+    _git(mirror, "commit", "-q", "-m", "base")
+    head = _git(mirror, "rev-parse", "HEAD")
+    out = tmp_path / "out"
+    out.mkdir()
+    pr = {"title": "t", "mergedAt": "2026-12-01T00:00:00Z", "merge": head, "head": head, "additions": 1, "oracle": []}
+    (out / "plan.json").write_text(json.dumps({"prs": [{**pr, "number": 1}, {**pr, "number": 2}]}))
+    seen = []
+
+    def review(binary, prompt, cwd, **kw):
+        seen.append(sorted(p.name for p in Path(cwd).iterdir() if p.name != ".git"))
+        (Path(cwd) / "notes.md").write_text("findings\n")
+        (Path(cwd) / "run.log").write_text("output\n")
+        return {}
+
+    monkeypatch.setattr(pack_loop, "run_session", review)
+    monkeypatch.setattr(pack_loop, "session_tokens", lambda res: 0)
+    args = argparse.Namespace(out=str(out), level="high", limit=0, model="m", billing="plan", cap=1.0,
+                              dry_run=False, mirror=str(mirror), binary="claude", timeout_s=1)
+    assert pilot.cmd_run(args) == 0
+    assert seen == [[".gitignore"], [".gitignore"]]
+
+
 def test_run_fetches_a_recorded_head_the_clone_lacks_and_records_skips(tmp_path, monkeypatch, capsys):
     """A squash-merged head is not in the mirror clone. Fetch ``refs/pull/<n>/head`` when it is that head;
     a pull ref that is missing or points elsewhere is a recorded skip, not a review of the wrong commit."""

@@ -321,9 +321,10 @@ def test_a_uv_env_keeps_no_uv_cache_in_the_cache_dir(tmp_path, runs, monkeypatch
 def test_one_env_serves_a_project_whatever_its_directory_is_called(tmp_path, runs, monkeypatch) -> None:
     """A readiness check exports a commit to ``tree`` and a validation to ``repo``: one env, built once."""
     monkeypatch.setattr(validator, "_interpreter_starts", lambda python: True)
+    before = len(runs)
     envs = [validator.ensure_test_venv(_project(tmp_path / name, "httpx==0.27.0"), tmp_path / "cache")[0]
             for name in ("tree", "repo")]
-    built = len(runs)
-    assert envs[0] is not None and envs[0] == envs[1] and built
-    validator.ensure_test_venv(_project(tmp_path / "other", "httpx==0.28.0"), tmp_path / "cache")
-    assert len(runs) > built  # other dependencies are another env
+    built = len(runs) - before
+    assert envs[0] is not None and envs[0] == envs[1] and built == 1  # one build, for both directory names
+    other = validator.ensure_test_venv(_project(tmp_path / "other", "httpx==0.28.0"), tmp_path / "cache")[0]
+    assert other is not None and other != envs[0] and len(runs) == before + built + 1  # other deps: another env

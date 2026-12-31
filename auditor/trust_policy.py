@@ -271,12 +271,14 @@ def _tokens() -> dict[str, Any]:
         "max_scope_by_model": [{"model": m, "max_scope": s,
                                 "source": f"{_limits_files()}: tokens.max_scope_by_model"}
                                for m, s in sorted(limits.max_scope_by_model().items())],
-        "unlisted_model": f"A model not listed may hold any scope (up to {agent_tokens.SCOPES[-1]}).",
+        "unlisted_model": f"A model not listed, or an agent's tool with no model, may hold at most "
+                          f"{agent_tokens.UNLISTED_MODEL_SCOPE}.",
     }
 
 
 def _limits_files() -> str:
-    """The limits files read, relative to the working directory where they are under it."""
+    """The limits files that can set a token scope (the host's spend file can't), relative to the working directory
+    where they are under it."""
     from auditor import limits
 
     def rel(p: Path) -> str:
@@ -285,7 +287,7 @@ def _limits_files() -> str:
         except ValueError:
             return str(p)
 
-    return " + ".join(rel(p) for p in limits.paths())
+    return " + ".join(rel(p) for p in limits.paths() if p != limits.local_path())
 
 
 def _routed_rules(row: Callable[[str, tuple[str, ...], str, str], dict[str, Any]]) -> list[dict[str, Any]]:

@@ -22,9 +22,13 @@ import yaml
 
 from auditor import fsutil, pr_labels
 
-HOLDS = frozenset({pr_labels.NEEDS_HUMAN, pr_labels.HUMAN_ONLY, pr_labels.TEST_FAILING})  # put on after the approval
-PARKED = frozenset({pr_labels.WAITING_FOR_PR, pr_labels.BLOCKED_BY_DEV})  # whenever put on, until they are off
-NOT_BY_RANK = HOLDS | PARKED
+HOLDS = frozenset({pr_labels.NEEDS_HUMAN, pr_labels.HUMAN_ONLY, pr_labels.TEST_FAILING})
+PARKED = frozenset({pr_labels.WAITING_FOR_PR, pr_labels.BLOCKED_BY_DEV})
+NOT_BY_RANK = HOLDS | PARKED  # the route asks for the evidence itself
+UNPROVEN = pr_labels.EVIDENCE_REASONS | {pr_labels.NEEDS_EVIDENCE, pr_labels.LEGACY_EVIDENCE, pr_labels.SWEEP_FAILED}
+# On a PR when a person approves it, one of these turns the approval down; put on later, it makes the PR wait.
+# Not the touches-* labels: they say what a PR changes, and stay on once a person took needs-human off.
+BLOCKING = NOT_BY_RANK | UNPROVEN
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "landing_queue.yaml"
 ENTRIES_NAME, ENTRIES_LOCK = "landing_by_rank.json", "landing_by_rank.lock"
 KEEP_LEFT = timedelta(days=30)

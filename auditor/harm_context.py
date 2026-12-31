@@ -180,7 +180,9 @@ def named(message: str, number: int, slug: str = "") -> str:
     """The paragraphs of *message* that name PR *number*, as the matcher reads a reference."""
     if not number:
         return ""
-    ref = re.compile(rf"(?<![\w/])(?:{re.escape(slug)})?#{number}\b")
+    # a slug must start at a boundary too: "some-org/repo#12" is another repo's PR, not org/repo's
+    lead = r"(?<![\w/.-])" if slug else r"(?<![\w/])"
+    ref = re.compile(rf"{lead}(?:{re.escape(slug)})?#{number}\b")
     paras = [p.strip() for p in re.split(r"\n\s*\n", message.replace("\r\n", "\n"))]
     return "\n\n".join(p for p in paras if ref.search(p))
 

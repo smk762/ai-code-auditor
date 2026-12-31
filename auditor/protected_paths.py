@@ -45,7 +45,7 @@ MERGE_POLICY: tuple[str, ...] = (
     "auditor/repo_readiness.py", "auditor/agent_tokens.py", "auditor/github_auth.py", "auditor/merge_app.py",
     "auditor/merge_enforcement.py",
     # whether CI is green on a head, and the one check in that rollup this repo decides itself, with how it counts a PR's
-    # size (the floor it compares with is in config/limits.yaml, which isn't held)
+    # size (the floor it compares with is in config/limits.yaml, held below)
     "auditor/check_runs.py", "auditor/pre_merge_review.py", "auditor/diff_size.py",
     # which host the merge credential is sent to, first and after a redirect; pr_intel's github_graphql sends it to read
     # the CI rollup and a person's holds
@@ -94,6 +94,8 @@ MERGE_POLICY: tuple[str, ...] = (
     "auditor/change_kinds.py", "auditor/finding_match.py",
     # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
     "config/models.yaml", "auditor/model_registry.py",
+    # the highest token scope each model may hold (tokens.max_scope_by_model). A host's spend caps are not in it
+    "config/limits.yaml",
     # centralized agent registry & germline routing policy (#2265, Weismann Barrier) and its loader
     "agents.yaml", "*/agents.yaml", "routing.yaml", "*/routing.yaml", "auditor/agents_config.py",
     # a person's harm labels move ranks (#546): the module and its store

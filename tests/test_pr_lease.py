@@ -55,3 +55,10 @@ def test_a_naive_until_is_held_as_utc_and_does_not_crash(tmp_path: Path) -> None
     _write(tmp_path, "not-a-timestamp")
     assert pr_lease.leases(tmp_path, now=NOW) == {}
     assert pr_lease.claim(tmp_path, URL, OTHER, now=NOW)["agent"] == OTHER
+
+
+def test_release_with_a_non_ascii_token_answers_false_and_keeps_the_lease(tmp_path: Path) -> None:
+    """A release can't match a token that isn't ASCII (tokens are ASCII), so it answers False, not a TypeError."""
+    _write(tmp_path, "2026-12-17T13:00:00+00:00")
+    assert pr_lease.release(tmp_path, URL, HELD_BY, "tökén-ü") is False
+    assert URL in pr_lease.leases(tmp_path, now=NOW)

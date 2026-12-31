@@ -854,6 +854,7 @@ def test_a_reusable_nightly_reads_the_same_with_a_mirror(tmp_path: Path) -> None
     ("echo start; ./run.sh | tee walk.log", "demo/bombadil", True),
     ("bash -euo pipefail -c 'cd demo && ./bombadil/run.sh'", "", True),
     ("npm ci \\\n  && ./run.sh", "demo/bombadil", True),
+    ("cat <(./run.sh)", "demo/bombadil", True),
     ("echo 'npm ci && ./run.sh'", "demo/bombadil", False),
     ("echo hi > ./run.sh", "demo/bombadil", False),
     ("run.sh", "demo/bombadil", False),  # looked up on PATH, not here
@@ -1024,3 +1025,32 @@ def test_a_failed_run_whose_artifact_says_too_little_is_skipped_with_the_reason(
     result = _night(_script_mirror(tmp_path), artifact, tmp_path)
     assert result["findings"] == [] and result["packs"] == [] and result["cleared"] == []
     assert [reason in row["reason"] for row in result["skipped"]] == [True]
+
+
+NEGATED_UPLOAD = """\
+name: nightly
+on:
+  schedule:
+    - cron: "0 3 * * *"
+jobs:
+  walk:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make lint
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lint-output
+          path: |
+            build/**
+            !bombadil/**
+"""
+
+
+def test_an_upload_that_excludes_bombadil_is_not_a_bombadil_nightly(tmp_path: Path) -> None:
+    """A negated path (``!bombadil/**``) excludes the mention, so the workflow is not a Bombadil nightly."""
+    root = tmp_path / "repo"
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / ".github" / "workflows" / "nightly.yml").write_text(NEGATED_UPLOAD)
+    unreadable: list[str] = []
+    assert discover(root, unreadable) == []
+    assert unreadable == []
