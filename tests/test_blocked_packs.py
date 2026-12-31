@@ -369,9 +369,15 @@ def test_a_move_never_gives_a_finding_more_readers(suite, monkeypatch, seen: dic
     if moves:
         assert _move(suite)["status"] == "wontfix"
         return
+
+    def packs() -> dict[str, bytes]:
+        return {str(p.relative_to(out)): p.read_bytes() for p in (out / "agent_packs").rglob("pack-*.y*ml")}
+
+    before = packs()
+    assert len(before) == 2
     with pytest.raises(pack_move.MoveRefused, match="more readers"):
         _move(suite)
-    assert _status(out, "pack-one") == "open" and len(list((out / "agent_packs").rglob("pack-*.y*ml"))) <= 2
+    assert packs() == before and _status(out, "pack-one") == "open"
 
 
 @pytest.mark.parametrize("titles, lines, path", [
