@@ -422,12 +422,6 @@
   },
   {
    "rule": "unbounded-read",
-   "path": "auditor/merge_bot.py",
-   "text": "got = json.loads(r.read().decode(\"utf-8\", \"replace\"))",
-   "count": 1
-  },
-  {
-   "rule": "unbounded-read",
    "path": "auditor/pack_loop.py",
    "text": "return json.loads(r.read().decode() or \"{}\")",
    "count": 1

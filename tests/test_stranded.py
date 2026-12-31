@@ -341,6 +341,10 @@ def test_commits_this_session_made_on_dev_itself_block(repo: Path, tmp_path: Pat
     "git status\ncd /srv/other\ngit commit -qm there",
     "set -e\n  cd /srv/other\n  git commit -qm there",
     "(cd /srv/other && git commit -qm there)",
+    "pushd /srv/other && git commit -qm there",
+    "git --git-dir=/srv/other/.git commit -qm there && echo 'git commit'",
+    "git --work-tree /srv/other add . && git commit -qm there",
+    "git -c core.quotePath=false -C ../other commit -qm there && echo 'git commit'",
 ])
 def test_a_commit_after_a_later_cd_was_not_made_here(repo: Path, tmp_path: Path, command: str) -> None:
     _commit(repo, "someone-elses.py")
