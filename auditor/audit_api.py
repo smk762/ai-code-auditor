@@ -1078,7 +1078,8 @@ def cancel_run(run_id: str) -> JSONResponse:
         raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
     if row["status"] == "cancelled":
         out = _db_get_run(run_id)
-        assert out is not None
+        if out is None:
+            raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
         return JSONResponse(out)
     if row["status"] not in ("pending", "running"):
         raise HTTPException(
@@ -1096,7 +1097,8 @@ def cancel_run(run_id: str) -> JSONResponse:
         proc.terminate()
 
     out = _db_get_run(run_id)
-    assert out is not None
+    if out is None:
+        raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
     return JSONResponse(out)
 
 
@@ -1189,13 +1191,25 @@ def get_report(run_id: str) -> str:
     on_disk = [p for p in (out / n for n in names) if p.is_file()]
     if not on_disk:
         raise HTTPException(status_code=404, detail="No markdown reports found.")
-    md_files = [p for p in on_disk if oldest <= p.stat().st_mtime <= newest]
-    if not md_files:
-        raise gone
-
     sections: list[str] = []
-    for f in md_files:
-        sections.append(f"<!-- {f.name} -->\n\n{f.read_text(encoding='utf-8')}")
+    for f in on_disk:
+        try:
+            before = f.stat()
+            if not (oldest <= before.st_mtime <= newest):
+                continue
+            text = f.read_text(encoding="utf-8", errors="replace")
+            after = f.stat()
+        except FileNotFoundError:
+            continue
+        if (
+            before.st_mtime_ns != after.st_mtime_ns
+            or before.st_size != after.st_size
+            or not (oldest <= after.st_mtime <= newest)
+        ):
+            continue
+        sections.append(f"<!-- {f.name} -->\n\n{text}")
+    if not sections:
+        raise gone
 
     return "\n\n---\n\n".join(sections)
 
@@ -2067,7 +2081,7 @@ def get_action_summary_json(group_by: str = "action_type,model,tier", agent: str
     """The action record grouped (default by action type, model and tier): count, success share, total and mean
     backed USD, tokens. Same as ``/audit/actions/records.json?group_by=``."""
     return get_action_records_json(agent=agent, model=model, tier=tier, action_type=action_type, repo=repo,
-                                   since=since, until=until, group_by=group_by or "action_type")
+                                   since=since, until=until, group_by=group_by or "action_type,model,tier")
 
 
 @app.post("/audit/actions/refresh", dependencies=[Depends(_require_mutating_auth)])
@@ -2528,12 +2542,25 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
         )
 
     if not diff_text.strip():
+        from conductor.publish import public_base_url
+
+        now = datetime.now(timezone.utc)
+        diff_run_id = f"diff-{request.repo}-{now.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
         return JSONResponse({
             "repo": request.repo,
+            "run_id": diff_run_id,
+            "audited": True,
+            "status": "audited",
+            "unreviewed_files": [],
             "files_changed": 0,
             "files_affected": 0,
+            "directly_changed": [],
+            "transitively_affected": [],
             "units_analyzed": 0,
             "findings": [],
+            "agent_packs": [],
+            "packs_url": f"{public_base_url()}/audit/packs?repo={request.repo}",
+            "generated_at": now.isoformat(),
             "message": "Diff is empty — nothing to audit.",
         })
 
@@ -2697,7 +2724,7 @@ class _ValidatePatchRequest(BaseModel):
     patch: str
     # seconds per test run; unset or above it, validate.test_timeout_s (config/limits.yaml, 1200). A timeout leaves a
     # PR labelled awaiting-evidence (house rules §2), and repeated ones on a commit open the timeout circuit
-    timeout_s: int | None = None
+    timeout_s: int | None = Field(default=None, ge=1)
     pack_id: str | None = None  # when set and validation passes with evidence, the pack is marked resolved
     # more packs one patch fixes: the suite runs once and each pack is judged on its own evidence
     pack_ids: list[str] = Field(default_factory=list, max_length=MAX_PACKS_PER_VALIDATION)
@@ -2720,6 +2747,13 @@ class _ValidatePatchRequest(BaseModel):
                 if isinstance(data.get(key), bare) and len(ids) == 1:
                     data = {**data, key: {next(iter(ids)): data[key]}}
         return data
+
+    @model_validator(mode="after")
+    def _check_pack_cap(self) -> "_ValidatePatchRequest":
+        total = len(_request_pack_ids(self))
+        if total > MAX_PACKS_PER_VALIDATION:
+            raise ValueError(f"at most {MAX_PACKS_PER_VALIDATION} distinct packs per validation (got {total})")
+        return self
 
     # classify changes as equivalent / behaviour change / "trust me" (None: AI_AUDIT_VALIDATE_SEMANTIC)
     semantic_check: bool | None = None
@@ -3020,16 +3054,17 @@ def _judge_evidence(
         note = f"validate_patch passed (repo={request.repo}, tool={tool}, evidence={d.kind})"
     else:
         note = f"validate_patch passed, unverified (repo={request.repo}, tool={tool}): {d.reason}"
-    if pack.get("kind") == "extraction":
-        # One PR of several (the shared function, then one per consumer): the pack closes when the
-        # nightly sync finds no copy left on dev (auditor.extraction.sync_packs), not on a first pass.
-        status = "in_progress"
-        note = f"{note}; extraction stays in progress until no copy is left on dev"
-    elif pack.get("kind") == "readiness":
-        # A readiness pack (#545) is done when its check passes on dev, which only the nightly readiness run
-        # sees (auditor.readiness_packs.sync_packs): CI green, or a workflow that runs, can't be shown by a patch.
-        status = "in_progress"
-        note = f"{note}; readiness stays in progress until its check passes on dev"
+    if status != "obsolete":
+        if pack.get("kind") == "extraction":
+            # One PR of several (the shared function, then one per consumer): the pack closes when the
+            # nightly sync finds no copy left on dev (auditor.extraction.sync_packs), not on a first pass.
+            status = "in_progress"
+            note = f"{note}; extraction stays in progress until no copy is left on dev"
+        elif pack.get("kind") == "readiness":
+            # A readiness pack (#545) is done when its check passes on dev, which only the nightly readiness run
+            # sees (auditor.readiness_packs.sync_packs): CI green, or a workflow that runs, can't be shown by a patch.
+            status = "in_progress"
+            note = f"{note}; readiness stays in progress until its check passes on dev"
     had = pack.get("status")
     if request.replay or action_log.caller().startswith("job:"):
         # The nightly sweeper and the merge bot replay a PR's diff without the waiver or pack_tests its agent sent:
@@ -3371,18 +3406,18 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         raise HTTPException(status_code=400, detail=f"Cannot resolve repo path: {exc}") from exc
 
     timeout_s = max(10, min(request.timeout_s or test_timeout_s(), test_timeout_s()))
-    tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
     patch_applied = False
     patch_error = ""
-    from auditor import merge_trust, netns, readiness_shown
+    from auditor import merge_trust, netns, readiness_shown, tripwire
 
-    # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
-    net_scope = netns.set_scope(request.repo, tmp_root)
-    from auditor import tripwire
-
+    tmp_root: Path | None = None
+    net_scope = None
     wire_token = None
     python_token = None
     try:
+        tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
+        # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
+        net_scope = netns.set_scope(request.repo, tmp_root)
         # Decoy credentials in every child's HOME, and every child's output screened for them (#356).
         wire = tripwire.arm(tmp_root / "home")
         wire_token = tripwire.set_active(wire)
@@ -3722,8 +3757,10 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             reset_requested_python(python_token)
         if wire_token is not None:
             tripwire.reset_active(wire_token)
-        netns.reset_scope(net_scope)
-        shutil.rmtree(tmp_root, ignore_errors=True)
+        if net_scope is not None:
+            netns.reset_scope(net_scope)
+        if tmp_root is not None:
+            shutil.rmtree(tmp_root, ignore_errors=True)
 
 
 # ── Repo status + raw diff endpoints ─────────────────────────────────────────
