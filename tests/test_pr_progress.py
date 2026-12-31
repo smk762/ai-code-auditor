@@ -23,6 +23,8 @@ from auditor import (
     unblock,
 )
 
+pytestmark = pytest.mark.usefixtures("crew_since_2026_12_19")
+
 NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)  # inside the standing agent's term
 SLUG = "o/demo"
 RED = {"state": "OPEN", "headRefName": "fix/x",
