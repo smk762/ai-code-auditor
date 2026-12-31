@@ -1187,6 +1187,10 @@ def _requirements_file_pinned(tree: Tree, path: str, seen: set[str] | None = Non
     return _requirements_pinned(tree.text(path), include)
 
 
+# How a lock says "this package is the directory …": uv's source keys, poetry's ``url``, pdm's and Pipfile's ``path``.
+_LOCK_PATH_KEY = r"""(?<![\w-])(?:editable|virtual|directory|path|url)["']?\s*[:=]\s*"""
+
+
 def check_deps_pinned(tree: Tree, ctx: Ctx) -> Result:
     files = _own(tree.files)
     dirs_with = lambda names: {str(PurePosixPath(f).parent) for f in files if PurePosixPath(f).name in names}
@@ -1195,18 +1199,34 @@ def check_deps_pinned(tree: Tree, ctx: Ctx) -> Result:
         p = PurePosixPath(d)
         return any(str(q) in locks for q in (p, *p.parents))
 
-    py_locks, node_locks = dirs_with(_PY_LOCKS), dirs_with(_NODE_LOCKS)
+    def py_locked(d: str) -> bool:
+        """A Python lock beside *d*'s manifest, or one above it that has *d* as a path: a workspace member or a path
+        dependency. Any other lock above holds what another project installs, even one that uses *d*'s name for a
+        package, an extra or a group. Raises :class:`Unreadable` when only an unread lock might name it."""
+        p, unread = PurePosixPath(d), None
+        for q in (p, *p.parents):
+            for f in (str(q / name) for name in _PY_LOCKS if tree.has(str(q / name))):
+                if q == p:
+                    return True
+                try:
+                    if re.search(_LOCK_PATH_KEY + rf"""["'](?:\./)?{re.escape(str(p.relative_to(q)))}/?["']""", tree.text(f)):
+                        return True
+                except Unreadable as exc:
+                    unread = unread or exc
+        if unread:
+            raise unread
+        return False
+
+    node_locks = dirs_with(_NODE_LOCKS)
     py_projects = dirs_with({"pyproject.toml", "setup.py", "setup.cfg"}) | {str(PurePosixPath(f).parent)
                                                                              for f in files if _REQ_RE.search(f)}
     node_projects = dirs_with({"package.json"})
     unpinned, unread, n = [], [], 0
     for d in sorted(py_projects):
         n += 1
-        if locked(d, py_locks):
-            continue
         reqs = [f for f in files if _REQ_RE.search(f) and str(PurePosixPath(f).parent) == d]
         try:
-            pinned = bool(reqs) and all(_requirements_file_pinned(tree, r) for r in reqs)
+            pinned = bool(reqs) and all(_requirements_file_pinned(tree, r) for r in reqs) or py_locked(d)
         except Unreadable as exc:
             unread.append(str(exc))
             continue

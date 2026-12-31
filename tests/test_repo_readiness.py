@@ -695,6 +695,45 @@ def test_each_terraform_root_needs_its_own_lock(files: dict, status: str) -> Non
     assert r.status == status, r.detail
 
 
+@pytest.mark.parametrize("lock, status", [
+    ({"uv.lock": '[[package]]\nname = "demo"\nsource = { editable = "." }\n'}, FAIL),   # the root's own packages
+    ({"uv.lock": '[[package]]\nname = "fn"\nsource = { editable = "deploy/fn" }\n'}, PASS),   # a workspace member
+    ({"pdm.lock": '[[package]]\nname = "fn"\npath = "./deploy/fn"\n'}, PASS),
+    ({"uv.lock": '[[package]]\nname = "x"\nsource = { editable = "deploy/fn2" }\n'}, FAIL),
+    ({"uv.lock": "", "deploy/fn/uv.lock": ""}, PASS),
+    ({"uv.lock": None}, UNKNOWN),   # can't be read, so it can't be said whether it names the project
+])
+def test_a_python_lock_above_a_project_covers_only_what_it_names(lock: dict, status: str) -> None:
+    files = {"pyproject.toml": "", "uv.lock": "", "deploy/fn/requirements.txt": "functions-framework>=3.8,<4\n", **lock}
+    r = rr.check_deps_pinned(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == status, r.detail
+    pinned = {**files, "deploy/fn/requirements.txt": "functions-framework==3.8.0\n"}
+    if status == FAIL:
+        assert "deploy/fn/ (python)" in r.detail
+        assert rr.check_deps_pinned(DictTree(pinned), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY)).status == PASS
+
+
+@pytest.mark.parametrize("lock", [
+    '[package.metadata]\nprovides-extras = ["docs"]\n',
+    '[[package]]\nname = "docs"\nsource = { registry = "https://pypi.org/simple" }\n',
+    '[[package]]\nname = "x"\ngroups = ["main", "docs"]\n',
+])
+def test_a_lock_that_uses_a_folders_name_for_something_else_does_not_cover_it(lock: str) -> None:
+    files = {"pyproject.toml": "", "uv.lock": lock, "docs/requirements.txt": "sphinx>=7\n"}
+    r = rr.check_deps_pinned(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == FAIL and "docs/ (python)" in r.detail
+
+
+@pytest.mark.parametrize("files", [
+    {"fn/requirements.txt": "a==1\n"},
+    {"fn/requirements.txt": "a>=1\n", "poetry.lock": '[package.source]\ntype = "directory"\nurl = "fn"\n'},
+])
+def test_an_unread_lock_above_does_not_hide_that_a_project_is_pinned(files: dict) -> None:
+    files = {"pyproject.toml": "", "uv.lock": None, **files}
+    r = rr.check_deps_pinned(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == PASS, r.detail
+
+
 # ── false failures fixed before they open packs (#545) ───────────────────────
 
 def test_ruff_run_by_ci_with_no_config_file_is_a_linter() -> None:
