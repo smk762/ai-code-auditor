@@ -107,6 +107,20 @@ def test_the_cli_list_names_the_file_to_fix_and_quotes_none_of_it(content: bytes
     assert str(agent_tokens.path()) in str(refused.value) and "oops-secret" not in str(refused.value)
 
 
+def test_a_broken_store_takes_an_auth_code_sent_in_both_headers(api: TestClient, monkeypatch) -> None:
+    """The web app sends what a person typed as X-API-Token and as X-Auth-Code: an auth code is no agent's token."""
+    monkeypatch.setenv("AI_AUDIT_AUTH_MODE", "true")
+    monkeypatch.setenv("AI_AUDIT_AUTH_CODE", "the-code")
+    _break_store(BROKEN["an entry"])
+    both = {"X-API-Token": "the-code", "X-Auth-Code": "the-code"}
+    assert api.post("/audit/usage/credit", json={}, headers=both).status_code == 422  # past auth, no body
+    assert api.get("/audit/work/unblock", headers=both).status_code == 200
+    # the code opens nothing from the token's header alone, and with auth mode off it is no credential
+    assert api.post("/audit/usage/credit", json={}, headers=_h("the-code")).status_code == 401
+    monkeypatch.setenv("AI_AUDIT_AUTH_MODE", "false")
+    assert api.post("/audit/usage/credit", json={}, headers=both).status_code == 401
+
+
 def test_a_shared_token_the_store_also_holds_is_still_an_agents(api: TestClient, monkeypatch) -> None:
     both = agent_tokens.add(OPUS, "work")
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", both)

@@ -316,10 +316,25 @@ def _when(v: Any) -> datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
+def _is_persons(h: str) -> bool:
+    """Whether *h* is the digest of a person's own secret: the shared token or, with auth mode on, the auth code, which
+    the web app sends as ``X-API-Token`` too. It says only "no agent's token": the caller still checks the credential."""
+    from auditor.config import CONFIG_ERRORS, load_ecosystem_config
+
+    held = [os.getenv("AI_AUDIT_API_TOKEN", "")]
+    try:
+        cfg = load_ecosystem_config()
+        if cfg.auth_mode:
+            held.append(os.getenv(cfg.auth_code_env or "AI_AUDIT_AUTH_CODE", ""))
+    except CONFIG_ERRORS as exc:  # the shared token still counts
+        logger.warning("agent tokens: no auth code read, the config is unreadable: %s", type(exc).__name__)
+    return any(s.strip() and secrets.compare_digest(h, digest(s)) for s in held)
+
+
 def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
     """The grant for *token*, None when it is no agent token. Raises TokenRefused when it is one that may not
-    act at all (revoked or expired), and StoreUnreadable for any token but the shared one when the store can't be
-    read: a broken store refuses agents, not the person who has to fix it."""
+    act at all (revoked or expired), and StoreUnreadable for any token but a person's (:func:`_is_persons`) when the
+    store can't be read: a broken store refuses agents, not the person who has to fix it."""
     if not token or not token.strip():
         return None
     h = digest(token)
@@ -329,8 +344,7 @@ def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
     try:
         rows = _load()
     except StoreUnreadable:
-        shared = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
-        if shared and secrets.compare_digest(h, digest(shared)):
+        if _is_persons(h):
             return None
         raise
     for row in rows:
