@@ -132,7 +132,9 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
                 _rekey(new, twin)
             if standing(keeper) in gone:
                 write_pack(new, output_dir)
-                upsert_index_entries(output_dir, [new], public_base_url=public_base_url)
+        # Also when the pack was there already: a move that stopped before this line left it off every list
+        upsert_index_entries(output_dir, [AgentCodingPack.from_dict(load_pack(output_dir, keeper) or {}, fallback_id=keeper)],
+                             public_base_url=public_base_url)
         updated = update_pack_status(
             output_dir, pack_id, "wontfix", f"Duplicate of {keeper}: the fix lives in {owner_repo}. {reason}",
             expect=MOVABLE, public_base_url=public_base_url)

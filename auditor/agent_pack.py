@@ -2023,6 +2023,7 @@ def dedupe_packs(
     wontfix pack. Returns ``[{id, duplicate_of, title, keeper_status}]``.
     """
     entries = list(rebuild_index(output_dir, public_base_url=public_base_url).get("packs") or [])
+    links = {str(e.get("id")): str(e.get("duplicate_of") or "") for e in entries}
     dupes: list[dict[str, Any]] = []
     for group in _merge_targets(entries).values():
         group = sorted(group, key=lambda e: str(e.get("detected_at") or ""), reverse=True)
@@ -2032,6 +2033,10 @@ def dedupe_packs(
             best, best_score = None, 0.0
             for k in keepers:
                 if str(k.get("run_id") or "") == str(e.get("run_id") or ""):
+                    continue
+                # A pack moved to another repo and back is a duplicate of a duplicate of this one: closing this one
+                # as the first's would leave the finding on nobody's list
+                if _keeper_problem(str(e["id"]), str(k["id"]), links.__contains__, lambda i: links.get(i, "")):
                     continue
                 sc = reworded_score(str(e.get("title") or ""), str(k.get("title") or ""), e.get("line"), k.get("line"))
                 if sc > best_score:
