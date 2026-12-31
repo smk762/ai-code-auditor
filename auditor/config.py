@@ -92,6 +92,12 @@ def _bool_env(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _env_or(name: str, default: Any) -> str:
+    """The environment variable *name*, or *default* when it is unset or blank: a line left empty in ``.env`` means
+    "not set", never the current directory, no URL or no collection."""
+    return (os.getenv(name) or "").strip() or str(default)
+
+
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 
@@ -166,20 +172,20 @@ def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
         raise ValueError(f"{path} must define at least one enabled repository in repos[].")
     return EcosystemConfig(
         repos=enabled,
-        output_dir=os.getenv("AI_AUDIT_OUTPUT_DIR", _opt(raw, "output_dir", "reports")),
-        embedding_index_path=os.getenv("AI_AUDIT_EMBEDDING_INDEX_PATH", _opt(raw, "embedding_index_path", "index/code_embeddings.faiss")),
-        architecture_memory_path=os.getenv(
-            "AI_AUDIT_ARCH_MEMORY_PATH",
-            _opt(raw, "architecture_memory_path", "memory/architecture_memory.md"),
-        ),
+        output_dir=_env_or("AI_AUDIT_OUTPUT_DIR", _opt(raw, "output_dir", "reports")),
+        embedding_index_path=_env_or("AI_AUDIT_EMBEDDING_INDEX_PATH",
+                                     _opt(raw, "embedding_index_path", "index/code_embeddings.faiss")),
+        architecture_memory_path=_env_or("AI_AUDIT_ARCH_MEMORY_PATH",
+                                         _opt(raw, "architecture_memory_path", "memory/architecture_memory.md")),
         # Off unless configured, by design: the API's mutating endpoints are gated by
         # AI_AUDIT_API_TOKEN (``_require_mutating_auth``) and the CLI/timers run locally on the host.
         auth_mode=_bool_env("AI_AUDIT_AUTH_MODE", _yaml_bool(raw.get("auth_mode"), "auth_mode", False)),
-        auth_code_env=os.getenv("AI_AUDIT_AUTH_CODE_ENV", _opt(raw, "auth_code_env", "AI_AUDIT_AUTH_CODE")),
-        log_level=str(os.getenv("AI_AUDIT_LOG_LEVEL", _opt(raw, "log_level", "INFO"))).upper(),
+        auth_code_env=_env_or("AI_AUDIT_AUTH_CODE_ENV", _opt(raw, "auth_code_env", "AI_AUDIT_AUTH_CODE")),
+        log_level=_env_or("AI_AUDIT_LOG_LEVEL", _opt(raw, "log_level", "INFO")).upper(),
+        # Blank here is a choice (no log file), so it does override the YAML.
         log_file_path=str(os.getenv("AI_AUDIT_LOG_FILE_PATH", _opt(raw, "log_file_path", ""))),
-        rag_collection=str(os.getenv("AI_AUDIT_RAG_COLLECTION", _opt(raw, "rag_collection", "audit_docs"))),
-        rag_ingest_url=str(os.getenv("AI_AUDIT_RAG_INGEST_URL", _opt(raw, "rag_ingest_url", "http://127.0.0.1:9050/ingest"))),
+        rag_collection=_env_or("AI_AUDIT_RAG_COLLECTION", _opt(raw, "rag_collection", "audit_docs")),
+        rag_ingest_url=_env_or("AI_AUDIT_RAG_INGEST_URL", _opt(raw, "rag_ingest_url", "http://127.0.0.1:9050/ingest")),
     )
 
 
@@ -200,6 +206,8 @@ def approved_rules(path: str | Path | None = None) -> list[dict[str, Any]]:
     kept = []
     for r in rules:
         if not isinstance(r, dict):
+            logging.getLogger(__name__).warning("%s: ignoring an approved rule that is not a mapping, so it checks "
+                                                "nothing: %.200r", path or approved_rules_path(), r)
             continue
         if "forbid" not in r and any(k in r for k in ("required_imports", "forbidden_patterns")):
             # what the old approve-extraction wrote: never evaluated, so it checked nothing
