@@ -361,3 +361,33 @@ def test_a_move_never_gives_a_finding_more_readers(suite, monkeypatch, seen: dic
     with pytest.raises(pack_move.MoveRefused, match="more readers"):
         _move(suite)
     assert _status(out, "pack-one") == "open" and len(list((out / "agent_packs").rglob("pack-*.y*ml"))) <= 2
+
+
+@pytest.mark.parametrize("titles, lines, path", [
+    (("Scanner reports locked pymongo 4.9.2 affected by a CVE", "Scanner reports locked strawberry 0.316.0 affected by a CVE"),
+     (0, 0), ""),
+    (("Draft images are readable without a token", "Draft images are written without a token"), (2, 2), "src/server.py:2"),
+    (("python.lang.security.unsafe-load", "python.lang.security.unsafe-load"), (1, 3), "src/server.py:{}"),
+    (("python.lang.security.unsafe-load", "python.lang.security.unsafe-load"), (0, 0), "src/server.py"),
+])
+def test_two_findings_moved_to_one_place_stay_two_packs(suite, titles, lines, path: str) -> None:
+    """A scan's dedupe takes a third of the title's words for a rewording: a move by it lost the second finding."""
+    out, _ = suite
+    for pid, title in zip(("pack-one", "pack-two"), titles, strict=True):
+        write_pack(_mk_pack(pid, repo="argus-assay", kind="diff_audit", title=title), out)
+    rebuild_index(out)
+    got = [_move(suite, pid, path=path.format(line)) for pid, line in zip(("pack-one", "pack-two"), lines, strict=True)]
+    assert got[0]["moved_to"] != got[1]["moved_to"] and not got[1]["existing"]
+    assert work.queue(out, "argus-mint")["total"] == 2
+
+
+@pytest.mark.parametrize("kind, there, expires", [("security", "security", False), ("ask", "ask", False),
+                                                  ("nightly", "diff_audit", True), ("diff_audit", "diff_audit", True)])
+def test_a_pack_that_never_expires_still_never_does_once_moved(suite, kind: str, there: str, expires: bool) -> None:
+    out, _ = suite
+    write_pack(_mk_pack("pack-one", repo="argus-assay", kind=kind), out)
+    rebuild_index(out)
+    keeper = _move(suite)["moved_to"]
+    assert (load_pack(out, keeper) or {})["kind"] == there
+    plan = pack_gc.plan(pack_gc.load_packs(out), [], {}, now=datetime.now(UTC) + timedelta(days=400))
+    assert (keeper in {c.pack_id for c in plan["closures"]}) is expires

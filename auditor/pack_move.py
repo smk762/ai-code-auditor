@@ -11,10 +11,13 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from auditor import model_scope, pack_feedback
+from auditor import finding_match, model_scope, pack_feedback
 from auditor.blocked_packs import MOVABLE
+
+if TYPE_CHECKING:
+    from auditor.agent_pack import AgentCodingPack
 
 # Packs about more than one place, or about the repo itself: none is a finding another repo can take over.
 # A moved pack is a plain finding there, so one with its own judge or for a person only would lose both.
@@ -34,19 +37,19 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
     pack there. *owner_repo* may carry the suite owner (``owner/name``, as feedback's does). *path* is the
     ``path[:line]`` in that repo, when known. ``LookupError`` when the pack doesn't exist,
     :class:`MoveRefused` when it can't be moved. A second call after a failure finishes the first one's work."""
-    from auditor import repo_paths
+    from auditor import repo_paths, work
     from auditor.agent_pack import (
         AgentCodingPack,
+        _rekey,
         build_pack_from_finding,
         load_pack,
-        merge_into_existing,
         pack_lock,
         update_pack_status,
         upsert_index_entries,
         write_pack,
     )
     from auditor.contracts import Finding
-    from auditor.pack_gc import TTL_KINDS, Mirror
+    from auditor.pack_gc import SCAN_KINDS, Mirror
     from auditor.repo_visibility import OWNER
 
     reason = " ".join(reason.split())
@@ -68,6 +71,9 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
     if rel and (files := mirror.files()) is not None and rel not in files:
         raise MoveRefused(f"{rel} is not on {owner_repo}'s dev: name the file the fix changes, or leave path out")
 
+    first = AgentCodingPack.from_dict(load_pack(output_dir, pack_id) or {})
+    # asks GitHub, so before the lock every pack writer waits for; a pack's repo never changes
+    more_readers = model_scope.wider(owner_repo, str(first.repo.get("name") or ""))
     with pack_lock(output_dir):  # held throughout: a claim can't land between the check and the close
         data = load_pack(output_dir, pack_id)
         if data is None:
@@ -80,7 +86,7 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
             raise MoveRefused(f"a {pack.kind} pack is about {source_repo or 'its repo'} itself and can't move")
         if owner_repo == source_repo:
             raise MoveRefused(f"pack {pack_id} is {owner_repo}'s already")
-        if model_scope.wider(owner_repo, source_repo):
+        if more_readers:
             raise MoveRefused(f"{owner_repo} is, or may be, open to more readers than {source_repo or 'the repo this is in'}, "
                               "and a move copies the finding there. Send blocked_on_repo feedback instead, with "
                               "owner_repo, and leave the hand-over to a person")
@@ -99,8 +105,9 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
                 source=str(pack.provenance.get("source") or ""),
             ),
             repo_path=known[owner_repo],
-            # no scan of the owner reports this wording again, so a scan kind would be closed as "not rescanned"
-            kind=pack.kind if pack.kind in TTL_KINDS else "diff_audit",
+            # no scan of the owner reports this wording again, so a scan kind would be closed as "not rescanned". Any other
+            # keeps its kind, and with it whether it ever expires: a CVE or a person's own finding never does
+            kind="diff_audit" if pack.kind in SCAN_KINDS else pack.kind,
             public_base_url=public_base_url)
         if not lines:  # the file's first lines are nobody's citation: GC would close the pack when they change
             new.location["code_snippet"] = ""
@@ -113,7 +120,9 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
             return None if found is None else str(found.get("status") or "open")
 
         if standing(keeper) in gone:
-            keeper = merge_into_existing([new], output_dir).get(keeper, keeper)
+            if twin := _same_finding(work.work_entries(Path(output_dir)), new):
+                keeper = twin
+                _rekey(new, twin)
             if standing(keeper) in gone:
                 write_pack(new, output_dir)
                 upsert_index_entries(output_dir, [new], public_base_url=public_base_url)
@@ -122,8 +131,25 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
             expect=MOVABLE, public_base_url=public_base_url)
         there = load_pack(output_dir, keeper) or {}
     return {"id": pack_id, "status": (updated or {}).get("status"), "moved_to": keeper, "owner_repo": owner_repo,
-            "moved_to_status": there.get("status"), "existing": keeper != new.work_item_id or
-            (there.get("provenance") or {}).get("moved_from") != pack_id}
+            "moved_to_status": there.get("status"), "existing": (there.get("provenance") or {}).get("moved_from") != pack_id}
+
+
+def _same_finding(entries: list[dict[str, Any]], new: AgentCodingPack) -> str:
+    """The id of the owner's pack that already says *new*, or "": the same title in the same file (or both in none).
+    Stricter than a scan's dedupe, which takes a third of the words for a rewording: here a wrong match closes a
+    finding that is then on nobody's list. A scanner's rule id names a rule, not a finding, so its line must match
+    too. Of several, one still being worked comes first."""
+    title, file_path, line = _title(new.narrative.get("title")), new.location["file_path"], new.location["line"]
+    same = [e for e in entries
+            if e.get("repo") == new.repo["name"] and str(e.get("file_path") or "") == file_path
+            and _title(e.get("title")) == title and e.get("status") != "resolved" and not e.get("duplicate_of")
+            and (not finding_match.is_rule_id(title) or (line and e.get("line") == line))]
+    order = ("in_progress", "claimed", "unverified", "open", "wontfix", "obsolete")
+    return str(min(same, key=lambda e: order.index(str(e.get("status") or "open")))["id"]) if same else ""
+
+
+def _title(text: Any) -> str:
+    return " ".join(str(text or "").lower().split())
 
 
 def _relative(file_path: Any, root: Any) -> str:
