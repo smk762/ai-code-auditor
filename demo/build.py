@@ -66,10 +66,11 @@ class _InlineCode(HTMLParser):
         if tag == "style" or (tag == "script" and "src" not in names):
             self.found.append(f"<{tag}>")
         self.found += [f"{n}= on <{tag}>" for n in names if n == "style" or n.startswith("on")]
+        self.found += [f"{n}=javascript: on <{tag}>" for n, v in attrs if v and v.strip().lower().startswith("javascript:")]
 
 
 def inline_code(html: str) -> list[str]:
-    """Each inline style, script or event handler in *html*, in order."""
+    """Each inline style, script, event handler or javascript URL in *html*, in order."""
     parser = _InlineCode()
     parser.feed(html)
     parser.close()
