@@ -260,6 +260,38 @@ def test_a_run_that_died_between_a_page_and_its_index_is_picked_up(eco, cites, a
         assert entry["source_sha"] == _sha(repo) and entry["cited_ranges"]["other.py"]["ranges"] == [list(r) for r in after]
 
 
+def test_renumber_handles_unsorted_or_duplicate_ranges_in_index(eco) -> None:
+    out, repo = eco
+    rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
+    d = out / "wiki" / "svc"
+    idx = json.loads((d / "INDEX.json").read_text())
+    (entry,) = [e for e in idx["pages"] if e["slug"] == "interfaces"]
+
+    def page(ranges: list[tuple[int, int]]) -> str:
+        return "# Interfaces\n\n" + "\n".join(f"A claim [other.py:L{a}-L{b}]." for a, b in ranges) + "\n"
+
+    from wiki.citations import range_hash
+    code = "def a():\n    return 1\n\n\n\ndef b():\n    return 2\n"
+    (repo / "other.py").write_text(code)
+    cr = cited_ranges(page([(1, 2), (6, 7)]), repo)
+    cr["other.py"]["ranges"] = [[6, 7], [1, 2], [6, 7]]
+    cr["other.py"]["hash"] = range_hash(code.splitlines(), cr["other.py"]["ranges"])
+    entry |= {"cited_ranges": cr}
+    _commit(repo, "as built")
+    entry["source_sha"] = _sha(repo)
+    (repo / "other.py").write_text("# one\n# two\n# three\n# four\n# five\n" + code)
+    _commit(repo, "shift")
+    (d / "INDEX.json").write_text(json.dumps(idx))
+    (d / entry["file"]).write_text(page([(1, 2), (6, 7)]))
+    _age_index(out, 8)
+
+    rec = rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
+    assert rec["renumbered"] == {"svc/internal": ["interfaces"]}
+    (entry,) = [e for e in json.loads((d / "INDEX.json").read_text())["pages"] if e["slug"] == "interfaces"]
+    assert not entry.get("stale")
+    assert entry["cited_ranges"]["other.py"]["ranges"] == [[6, 7], [11, 12]]
+
+
 def test_old_entries_get_ranges_from_git_history(eco) -> None:
     out, repo = eco
     rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)

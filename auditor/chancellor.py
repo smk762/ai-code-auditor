@@ -1269,7 +1269,7 @@ def _collect_pending_approvals(
         else:
             try:
                 count = int(raw_count)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 logger.warning("chancellor: invalid pending approval count in row: %r", row)
                 count = 1
         items.append(

@@ -474,11 +474,11 @@ def _half_done(md: str, e: dict[str, Any], page_moves: dict[str, dict[tuple[int,
     entry *e* records, "renumbered" when it already cites the ones they moved to, "unknown" when it cites neither."""
     from wiki.citations import _ranges
 
-    built = {path: [tuple(r) for r in (e.get("cited_ranges") or {}).get(path, {}).get("ranges", [])] for path in page_moves}
-    cited = {path: [tuple(r) for r in ranges] for path, ranges in _ranges(md).items()}
+    built = {path: {tuple(r) for r in (e.get("cited_ranges") or {}).get(path, {}).get("ranges", [])} for path in page_moves}
+    cited = {path: {tuple(r) for r in ranges} for path, ranges in _ranges(md).items()}
     if all(not was or cited.get(path) == was for path, was in built.items()):
         return ""
-    moved = {path: sorted({page_moves[path].get(r, r) for r in was}) for path, was in built.items() if was}
+    moved = {path: {page_moves[path].get(r, r) for r in was} for path, was in built.items() if was}
     return "renumbered" if all(cited.get(path) == now for path, now in moved.items()) else "unknown"
 
 
