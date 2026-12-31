@@ -376,7 +376,9 @@ def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, contr
                   came_back: dict[str, dict[str, Any]] | None = None,
                   packs: list[Any] | None = None) -> dict[str, Any]:
     """Sample the pairs ``trust.regressed`` counts (a resolved pack and the later pack that matched it) and mix in
-    same-file pairs the matcher doesn't link, so a pair's presence doesn't give its answer away. Built from the
+    same-file pairs the matcher doesn't link, so a pair's presence doesn't give its answer away. Both kinds come from
+    the gate's rule over the last ``trust_metrics.TREND_DAYS`` days, not its own shorter window: the share is applied to
+    later weeks, and one week is a thin, uneven sample. Built from the
     trust report's own inputs (``trust_metrics.build``), unless *report_*, *came_back* and *packs* are given.
 
     Scan-finding evidence has no later pack to show and is left out (2 of 373 on 2026-12-12)."""
@@ -388,10 +390,27 @@ def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, contr
         came_back, packs = {}, []
         report_ = tm.build(output_dir, came_back_out=came_back, packs_out=packs)
     rec = report_.get("recurrence") or {}
+    rec = rec.get("recent_30") or rec
+    built = datetime.now(UTC)
+
+    def recent(fixed: datetime | None, seen: datetime | None) -> bool:
+        return bool(fixed and seen and tm.fix_in_window(fixed, built, tm.TREND_DAYS) and tm.soon_back(fixed, seen))
+
     entries = {e["id"]: e for e in _index_entries(output_dir)}
     rng = random.Random(seed)
-    matched = sorted((pid, c["later"]) for pid, c in came_back.items()
-                     if c.get("kind") == "regressed" and c.get("later") and pid in entries and c["later"] in entries)
+
+    def counted(c: dict[str, Any]) -> str:
+        """The later pack to judge this return by: the best match when it came back within the week the gate looks at,
+        else the earliest, which is what made the gate count it. A weak early match shown in place of a clear one would
+        read as "not the same defect" when it did come back in time. "" when there is no pack to show."""
+        fixed = tm._parse_ts(c.get("fixed_at"))
+        for later, at in (("later", "at"), ("first_later", "first_at")):
+            if c.get(later) and recent(fixed, tm._parse_ts(c.get(at))):
+                return str(c[later])
+        return ""
+
+    matched = sorted((pid, shown) for pid, c in came_back.items()
+                     if c.get("kind") == "regressed" and pid in entries and (shown := counted(c)) in entries)
     picked = rng.sample(matched, min(sample, len(matched)))
     by_file: dict[tuple[str, str], list[Any]] = {}
     for q in packs:
@@ -399,11 +418,11 @@ def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, contr
             by_file.setdefault((q.repo, q.path), []).append(q)
     pool = []
     for p in packs:
-        t = p.last_resolved_at() if p.is_finding and p.status == "resolved" and p.path else None
+        t = p.resolved_since() if p.is_finding and p.status == "resolved" and p.path else None
         if t is None or p.id in came_back or p.id not in entries:
             continue
         later = [q for q in by_file.get((p.repo, p.path), []) if q.id != p.id and q.run_id != p.run_id
-                 and q.detected_at > t and q.id in entries and came_back_score(p.title, q.title, p.line, q.line) == 0]
+                 and q.detected_at > t and recent(t, q.detected_at) and q.id in entries and came_back_score(p.title, q.title, p.line, q.line) == 0]
         if later:
             pool.append((p.id, min(later, key=lambda q: q.detected_at).id))
     pool.sort()
@@ -416,7 +435,7 @@ def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, contr
                       "resolved": _side(old, load_pack(output_dir, rid) or {}),
                       "later": _side(new, load_pack(output_dir, nid) or {})})
     rng.shuffle(items)
-    now = datetime.now(UTC).isoformat()
+    now = built.isoformat()
     key = {"generated_at": now, "seed": seed, "observed": rec.get("observed"), "regressed": rec.get("regressed"),
            "rate": rec.get("rate"), "matched_pool": len(matched), "control_pool": len(pool),
            "matched": {it["pair_id"]: it["matched"] for it in items}}

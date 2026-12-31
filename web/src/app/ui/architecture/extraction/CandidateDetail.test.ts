@@ -43,6 +43,7 @@ vi.mock("../parts", () => ({
   useSave: () => ({ busy: false, error: "", said: null, refuse: () => {}, save: async (_message: string, write: () => Promise<unknown>) => { await write(); return true; } }),
 }));
 
+import { send } from "@/lib/api";
 import { CandidateDetail } from "./CandidateDetail";
 
 type Node = { type?: unknown; props?: { children?: unknown; onClick?: () => unknown } };
@@ -68,6 +69,16 @@ function button(tree: unknown, label: string): Node | null {
   if (node.type === "button" && text(node.props?.children) === label) return node;
   return button(node.props?.children, label);
 }
+// A function prop anywhere under the tree: the edit form is a child component, so its buttons are not in `children`.
+function prop(tree: unknown, name: string): (() => unknown) | null {
+  if (tree == null || typeof tree !== "object") return null;
+  if (Array.isArray(tree)) { for (const child of tree) { const found = prop(child, name); if (found) return found; } return null; }
+  const props: Record<string, unknown> | undefined = (tree as { props?: Record<string, unknown> }).props;
+  if (!props) return null;
+  if (typeof props[name] === "function") return props[name] as () => unknown;
+  for (const value of Object.values(props)) { const found = prop(value, name); if (found) return found; }
+  return null;
+}
 
 it("keeps edit and gone against the candidate they were set for", async () => {
   let first = render("first");
@@ -75,14 +86,18 @@ it("keeps edit and gone against the candidate they were set for", async () => {
   expect(button(render("second"), "Edit")).not.toBeNull();
 
   first = render("first");
-  button(first, "Cancel")?.props?.onClick?.();
+  const cancel = prop(first, "cancel");
+  expect(cancel).not.toBeNull();
+  cancel?.();
   first = render("first");
-  button(first, "Withdraw")?.props?.onClick?.();
-  await Promise.resolve();
-  await Promise.resolve();
+  const withdraw = button(first, "Withdraw");
+  expect(withdraw).not.toBeNull();
+  withdraw?.props?.onClick?.();
+  await new Promise((done) => setTimeout(done, 0));
 
+  expect(send).toHaveBeenCalledWith("delete", "/audit/extraction/{candidate_id}/decision", { path: { candidate_id: "first" } });
+  expect(button(render("first"), "Edit")).toBeNull();
   const second = render("second");
   expect(button(second, "Edit")).not.toBeNull();
   expect(button(second, "Withdraw")).not.toBeNull();
-  expect(text(second)).not.toContain("second is withdrawn");
 });

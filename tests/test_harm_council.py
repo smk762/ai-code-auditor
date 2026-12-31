@@ -180,6 +180,9 @@ def test_a_reply_is_read_only_when_it_holds_a_known_label() -> None:
     assert harm_council.parse('{"label": "harmful", "confidence": float("nan")}'.replace("float(\"nan\")", "NaN"))["confidence"] is None
     assert harm_council.parse('{"label": "harmful", "confidence": Infinity}')["confidence"] is None
     assert harm_council.parse('{"label": "harmful", "confidence": 7}')["confidence"] == 1.0
+    # an integer too large for a float is an unreadable confidence (None), not an OverflowError
+    huge = '{"label": "harmful", "confidence": ' + "9" * 400 + "}"
+    assert harm_council.parse(huge) == {"label": "harmful", "confidence": None, "reason": ""}
     assert harm_council.parse('{"label": "meh"}') is None and harm_council.parse("harmful, I think") is None
 
 

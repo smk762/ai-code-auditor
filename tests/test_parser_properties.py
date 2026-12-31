@@ -181,7 +181,9 @@ def test_trailer_parsing_never_raises(text: str) -> None:
 
 # ── diffs ───────────────────────────────────────────────────────────────────
 
-file_lines = st.lists(st.sampled_from(["a", "b", "c", "", "x = 1", "  indented"]), max_size=12)
+# the last four read as file or hunk headers once a diff marks them added or removed
+file_lines = st.lists(st.sampled_from(["a", "b", "c", "", "x = 1", "  indented",
+                                       "-- a/q", "++ b/q", "--i", "++i"]), max_size=12)
 
 
 @given(old=file_lines, new=file_lines, name=st.sampled_from(["f.py", "src/g.ts", "d/e/h.md"]))
@@ -189,13 +191,13 @@ def test_parse_diff_agrees_with_difflib(old: list[str], new: list[str], name: st
     import difflib
 
     assume(old != new)
-    text = "".join(difflib.unified_diff([line + "\n" for line in old], [line + "\n" for line in new],
-                                        f"a/{name}", f"b/{name}"))
-    files = parse_diff(text)
+    before, after = [line + "\n" for line in old], [line + "\n" for line in new]
+    files = parse_diff("".join(difflib.unified_diff(before, after, f"a/{name}", f"b/{name}")))
     assert [f.new_path for f in files] == [name]
-    body = [line for line in text.splitlines() if not line.startswith(("---", "+++", "@@"))]
-    assert sum(len(h.added_lines) for h in files[0].hunks) == sum(1 for line in body if line.startswith("+"))
-    assert sum(len(h.removed_lines) for h in files[0].hunks) == sum(1 for line in body if line.startswith("-"))
+    # counted from the matcher unified_diff renders, not by re-reading its text
+    changed = [op for op in difflib.SequenceMatcher(None, before, after).get_opcodes() if op[0] != "equal"]
+    assert sum(len(h.added_lines) for h in files[0].hunks) == sum(j2 - j1 for *_, j1, j2 in changed)
+    assert sum(len(h.removed_lines) for h in files[0].hunks) == sum(i2 - i1 for _, i1, i2, _, _ in changed)
     for h in files[0].hunks:
         assert all(h.new_start <= n < h.new_start + h.new_count for n in h.added_lines)
 

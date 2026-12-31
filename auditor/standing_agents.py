@@ -23,14 +23,14 @@ import json
 import logging
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from auditor import profile, yamlio
+from auditor import limits, profile, yamlio
 from auditor.fsutil import append_line
 from auditor.textio import read_text_lenient
 
@@ -168,7 +168,8 @@ def config_file() -> Path:
 
 
 def load(path: str | Path | None = None) -> dict[str, Agent]:
-    """Every job by id. ``ValueError`` names the job and what is wrong. A profile has only its own file's jobs."""
+    """Every job by id, with this host's own spend cap where it sets one (:func:`limits.agent_spend_caps`).
+    ``ValueError`` names the job and what is wrong. A profile has only its own file's jobs."""
     cfg = Path(path) if path is not None else config_file()
     try:
         raw = yamlio.safe_load_unique(cfg.read_text(encoding="utf-8"))
@@ -187,7 +188,8 @@ def load(path: str | Path | None = None) -> dict[str, Agent]:
             out[aid] = _agent(aid, job)
         except ValueError as exc:
             raise ValueError(f"{cfg.name}: {aid}: {exc}") from exc
-    return out
+    caps = limits.agent_spend_caps({aid: a.spend_cap_usd for aid, a in out.items()})  # a LimitsError is a ValueError
+    return {aid: replace(a, spend_cap_usd=caps[aid]) for aid, a in out.items()}
 
 
 def get(aid: str, path: str | Path | None = None) -> Agent:

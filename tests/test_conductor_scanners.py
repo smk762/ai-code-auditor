@@ -154,7 +154,8 @@ def test_the_script_records_each_scanners_real_exit_code(tmp_path: Path):
     out = tmp_path / "out"
     script = Path(sc.__file__).resolve().parents[1] / "scripts" / "security" / "run-scanners.sh"
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SECURITY_OUT": str(out)}
-    subprocess.run(["bash", str(script), str(repo)], env=env, check=True, capture_output=True)
+    r = subprocess.run(["bash", str(script), str(repo)], env=env, check=False, capture_output=True)
+    assert r.returncode == 1  # gitleaks 2 is a failed scan, though it left a SARIF
     codes = (out / "exit-codes.txt").read_text(encoding="utf-8").split()
     assert codes == ["semgrep=1", "gitleaks=2", "osv=0"]
 

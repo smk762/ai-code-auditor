@@ -330,7 +330,7 @@ def test_a_planted_title_and_path_stay_inside_the_bundles_untrusted_block(mcp, t
     write_pack(pack, tmp_path)
     rebuild_index(tmp_path)
     _, got = _bundle(mcp)
-    lines = got["titles"].split("\n")
+    lines = got["titles"].splitlines()  # a lone \r ends a line in markdown too
     assert lines[0] == f"```{untrusted.LABEL}" and lines[-1] == "```"
     assert not [ln for ln in lines[1:-1] if ln.lstrip().startswith(("```", "~~~"))]
     assert got["titles"].count(said) == 2
