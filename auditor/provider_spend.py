@@ -1,7 +1,7 @@
 """Spend, tokens and calls per provider and per model, this budget month and the one before (the usage page's
 "Spend by provider and model" card, ``spend_by_provider`` in /audit/usage.json, and ``ai-audit budget``).
 
-Budget months start on ``spend.reset_day`` (config/limits.yaml), as the caps count them: this month runs from its
+Budget months start on ``spend.reset_day`` (auditor/limits.py), as the caps count them: this month runs from its
 start to the next reset, last month from the start before it up to this month's start. Every profile's rows count,
 since one account pays for them all (as the credit card in auditor/provider_credit.py counts them).
 

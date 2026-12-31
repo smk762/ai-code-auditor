@@ -68,7 +68,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from auditor import http_open, limits, pr_labels, pre_escalation, standing_agents
+from auditor import http_credential, http_open, limits, pr_labels, pre_escalation, standing_agents
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -548,7 +548,8 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         # not when a person has put it on again since and this verdict keeps it
         if o.approval_ended and (_ends_approval(o) or pr_labels.APPROVED_TO_LAND not in had_lower):
             said += (f"\n\nThe approval came before the sweeper gave up on this commit, so `{pr_labels.APPROVED_TO_LAND}` was "
-                     "taken off. A person who wants the PR landed as it is puts it on again.")
+                     "taken off. The landing queue takes the PR again once this change is proven and a person approves it "
+                     "again; a person who wants it as it is merges it on GitHub.")
         hub.comment(slug, n, said)
     except Exception as exc:
         # The label change stuck and the comment did not. Put the selection back: what came off back on, and what
@@ -743,11 +744,10 @@ class GitHubHub:
         self.api = api
 
     def _call(self, method: str, path: str, body: Any = None, accept: str = "application/vnd.github+json") -> Any:
-        req = urllib.request.Request(self.api + path, method=method,
-                                     data=None if body is None else json.dumps(body).encode(),
-                                     headers={"Authorization": f"Bearer {self.token}", "Accept": accept,
-                                              "Content-Type": "application/json",
-                                              "User-Agent": "ai-code-auditor-awaiting-evidence"})
+        headers = http_credential.with_bearer(self.api + path, self.token, {
+            "Accept": accept, "Content-Type": "application/json", "User-Agent": "ai-code-auditor-awaiting-evidence"})
+        req = urllib.request.Request(self.api + path, method=method, headers=headers,
+                                     data=None if body is None else json.dumps(body).encode())
         with http_open.urlopen(req, timeout=60) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
         return raw if "diff" in accept else (json.loads(raw) if raw.strip() else {})

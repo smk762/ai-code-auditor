@@ -303,6 +303,25 @@ def test_a_granted_repo_with_no_mirror_fails_the_run(granted, local, monkeypatch
     assert not rep["ok"] and "demo: no mirror" in rep["steps"]["trust_metrics"]["error"]
 
 
+def test_every_granted_repo_whose_dev_cant_be_fetched_is_named_in_the_failure(granted, local, monkeypatch) -> None:
+    """Many failures with long reasons: the message is whole, and the report's capped copy still names every repo."""
+    import shutil
+
+    from auditor import tag_grants
+
+    remote, mirror, _ = granted
+    repos = [f"granted-repo-{i:02}" for i in range(12)]
+    monkeypatch.setattr(trust_metrics, "mirror_paths", lambda *a, **k: dict.fromkeys(repos, mirror))
+    monkeypatch.setattr(tag_grants, "live", lambda *a, **k: [{"id": r, "repo": r, "level": "nightly"} for r in repos])
+    shutil.rmtree(remote)  # git's own fetch error is each repo's reason
+    with pytest.raises(RuntimeError) as raised:
+        trust_recompute.dev_tips(local)
+    assert [r for r in repos if f"{r}: " not in str(raised.value)] == []
+    assert len(str(raised.value)) > trust_metrics.ERROR_CHARS  # so the run's report cuts it
+    error = trust_recompute.run(local)["steps"]["trust_metrics"]["error"]
+    assert [r for r in repos if r not in error] == []
+
+
 def test_the_recompute_and_the_batch_tail_hold_one_build_lock(local: Path, monkeypatch) -> None:
     import fcntl
 

@@ -62,4 +62,13 @@ describe("flow standings", () => {
     const at = loadStandings()(units, ranks);
     expect(at.get("cursor:grok-4.7/MEDIUM")?.rank).toBe("pr");
   });
+
+  it("keeps the flow rank over no_history when units has no entry for the agent", () => {
+    const units: Units = {
+      units: [],
+      no_history: [{ agent: "cursor:grok-4.7", tier: "MEDIUM", rank: "pr" }],
+    };
+    const at = loadStandings()(units, ranks);
+    expect(at.get("cursor:grok-4.7/MEDIUM")?.rank).toBe("merge");
+  });
 });

@@ -289,7 +289,8 @@ def _matched_round(tmp_path: Path, monkeypatch, times: dict[str, str] | None = N
     entries = [{"id": p.id, "repo": p.repo, "file_path": p.path, "title": p.title, "status": p.status} for p in packs]
     monkeypatch.setattr(agent_pack, "_index_entries", lambda _out: entries)
     monkeypatch.setattr(agent_pack, "load_pack", lambda _out, _pid: {})
-    soon = {"fixed_at": (now - timedelta(days=20)).isoformat(), "first_at": (now - timedelta(days=18)).isoformat()}
+    soon = {"fixed_at": (now - timedelta(days=20)).isoformat(), "first_at": (now - timedelta(days=18)).isoformat(),
+            "at": (now - timedelta(days=18)).isoformat()}
     came_back = {"old1": {"kind": "regressed", "source": "pack", "later": "new1", **soon, **(times or {})},
                  "old3": {"kind": "regressed", "source": "scan", "later": "", **soon}}
     report = {"recurrence": {"observed": 100, "regressed": 6, "rate": 0.06}}
@@ -318,11 +319,27 @@ def test_the_matched_round_samples_what_the_gate_counts_over_the_last_month(tmp_
     now = datetime.now(UTC)
 
     def pairs(fixed: int, back: int) -> set[str]:
-        times = {"fixed_at": (now - timedelta(days=fixed)).isoformat(), "first_at": (now - timedelta(days=back)).isoformat()}
+        seen = (now - timedelta(days=back)).isoformat()
+        times = {"fixed_at": (now - timedelta(days=fixed)).isoformat(), "first_at": seen, "at": seen}
         return {it["pair_id"] for it in _matched_round(tmp_path, monkeypatch, times)["items"] if it["matched"]}
 
     assert pairs(29, 25) == {"old1>new1"}
     assert pairs(40, 38) == pairs(29, 15) == pairs(3, 2) == set()  # too old, came back late, too new to count
+
+
+def test_the_matched_round_shows_a_return_from_within_the_week(tmp_path: Path, monkeypatch) -> None:
+    """The best match when it came back within the gate's week; else the earliest, which is what the gate counted."""
+    now = datetime.now(UTC)
+    early, late = (now - timedelta(days=18)).isoformat(), (now - timedelta(days=9)).isoformat()
+
+    def shown(**c: str) -> set[str]:
+        return {it["pair_id"] for it in _matched_round(tmp_path, monkeypatch, c)["items"] if it["matched"]}
+
+    assert shown(later="new2", at=late, first_later="new1", first_at=early) == {"old1>new1"}
+    assert shown(later="new1", at=(now - timedelta(days=15)).isoformat(), first_later="new2", first_at=early) == {"old1>new1"}
+    # only a scan finding came first: there is no earliest pack to fall back on
+    assert shown(later="new1", at=early, first_later="", first_at=early) == {"old1>new1"}
+    assert shown(later="new1", at=late, first_later="", first_at=early) == set()
 
 
 def test_matched_round_endpoints(client, tmp_path: Path, monkeypatch) -> None:

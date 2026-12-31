@@ -11,6 +11,9 @@ ROUTE_CALL_PATTERN = re.compile(r"@\w+\.(get|post|put|delete|patch)\(\s*(?:path\
 # ("{i:04d}", "{0}") is a format template from an f-string, not a real endpoint.
 _BRACES = re.compile(r"\{([^{}]*)\}")
 _PARAM = re.compile(r"[A-Za-z_]\w*(?::(?:str|int|float|path|uuid))?")
+# What a route is made of. Endpoints go into the briefing every scan prompt of the repo starts with, so a decorator's
+# string that is anything else (prose, a space, a line break) is left out rather than quoted there.
+_ROUTE = re.compile(r"/[\w/{}:.\-+@%*~$=<>]{0,299}")
 
 
 def is_test_source(file_path: Path) -> bool:
@@ -21,7 +24,7 @@ def is_test_source(file_path: Path) -> bool:
 
 def _clean_route(route: str) -> str | None:
     route = route.rstrip(".,:")  # sentence punctuation after a path in prose or docs
-    if not route.startswith("/") or route.count("{") != route.count("}"):
+    if not _ROUTE.fullmatch(route) or route.count("{") != route.count("}"):
         return None
     if any(not _PARAM.fullmatch(inner) for inner in _BRACES.findall(route)):
         return None

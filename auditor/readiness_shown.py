@@ -128,7 +128,10 @@ def shown(output_dir: str | Path, repo: str, diff: str) -> frozenset[str]:
         except ValueError:
             continue
         if keys and isinstance(rec, dict) and rec.get("repo") == repo and merge_trust.run_matches(rec, *keys):
-            out |= {pid for pid in rec.get("packs") or {} if not _lost_since(output_dir, pid, str(rec.get("at") or ""))}
+            packs = rec.get("packs")
+            if not isinstance(packs, dict):  # a damaged record shows nothing
+                continue
+            out |= {pid for pid in packs if not _lost_since(output_dir, pid, str(rec.get("at") or ""))}
     return frozenset(out)
 
 

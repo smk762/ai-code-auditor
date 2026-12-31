@@ -202,6 +202,14 @@ class PackView:
         return marks[-1] if marks else self.last_resolved_at()
 
 
+def _line(value: Any) -> int:
+    """A finding's line as an int; a value that isn't one (an LLM's "42-45", "N/A") reads as no line, 0."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def pack_view(data: dict[str, Any]) -> PackView:
     repo = str((data.get("repo") or {}).get("name") or "")
     loc = data.get("location") or {}
@@ -214,7 +222,7 @@ def pack_view(data: dict[str, Any]) -> PackView:
         repo=repo,
         path=rel_path(repo, str(loc.get("file_path") or "")),
         path_anchored=anchored(repo, str(loc.get("file_path") or "")),
-        line=int(loc.get("line") or 0),
+        line=_line(loc.get("line")),
         title=str((data.get("narrative") or {}).get("title") or ""),
         description=str((data.get("narrative") or {}).get("description") or ""),
         severity=str((data.get("priority") or {}).get("severity") or "") if isinstance(data.get("priority"), dict) else "",
@@ -865,8 +873,8 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     ``disputed`` (for ``scope_metric``). *came_back*, when given, gets each pack that came back: its ``kind``
     (``regressed`` or ``disputed``), the evidence's ``source`` (``link``: a later pack's ``recurrence_of``;
     ``pack``: a later pack in the same file with a matching title; ``scan``: a later scan's finding), ``at``,
-    when the code that showed it was committed (for the trust ranks, ``unit_metric``), ``first_at``, the
-    same for the earliest evidence (``at`` is the best match's), ``fixed_at``, when the fix is judged from, and ``later``, the later pack's id (empty for a scan finding), so a person can check the match."""
+    when the code that showed it was committed (for the trust ranks, ``unit_metric``), ``first_at`` and
+    ``first_later``, the same two for the earliest evidence (``at`` and ``later`` are the best match's), ``fixed_at``, when the fix is judged from, and ``later``, the later pack's id (empty for a scan finding), so a person can check the match."""
     linked: dict[str, list[PackView]] = defaultdict(list)
     by_file: dict[tuple[str, str], list[PackView]] = defaultdict(list)
     for p in packs:
@@ -973,10 +981,12 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
             rereport_dismissed.add(i)
     # The best match says which later pack is the return; the earliest one says when it came back. Evidence that explains
     # another resolution, or was dismissed, says nothing here.
-    first_seen = {i: at for i, (_src, at, _later) in source.items()}
-    for _sc, i, keys, _text, _src, seen_at, _later in cands:
-        if i in source and seen_at < first_seen[i] and all(used.get(k, i) == i for k in keys) and not dismissed(i, keys):
-            first_seen[i] = seen_at
+    first_seen = {i: (at, later) for i, (_src, at, later) in source.items()}
+    for _sc, i, keys, _text, _src, seen_at, later in cands:
+        # of two from the same code, the pack: a person can read it, a scan finding has none to show
+        if (i in source and (seen_at, not later) < (first_seen[i][0], not first_seen[i][1])
+                and all(used.get(k, i) == i for k in keys) and not dismissed(i, keys)):
+            first_seen[i] = seen_at, later
 
     observed = regressed = disputed = disputed_rereports = reverted_n = 0
     estimated = estimated_regressed = 0  # dated by the file rule: no commit or PR names the pack
@@ -1009,10 +1019,11 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         run_dated_regressed += soft and kind == "regressed"
         disputed_rereports += kind == "disputed" and not own
         outcomes[p.id] = kind
-        fixes.append((t, first_seen[i] if kind == "regressed" else None))
+        fixes.append((t, first_seen[i][0] if kind == "regressed" else None))
         if came_back is not None:
             came_back[p.id] = {"kind": kind, "source": source[i][0], "at": source[i][1].isoformat(),
-                               "first_at": first_seen[i].isoformat(), "fixed_at": t.isoformat(), "later": source[i][2]}
+                               "first_at": first_seen[i][0].isoformat(), "first_later": first_seen[i][1],
+                               "fixed_at": t.isoformat(), "later": source[i][2]}
         if kind == "disputed":
             disputed += 1
         elif kind == "reverted":
@@ -2267,7 +2278,7 @@ def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any], *,
     try:
         short = int(has) * 2 < int(had)
     except (TypeError, ValueError):
-        short = not has
+        short = bool(had)
     if had and short:
         if not has:
             out.append(f"the findings DB returned no scans (the last report read {had})")
