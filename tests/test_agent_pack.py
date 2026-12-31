@@ -1164,6 +1164,14 @@ def test_architecture_issue_keeps_a_pipe_in_the_rule_apart_from_the_path():
     assert architecture_issue("rule", "pkg/m.py:12") == "rule|pkg/m.py"  # ordinary keys are unchanged
 
 
+def test_a_repo_slug_cut_at_a_hyphen_leaves_no_trailing_hyphen():
+    """pack-ai-code-auditor-139ea8f00f: truncating the slug after stripping left a '-' at its end, so the id read '--'."""
+    from auditor.agent_pack import stable_pack_id
+
+    pid = stable_pack_id(repo="a" * 31 + "-b", file_path="x.py", title="t")
+    assert pid.startswith("pack-" + "a" * 31 + "-") and "--" not in pid
+
+
 def test_the_world_model_is_not_counted_as_open_packs(tmp_path: Path):
     """#657: the world model packs are context every bundle opens with, always "open": the open count isn't them."""
     write_pack(_mk_pack("pack-world-x", kind="world_model"), tmp_path)

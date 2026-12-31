@@ -469,7 +469,7 @@ def pack_file_path(output_dir: str | Path, pack_id: str) -> Path:
 def _repo_slug(repo: str) -> str:
     """The repo's name as an id segment: lowercase [a-z0-9] runs joined by '-'. Never empty: a name
     with no such characters ('---', '日本') falls back to 'repo', so ids never read 'pack--<digest>'."""
-    return re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32] or "repo"
+    return re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32].strip("-") or "repo"
 
 
 def stable_pack_id(
