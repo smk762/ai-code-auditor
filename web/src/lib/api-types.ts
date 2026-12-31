@@ -11715,7 +11715,8 @@ export interface components {
             target_module: string;
             /**
              * Target Repo
-             * @default argus-cortex
+             * @description where the shared code goes; required to approve
+             * @default
              */
             target_repo: string;
             /** Units */

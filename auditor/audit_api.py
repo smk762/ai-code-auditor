@@ -1528,7 +1528,7 @@ def post_wiki_report(repo: str, request: _ReportRequest) -> JSONResponse:
 
 class _ExtractionDecision(BaseModel):
     status: DecisionStatus
-    target_repo: str = "argus-cortex"
+    target_repo: str = Field(default="", description="where the shared code goes; required to approve")
     target_module: str = ""
     units: list[str] | None = None  # repo:path:symbol keys; None = the suggested copies
     note: str = ""
