@@ -102,3 +102,29 @@ def test_readiness_dry_run_without_packs_is_refused_before_the_scan(monkeypatch,
     with pytest.raises(SystemExit, match="--dry-run goes with --packs"):
         cli.main()
     assert ran == []
+
+
+@pytest.mark.parametrize(("argv", "inner"), [(["assign", "pack-r-1"], "auditor.pack_loop.use_task_routing"),
+                                             (["sample", "t", "--dry-run"], "auditor.pack_loop.select")])
+def test_compare_reports_a_missing_key_inside_as_itself_not_as_a_name_not_found(monkeypatch, tmp_path, argv,
+                                                                                inner) -> None:
+    from auditor import comparisons
+
+    def broken(*a, **k):
+        raise KeyError("severity")
+
+    (tmp_path / "agent_packs").mkdir()
+    (tmp_path / "agent_packs/INDEX.json").write_text(json.dumps({"packs": [{"id": "pack-r-1", "severity": "LOW"}]}))
+    monkeypatch.setattr(comparisons, "by_name", lambda *a, **k: SimpleNamespace(name="t", tier="LOW", arms=[]))
+    monkeypatch.setattr(inner, broken)
+    _argv(monkeypatch, tmp_path, "compare", *argv)
+    with pytest.raises(KeyError, match="severity"):
+        cli.main()
+
+
+@pytest.mark.parametrize(("argv", "said"), [(["assign", "pack-nope"], "no pack 'pack-nope'"),
+                                            (["sample", "nope", "--dry-run"], "no comparison 'nope'")])
+def test_compare_still_names_a_pack_or_comparison_it_does_not_know(monkeypatch, tmp_path, argv, said) -> None:
+    _argv(monkeypatch, tmp_path, "compare", *argv)
+    with pytest.raises(SystemExit, match=said):
+        cli.main()

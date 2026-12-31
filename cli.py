@@ -2621,7 +2621,7 @@ def _run_compare(args: argparse.Namespace) -> None:
         if args.compare_cmd == "assign":
             try:
                 got = comparison_report.assign(out, args.pack)
-            except KeyError:
+            except comparison_report.NotFound:
                 sys.exit(f"ai-audit compare assign: no pack {args.pack!r} in the pack index")
             print(json.dumps(got, indent=2) if args.json else comparison_report.render_assign(got))
         elif args.compare_cmd == "report":
@@ -2639,7 +2639,7 @@ def _run_compare(args: argparse.Namespace) -> None:
                 sys.exit("ai-audit compare sample: --per-arm must be at least 1")
             try:
                 got = comparison_report.sample(out, args.comparison, args.per_arm)
-            except KeyError:
+            except comparison_report.NotFound:
                 sys.exit(f"ai-audit compare sample: no comparison {args.comparison!r} in config/comparisons.yaml")
             print(json.dumps(got, indent=2) if args.json else comparison_report.render_sample(got))
     except ComparisonsError as exc:
