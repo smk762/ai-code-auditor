@@ -69,7 +69,7 @@ def load_tasks(path: Path) -> list[Task]:
 def pilot_per_run(ledger_db: Path, pilot: Path) -> list[float]:
     """The pilot's measured USD per fixer run (read-only on the ledger)."""
     runs = {r["run"] for r in stats.load(pilot)}
-    con = sqlite3.connect(f"file:{ledger_db}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{ledger_db.resolve().as_uri()}?mode=ro", uri=True)
     try:
         rows = con.execute("SELECT COALESCE(note,''), cost_usd FROM spend WHERE lane = 'fixer_eval'").fetchall()
     finally:
