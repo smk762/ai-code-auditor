@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Landing queue:** a CODEOWNERS line with no owner no longer clears the owner of a file it does not match.
 - **Verification targets:** a C++ function with a trailing return type (`auto f() -> State`) is read by that type,
   so one that returns the next state is found.
 - **A validation now treats the agents' work tokens as this host's secrets:** the check that a patch's code printed no
