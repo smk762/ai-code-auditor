@@ -469,12 +469,14 @@ def guard_hook_eval(out: Path) -> dict[str, Any] | None:
 def arch_contracts_eval(rules_path: str | Path | None = None) -> dict[str, Any]:
     """Every architecture rule against its seeded fixture (cheap: no scan). A rules file that fails
     to load is reported as an error with no rules, so the gate is insufficient, never passing."""
+    import yaml
+
     from auditor.config import load_architecture_rules
     from ecosystem import arch_contracts
 
     try:
         return arch_contracts.fixtures(load_architecture_rules(rules_path))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:  # a YAMLError isn't a ValueError
         logger.warning("architecture rules unreadable: %s", exc)
         return {"n": 0, "fired": 0, "rate": None, "rules": [], "error": str(exc)[:500]}
 
