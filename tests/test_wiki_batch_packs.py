@@ -1,8 +1,8 @@
 """Regression tests for wiki/batch.py audit packs."""
-import json
 import os
 import stat
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -50,7 +50,8 @@ def test_store_round_trips(tmp_path: Path) -> None:
     assert [p.name for p in runner.results_dir.iterdir()] == ["n-3.json"]
 
 
-def test_a_custom_id_never_reads_a_result_outside_the_results_dir(tmp_path: Path) -> None:
+def test_a_custom_id_never_reads_a_result_outside_the_results_dir(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # pack-ai-code-auditor-ce6aa48dab
     from tests.test_wiki import FakeClient
     from wiki.batch import Request
@@ -59,6 +60,15 @@ def test_a_custom_id_never_reads_a_result_outside_the_results_dir(tmp_path: Path
     planted = tmp_path / "wiki" / "planted.json"
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_text('{"custom_id": "../planted", "text": "LEAK", "stop_reason": "end_turn"}')
+    opened: list[Path] = []
+    real_read_text = Path.read_text
+
+    def spy(self: Path, *args: Any, **kwargs: Any) -> str:
+        opened.append(self.resolve())  # every read a runner makes goes through here
+        return real_read_text(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", spy)
     with pytest.raises(ValueError):
         runner.run("t", [Request("../planted", {"model": "m", "messages": []}, 0.0, "n")])
-    assert json.loads(planted.read_text())["text"] == "LEAK"
+    assert planted.resolve() not in opened, "the runner read the file its custom_id points at"
+    stored = [p.read_text() for p in runner.results_dir.glob("*.json")] if runner.results_dir.exists() else []
+    assert not any("LEAK" in text for text in stored)

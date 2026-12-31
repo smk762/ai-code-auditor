@@ -111,6 +111,7 @@ GET  /audit/packs/{pack_id}/similar   Earlier findings near it by meaning (pgvec
 GET  /audit/area-recurrence.json      Active packs in a file where a close finding was resolved before, plus the gate
 POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|wontfix|obsolete; resolved only via validate_patch or a person's override_reason)
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
+POST /audit/packs/{pack_id}/move      Hand a pack to the scanned repo that owns its fix: a pack there, this one its duplicate (auth)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
@@ -5134,6 +5135,41 @@ class _PackFeedbackRequest(BaseModel):
     blocked_on: str = Field(default="", max_length=300,
                             description="with blocked_on_repo: the GitHub PR or issue that unblocks the pack, as its "
                                         "URL or owner/repo#number")
+    owner_repo: str = Field(default="", max_length=140,
+                            description="with blocked_on_repo: the repo the fix waits on, when there is no PR or issue "
+                                        "to name. For a repo scanned here, move the pack instead")
+
+
+class _PackMoveRequest(BaseModel):
+    owner_repo: str = Field(..., min_length=1, max_length=100, description="the scanned repo whose code the fix changes")
+    reason: str = Field(..., min_length=20, max_length=1000, description="why the fix lives there")
+    path: str = Field(default="", max_length=300, description="path[:line] in that repo, when you know it")
+
+
+@app.post("/audit/packs/{pack_id}/move", dependencies=[Depends(_require_mutating_auth)])
+def post_pack_move(pack_id: str, request: _PackMoveRequest, background_tasks: BackgroundTasks) -> JSONResponse:
+    """Hand a pack to the scanned repo that owns its fix: a pack there, and this one closed as its duplicate."""
+    from auditor import pack_move
+    from auditor.agent_pack import PackStatusConflict, load_pack, refresh_pack_rag
+    from conductor.publish import public_base_url
+
+    # the move writes in this repo too; it is in the body, so the auth step couldn't check it (#273)
+    _refuse_if_suspended(pack_move.repo_name(request.owner_repo))
+    try:
+        moved = pack_move.move(_output_dir(), pack_id, owner_repo=request.owner_repo, reason=request.reason,
+                               path=request.path, public_base_url=public_base_url())
+    except LookupError as exc:
+        action_log.refuse("pack_not_found")
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PackStatusConflict as exc:
+        action_log.refuse("pack_held")
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:  # MoveRefused, and a refused keeper or bulk note
+        action_log.refuse("move_refused")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    for pid in (pack_id, moved["moved_to"]):
+        background_tasks.add_task(refresh_pack_rag, _output_dir(), load_pack(_output_dir(), pid))
+    return JSONResponse({**moved, "attribution": _attribution()})
 
 
 @app.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
@@ -5145,10 +5181,15 @@ def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONRespo
     action_log.note(category=request.category)
     if not pack_file_path(_output_dir(), pack_id).exists():
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
+    if request.category == "blocked_on_repo" and not (request.blocked_on.strip() or request.owner_repo.strip()):
+        raise HTTPException(status_code=422, detail="blocked_on_repo needs blocked_on (the PR or issue it waits for) or "
+                                                    "owner_repo. If the fix lives in a repo scanned here, move the pack "
+                                                    f"there instead: POST /audit/packs/{pack_id}/move")
     try:
         entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
                                      message=request.message, agent=action_log.agent() or request.agent,
-                                     copied_from=request.copied_from, blocked_on=request.blocked_on)
+                                     copied_from=request.copied_from, blocked_on=request.blocked_on,
+                                     owner_repo=request.owner_repo)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse({**entry, "count": len(pack_feedback.for_pack(_output_dir(), pack_id))})

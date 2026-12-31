@@ -13,7 +13,18 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, http_open, landing_queue, merge_trust, pr_labels, profile, server_merge, suspension
+from auditor import (
+    agent_tokens,
+    audit_api,
+    github_auth,
+    http_open,
+    landing_queue,
+    merge_trust,
+    pr_labels,
+    profile,
+    server_merge,
+    suspension,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 T0 = datetime(2026, 12, 30, 8, 0, tzinfo=UTC)
@@ -738,22 +749,23 @@ def test_only_the_hosts_jobs_and_people_may_start_a_pass_and_anyone_may_read_it(
 
 
 def test_a_pr_is_told_why_with_the_labels_token_never_the_merge_identity(world, monkeypatch) -> None:
-    from auditor import awaiting_evidence
+    labels_token = "ghp_" + "l" * 30
+    monkeypatch.setattr(github_auth, "github_token", lambda: labels_token)
+    sent: list[tuple[str, str, str, str]] = []
 
-    calls: list[tuple[str, str]] = []
+    def urlopen(req, timeout: float = 0):
+        body = json.loads(req.data)["body"] if req.data else ""
+        sent.append((req.get_method(), req.full_url.removeprefix("https://api.github.com"),
+                     req.get_header("Authorization"), body))
+        return io.BytesIO(b"{}")
 
-    class Hub:
-        def _call(self, method: str, path: str, body: object = None) -> None:
-            calls.append((method, path))
-
-        def comment(self, slug: str, number: int, body: str) -> None:
-            calls.append(("comment", body))
-
-    monkeypatch.setattr(awaiting_evidence, "GitHubHub", Hub)
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
     world.hub.pr(7, mergeable=False)
     landing_queue.run(world.out, cfg=CFG, hub=world.hub, now=T0)
-    assert "it conflicts with dev" in calls[0][1]
-    assert calls[1] == ("DELETE", "/repos/owner/demo/issues/7/labels/approved-to-land")
+    issue = "/repos/owner/demo/issues/7"
+    assert [call[:2] for call in sent] == [("POST", f"{issue}/comments"), ("DELETE", f"{issue}/labels/approved-to-land")]
+    assert "it conflicts with dev" in sent[0][3]
+    assert {call[2] for call in sent} == {f"Bearer {labels_token}"}  # world sets AI_AUDIT_MERGE_TOKEN to another one
 
 
 def test_the_hubs_calls_are_githubs(monkeypatch) -> None:

@@ -119,8 +119,11 @@ def waits_summary(built: dict, landed_rows: list[dict]) -> tuple[dict, list[dict
         first_build = min(carrying, key=lambda b: when(b["at"])) if carrying else None
         item = {"pr": row["pr"], "batch": row.get("batch"), "approval_to_landed": minutes(approved, landed_at)}
         if first_build:
-            item["approval_to_first_build"] = minutes(approved, when(first_build["at"]))
-            item["first_build_to_landed"] = minutes(when(first_build["at"]), landed_at)
+            # The 1-minute tolerance above only absorbs minor clock skew when matching a build; clamp to approval
+            # so approval_to_first_build is never negative and first_build_to_landed is not inflated.
+            first_at = max(when(first_build["at"]), approved)
+            item["approval_to_first_build"] = minutes(approved, first_at)
+            item["first_build_to_landed"] = minutes(first_at, landed_at)
         per_pr.append(item)
     totals = [p["approval_to_landed"] for p in per_pr]
     before = [p["approval_to_first_build"] for p in per_pr if "approval_to_first_build" in p]

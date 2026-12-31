@@ -382,7 +382,8 @@ decide, act, and finish.
   don't create another worktree or switch branch.
 - Work exactly one pack, {pack_id}, by the instructions below. Say who you are as "{agent}".
 - If you can't resolve it (wrong, blocked, too big), record pack feedback with the reason, set the pack back to
-  "open" with a note, and stop. Don't commit a partial fix.
+  "open" with a note, and stop. Don't commit a partial fix. If its fix lives in another repo and you moved the pack
+  there, the move closed it: leave its status as it is, and stop with RESULT: blocked.
 - If validate_patch resolves it: commit (TZ=UTC, with the pr-summary trailers), push, open the PR into dev ready
   for review (a draft only if it touches auth, secrets, migrations, data deletion or another sensitive area), and
   stop. If it leaves the pack unverified (the fix passes, the evidence is missing) and you can't add the evidence:
@@ -1580,7 +1581,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if not _validatable(Path(checkout), repo, str(e.get("file_path") or "")):
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
             continue
-        blocking = [f for f in pack_feedback.for_pack(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
+        blocking = [f for f in pack_feedback.standing(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
         if blocking:
             skip(e, f"feedback says {blocking[-1].get('category')}: {str(blocking[-1].get('message') or '')[:120]}")
             continue

@@ -50,7 +50,6 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "auditor/bombadil.py": (1, _NOT_MOVED),
     "auditor/fixer_proxy.py": (1, _NOT_MOVED),
     "auditor/llm_client.py": (2, _NOT_MOVED),
-    "auditor/merge_bot.py": (1, _NOT_MOVED),
     "auditor/outside_models.py": (3, _NOT_MOVED),
     "auditor/pack_loop.py": (1, _NOT_MOVED),
     "auditor/pr_intel.py": (1, _NOT_MOVED),
