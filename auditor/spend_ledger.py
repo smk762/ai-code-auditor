@@ -225,7 +225,7 @@ class SpendLedger:
         a write already recorded charges nothing and returns 0.0. *agent*: the agent whose session spent it, or ""."""
         usd = cost_usd(model, input_tokens, output_tokens, cache_write=cache_write,
                        cache_read=cache_read, cache_write_1h=cache_write_1h, batch=batch)
-        with self._lock:
+        with self._write():
             cur = self._conn.execute(
                 f"INSERT INTO spend ({_COLS}, request_key, agent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT DO NOTHING",
@@ -233,7 +233,6 @@ class SpendLedger:
                  cache_write, cache_read, min(cache_write_1h, cache_write), int(batch), usd, note, self.scope(),
                  key or None, agent or ""),
             )
-            self._conn.commit()
         if cur.rowcount == 0:
             logger.info("spend for %s already recorded in the %s lane; not charged again", key, lane)
             return 0.0
@@ -268,13 +267,24 @@ class SpendLedger:
     def record_manual(self, lane: str, usd: float, note: str = "", *, key: str | None = None,
                       agent: str = "") -> None:
         """Record a known dollar figure with no token counts; *key* and *agent* as in record()."""
-        with self._lock:
+        with self._write():
             self._conn.execute(
                 f"INSERT INTO spend ({_COLS}, request_key, agent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT DO NOTHING",
                 (time.time(), lane, "manual", 0, 0, 0, 0, 0, 0, usd, note, self.scope(), key or None, agent or ""),
             )
-            self._conn.commit()
+
+    @contextlib.contextmanager
+    def _write(self) -> Iterator[None]:
+        """One write, committed when the block ends and rolled back when it or the commit fails. A failed write left
+        open would pin this connection to the ledger as it was then: later caps would miss what others spend."""
+        with self._lock:
+            try:
+                yield
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
 
     # ── reserving ────────────────────────────────────────────────────────────
     def reserve(self, lane: str, amounts: dict[str, float], *, model: str | None = None,
@@ -315,9 +325,8 @@ class SpendLedger:
         """Drop the reservations for *keys* (call once their real cost is recorded, or they won't be sent)."""
         if not keys:
             return
-        with self._lock:
+        with self._write():
             self._conn.executemany("DELETE FROM reservation WHERE key = ?", [(k,) for k in keys])
-            self._conn.commit()
 
     def held(self, keys: Sequence[str]) -> dict[str, float]:
         """What *keys* hold, those that have run out but were never released included."""
@@ -328,10 +337,9 @@ class SpendLedger:
 
     def rename_holds(self, names: dict[str, str]) -> None:
         """Give holds a new key each (old -> new), the money unchanged, so no cap is asked again."""
-        with self._lock:
+        with self._write():
             self._conn.executemany("UPDATE OR REPLACE reservation SET key = ? WHERE key = ?",
                                    [(new, old) for old, new in names.items()])
-            self._conn.commit()
 
     @contextlib.contextmanager
     def hold(self, lane: str, usd: float, *, model: str | None = None) -> Iterator[str]:
@@ -372,10 +380,9 @@ class SpendLedger:
         if not math.isfinite(usd) or usd < 0:
             raise ValueError("a credit reading is a finite amount of at least $0")
         at = time.time() if ts is None else float(ts)
-        with self._lock:
+        with self._write():
             self._conn.execute("INSERT INTO credit_reading (ts, provider, usd, note) VALUES (?,?,?,?)",
                                (at, provider, usd, note.strip()[:200]))
-            self._conn.commit()
         return at
 
     def latest_credit(self, provider: str) -> tuple[float, float, str] | None:
