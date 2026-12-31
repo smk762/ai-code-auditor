@@ -1048,9 +1048,11 @@ def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> N
                                   "auditor/agent_tokens.py", "auditor/github_auth.py",
                                   "config/models.yaml", "auditor/model_registry.py", "config/limits.yaml",
                                   "auditor/merge_app.py", "auditor/merge_enforcement.py"])
-def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str) -> None:
+def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str, tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)  # the paths are the repo's, so the check must not depend on where pytest was started
     assert autonomy.policy_reason([path])
-    assert Path(path).is_file()
+    assert (Path(__file__).resolve().parents[1] / path).is_file()
 
 
 # ── logging, and no secret anywhere ──────────────────────────────────────────
