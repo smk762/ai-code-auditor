@@ -461,7 +461,7 @@ def test_classify_commands():
     assert c("git status") == "other"
 
 
-def _transcript(path: Path, cmds: list[tuple[str, int]]) -> Path:
+def _transcript(path: Path, cmds: list[tuple[str, float]]) -> Path:
     t = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
     rows = []
     for i, (cmd, minutes) in enumerate(cmds):
@@ -481,6 +481,11 @@ def test_session_metrics_counts_and_breaches(tmp_path):
     assert tools["counts"] == {"test": 1, "full_suite": 1, "validate": 1, "ci_watch": 1}
     assert tools["minutes"]["full_suite"] == 9.0
     assert len(breaches) == 2 and "whole suite" in breaches[0] and "watched CI" in breaches[1]
+
+
+def test_short_commands_add_up_to_their_minutes(tmp_path):
+    p = _transcript(tmp_path / "s.jsonl", [("pytest tests/test_a.py::t", 0.04)] * 25)  # 2.4 s each
+    assert pack_loop.session_metrics(p)[0]["minutes"] == {"test": 1.0}
 
 
 def test_only_a_post_to_the_route_counts_as_a_validation(tmp_path):
