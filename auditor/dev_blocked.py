@@ -231,9 +231,11 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     since = min((t for t in failed.values() if t), default=None)
     overdue = since is not None and now - since >= WAIT
     hours = int(WAIT.total_seconds() // 3600)
-    if not red:  # a rerun that never ends (no runner, an approval nobody gives) must not hold the PR for good
-        why = f"{', '.join(running)} still running"
-        return ("person", f"{why} {hours} hours after its checks failed") if overdue else ("wait", why)
+    # a run that never ends (no runner, an approval nobody gives) must not hold the PR for good
+    why = f"{', '.join(running)} still running"
+    stuck = ("person", f"{why} {hours} hours after its checks failed") if overdue else ("wait", why)
+    if not red:
+        return stuck
     devs = _newest(_checks(slug, "dev", api))
     unmet = []
     for name in red:
@@ -245,7 +247,7 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     if not unmet:
         # a check still running may fail; don't merge, or clear, until it finishes
         if running:
-            return "wait", f"{', '.join(running)} still running"
+            return stuck
         # only now: while dev itself is still broken, a branch that holds all of it is red for dev's reason
         behind = api(f"repos/{slug}/compare/dev...{head}", "{behind_by}")
         if behind and behind[0].get("behind_by") == 0:

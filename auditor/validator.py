@@ -1735,7 +1735,7 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
     try:
         proc = suite([*in_one, "--", *only] if only else split or in_one, timeout_s)
         if (split and _WORKERS_DISAGREE_RE.search(proc.stdout)  # both within the one run's limit
-                and not _ENV_GAP_RE.search(proc.stdout + proc.stderr)):
+                and not _ENV_GAP_RE.search(_SKIP_RE.sub("", proc.stdout) + proc.stderr)):
             proc = suite(in_one, max(1.0, timeout_s - (time.monotonic() - t0)))
     except subprocess.TimeoutExpired:
         return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=int((time.monotonic() - t0) * 1000),
@@ -2016,7 +2016,8 @@ def validate_patch_tree(
     pack isn't resolved on the strength of checks that never looked at it.
 
     ``tool`` names what ran, joined with ``+`` for a mixed patch (``pytest+npm_checks``).
-    Patches with neither go to :func:`validate_repo` for the repo's own language.
+    Patches with neither go to :func:`validate_repo` for the repo's own language, and a failure there is
+    judged against the base tree too (:func:`_whole_against_base`).
 
     *base_tree* returns the same tree without the patch (built on demand). When a test or check
     fails, it runs there too, and only failures the patch introduced count. *base_runs* keeps a Python
@@ -2056,6 +2057,8 @@ def validate_patch_tree(
             return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
                                     raw_output="no tests to run and the patch changes no Python file: a lint "
                                                "of the repo's untouched code says nothing about it")
+        if not whole.passed and base_tree is not None:
+            return _whole_against_base(tree, base_tree, timeout_s, whole)
         return whole
     if cache_dir is None:
         configured = os.getenv("AI_AUDIT_OUTPUT_DIR")
@@ -2619,6 +2622,81 @@ def _against_base(
     lists = {k: v for k, v in (("failed", failed), ("errored", errored), ("flaky", flaky)) if v}
     return ValidationResult(passed=True, tool="pytest", duration_ms=duration, errors=[], raw_output=res.raw_output,
                             tests=res.tests, base_failures={label: lists} if lists else {})
+
+
+# What names a failure in the output of a whole-repo run that isn't pytest's. Go: a test, and its package (``[build
+# failed]`` kept: it is another failure than a failed test there). Cargo: a test, and the target it is in.
+_WHOLE_RUN_FAILURE_RE = {
+    "go_test": re.compile(r"^\s*--- FAIL: (\S+)|^FAIL[ \t]+(\S+(?: \[[^\]\n]+\])?)", re.M),
+    "cargo_test": re.compile(r"^test (.+?) \.\.\. FAILED|^\s+`(-[^`\n]+)`$", re.M),
+}
+
+
+def _whole_run_failures(res: ValidationResult) -> set[str] | None:
+    """What a whole-repo run failed, or None when its output can't say: it didn't finish, its list may be cut off,
+    or it failed without naming a test."""
+    if res.passed:
+        return set()
+    if res.timed_out or res.tool == "skipped":
+        return None
+    if res.tool == "pytest":
+        return (_failed_ids(res.raw_output) or None) if _complete_run(res) else None
+    named = _WHOLE_RUN_FAILURE_RE.get(res.tool)
+    # a panic ends a Go package's run, and output at the limit is a tail: either can hide a failure
+    if named is None or len(res.raw_output) >= _OUTPUT_LIMIT or re.search(r"^panic: ", res.raw_output, re.M):
+        return None
+    return {a or b for a, b in named.findall(res.raw_output)} or None
+
+
+def _whole_against_base(tree: Path, base_tree: "Callable[[], Path | None]", timeout_s: int,
+                        whole: ValidationResult) -> ValidationResult:
+    """Re-judge *whole*, a failed :func:`validate_repo` run of the patched *tree*, by the rule of :func:`_against_base`:
+    a failure the base tree has too doesn't count, nor one that is gone when the patched tree runs again.
+
+    :func:`validate_repo` stops at the first failure (pytest's ``-x``, cargo's first failing target), and an old one
+    there would hide the patch's own, so both trees run to the end, with the same command. Where a run can't be
+    compared, *whole* stands. The runs here get the time of two together, as in :func:`_against_base`."""
+    commands = {"go_test": ["go", "test", "./..."], "cargo_test": ["cargo", "test", "--no-fail-fast"]}
+    if whole.tool == "pytest" and (runner := _find_python_runner(tree)):
+        commands["pytest"] = [*runner, "--maxfail=0", "--continue-on-collection-errors", "--tb=short", "-q", "-rsfE"]
+    if whole.timed_out or whole.tool not in commands:
+        return whole
+    until = time.monotonic() + 2 * timeout_s
+    spent = whole.duration_ms
+
+    def run(where: Path) -> tuple[ValidationResult, set[str] | None]:
+        nonlocal spent
+        left = max(1, min(timeout_s, int(until - time.monotonic())))
+        res = _exec_confined(commands[whole.tool], cwd=where, tool=whole.tool, timeout_s=left)
+        spent += res.duration_ms
+        return res, _whole_run_failures(res)
+
+    res, patched = run(tree)
+    if patched is None:
+        return whole
+    already: set[str] = set()
+    if patched:
+        base = base_tree()
+        if base is None or _detect_language(base) != _detect_language(tree):
+            return whole
+        if (there := run(base)[1]) is None:
+            return whole
+        already = there
+    new, flaky = patched - already, set()
+    if new and (again := run(tree)[1]) is not None:
+        new, flaky = new & again, new - again
+    res.duration_ms = spent
+    if res.tool == "pytest":
+        res.tests = pytest_counts(res.raw_output)
+    if new:
+        res.raw_output = (f"{_NEW_FAILURES}{', '.join(sorted(new))}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
+        return res
+    lists = {k: sorted(v) for k, v in (("failed", patched & already), ("flaky", flaky)) if v}
+    why = {"failed": "fail on the base branch too", "flaky": "failed only with the patch but passed on a rerun (flaky)"}
+    notes = [f"{len(v)} failure(s) {why[k]}, not counted: {_abbreviated(v)}" for k, v in lists.items()]
+    return ValidationResult(passed=True, tool=res.tool, duration_ms=spent, errors=[], tests=res.tests,
+                            raw_output="\n".join(notes) or "the first run failed, and a run of every test passed",
+                            base_failures={".": lists} if lists else {})
 
 
 _SUMMARY_TOTALS_RE = re.compile(r"\b\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)\b")

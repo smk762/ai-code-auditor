@@ -116,12 +116,6 @@
   },
   {
    "rule": "credential-plain-http",
-   "path": "auditor/awaiting_evidence.py",
-   "text": "headers={\"Authorization\": f\"Bearer {self.token}\", \"Accept\": accept,",
-   "count": 1
-  },
-  {
-   "rule": "credential-plain-http",
    "path": "auditor/merge_bot.py",
    "text": "headers[\"X-API-Token\"] = agent_tokens.session_token(agent)",
    "count": 1
