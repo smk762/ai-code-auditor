@@ -788,6 +788,8 @@ def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, mem
     [one_of_three] = tm.lost_inputs({"inputs": {"scans": 3}}, {"inputs": {"scans": 1}})
     assert "1" in one_of_three and "3" in one_of_three
     assert tm.lost_inputs({"inputs": {"scans": 2}}, {"inputs": {"scans": 1}}) == []
+    [unreadable] = tm.lost_inputs({"inputs": {"scans": 32}}, {"inputs": {"scans": "abc"}})
+    assert "abc" in unreadable and "32" in unreadable and "under half" in unreadable
 
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     mirrors = tmp_path / "mirrors.yaml"

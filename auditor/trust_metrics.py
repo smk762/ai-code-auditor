@@ -2270,7 +2270,7 @@ def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any], *,
     try:
         short = int(has) * 2 < int(had)
     except (TypeError, ValueError):
-        short = not has
+        short = bool(had)
     if had and short:
         if not has:
             out.append(f"the findings DB returned no scans (the last report read {had})")
