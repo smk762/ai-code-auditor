@@ -1625,6 +1625,15 @@ class Api:
     def __init__(self, base: str, token: str, timeout: float = 30):
         self.base, self.token, self.timeout = base.rstrip("/"), token, timeout
 
+    def refused(self) -> str:
+        """Why no call of this client would be sent (its token stays off a plain-http network), or "". Asked before a
+        run starts: found call by call, it reads as sessions that failed and ends each provider's night."""
+        try:
+            http_credential.with_header(self.base, "X-API-Token", self.token)
+        except http_credential.CredentialRefused as exc:
+            return str(exc)
+        return ""
+
     def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         data = json.dumps(body).encode() if body is not None else None
         # over https or to this machine only (http_credential): the token never crosses a network in the clear

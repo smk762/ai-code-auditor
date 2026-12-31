@@ -1801,6 +1801,8 @@ def _work_packs(args, out: str) -> str:
     from auditor.agent_tokens import job_token
 
     api = pack_loop.Api(base, job_token())  # the loop's own calls: the host jobs' token (#310), never a session's
+    if not args.dry_run and not args.ci_only and (why := api.refused()):
+        raise SystemExit(f"pack-loop: AI_AUDIT_PUBLIC_BASE_URL: {why}")
     binary = args.claude or pack_loop.default_binary()
     if not args.dry_run:
         try:
@@ -2812,13 +2814,16 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
     base = public_base_url()
     if not base:
         sys.exit("ai-audit compare run: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
+    api = pack_loop.Api(base, agent_tokens.job_token())
+    if why := api.refused():
+        sys.exit(f"ai-audit compare run: AI_AUDIT_PUBLIC_BASE_URL: {why}")
     binary = pack_loop.default_binary()
     try:
         print(f"Claude Code: {pack_loop.preflight(binary)}")
     except RuntimeError as exc:
         sys.exit(str(exc))
     got = comparison_sample.run(out, c.name, budget_usd=args.budget_usd, deadline=deadline,
-                                api=pack_loop.Api(base, agent_tokens.job_token()), binary=binary)
+                                api=api, binary=binary)
     print(json.dumps(got, indent=2, default=str) if args.json else comparison_sample.render_plan(got))
     if got.get("sessions"):
         print(f"comparisons: {comparison_report.refresh_quietly(out)}", file=sys.stderr)
