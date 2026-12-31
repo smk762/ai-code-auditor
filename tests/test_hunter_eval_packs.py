@@ -145,12 +145,14 @@ def test_judge_budget_reservation_blocks_concurrent_overspend(tmp_path: Path, mo
              for i in range(3)]
     rows = [{"task_id": t.id, "arm": "single", "findings": []} for t in tasks]
     calls = []
+    in_ledger = []
     release = threading.Event()
-    monkeypatch.setattr(he, "run_spent", lambda *args: 0.0)
+    monkeypatch.setattr(he, "run_spent", lambda *args: sum(in_ledger))
 
     def fake_judge(*args):
         calls.append(args[1].id)
         release.wait(1)
+        in_ledger.append(0.5)
         return {"labels": {}, "judgement": "ok"}
 
     monkeypatch.setattr(he, "judge_task", fake_judge)
@@ -159,7 +161,7 @@ def test_judge_budget_reservation_blocks_concurrent_overspend(tmp_path: Path, mo
     out = tmp_path / "out"
     out.mkdir()
 
-    he.judge_and_summarize(SimpleNamespace(model="m", effort="e", seed=1, max_usd=2.5, concurrency=3),
+    he.judge_and_summarize(SimpleNamespace(model="m", effort="e", seed=1, max_usd=1.0, concurrency=3),
                            None, tasks, rows, out, tmp_path / "spend.db", "r1", 0.0)
 
     assert len(calls) == 1
