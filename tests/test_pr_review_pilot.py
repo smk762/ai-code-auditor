@@ -587,6 +587,31 @@ def test_sh_passes_a_subprocess_timeout(monkeypatch) -> None:
     assert seen and all(t is not None and t > 0 for t in seen)
 
 
+def test_a_stalled_pull_ref_fetch_is_a_failed_fetch_not_a_crash(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-d09adfa33d: the fetch of ``refs/pull/<n>/head`` can hit its timeout. That must be
+    a failed fetch with a skip reason, not a TimeoutExpired that ends the whole run."""
+    import subprocess
+
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    _git(clone, "init", "-q", "-b", "dev")
+    (clone / "a").write_text("1\n")
+    _git(clone, "add", "a")
+    _git(clone, "commit", "-q", "-m", "base")
+    real_run = subprocess.run
+
+    def stalled_fetch(cmd, **kw):
+        if "fetch" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(pilot.subprocess, "run", stalled_fetch)
+    pr = {"number": 7, "head": "a" * 40, "merge": "b" * 40}
+    commit, reason = pilot.review_commit(pr, clone)
+    assert commit is None
+    assert "could not be fetched" in reason
+
+
 def test_added_lines_strips_trailing_tab_for_paths_with_spaces(tmp_path: Path) -> None:
     """pack-ai-code-auditor-61dcea63d5: git appends a trailing TAB to ---/+++ headers for paths with spaces."""
     repo = tmp_path / "repo"
