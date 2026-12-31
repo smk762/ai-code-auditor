@@ -1146,6 +1146,16 @@ def test_link_duplicate_notes_finds_candidates_when_the_index_is_missing(tmp_pat
     assert [d["id"] for d in dry["links"]] == ["pack-d1"] and dry["planned"] == 1
 
 
+def test_a_wontfix_note_with_a_lone_surrogate_is_recorded(tmp_path: Path):
+    """pack-ai-code-auditor-2efd3a97cc: a note carrying a lone surrogate (a JSON \\ud800 escape) raised UnicodeEncodeError."""
+    from auditor import agent_pack as ap
+
+    write_pack(_mk_pack("pack-s1"), tmp_path)
+    rebuild_index(tmp_path)
+    ap.update_pack_status(tmp_path, "pack-s1", "wontfix", "not a defect: the caller checks it \ud800")
+    assert load_pack(tmp_path, "pack-s1")["status"] == "wontfix"
+
+
 def test_the_world_model_is_not_counted_as_open_packs(tmp_path: Path):
     """#657: the world model packs are context every bundle opens with, always "open": the open count isn't them."""
     write_pack(_mk_pack("pack-world-x", kind="world_model"), tmp_path)

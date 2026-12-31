@@ -1429,6 +1429,9 @@ def update_pack_status(
     if via_validate_patch is not None and not isinstance(via_validate_patch, ValidatedPass):
         raise TypeError("via_validate_patch takes the ValidatedPass validate_patch built, not "
                         f"{type(via_validate_patch).__name__}: a flag is no proof a validation ran")
+    # A lone surrogate (a JSON "\ud800" escape) is not text: UTF-8 refuses it, and libyaml cannot read it back, so the
+    # pack would be stored and then read as missing. Replace it here, in the one writer every route goes through.
+    note = note.encode("utf-8", "surrogatepass").decode("utf-8", "replace") if note else note
     if status == "resolved" and via_validate_patch is None:
         reason = (override_reason or "").strip()
         if len(reason) < MIN_OVERRIDE_CHARS:
