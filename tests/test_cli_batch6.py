@@ -164,3 +164,27 @@ def test_a_council_dry_run_says_what_the_outside_models_add(monkeypatch, tmp_pat
     monkeypatch.setattr(outside_models, "configured_models", list)
     with pytest.raises(SystemExit, match="no outside model has its key set"):  # as the real run would
         cli.main()
+
+
+@pytest.mark.parametrize("argv", [["search", "q", "--top-k", "0"], ["search", "q", "--top-k", "21"],
+                                  ["ask", "q", "--iterations", "0"], ["ask", "q", "--max-context-tokens", "-5"]])
+def test_a_limit_outside_its_range_is_a_usage_error(monkeypatch, tmp_path, capsys, argv) -> None:
+    from auditor import rag_client
+
+    monkeypatch.setattr(rag_client, "search", lambda *a, **k: pytest.fail("searched"))
+    monkeypatch.setattr(cli, "CopilotEngine", lambda *a, **k: pytest.fail("asked"))
+    _argv(monkeypatch, tmp_path, *argv)
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+    assert stop.value.code == 2 and argv[2] in capsys.readouterr().err
+
+
+def test_search_takes_both_ends_of_its_range(monkeypatch, tmp_path) -> None:
+    from auditor import rag_client
+
+    seen: list = []
+    monkeypatch.setattr(rag_client, "search", lambda *a, **k: seen.append(k["top_k"]) or {})
+    for k in ("1", "20"):
+        _argv(monkeypatch, tmp_path, "search", "q", "--json", "--top-k", k)
+        cli.main()
+    assert seen == [1, 20]

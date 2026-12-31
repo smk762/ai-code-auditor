@@ -145,7 +145,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ask.add_argument("query", type=str, help="Natural language query")
     ask.add_argument("--json", action="store_true", help="Output as JSON")
     ask.add_argument("--deep", action="store_true", help="Run iterative deep research mode")
-    ask.add_argument("--iterations", type=int, default=3, help="Deep research iterations")
+    ask.add_argument("--iterations", type=_positive_int, default=3, help="Deep research iterations")
     ask.add_argument(
         "--context-profile",
         choices=("lean", "balanced", "deep"),
@@ -154,7 +154,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     ask.add_argument(
         "--max-context-tokens",
-        type=int,
+        type=_positive_int,
         default=2200,
         help="Maximum tokens to keep in curated context window",
     )
@@ -176,7 +176,7 @@ def _build_parser() -> argparse.ArgumentParser:
     srch.add_argument("query", type=str, help="Natural language query")
     srch.add_argument("--repo", default="", help="Only hits tagged repo:<name>")
     srch.add_argument("--kind", default="", help="Only hits tagged kind:<kind> (wiki, agent_coding_pack, ...)")
-    srch.add_argument("--top-k", type=int, default=5, help="Number of hits (1-20)")
+    srch.add_argument("--top-k", type=_top_k, default=5, help="Number of hits (1-20)")
     srch.add_argument("--json", action="store_true", help="Print rag-chat's JSON response")
 
     qa = sub.add_parser("qa-benchmark", help="Run benchmark dataset for precision/recall")
@@ -1844,6 +1844,13 @@ def _positive_int(value: str) -> int:
     n = int(value)
     if n < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
+def _top_k(value: str) -> int:
+    n = _positive_int(value)
+    if n > 20:  # the most rag_client.search asks for
+        raise argparse.ArgumentTypeError("must be at most 20")
     return n
 
 
