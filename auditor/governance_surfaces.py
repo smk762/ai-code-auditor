@@ -1844,6 +1844,8 @@ def get_chancellor_digest(
         )
 
     costs: dict[str, float] = {"prescreen_usd": 0.0, "counsel_usd": 0.0, "total_usd": 0.0}
+    # True only when build_digest ran with the metered LLM callbacks; the standalone fallback makes no call.
+    llm_ran = False
     try:
         mod = _load_optional_module("auditor.chancellor")
         fn = getattr(mod, "build_digest", None) if mod is not None else None
@@ -1856,6 +1858,7 @@ def get_chancellor_digest(
                 **({"patient": True} if patient else {}),
             }
             if run_live_llm:
+                llm_ran = True
                 pins = resolve_pinned_models(routing_config_path)
                 prescreen_pin = pins["chancellor_prescreen"]
                 counsel_pin = pins["chancellor"]
@@ -1918,7 +1921,7 @@ def get_chancellor_digest(
                 feed=feed,
             )
 
-        if run_live_llm:
+        if llm_ran:
             digest["llm_used"] = True
             digest["actual_cost_usd"] = costs["total_usd"]
             digest["spend_lane"] = _validate_spend_lane(spend_lane)

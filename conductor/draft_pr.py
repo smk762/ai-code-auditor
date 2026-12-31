@@ -434,6 +434,11 @@ def _public_finding(
     return {k: _public_value(str(k), v, repo_path, limit) for k, v in finding.items()}
 
 
+def _no_mentions(text: str) -> str:
+    """*text* with a zero-width space after each "@", so GitHub notifies nobody the model or the scanned repo named."""
+    return text.replace("@", "@\u200b")
+
+
 def _fence(text: str) -> str:
     """A backtick fence longer than any backtick run in *text*, so the text can't close it early."""
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
@@ -450,8 +455,8 @@ def finding_to_pr_body(
 ) -> str:
     """The draft PR body. It is public: packs are named by id and never linked, because the audit
     API's base URL is a private host (#128). The worker's summary is free text, so it gets the same
-    redaction as the finding. *others* are the same worker's other findings, listed one line each so
-    the PR doesn't hide them. The whole body fits :data:`MAX_PR_BODY`: the summary is shortened to make
+    redaction as the finding, and its mentions are defused. *others* are the same worker's other findings,
+    listed one line each so the PR doesn't hide them. The whole body fits :data:`MAX_PR_BODY`: the summary is shortened to make
     room, never the finding."""
     pack_lines = ""
     if pack_id:
@@ -481,7 +486,7 @@ def finding_to_pr_body(
         if more > 0:
             items.append(f"- and {more} more in the pack list")
         # Model text: no mentions or links may fire from it, so it reads as code-ish plain text.
-        other_lines = "\n### Other findings in this pass (no PR)\n" + "\n".join(items).replace("@", "@\u200b") + "\n"
+        other_lines = "\n### Other findings in this pass (no PR)\n" + _no_mentions("\n".join(items)) + "\n"
     from auditor import github_schema
 
     header = github_schema.render_pr_header(
@@ -505,7 +510,7 @@ def finding_to_pr_body(
         f"{pack_lines}\n"
         "Draft PR — do not auto-merge.\n"
     )
-    summary = _redact(worker_summary or "", repo_path, root_as="the repo")
+    summary = _no_mentions(_redact(worker_summary or "", repo_path, root_as="the repo"))
     room = max(0, MAX_PR_BODY - len(head) - len(tail))
     if len(summary) > room:
         summary = summary[: max(0, room - 1)].rstrip() + "…" if room else ""

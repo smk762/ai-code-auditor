@@ -193,6 +193,12 @@ def test_a_single_pr_respects_repo_visibility(github: GitHub) -> None:
     with pytest.raises(GraphQLError, match="Could not resolve to a Repository"):
         github.answer("tok", "query($number: Int!) { repository { pullRequest { number } } }",
                       {"owner": "smk762", "name": "missing", "number": 3})
+    # the positive half: a token the repo is not hidden from still resolves that same PR
+    query = "query($number: Int!, $owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { number } } }"
+    got = github.answer("other", query, {"owner": "smk762", "name": "a", "number": 3})
+    assert got["repository"]["pullRequest"]["number"] == 3
+    with pytest.raises(GraphQLError, match="Could not resolve to a Repository"):
+        github.answer("tok", query, {"owner": "smk762", "name": "a", "number": 3})
 
 
 def test_the_merged_window_is_read_whole_then_only_what_moved(tmp_path: Path, github: GitHub) -> None:

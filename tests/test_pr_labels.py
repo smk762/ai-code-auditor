@@ -80,6 +80,15 @@ def test_the_house_rules_list_every_label_and_no_other() -> None:
     assert listed == set(pr_labels.LABELS)
 
 
+def test_a_repo_with_no_github_mirror_returns_the_documented_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-8d43b0716e: the early return left out ready and readable, so pr_state's row.update read
+    got["ready"] and got["readable"] and raised KeyError instead of recording the problem."""
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "")
+    got = pr_labeller.label_pr("no-mirror", 7, "/nonexistent", hub=object(), current=[], dry_run=True)
+    assert got["ready"] is False and got["readable"] is False
+    assert got["added"] == [] and got["removed"] == [] and "no GitHub mirror" in got["problem"]
+
+
 def test_no_agent_text_or_code_adds_a_label_through_gh_pr_edit() -> None:
     """``gh pr edit --add-label`` exits 1 on these repos and changes nothing: the pack loop's needs-human never
     landed, and agents told to use it left their PRs unlabelled."""
@@ -807,12 +816,24 @@ def test_every_caller_of_the_re_validation_reads_the_diff_for_a_hold() -> None:
             return f"{callee(node.value)}.{node.attr}"
         return ""
 
-    # how each file calls the re-validation: the nightly's alias of run_quietly, the CLI's module attribute
-    targets = {"awaiting_evidence", "awaiting_evidence.run", "awaiting_evidence.run_quietly"}
-    for f in ("pipelines/nightly_repo_audit.py", "cli.py"):
+    # Resolve the local names used by each file instead of relying on a hard-coded
+    # spelling: the nightly imports run_quietly under an alias, while the CLI
+    # imports the module and calls its run attribute.
+    expected_calls = {"pipelines/nightly_repo_audit.py": 1, "cli.py": 1}
+    for f, expected in expected_calls.items():
         tree = ast.parse((ROOT / f).read_text(encoding="utf-8"), filename=f)
-        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and callee(n.func) in targets]
-        assert calls, f"{f} has no call to the re-validation"
+        targets: set[str] = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            module = node.module or ""
+            for imported in node.names:
+                source = f"{module}.{imported.name}"
+                if source == "auditor.awaiting_evidence" or module == "auditor.awaiting_evidence":
+                    targets.add(imported.asname or imported.name)
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and callee(n.func) in targets
+                 or isinstance(n, ast.Call) and callee(n.func).startswith(tuple(f"{target}." for target in targets))]
+        assert len(calls) == expected, f"{f} has {len(calls)} calls to the re-validation, expected {expected}"
         for call in calls:
             held = [k.value for k in call.keywords if k.arg == "held"]
             ok = bool(held) and (

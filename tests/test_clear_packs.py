@@ -332,6 +332,30 @@ def test_a_pack_the_asking_agent_gave_up_is_held_back_from_it_alone(tmp_path, mi
     assert clear_packs.gave_up(tmp_path, "pack-crit", "") is False
 
 
+def test_a_give_up_holds_the_pack_for_hold_days_and_then_ends(tmp_path, mirrored) -> None:
+    """The reason for a give-up may be gone later (a tool fixed, a brief rewritten), and the agent id is every later
+    session of that model: the hold ends, and newer feedback starts it again."""
+    from auditor import pack_feedback
+
+    agent = "claude-code:claude-haiku-5.5"
+    said = pack_feedback.record(tmp_path, "pack-crit", category="harness_problem", agent=agent,
+                                message="the validator failed without an error")
+    at, days = datetime.fromisoformat(said["at"]), timedelta(days=clear_packs.HOLD_DAYS)
+    held = lambda now: clear_packs.gave_up(tmp_path, "pack-crit", agent, now=now)
+    assert held(at + days - timedelta(seconds=1)) and not held(at + days)
+
+    log = next((tmp_path / pack_feedback.DIR_NAME).glob("*.jsonl"))
+    for stamp, still in ((at - days, False), ("not a date", False), (at.replace(tzinfo=None), True)):
+        log.write_text(json.dumps({**said, "at": str(stamp)}) + "\n")
+        assert held(at) is still, stamp
+    log.write_text(json.dumps({**said, "at": (at - days).isoformat()}) + "\n")
+    got = clear_packs.next_pack(tmp_path, REPO, agent=agent)
+    assert got["pack"]["id"] == "pack-crit" and got["held_back"] == {}  # offered again once the hold is over
+    pack_feedback.record(tmp_path, "pack-crit", category="unclear", agent=agent, message="the brief names no input")
+    assert clear_packs.next_pack(tmp_path, REPO, agent=agent)["held_back"] == {clear_packs.GAVE_UP: 1}
+    assert f"for {clear_packs.HOLD_DAYS} days" in clear_packs.instructions("https://audit.example")["prompt"]
+
+
 def test_skip_ids_past_the_cap_are_counted_not_dropped_in_silence(tmp_path, mirrored, monkeypatch) -> None:
     _no_samples(monkeypatch)
     c = _client(tmp_path, monkeypatch)
