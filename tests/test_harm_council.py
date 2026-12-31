@@ -386,6 +386,21 @@ def test_every_unseated_model_is_in_left_out_and_refusal_stops_once_seats_fill()
     assert asked == got["seats"]
 
 
+def test_plan_does_not_match_missing_pr_to_missing_cache_url(out: Path, monkeypatch) -> None:
+    from auditor import trust_metrics
+
+    monkeypatch.setattr(harm_labels, "candidates", lambda output_dir: [_cand(agent="unknown") | {"pr": None}])
+    monkeypatch.setattr(trust_metrics, "load_prs_cache",
+                        lambda output_dir: [{"claimed_agents": ["claude-code:claude-opus-5.6"]}])
+    seen = []
+    monkeypatch.setattr(harm_council, "seats", lambda candidate, message, *, claimed=(), **kwargs:
+                        (seen.append(tuple(claimed)) or {"seats": ["m1"], "left_out": {}}))
+
+    harm_council.plan(out)
+
+    assert seen == [()]
+
+
 def test_a_deferred_item_is_not_counted_against_the_council(tmp_path: Path) -> None:
     """The council is never shown the review or issue that makes a follow-up deferred, so it can't agree or not."""
     (tmp_path / harm_labels.LOG_NAME).write_text(json.dumps({"id": "c1", "label": "deferred"}) + "\n")
