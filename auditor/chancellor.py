@@ -1271,7 +1271,7 @@ def _collect_pending_approvals(
                 count = int(raw_count)
             except (TypeError, ValueError, OverflowError):
                 logger.warning("chancellor: invalid pending approval count in row: %r", row)
-                count = 1
+                continue
         items.append(
             RawFeedItem(
                 item_id=f"approval:{kind}:{aid}",

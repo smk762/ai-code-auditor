@@ -650,7 +650,7 @@ def test_an_answer_github_owes_us_for_a_moment_keeps_the_tested_batch(world) -> 
 @pytest.mark.parametrize(("rules", "path", "want"), [
     ("/a/ @o", "a/b/c.py", True), ("/a/ @o", "b/a/c.py", False), ("/a.py @o", "a.py", True), ("/a.py @o", "a.pyi", False),
     ("x.yaml @o", "config/x.yaml", True), ("/a/ @o\n/a/b.py", "a/b.py", False), ("# /a.py @o", "a.py", False),
-    ("*.js @o", "a.py", True), ("docs/ @o", "a.py", True), ("", "a.py", False),
+    ("*.js @o", "a.py", True), ("docs/ @o", "a.py", True), ("/src/ @team\n*.py", "src/x.py", False), ("", "a.py", False),
 ])
 def test_code_owners_are_read_as_github_reads_them_and_an_unknown_pattern_owns(rules: str, path: str, want: bool) -> None:
     assert landing_queue.owned(rules, path) is want
