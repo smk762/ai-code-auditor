@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Security scanners:** a scanner that stops with an error but still leaves a report (semgrep on a broken rule) now
   makes the night's scan incomplete and is named in it. It used to read as clean. What it did find is kept.
 - **Re-validation's GitHub token:** it is no longer sent over plain http to another host.
+- **Stranded work:** a command that moved elsewhere with `pushd`, `git --git-dir`/`--work-tree` or `git -c … -C` no
+  longer counts as one run in the main checkout.
 - **The fix loop can edit large files:** `replace_in_file` refused any file over 200,000 bytes, so outside models gave up on
   real findings in `cli.py` and `auditor/audit_api.py`. The limit now applies to the text one call writes, not to the file
   an edit lands in.
