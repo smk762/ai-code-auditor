@@ -91,3 +91,14 @@ def test_an_exemption_without_its_reason_says_what_is_missing(monkeypatch, tmp_p
     _argv(monkeypatch, tmp_path, "packs", "--exempt", "--id", "pack-class-x", "--repo", "r", *note)
     with pytest.raises(SystemExit, match="--note <reason>"):
         cli.main()
+
+
+def test_readiness_dry_run_without_packs_is_refused_before_the_scan(monkeypatch, tmp_path) -> None:
+    from auditor import repo_readiness
+
+    ran: list = []
+    monkeypatch.setattr(repo_readiness, "run", lambda *a, **k: ran.append(a) or {"repos": {}})
+    _argv(monkeypatch, tmp_path, "readiness", "--dry-run")
+    with pytest.raises(SystemExit, match="--dry-run goes with --packs"):
+        cli.main()
+    assert ran == []

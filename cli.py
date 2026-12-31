@@ -2033,6 +2033,8 @@ def _run_readiness(args) -> None:
     if args.doc_refs:
         _print_doc_refs(args)
         return
+    if args.dry_run and not args.packs:  # before the scan, which writes its report
+        raise SystemExit("--dry-run goes with --packs.")
     out = _output_dir_default()
     try:
         rep = rr.load_report(out) if args.cached else rr.run(out, repos=args.repo or None)
@@ -2045,8 +2047,6 @@ def _run_readiness(args) -> None:
         from auditor.readiness_packs import sync_packs
 
         packs = sync_packs(out, dry_run=args.dry_run)
-    elif args.dry_run:
-        raise SystemExit("--dry-run goes with --packs.")
     if args.json:
         print(json.dumps(rep if packs is None else {**rep, "packs": packs}, indent=2, default=str))
         return
