@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A failed `ai-audit repair` run now exits non-zero:** an error event, a stream that ends without a final result, or an
+  `--apply`, `--commit` or `--push` that did not happen used to be printed and exit 0.
 - **Verification targets:** a C++ function with a trailing return type (`auto f() -> State`) is read by that type,
   so one that returns the next state is found.
 - **A validation now treats the agents' work tokens as this host's secrets:** the check that a patch's code printed no

@@ -3719,6 +3719,9 @@ def _run_repair(
         headers = http_credential.with_bearer(f"{base_url}/api/repair/run", rag_key, what="RAG_CHAT_API_KEY")
     except http_credential.CredentialRefused as exc:
         raise SystemExit(f"repair not run: {exc}") from exc
+    # A run that fails after the stream opened only says so in its events, so the exit status is read from them
+    failures: list[str] = []
+    finished = False
     try:
         with _req.post(
             f"{base_url}/api/repair/run",
@@ -3792,6 +3795,16 @@ def _run_repair(
                                     for e in data["test_validation_errors"][:10]:
                                         print(f"    {e}")
                         elif "final_patch" in data:
+                            finished = True
+                            if apply and not data.get("applied"):
+                                failures.append("the patch was not applied")
+                            elif commit and not data.get("commit_sha"):
+                                failures.append("nothing was committed")
+                            if data.get("git_error"):
+                                failures.append(str(data["git_error"]))
+                            if data.get("error"):
+                                print(f"  Error:         {data['error']}")
+                                failures.append(str(data["error"]))
                             print(f"  Applied:       {data.get('applied')}")
                             if data.get("branch"):
                                 print(f"  Branch:        {data['branch']}")
@@ -3806,6 +3819,7 @@ def _run_repair(
                                 print(data["final_patch"][:4000])
                         elif "message" in data:
                             print(f"  Error: {data['message']}")
+                            failures.append(str(data["message"]))
                     except json.JSONDecodeError:
                         print(line)
     except _req.exceptions.ConnectionError as exc:
@@ -3813,6 +3827,10 @@ def _run_repair(
     except _req.exceptions.RequestException as exc:
         raise SystemExit(f"The repair stream from {base_url} broke off ({type(exc).__name__}: {exc}). "
                          "The remote run may still be in progress: check rag-chat before retrying.") from exc
+    if not finished:
+        failures.append("the stream ended without a final result (check rag-chat before retrying)")
+    if failures:
+        raise SystemExit(f"Repair failed: {'; '.join(failures)}")
 
 
 def _run_diff_audit(

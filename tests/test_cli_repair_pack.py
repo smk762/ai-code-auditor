@@ -23,6 +23,8 @@ class _FakeResp:
         yield 'data: {"pack_id": "ext-1", "title": "T", "repo": "argus-cortex"}'
         yield "event: warning"
         yield 'data: {"message": "soft"}'
+        yield "event: complete"
+        yield 'data: {"final_patch": "", "applied": true, "commit_sha": "abc123", "git_error": ""}'
 
 
 def _capture(monkeypatch) -> dict:
