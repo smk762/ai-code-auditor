@@ -1770,10 +1770,11 @@ def test_a_minted_token_and_the_key_appear_in_no_log_and_no_reason(app_world, mo
 
     merge_app.reset()
     _refused(app_world, "merge_credential_failed")
-    key_line = app_world["pem"].splitlines()[1]
+    key_lines = [ln for ln in app_world["pem"].splitlines()[1:-1] if ln]  # every line of the key's body, not one
     text = (json.dumps(body) + server_merge.log_path(app_world["out"]).read_text()
             + Path(action_log.log_path()).read_text() + caplog.text)
-    assert APP_TOKEN not in text and key_line not in text and "PRIVATE KEY" not in text
+    assert APP_TOKEN not in text and "PRIVATE KEY" not in text
+    assert not any(ln in text for ln in key_lines)
     assert "[redacted]" in json.dumps(body)
 
 
