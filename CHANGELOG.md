@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **PR intel:** a PR with more than 50 checks was read only up to the 50th, so a failing one past it was missed. It now
+  reads 100, and past that goes by the state GitHub gives the whole commit.
 - **Verification targets:** a C++ function with a trailing return type (`auto f() -> State`) is read by that type,
   so one that returns the next state is found.
 - **A validation now treats the agents' work tokens as this host's secrets:** the check that a patch's code printed no
