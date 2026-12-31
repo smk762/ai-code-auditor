@@ -413,6 +413,19 @@ def test_the_class_is_the_validated_packs_not_the_callers(client, tmp_path: Path
     assert body["sensitive"] and "security class injection" in body["reason"] and body["may_merge"] is False, body
 
 
+@pytest.mark.parametrize("recorded", [("", "ssrf"), ("ssrf", ""), ("style", "ssrf"), ("ssrf", "style")])
+def test_a_class_any_run_on_the_diff_gave_the_pack_counts(client, tmp_path: Path, merge_ceiling, monkeypatch,
+                                                          recorded: tuple[str, str]) -> None:
+    # a pack validated before it had its class, then again on the same diff: the first run's answer hid the second's
+    _pr(monkeypatch)
+    for cls in recorded:
+        _validated(tmp_path, cls=cls)
+    _state(tmp_path, CC)
+    body = _ask(client)
+    assert body["sensitive"] and "security class ssrf" in body["reason"] and body["may_merge"] is False, body
+    assert body["derived"]["classes"] == sorted({*recorded} - {""})
+
+
 def test_a_github_failure_fails_closed(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
     _validated(tmp_path)
     _state(tmp_path, CC)

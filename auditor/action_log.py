@@ -203,8 +203,9 @@ def phase(name: str) -> Iterator[None]:
             key = f"ms_{name}"
             if key in detail or len(detail) < DETAIL_KEYS_MAX:
                 before = detail.get(key)
+                # kept to the microsecond: rounding the running total to whole ms drops every sub-ms step
                 detail[key] = round((before if isinstance(before, int | float) else 0)
-                                    + (time.perf_counter() - started) * 1000)
+                                    + (time.perf_counter() - started) * 1000, 3)
 
 
 def set_caller(caller: str, *, agent: str = "", scope: str = "", token_sha: str = "") -> None:

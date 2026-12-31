@@ -557,13 +557,15 @@ def derive(repo: str, number: int, output_dir: str | Path | None = None,
                      "or the lines around it differ from those it was validated in; merge `dev` into the branch, then "
                      "validate the exact diff the PR carries)")
         return d
-    classes: dict[str, str] = {}
+    # Every class any of the runs gave a pack: one can be validated before it has its class and again after, and the
+    # security class a later run names must be judged too. "" only for a pack no run gave a class.
+    classes: dict[str, set[str]] = {}
     for run in runs:
         for p in run.get("packs") or []:
             if isinstance(p, dict) and p.get("id"):
-                classes.setdefault(str(p["id"]), str(p.get("class") or ""))
+                classes.setdefault(str(p["id"]), set()).add(str(p.get("class") or ""))
     d.packs = list(classes)
-    d.classes = sorted(set(classes.values()))
+    d.classes = sorted({c for got in classes.values() for c in (got - {""} or got)})
     d.agent, problem = credited_agent(runs)
     if not d.agent:
         d.problem = problem
