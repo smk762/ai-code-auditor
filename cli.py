@@ -1894,7 +1894,11 @@ def _run_merge_bot(args, out: str) -> None:
 
     if not (base := public_base_url()):
         raise SystemExit("merge-bot: AI_AUDIT_PUBLIC_BASE_URL is unset; it asks the audit API")
-    rep = merge_bot.run(out, pr_scanner.bot(merge_bot.NAME), ask=merge_bot.api(base), dry_run=args.dry_run)
+    try:
+        ask = merge_bot.api(base)
+    except ValueError as exc:
+        raise SystemExit(f"merge-bot: AI_AUDIT_PUBLIC_BASE_URL: {exc}") from exc
+    rep = merge_bot.run(out, pr_scanner.bot(merge_bot.NAME), ask=ask, dry_run=args.dry_run)
     print(merge_bot.render(rep, dry_run=args.dry_run))
 
 

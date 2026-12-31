@@ -1,6 +1,7 @@
 """merge_bot (auditor/merge_bot.py): asks the server's merge route for green pack-loop PRs, and decides nothing itself."""
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -9,7 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from auditor import merge_bot, opened_prs, pr_lease, pr_scanner, standing_agents
+import cli
+from auditor import http_credential, merge_bot, opened_prs, pr_lease, pr_scanner, standing_agents
 
 GROK, CURSOR = "fix-loop:grok-4.7", "cursor:grok-4.7"
 NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
@@ -247,7 +249,7 @@ def test_an_answer_cut_off_part_way_is_no_answer(monkeypatch) -> None:
 
     monkeypatch.setattr("auditor.http_open.urlopen", urlopen)
     with pytest.raises(merge_bot.Unanswered):
-        merge_bot.api("http://audit.example")("GET", "/x", None, "")
+        merge_bot.api("https://audit.example")("GET", "/x", None, "")
 
 
 def test_the_api_client_sends_the_agents_own_token_only_where_asked_and_reads_a_refusal(monkeypatch) -> None:
@@ -271,9 +273,74 @@ def test_the_api_client_sends_the_agents_own_token_only_where_asked_and_reads_a_
     assert call("GET", "/x", None, "") == {"route": {}}
     assert call("POST", "/y", {"a": 1}, GROK) == {"merged": False, "reasons": ["r"]}
     assert [r.get_header("X-api-token") for r in sent] == [None, f"tok-{GROK}"]
+    assert "X-api-token" not in sent[1].headers  # an unredirected header: a redirect elsewhere doesn't take it along
     assert sent[0].get_header("X-audit-origin") == "merge-bot"
     with pytest.raises(ValueError):
         merge_bot.api("file:///etc")
+
+
+def test_the_agents_token_never_crosses_the_network_in_the_clear(monkeypatch) -> None:
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    monkeypatch.setattr("auditor.http_open.urlopen", lambda *_a, **_k: pytest.fail("sent"))
+    monkeypatch.setattr("auditor.agent_tokens.session_token", lambda agent: f"tok-{agent}")
+    with pytest.raises(http_credential.CredentialRefused) as refused:
+        merge_bot.api("http://audit.example")  # before a pass starts: no PR waiting to be validated loses a try to it
+    assert "tok-" not in str(refused.value)
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://audit.example")
+    monkeypatch.setattr(merge_bot, "run", lambda *_a, **_k: pytest.fail("a pass started"))
+    with pytest.raises(SystemExit, match="use an https URL"):
+        cli._run_merge_bot(argparse.Namespace(dry_run=False), "reports")
+
+
+@pytest.mark.parametrize("code", [200, 409])
+def test_an_answer_too_big_to_be_one_is_no_answer(monkeypatch, code: int) -> None:
+    import io
+    import urllib.error
+
+    body = io.BytesIO(b'{"detail": {"pad": "' + b"x" * 200 + b'"}}')
+
+    def urlopen(req, timeout):
+        if code == 409:
+            raise urllib.error.HTTPError(req.full_url, 409, "no", {}, body)
+        return body
+
+    monkeypatch.setattr("auditor.http_open.urlopen", urlopen)
+    monkeypatch.setattr(merge_bot, "MAX_RESPONSE_BYTES", 100)
+    with pytest.raises(merge_bot.Unanswered):
+        merge_bot.api("https://audit.example")("GET", "/x", None, "")
+
+
+def test_a_lease_that_cannot_be_taken_is_no_merge_that_may_have_happened(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"), (2, "a"))
+    server, real = Server({1: YES, 2: YES}), pr_lease.claim
+
+    def claim(o, url, agent, **kw):
+        if url == _url(1, "a"):
+            raise OSError("no space left on device")
+        return real(o, url, agent, **kw)
+
+    monkeypatch.setattr(pr_lease, "claim", claim)
+    rep = _run(out, server)
+    assert "no space left" in rep.left[_url(1, "a")] and _url(1, "a") not in rep.todo
+    assert rep.merged == [_url(2, "a")]  # nothing was asked for the first, so its repo doesn't wait
+
+
+def test_a_pass_that_could_take_no_lease_failed_though_another_pr_was_refused(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"), (2, "a"))
+    monkeypatch.setattr(pr_lease, "claim", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("lock")))
+    rep = _run(out, Server({1: YES, 2: {"would_merge": False, "reasons": ["rank pr"]}}))
+    assert rep.merged == rep.todo == []
+    last = standing_agents.runs(standing_agents.get("merge-bot"), out)[-1]
+    assert last["outcome"] == "failed" and "lock" in last["note"]
+    _run(out, Server({}), now=NOW + timedelta(minutes=1))  # too soon to ask again: no quiet run after the failure
+    assert standing_agents.runs(standing_agents.get("merge-bot"), out)[-1] == last
+
+
+def test_a_merge_counts_though_its_lease_could_not_be_released(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"))
+    monkeypatch.setattr(pr_lease, "release", lambda *_a: (_ for _ in ()).throw(OSError("no space left on device")))
+    rep = _run(out, Server({1: YES}))
+    assert (rep.merged, rep.left) == ([_url(1, "a")], {})
 
 
 def test_the_api_client_sends_no_token_over_plain_http_to_another_host(monkeypatch) -> None:
@@ -297,7 +364,7 @@ def test_oversized_api_response_and_refusal_are_unanswered(monkeypatch) -> None:
 
     monkeypatch.setattr("auditor.http_open.urlopen", urlopen_ok)
     with pytest.raises(merge_bot.Unanswered):
-        merge_bot.api("http://audit.example")("GET", "/x", None, "")
+        merge_bot.api("https://audit.example")("GET", "/x", None, "")
 
     def urlopen_409(req, timeout):
         raise urllib.error.HTTPError(
@@ -306,7 +373,7 @@ def test_oversized_api_response_and_refusal_are_unanswered(monkeypatch) -> None:
 
     monkeypatch.setattr("auditor.http_open.urlopen", urlopen_409)
     with pytest.raises(merge_bot.Unanswered):
-        merge_bot.api("http://audit.example")("POST", "/y", {"a": 1}, "")
+        merge_bot.api("https://audit.example")("POST", "/y", {"a": 1}, "")
 
 
 # ── a PR the route refused because dev moved next to it (auditor/dev_moved.py) ──────────────────────────────────
