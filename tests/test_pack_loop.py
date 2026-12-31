@@ -1651,6 +1651,35 @@ def test_an_unanswered_pr_lookup_is_not_the_sessions_miss(tmp_path, monkeypatch)
     assert not released and "claim kept" in o.error and o.decided
 
 
+@pytest.mark.parametrize("answer, freed, url", [
+    ([], True, ""), (None, False, ""),
+    ([{"url": "https://github.com/o/r/pull/7", "createdAt": "2999-01-01T00:00:00Z"}], False, "https://github.com/o/r/pull/7")])
+def test_a_session_that_raises_keeps_its_claim_when_it_may_have_opened_a_pr(tmp_path, monkeypatch, answer, freed, url):
+    """A session that died after it opened its PR had its claim released, and the pack went to a second agent."""
+    released = []
+
+    class FakeApi:
+        base = "http://x"
+
+        def handoff(self, _repo, pid):
+            return {"ids": [pid], "prompt": "do it"}
+
+        def release(self, pid, current, note):
+            released.append((pid, current))
+
+    def dies(*_a, **_k):
+        raise OSError("the client died")
+
+    monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
+    monkeypatch.setattr(pack_loop, "run_session", dies)
+    monkeypatch.setattr(pack_loop.agent_box, "branch_prs", lambda *_a, **_k: answer)
+    monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
+    monkeypatch.setattr("auditor.agent_pack.load_pack", lambda _o, _pid: {"status": "in_progress"})
+    o = pack_loop.work_one(_p(), api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7)
+    assert o.pr_url == url and bool(released) is freed
+    assert "the client died" in o.error
+
+
 def test_recover_keeps_the_worktree_until_its_claim_is_released(tmp_path, monkeypatch):
     import subprocess
 
