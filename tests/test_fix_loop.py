@@ -1363,6 +1363,27 @@ def test_a_label_timeout_still_returns_the_pr_url(monkeypatch, tmp_path: Path) -
     assert url == "https://github.com/o/r/pull/9"
 
 
+@pytest.mark.parametrize("found", ["https://github.com/o/r/pull/9\n", "", None])
+def test_a_pr_opened_before_its_create_timed_out_is_found_again(monkeypatch, tmp_path: Path, found: str | None) -> None:
+    ran: list[list[str]] = []
+
+    def run(cmd, **_kw):
+        ran.append(cmd)
+        if cmd[:3] == ["gh", "pr", "create"] or found is None:
+            raise subprocess.TimeoutExpired(cmd, 120)
+        return subprocess.CompletedProcess(cmd, 0, found, "")
+
+    monkeypatch.setattr(fix_loop.subprocess, "run", run)
+    if found:
+        assert fix_loop.open_pr(tmp_path, "b", "t", "body", draft=False, labels=["test-timeout"]) == found.strip()
+        assert "repos/{owner}/{repo}/issues/9/labels" in ran[-1]
+    else:  # none there, or no answer: still the create's failure
+        with pytest.raises(subprocess.TimeoutExpired) as err:
+            fix_loop.open_pr(tmp_path, "b", "t", "body", draft=False)
+        assert err.value.cmd[:3] == ["gh", "pr", "create"]
+    assert ran[1][:5] == ["gh", "pr", "list", "--head", "b"]
+
+
 # ── the pre-merge review ─────────────────────────────────────────────────────
 
 def _pr(tree: Path, text: str = "def pages(n, size):\n    return n // size + 1\n") -> str:

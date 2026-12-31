@@ -1158,6 +1158,18 @@ def _commit_env() -> dict[str, str]:
             "TZ": "UTC", "GIT_TERMINAL_PROMPT": "0"}
 
 
+def _opened_after_all(worktree: Path, branch: str) -> str:
+    """The URL of *branch*'s open PR into dev, or "": what a ``gh pr create`` killed at its timeout may have left."""
+    try:
+        got = subprocess.run(["gh", "pr", "list", "--head", branch, "--base", "dev", "--state", "open", "--json", "url",
+                              "--jq", ".[0].url // empty"], cwd=worktree, check=True, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60).stdout.strip()
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("fix loop: couldn't look for a PR of %s after a timeout: %s", branch, type(exc).__name__)
+        return ""
+    return got if got.startswith("http") else ""
+
+
 def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, labels: Sequence[str] = ()) -> str:
     """Open the PR into dev with ``gh``; its URL. *labels* (``auditor/pr_labels.py``) go on through the REST API
     (``gh pr edit`` fails on repos that had classic Projects)."""
@@ -1166,8 +1178,12 @@ def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, 
     title = secret_screen.redact(title, where=f"fix-loop PR {branch} title")  # leaves the host (#759 task 3)
     body = secret_screen.redact(body, where=f"fix-loop PR {branch} body")
     cmd = ["gh", "pr", "create", "--base", "dev", "--head", branch, "--title", title, "--body", body]
-    out = subprocess.run(cmd + (["--draft"] if draft else []), cwd=worktree, check=True, capture_output=True,
-                         text=True, encoding="utf-8", errors="replace", timeout=120).stdout
+    try:
+        out = subprocess.run(cmd + (["--draft"] if draft else []), cwd=worktree, check=True, capture_output=True,
+                             text=True, encoding="utf-8", errors="replace", timeout=120).stdout
+    except subprocess.TimeoutExpired:  # GitHub may have opened it before gh was killed
+        if not (out := _opened_after_all(worktree, branch)):
+            raise
     url = next((ln.strip() for ln in reversed(out.splitlines()) if ln.strip().startswith("http")), "")
     if labels and (m := re.search(r"/pull/(\d+)", url)):
         creates = [["label", "create", lb.name, "--color", lb.color, "--description", lb.description, "--force"]
