@@ -5,7 +5,9 @@ Installs run for untrusted patches, so what matters most here is what a requirem
 add a package to the CPU step, or pass pip an option through it."""
 from __future__ import annotations
 
+import fcntl
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -291,6 +293,41 @@ def test_a_torch_package_another_dependency_brings_gets_the_env_built_the_usual_
     assert ["--no-deps" in c for c in seen] == [True, False, False]   # the CPU step, the install, the install again
     assert not list(python.parent.parent.glob("lib/python*/site-packages/torchvision-*"))   # in a fresh env
     assert "torchvision came from the usual index" in caplog.text
+
+
+def test_a_failed_rebuild_removes_the_env_while_still_holding_its_lock(tmp_path, cpu_on, confined, monkeypatch):
+    """The rebuilt env's directory is another process's to build as soon as its lock is free."""
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(list(cmd))
+        if "-r" in cmd and len(seen) == 2:
+            site = next((tmp_path / "cache").glob("repo-*/lib/python*/site-packages"))
+            (site / "torchvision-0.24.1.dist-info").mkdir()
+        if len(seen) == 3:
+            raise subprocess.CalledProcessError(1, cmd, "", "ERROR: the rebuild failed")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    held: list[bool] = []
+    real = shutil.rmtree
+
+    def rmtree(path, *args, **kw):
+        if len(seen) == 3 and Path(path).name.startswith("repo-"):
+            with open(Path(path).parent / f".{Path(path).name}.lock", "a") as fh:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    held.append(True)
+                else:
+                    held.append(False)
+        real(path, *args, **kw)
+
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    root = _project(tmp_path / "vision", "torch==2.9.1", "timm==1.0.22")
+    python, err = validator.ensure_test_venv(root, tmp_path / "cache")
+    assert python is None and "the rebuild failed" in err
+    assert held == [True]
 
 
 def test_only_a_companion_the_cpu_step_did_not_install_beside_a_cpu_torch_counts(tmp_path) -> None:

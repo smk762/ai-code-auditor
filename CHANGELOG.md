@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A failed test env rebuild is removed under its own lock:** the fallback after a CUDA companion no longer deletes
+  the rebuilt env after releasing its lock, where another validation could already be building it.
+
 - **`validate_patch` no longer fails a docs, config or workflow patch for the repo's old test failures:** a patch with no
   Python or JS file ran the repo's whole suite (pytest, `go test`, `cargo test`) and was charged with every failure. A
   failing run is now compared with the same run on the base commit, and only what the patch broke counts.

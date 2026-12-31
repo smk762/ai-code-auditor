@@ -1540,6 +1540,9 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                                        UV_PYTHON_DOWNLOADS="automatic", UV_NO_CONFIG="1", **own))
 
         wire_token = tripwire.set_active(build_wire)
+        # The fallback's env has its own lock, held until the handlers below have finished with the env: released
+        # sooner, another process could be building that directory while a failed build removes it.
+        plain_lock = None
         try:
             new_venv()
             # pip runs a package's build code (an sdist's setup.py) and the patch picks the packages: confined
@@ -1587,43 +1590,44 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 # Marking the CPU-keyed directory ready would hand a CUDA torch to every later caller of that key.
                 validate_cache._building(cpu_venv).unlink(missing_ok=True)
                 key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
-                venv = cache_dir / f"{validate_cache.ENV_PREFIX}-{key}"
-                python = venv / "bin" / "python"
-                # cpu_pins is non-empty on this path, so this lock is not the one already held.
-                with open(cache_dir / f".{venv.name}.lock", "w") as plain_lock:
-                    fcntl.flock(plain_lock, fcntl.LOCK_EX)
-                    starts = _interpreter_starts(python) if validate_cache.is_ready(venv) else False
-                    if starts:
-                        pass  # already the env these lines build without the CPU step
-                    elif starts is None:
+                # cpu_pins is non-empty on this path, so this lock is not the one already held. *venv* names the plain
+                # env only once its lock is held: a failure to take it must not remove that directory.
+                plain = cache_dir / f"{validate_cache.ENV_PREFIX}-{key}"
+                plain_lock = open(cache_dir / f".{plain.name}.lock", "w")
+                fcntl.flock(plain_lock, fcntl.LOCK_EX)
+                venv, python = plain, plain / "bin" / "python"
+                starts = _interpreter_starts(python) if validate_cache.is_ready(venv) else False
+                if starts:
+                    pass  # already the env these lines build without the CPU step
+                elif starts is None:
+                    return None, (
+                        f"the cached test env {venv.name} could not be checked on this host just now, so it was "
+                        "neither used nor removed; try again")
+                else:
+                    # The install above ran build code with scratch writable (its HOME, temp, pip cache and uv's
+                    # cache). The second install, and the unconfined step that makes its venv, start from an
+                    # empty one.
+                    if not validate_cache.remove_scratch(scratch):
+                        raise OSError(f"the scratch directory of the test env {venv.name} could not be emptied")
+                    scratch.mkdir(mode=0o700)
+                    if build_wire:
+                        build_wire.plant()
+                    validate_cache.begin_build(venv)
+                    shutil.rmtree(venv, ignore_errors=True)
+                    if os.path.lexists(venv):
                         return None, (
-                            f"the cached test env {venv.name} could not be checked on this host just now, so it was "
-                            "neither used nor removed; try again")
-                    else:
-                        # The install above ran build code with scratch writable (its HOME, temp, pip cache and uv's
-                        # cache). The second install, and the unconfined step that makes its venv, start from an
-                        # empty one.
-                        if not validate_cache.remove_scratch(scratch):
-                            raise OSError(f"the scratch directory of the test env {venv.name} could not be emptied")
-                        scratch.mkdir(mode=0o700)
-                        if build_wire:
-                            build_wire.plant()
-                        validate_cache.begin_build(venv)
+                            f"the test env {venv.name} left by an earlier build could not be removed, so no env "
+                            "was built over it; remove it by hand")
+                    new_venv()
+                    pip = [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+                    install, why = netns.install_wrap(
+                        [*pip, "-r", str(reqs)], rw=[venv, scratch], ro=[reqs, uv_pythons])
+                    if not install:
                         shutil.rmtree(venv, ignore_errors=True)
-                        if os.path.lexists(venv):
-                            return None, (
-                                f"the test env {venv.name} left by an earlier build could not be removed, so no env "
-                                "was built over it; remove it by hand")
-                        new_venv()
-                        pip = [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check"]
-                        install, why = netns.install_wrap(
-                            [*pip, "-r", str(reqs)], rw=[venv, scratch], ro=[reqs, uv_pythons])
-                        if not install:
-                            shutil.rmtree(venv, ignore_errors=True)
-                            return None, why
-                        proc_run(install, check=True, capture_output=True, text=True,
-                                 timeout=VENV_BUILD_TIMEOUT_S, env=pip_env)
-                        validate_cache.mark_ready(venv, key)
+                        return None, why
+                    proc_run(install, check=True, capture_output=True, text=True,
+                             timeout=VENV_BUILD_TIMEOUT_S, env=pip_env)
+                    validate_cache.mark_ready(venv, key)
             else:
                 validate_cache.mark_ready(venv, key)
         except subprocess.CalledProcessError as exc:
@@ -1635,6 +1639,8 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
         finally:
             tripwire.reset_active(wire_token)
             validate_cache.remove_scratch(scratch)
+            if plain_lock:
+                plain_lock.close()
         logger.info("built test venv %s for %s", venv.name, root)
         if ephemeral:
             validate_result_cache.note_ephemeral_env()
