@@ -11,7 +11,7 @@ Before coding, fetch packs yourself (do not ask for a paste).
 
 **Preferred flow (consuming agent):**
 
-API base: `$AI_AUDIT_PUBLIC_BASE_URL` (`http://<AUDIT_HOST>:8765`). The real host/IP is in the local `.env` (see `.env.example`); check it there.
+API base: `$AI_AUDIT_PUBLIC_BASE_URL` (`https://<AUDIT_HOST>`; send your token only over https, or to this machine). The real host/IP is in the local `.env` (see `.env.example`); check it there.
 
 1. **Bundle:** `GET $AI_AUDIT_PUBLIC_BASE_URL/audit/packs/bundle?repo=<name>[&token_budget=2500&q=<kw>&limit_specialists=5]`
    (world model + ranked specialists + token-capped `briefs_markdown`). CLI: `ai-audit packs --bundle --repo <name>`.
