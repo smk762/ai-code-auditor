@@ -269,8 +269,8 @@ class EmbeddingIndex:
     def _remote_openai_embedding(self, text: str) -> list[float]:
         """One embedding request; empty when the answer holds no vector. HTTP and network errors are raised, so the
         caller can retry them, and so is ``CredentialRefused``: the key never crosses the network in the clear."""
-        headers = http_credential.with_bearer(self.provider_config.endpoint, self.api_key or "",
-                                              {"Content-Type": "application/json"}, what="the embedder's API key")
+        headers = http_credential.with_bearer(self.provider_config.endpoint, self.api_key,
+                                              {"Content-Type": "application/json"}, what="the embedder API key")
         payload = {"model": self.provider_config.model, "input": text}
         resp = requests.post(self.provider_config.endpoint, headers=headers, json=payload, timeout=60)
         resp.raise_for_status()
@@ -287,10 +287,10 @@ class EmbeddingIndex:
             return False, "openai-compatible embedder has no endpoint: embedding with local hashes"
         try:
             sample = self._remote_openai_embedding("health-check")
-        except http_credential.CredentialRefused as exc:
-            return False, str(exc)
         except requests.RequestException:
             sample = []
+        except http_credential.CredentialRefused as exc:  # its words name the host and how to list it
+            return False, str(exc)
         if sample and len(sample) < self.dim:
             return False, f"embedder returns {len(sample)} dims, index configured for {self.dim}"
         if sample:

@@ -37,7 +37,6 @@ import subprocess
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,7 +44,9 @@ from typing import Any
 
 import yaml
 
-from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
+from argus_cortex.limits import TooLarge, read_response
+
+from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_credential, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
                      standing_agents, suspension, unblock)
 from auditor.textio import read_text_lenient
 from auditor.trailers import CLAUDE_CODE_TOOL, parse_agent
@@ -55,6 +56,7 @@ logger = logging.getLogger(__name__)
 NAME = "merge_bot"
 HOSTED = (CLAUDE_CODE_TOOL, pack_loop.OUTSIDE_TOOL)  # the harnesses whose sessions this host launches
 TIMEOUT_S = 180
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 # A pass asks about no further PR after this, so the last one's two calls (TIMEOUT_S each) still end inside the unit's
 # TimeoutStartSec (30min), which would kill the pass with nothing recorded and its lease left behind.
 START_WITHIN_S = 1200
@@ -78,21 +80,24 @@ def api(base: str) -> Api:
 
     def call(method: str, path: str, body: dict[str, Any] | None, agent: str) -> dict[str, Any]:
         headers = {"Content-Type": "application/json", **action_log.origin_headers("merge-bot")}
-        if agent:
-            headers["X-API-Token"] = agent_tokens.session_token(agent)
-        req = urllib.request.Request(base.rstrip("/") + path, method=method, headers=headers,
-                                     data=None if body is None else json.dumps(body).encode())
+        # CredentialRefused (a ValueError) is raised here, before anything is sent: never an Unanswered
+        req = http_credential.request(
+            base.rstrip("/") + path, method=method, headers=headers,
+            credential=("X-API-Token", agent_tokens.session_token(agent)) if agent else None,
+            data=None if body is None else json.dumps(body).encode())
         try:
             with http_open.urlopen(req, timeout=TIMEOUT_S) as r:
-                got = json.loads(r.read().decode("utf-8", "replace"))
+                raw = read_response(r, MAX_RESPONSE_BYTES, deadline=TIMEOUT_S, what="audit API response")
+                got = json.loads(raw.decode("utf-8", "replace"))
         except urllib.error.HTTPError as exc:
             if exc.code != 409:
                 raise Unanswered(f"{method} {path.split('?')[0]} answered {exc.code}") from exc
             try:
-                got = json.loads(exc.read().decode("utf-8", "replace")).get("detail")
-            except (ValueError, AttributeError) as bad:
+                raw = read_response(exc, MAX_RESPONSE_BYTES, deadline=TIMEOUT_S, what="audit API refusal")
+                got = json.loads(raw.decode("utf-8", "replace")).get("detail")
+            except (ValueError, AttributeError, TooLarge) as bad:
                 raise Unanswered("the merge route's refusal can't be read") from bad
-        except (OSError, ValueError, http.client.HTTPException) as exc:  # the last: an answer cut off part way
+        except (OSError, ValueError, TooLarge, http.client.HTTPException) as exc:  # the last: an answer cut off part way
             raise Unanswered(f"{method} {path.split('?')[0]}: {type(exc).__name__}") from exc
         if not isinstance(got, dict):
             raise Unanswered(f"{method} {path.split('?')[0]} answered no object")
@@ -178,9 +183,9 @@ def _gh_json(path: str, *args: str) -> Any:
 
 def rerun_dev(slug: str, red: dict[str, str], *, gh: Callable[..., Any] = _gh_json) -> list[int]:
     """Rerun the failed jobs of the ``dev`` push runs behind *red* (``{check: dev commit}``, the merge route's
-    ``red_on_dev``), each once ever: only a run on its first attempt, and only while the newest run of its workflow on
-    ``dev`` isn't running. That one answers by itself, and a rerun would cancel it in a repo whose workflows keep one
-    run per branch. The runs it started again. Never raises: the hold stands either way."""
+    ``red_on_dev``), each once ever: only a run on its first attempt, and only while no recent run of its workflow on
+    ``dev``, whatever started it, is unfinished: a rerun would cancel it in a repo whose workflows keep one run per
+    branch. The runs it started again. Never raises: the hold stands either way."""
     started: list[int] = []
     for check, sha in red.items():
         try:
@@ -193,9 +198,10 @@ def rerun_dev(slug: str, red: dict[str, str], *, gh: Callable[..., Any] = _gh_js
                 if (run.get("event"), run.get("head_branch"), run.get("status"), run.get("run_attempt")) != (
                         "push", "dev", "completed", 1):
                     continue
-                newest = gh(f"repos/{slug}/actions/workflows/{run.get('workflow_id')}/runs"
-                            "?branch=dev&event=push&per_page=1").get("workflow_runs") or [{}]
-                if newest[0].get("status") == "completed":
+                # every event's runs: a scheduled or hand-started one can share the push run's one-per-branch group
+                recent = gh(f"repos/{slug}/actions/workflows/{run.get('workflow_id')}/runs"
+                            "?branch=dev&per_page=100").get("workflow_runs") or [{}]
+                if all(r.get("status") == "completed" for r in recent):
                     gh(f"repos/{slug}/actions/runs/{number}/rerun-failed-jobs", "--method", "POST")
                     started.append(number)
         except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as exc:

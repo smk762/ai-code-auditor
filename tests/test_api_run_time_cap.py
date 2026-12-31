@@ -194,6 +194,13 @@ def test_a_result_recorded_before_the_stop_is_kept(api: Api, status: str) -> Non
     assert api.finished(api.start())["status"] == status
 
 
+def test_a_started_run_answers_202(api: Api) -> None:
+    api.pipeline("raise SystemExit(0)\n")
+    r = api.client.post("/audit/run")
+    assert r.status_code == 202, r.text
+    api.finished(r.json()["run_id"])
+
+
 @pytest.mark.parametrize("value", ["0", "-1", "8h", "null", ".inf"])
 def test_a_bad_cap_starts_no_run(api: Api, value: str) -> None:
     api.cap(value)

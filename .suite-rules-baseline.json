@@ -116,18 +116,6 @@
   },
   {
    "rule": "credential-plain-http",
-   "path": "auditor/awaiting_evidence.py",
-   "text": "headers={\"Authorization\": f\"Bearer {self.token}\", \"Accept\": accept,",
-   "count": 1
-  },
-  {
-   "rule": "credential-plain-http",
-   "path": "auditor/merge_bot.py",
-   "text": "headers[\"X-API-Token\"] = agent_tokens.session_token(agent)",
-   "count": 1
-  },
-  {
-   "rule": "credential-plain-http",
    "path": "auditor/pack_loop.py",
    "text": "headers={\"Content-Type\": \"application/json\", \"X-API-Token\": self.token,",
    "count": 1
@@ -369,12 +357,6 @@
   {
    "rule": "jsonl-splitlines",
    "path": "scripts/overflow_eval.py",
-   "text": "for line in (out / \"judgements.jsonl\").read_text(encoding=\"utf-8\").splitlines():",
-   "count": 1
-  },
-  {
-   "rule": "jsonl-splitlines",
-   "path": "scripts/overflow_eval.py",
    "text": "for line in (out / \"raw.jsonl\").read_text(encoding=\"utf-8\").splitlines():",
    "count": 1
   },
@@ -424,12 +406,6 @@
    "rule": "unbounded-read",
    "path": "auditor/awaiting_evidence.py",
    "text": "raw = resp.read().decode(\"utf-8\", errors=\"replace\")",
-   "count": 1
-  },
-  {
-   "rule": "unbounded-read",
-   "path": "auditor/merge_bot.py",
-   "text": "got = json.loads(r.read().decode(\"utf-8\", \"replace\"))",
    "count": 1
   },
   {

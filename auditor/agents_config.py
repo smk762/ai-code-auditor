@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from auditor import profile, yamlio
+from auditor import limits, profile, yamlio
 
 ARCHETYPES: tuple[str, ...] = (
     "deterministic_sweeper",
@@ -446,7 +446,8 @@ def _parse_agent(aid: Any, raw: Any) -> AgentEntry:
 
 
 def load_agents_config(path: str | Path | None = None) -> AgentsConfig:
-    """Load and validate ``config/agents.yaml``."""
+    """Load and validate ``config/agents.yaml``, with this host's own spend caps over its
+    (:func:`limits.agent_spend_caps`)."""
     cfg = Path(path) if path is not None else agents_config_file()
     raw = _read_yaml(cfg)
     if not isinstance(raw, dict):
@@ -462,6 +463,11 @@ def load_agents_config(path: str | Path | None = None) -> AgentsConfig:
     for aid, body in raw_agents.items():
         entry = _parse_agent(aid, body)
         agents[entry.id] = entry
+    try:
+        caps = limits.agent_spend_caps({aid: a.spend_cap_usd for aid, a in agents.items()})
+    except limits.LimitsError as exc:
+        raise AgentsConfigError(str(exc)) from exc
+    agents = {aid: replace(a, spend_cap_usd=caps[aid]) for aid, a in agents.items()}
 
     for entry in agents.values():
         for alias in entry.aliases:

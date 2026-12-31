@@ -29,6 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -465,9 +466,11 @@ def apply_labels(
     output_dir: str | Path | None = None,
     dry_run: bool = False,
     rest: Rest | None = None,
+    unread: Collection[str] = (),
 ) -> dict[str, Any]:
     """Label linchpins in mirrored repos; unlabel ones *this tool* labelled that are no
-    longer P0. A label someone put on by hand is never taken off (it is not in the ledger).
+    longer P0. A label someone put on by hand is never taken off (it is not in the ledger). One in an *unread* repo
+    (lower-case slugs) stays: the report left that repo out, which says nothing about its linchpins.
 
     A ledger that exists but can't be read or isn't a JSON object stops the run before any
     GitHub call, and is left as it is: treating it as empty and rewriting it would forget
@@ -526,6 +529,8 @@ def apply_labels(
                 out["errors"].append({"ref": lp["ref"], "error": str(exc)[:200]})
         for key in sorted(set(applied) - set(want)):
             slug, n = key.rsplit("#", 1)
+            if slug.lower() in unread:
+                continue
             try:
                 if not dry_run:
                     call("DELETE", f"/repos/{slug}/issues/{n}/labels/{enc}", None)

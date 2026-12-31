@@ -211,6 +211,21 @@ def test_a_live_grant_queues_and_lands_and_its_end_drops_the_entry(world) -> Non
     assert world.hub.dev == ("c1",) and world.entries == {} and world.events("left")[-1]["code"] == "decide"
 
 
+def test_a_grant_that_ends_while_the_batch_lands_stops_the_prs_not_merged_yet(world, monkeypatch) -> None:
+    world.rank("pr")
+    merge_grants.add(agent=AGENT, repos=["demo"], by="owner", reason="a trial of the queue, said the owner",
+                     expires=world.now + timedelta(minutes=5), output_dir=world.out, now=world.now)
+    for n in (1, 2):
+        world.pr(n)
+        assert world.ask(n).outcome == "queued"
+    world.run()  # three minutes: the grant has two left
+    real, waited = landing_queue.time.monotonic, [0.0]
+    monkeypatch.setattr(landing_queue.time, "monotonic", lambda: real() + waited[0])
+    world.hub.before_merge = lambda number: waited.__setitem__(0, 180.0)
+    world.run()
+    assert world.hub.dev == ("c1",) and [r["code"] for r in world.events("left")] == ["decide"]
+
+
 def test_an_entry_the_route_writes_while_a_pass_runs_isnt_lost_and_doesnt_wait_for_it(world) -> None:
     world.pr(1)
     world.pr(2)
@@ -643,5 +658,7 @@ def test_the_drop_is_said_on_the_pr_and_no_label_is_touched(world, monkeypatch) 
     world.pr(1)
     world.ask(1)
     world.hub.prs[1]["labels"].append("needs-human")
+    labels_before = list(world.hub.prs[1]["labels"])
     landing_queue.run(world.out, cfg=ON, hub=world.hub, now=world.now)
     assert len(calls) == 1 and calls[0][0] == "comment" and landing_queue.LABEL not in calls[0][1]
+    assert world.hub.prs[1]["labels"] == labels_before  # read from the forge's own PR, not only the calls it saw

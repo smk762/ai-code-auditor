@@ -414,7 +414,7 @@ def test_a_gate_reads_the_quantity_its_last_definition_names() -> None:
     classes = {"sets": {"test": {**values["classes.precision"], "classified": 68, "n": 100}}}
     gates = {g.id: g.value for g in trust_eval.build_gates(trust, None, classes)}
     for gate in fields:
-        named = hc.REDEFINED[gate][-1][1] if gate in hc.REDEFINED else "rate"
+        named = hc.REDEFINED[gate][-1][1] if gate in hc.REDEFINED else fields[gate][0]
         assert gates[gate] == values[gate][named], f"{gate} no longer reads {named}: add a REDEFINED entry for the switch"
 
 

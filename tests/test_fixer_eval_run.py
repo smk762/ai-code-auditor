@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fixer_eval_run as fr
 
-from auditor import agent_box
+from auditor import agent_box, limits
 
 
 def _network(cmd: list[str], options: dict[str, str] = agent_box.ISOLATED) -> str:
@@ -55,6 +55,32 @@ def test_up_returns_once_the_proxy_stays_running(monkeypatch: pytest.MonkeyPatch
     assert sum(c[:2] == ["docker", "inspect"] for c in calls) >= 2  # polled through the settle window
 
 
+@pytest.mark.parametrize("there", [True, False])
+def test_the_proxy_reads_the_hosts_own_spend_caps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, there: bool) -> None:
+    """Without the mount the proxy meters against the default caps, whatever the host's own file says."""
+    local = tmp_path / "limits" / "limits.yaml"
+    local.parent.mkdir()
+    if there:
+        local.write_text("spend:\n  total_usd: 1\n", encoding="utf-8")
+    monkeypatch.setenv(limits.LOCAL_ENV, str(local))
+    calls = _docker(monkeypatch, tmp_path, running="true\n")
+    monkeypatch.setattr(fr, "wait_running", lambda name: None)
+    fr.up(_args(tmp_path), "claude-opus-5-5")
+    [run] = [c for c in calls if c[:2] == ["docker", "run"]]
+    assert (f"{local.parent}:/limits:ro" in run) is there
+    assert (f"{limits.LOCAL_ENV}=/limits/limits.yaml" in run) is there
+
+
+def test_up_refuses_a_broken_link_to_the_hosts_spend_caps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    link = tmp_path / "limits.yaml"
+    link.symlink_to(tmp_path / "gone.yaml")
+    monkeypatch.setenv(limits.LOCAL_ENV, str(link))
+    calls = _docker(monkeypatch, tmp_path, running="true\n")
+    with pytest.raises(limits.LimitsError, match="links to a file"):
+        fr.up(_args(tmp_path), "claude-opus-5-5")
+    assert not any(c[:2] == ["docker", "run"] for c in calls)
+
+
 def test_up_refuses_a_network_with_a_host_address(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     calls: list[list[str]] = []
 
@@ -83,11 +109,27 @@ def test_a_paid_run_refuses_a_network_with_a_host_address(monkeypatch: pytest.Mo
     monkeypatch.setattr(fr.subprocess, "run", fake_run)
     monkeypatch.setattr(fr, "load_tasks", lambda _path: [])
     monkeypatch.setattr(fr, "pilot_per_run", lambda *_a: [0.1])
+    loaded: list[str] = []
+    monkeypatch.setattr(fr, "load_env_file", lambda: loaded.append("env"))
     with pytest.raises(SystemExit, match="gives the host an address"):
         fr.main(["--tasks", str(tmp_path), "--out", str(tmp_path / "o"), "--claude", "/bin/true", "--yes", *flags])
     # Same hole as up(): docker network rm is argv[1] == "network", which this allowlist would accept.
     assert {tuple(c[:3]) if c[1:2] == ["network"] else tuple(c[:2]) for c in calls} == {
         ("docker", "version"), ("docker", "network", "inspect")} and not (tmp_path / "o").exists()
+    assert loaded == (["env"] if flags else [])  # --up mounts the limits file that .env may name
+
+
+@pytest.mark.parametrize("fixers", ["claude-opus-5-5", "claude-opus-5-5:", ":medium", "a:low:x", "claude-opus-5-5:medium,"])
+def test_a_fixer_without_its_effort_is_refused_at_the_command_line(capsys: pytest.CaptureFixture[str], fixers: str) -> None:
+    """Read later, it would crash the run once the proxy is up and other fixers may have been paid for."""
+    with pytest.raises(SystemExit) as stopped:
+        fr.parse(["--tasks", "t", "--out", "o", "--claude", "c", "--fixers", fixers])
+    assert stopped.value.code == 2 and "is not model:effort" in capsys.readouterr().err
+
+
+def test_several_fixers_are_taken() -> None:
+    pairs = "claude-opus-5-5:medium,claude-haiku-5-5:low"
+    assert fr.parse(["--tasks", "t", "--out", "o", "--claude", "c", "--fixers", pairs]).fixers == pairs
 
 
 def test_a_network_docker_could_not_make_is_reported_with_dockers_reason(monkeypatch: pytest.MonkeyPatch) -> None:

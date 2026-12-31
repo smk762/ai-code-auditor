@@ -216,6 +216,10 @@ def _limits_at_code_defaults(tmp_path_factory: pytest.TempPathFactory, monkeypat
     if not empty.exists():
         empty.write_text("{}\n", encoding="utf-8")
     monkeypatch.setattr(limits, "SHARED", empty)
+    local = empty.with_name("local-limits-empty.yaml")  # nor this host's spend caps
+    if not local.exists():
+        local.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv(limits.LOCAL_ENV, str(local))
     limits._cache = None
 
 
