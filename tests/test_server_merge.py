@@ -108,7 +108,9 @@ class FakeHub:
         self.pinned.append(f"{base}...{sha}")
         if sha == TEST_MERGE:
             return dict(self.on_dev or {"diff": self.world["diff"], "files": None})
-        return dict(self.change or {"diff": self.world["diff"], "files": self.world.get("files")})
+        if self.change is not None:  # a pinned empty change is still the change: only None means the world's diff
+            return dict(self.change)
+        return {"diff": self.world["diff"], "files": self.world.get("files")}
 
     def tip(self, slug: str, branch: str) -> str:
         return self.dev if branch == "dev" else ""
@@ -1046,9 +1048,11 @@ def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> N
                                   "auditor/agent_tokens.py", "auditor/github_auth.py",
                                   "config/models.yaml", "auditor/model_registry.py", "config/limits.yaml",
                                   "auditor/merge_app.py", "auditor/merge_enforcement.py"])
-def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str) -> None:
+def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str, tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)  # the paths are the repo's, so the check must not depend on where pytest was started
     assert autonomy.policy_reason([path])
-    assert Path(path).is_file()
+    assert (Path(__file__).resolve().parents[1] / path).is_file()
 
 
 # ── logging, and no secret anywhere ──────────────────────────────────────────
@@ -1613,6 +1617,11 @@ def test_what_github_says_dev_changed_names_both_sides_of_a_rename_and_never_a_c
     assert hub.test_merge("o/d", 7) == ("m", ["d", "h"]) and hub.tip("o/d", "dev") == "d"
     answers["/pulls/7"] = {"merge_commit_sha": None}
     assert hub.test_merge("o/d", 7) == ("", [])
+
+
+def test_a_pinned_empty_change_is_read_as_empty_not_as_the_world_diff(world) -> None:
+    world["hub"].change = {}  # GitHub pinned to the head says there is no change: it must not become the world's diff
+    _refused(world, "diff_not_head")
 
 
 @pytest.mark.parametrize("pinned", [{"diff": "", "files": None}, RuntimeError("compare failed")])
