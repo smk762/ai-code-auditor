@@ -624,7 +624,7 @@ def path_excludes(path: str | Path | None = None) -> dict[str, tuple[str, ...]]:
     except CONFIG_ERRORS as exc:  # an unreadable config excludes no path: GC closes nothing on it
         logger.warning("pack gc: no repo exclude globs (%s)", exc)
         return {}
-    return {r.name: tuple(r.exclude) for r in cfg.repos if r.exclude}
+    return {r.name: tuple(r.exclude) for r in cfg.repos if r.enabled and r.exclude}
 
 
 def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_status: str,
