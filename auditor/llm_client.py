@@ -819,9 +819,25 @@ def anthropic_create(lane: str, model: str, *, note: str = "", client: Any = Non
     return msg, usd
 
 
+def _record_cut_stream(led: Any, lane: str, model: str, stream: Any, *, note: str) -> None:
+    """Record what a stream that failed part-way had reported by then: its input is billed whatever came of it. The
+    API reports output tokens at the end, so a cut stream's output is undercounted. Never raises: the caller's own
+    error is the one to see."""
+    try:
+        msg = stream.current_message_snapshot
+    except (AssertionError, AttributeError):  # the SDK asserts one is there: nothing arrived, so nothing known is billed
+        logger.info("a %s/%s stream failed before it reported any usage", lane, model)
+        return
+    try:
+        _record_anthropic_usage(led, lane, model, msg, note=note)
+    except Exception:
+        logger.exception("spend of a cut stream not recorded (%s/%s)", lane, model)
+
+
 def anthropic_stream(lane: str, model: str, *, note: str = "", client: Any = None,
                      max_retries: int = 4, ledger: Any = None, **params: Any) -> tuple[Any, float]:
-    """Check *lane* and *model* caps, screen request text, stream an Anthropic Messages call, and record spend.
+    """Check *lane* and *model* caps, screen request text, stream an Anthropic Messages call, and record spend,
+    also when the stream fails part-way (:func:`_record_cut_stream`).
 
     Raises :class:`BudgetExceeded` before building a client or sending a request when over cap (#760).
     Returns ``(final_message, cost_usd)``.
@@ -831,7 +847,11 @@ def anthropic_stream(lane: str, model: str, *, note: str = "", client: Any = Non
     screened = _screen_anthropic_params(params, where=note or lane)
     cl = client if client is not None else anthropic_sdk_client(max_retries=max_retries)
     with cl.messages.stream(model=model, **screened) as stream:
-        msg = stream.get_final_message()
+        try:
+            msg = stream.get_final_message()
+        except BaseException:  # an interrupt too: the tokens are billed all the same
+            _record_cut_stream(led, lane, model, stream, note=note)
+            raise
     usd = _record_anthropic_usage(led, lane, model, msg, note=note)
     return msg, usd
 
