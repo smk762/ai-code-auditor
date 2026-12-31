@@ -12,6 +12,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -3178,3 +3179,44 @@ def test_a_host_session_is_not_credited_with_an_earlier_attempts_or_a_forks_pr(t
     assert pack_loop.pr_for(tmp_path, RETRY_BRANCH, since=start) == ""
     assert pack_loop.pr_for(tmp_path, RETRY_BRANCH) == "https://github.com/o/r/pull/7"
     assert seen[0][1] == tmp_path and "--repo" not in seen[0][0]
+
+
+def test_the_loops_token_never_crosses_a_network_in_the_clear(monkeypatch):
+    sent = []
+
+    def urlopen(req, timeout):
+        sent.append(req)
+        return contextlib.nullcontext(SimpleNamespace(read=lambda: b"{}"))
+
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    with pytest.raises(ValueError, match="audit.example"):
+        pack_loop.Api("http://audit.example", "tok").handoff("r", "p1")
+    assert sent == []
+    for base in ("https://audit.example", "http://127.0.0.1:8765"):
+        pack_loop.Api(base, "tok").handoff("r", "p1")
+        assert sent.pop().get_header("X-api-token") == "tok"
+
+
+@pytest.mark.parametrize("command", ["pack-loop", "pack-loop --ci-only", "compare run"])
+def test_a_run_whose_token_would_be_kept_back_never_starts(tmp_path, monkeypatch, command):
+    """Refused call by call, every pack would end as a failed session and each provider's night with it."""
+    import cli
+    from auditor import comparison_sample
+
+    def started(*_a, **_k):
+        pytest.fail("the run started")
+
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://audit.example")
+    monkeypatch.setattr("auditor.agent_tokens.job_token", lambda: "t0ken")
+    monkeypatch.setattr(pack_loop, "preflight", started)
+    monkeypatch.setattr("auditor.comparisons.by_name", lambda _name: SimpleNamespace(name="c"))
+    monkeypatch.setattr(comparison_sample, "plan", lambda *_a, **_k: {"complete": False})
+    with pytest.raises(SystemExit, match="audit.example.*use an https URL") as refused:
+        if command.startswith("pack-loop"):
+            cli._run_pack_loop(cli._build_parser().parse_args([*command.split(), "--budget-usd", "1"]), str(tmp_path))
+        else:
+            cli._run_compare_sample(cli._build_parser().parse_args(["compare", "run", "c", "--budget-usd", "1"]),
+                                    str(tmp_path))
+    assert "t0ken" not in str(refused.value)

@@ -170,7 +170,6 @@ import threading
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from bisect import insort
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -198,6 +197,7 @@ from auditor import (
     dev_moved,
     error_signatures,
     followup_heads,
+    http_credential,
     http_open,
     job_models,
     limits,
@@ -1625,11 +1625,21 @@ class Api:
     def __init__(self, base: str, token: str, timeout: float = 30):
         self.base, self.token, self.timeout = base.rstrip("/"), token, timeout
 
+    def refused(self) -> str:
+        """Why no call of this client would be sent (its token stays off a plain-http network), or "". Asked before a
+        run starts: found call by call, it reads as sessions that failed and ends each provider's night."""
+        try:
+            http_credential.with_header(self.base, "X-API-Token", self.token)
+        except http_credential.CredentialRefused as exc:
+            return str(exc)
+        return ""
+
     def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.base + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json", "X-API-Token": self.token,
-                                              **action_log.origin_headers("pack-loop")})
+        # over https or to this machine only (http_credential): the token never crosses a network in the clear
+        req = http_credential.request(self.base + path, credential=("X-API-Token", self.token), data=data,
+                                      method=method, headers={"Content-Type": "application/json",
+                                                              **action_log.origin_headers("pack-loop")})
         with http_open.urlopen(req, timeout=self.timeout) as r:
             return json.loads(r.read().decode() or "{}")
 
