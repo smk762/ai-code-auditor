@@ -1650,7 +1650,7 @@ class Api:
 
     def release(self, pack_id: str, current: str, note: str) -> None:
         """Back to ``open``, only if it is still *current* (compare-and-set)."""
-        self._req("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status",
+        self._req("POST", f"/audit/packs/{urllib.parse.quote(pack_id, safe='')}/status",
                   {"status": "open", "expect_status": [current], "note": note})
 
     def release_stale(self, pick: Pick, stale_days: int) -> None:

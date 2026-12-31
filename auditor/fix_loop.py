@@ -572,15 +572,15 @@ class AgentApi:
         return raw
 
     def brief(self, pack_id: str) -> str:
-        return self._open("GET", f"/audit/packs/{urllib.parse.quote(pack_id)}/brief", None).decode("utf-8", "replace")
+        return self._open("GET", f"/audit/packs/{urllib.parse.quote(pack_id, safe='')}/brief", None).decode("utf-8", "replace")
 
     def claim(self, pack_id: str) -> None:
-        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status",
+        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id, safe='')}/status",
                    {"status": "claimed", "take_reserved": True})  # the loop, or a person, dealt it this pack
 
     def feedback(self, pack_id: str, category: str, message: str, agent: str, *, blocked_on: str = "",
                  owner_repo: str = "") -> None:
-        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/feedback",
+        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id, safe='')}/feedback",
                    {"category": category, "message": message, "agent": agent,
                     **({"blocked_on": blocked_on} if blocked_on else {}),
                     **({"owner_repo": owner_repo} if owner_repo else {})})

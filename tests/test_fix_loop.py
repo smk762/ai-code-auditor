@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import os
 import re
@@ -12,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from auditor import agent_tokens, fix_loop, model_scope, provider_errors, session_archive
+from auditor import agent_tokens, fix_loop, http_open, model_scope, pack_loop, provider_errors, session_archive
 from conductor.hunter_tools import ToolError
 
 GROK = "xai/grok-4.7"
@@ -1404,6 +1405,21 @@ def test_a_providers_error_that_quotes_a_key_is_stored_without_it(tree, tmp_path
     assert res["is_error"] and prs == [] and "ValueError" in res["result"] and "ValueError" in kept
     assert key not in json.dumps(res) + kept
     assert ("bad request signed with" in res["result"]) is screened
+
+
+@pytest.mark.parametrize("call", [lambda a: a.brief("../../x?y"), lambda a: a.claim("../../x?y"),
+                                  lambda a: a.feedback("../../x?y", "other", "m", "a"),
+                                  lambda a: pack_loop.Api(a.base, "aat_tok").release("../../x?y", "claimed", "n")])
+def test_a_pack_id_stays_one_segment_of_the_audit_apis_path(monkeypatch, call) -> None:
+    sent: list[str] = []
+
+    def urlopen(req, timeout=60):
+        sent.append(req.full_url)
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
+    call(fix_loop.AgentApi("https://audit.example", "aat_tok", "s1"))
+    assert sent[0].rsplit("/", 1)[0] == "https://audit.example/audit/packs/..%2F..%2Fx%3Fy"
 
 
 # ── the pre-merge review ─────────────────────────────────────────────────────
