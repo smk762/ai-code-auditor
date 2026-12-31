@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A skip reason no longer stops `validate_patch`'s one-process rerun:** where pytest's workers collect different
+  tests, a skip whose reason names an import error is not read as a missing module, so the suite runs again.
+
 - **`validate_patch` no longer fails a docs, config or workflow patch for the repo's old test failures:** a patch with no
   Python or JS file ran the repo's whole suite (pytest, `go test`, `cargo test`) and was charged with every failure. A
   failing run is now compared with the same run on the base commit, and only what the patch broke counts.
