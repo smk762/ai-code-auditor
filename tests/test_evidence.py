@@ -1691,6 +1691,17 @@ def test_a_common_keyword_the_patch_adds_to_its_function_is_new_api(tmp_path: Pa
     assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_kw": "timeout"}
 
 
+def test_a_keyword_the_patch_allows_on_a_positional_only_parameter_is_new_api(tmp_path: Path) -> None:
+    """A parameter before "/" can't be passed by name. Behind a functools.wraps wrapper Python words the refusal as an
+    unexpected keyword, and dev looked as if it took one."""
+    deco = ("import functools\n\ndef deco(fn):\n    @functools.wraps(fn)\n    def w(*a{kw}):\n        return fn(*a{kw})\n"
+            "    return w\n\n@deco\n")
+    patched, dev = _owner_trees(tmp_path, deco.format(kw="") + "def f(timeout, /):\n    return timeout\n",
+                                deco.format(kw=", **kw") + "def f(timeout):\n    return timeout\n")
+    msgs = {"t.py::test_kw": "TypeError: f() got an unexpected keyword argument 'timeout'"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_kw": "timeout"}
+
+
 def test_a_keyword_dev_already_accepts_is_still_a_real_failure(tmp_path: Path) -> None:
     patched, dev = _owner_trees(tmp_path, "def f(x, **kw):\n    return x\n", "def f(x, timeout=None, **kw):\n    return x\n")
     msgs = {"t.py::test_kw": "TypeError: f() got an unexpected keyword argument 'timeout'"}

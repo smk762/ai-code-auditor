@@ -85,7 +85,7 @@ spend:
   # USD cap of one of those sessions. Of 165 API-billed Claude sessions on MEDIUM and LOW packs up to 2026-12-24 one cost
   # more ($1.98, a PR but no resolve); the dearest that resolved its pack cost $1.38.
   pack_loop_below_high_session_usd: 1.5
-  # USD one day (the host's clock) of the cleanup crew's three PR bots together (`ai-audit pr-scanner`, every 5
+  # USD one day (the host's clock) of the cleanup crew's three PR bots together (`ai-audit pr-scanner`, every 15
   # minutes) may spend on fix and review sessions of blocked agent PRs, every provider's together, each capped at pack_loop_session_usd;
   # it starts none that doesn't fit. Priced from 2026-12-11..17's CI sessions (reports/pack_loop/ci-*.jsonl): $8.33
   # of Claude API spend in 7 days, $1.19 a day, $3.06 the dearest; the scanner works the same PRs under the same attempt
