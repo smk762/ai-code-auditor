@@ -541,6 +541,13 @@ def test_publish_tolerates_a_null_generated_at(wiki: Path, tmp_path: Path) -> No
     assert res["changed"] and res["commit"] and res["repos"] == ["argus-good"]
 
 
+def test_a_denylist_saved_with_a_byte_order_mark_keeps_its_first_term(tmp_path: Path) -> None:
+    path = tmp_path / "deny.txt"
+    path.write_text("secretbox\nsecond\n", encoding="utf-8-sig")
+    terms = public.load_denylist(path)
+    assert terms == ["secretbox", "second"] and public.gate("runs on secretbox", terms, []) == ("deny-listed term", "secretbox")
+
+
 @pytest.mark.parametrize("content", ["", "\n\n", "# only comments\n   # and blanks\n"])
 def test_an_empty_denylist_fails_closed(wiki: Path, content: str) -> None:
     # an empty or comment-only deny-list filters nothing, so it must stop the export like a missing one

@@ -79,3 +79,20 @@ def test_more_vectors_than_records_is_stale_not_an_index_error(tmp_path: Path) -
     idx.meta_path.write_text('[{"id": "u1"}]')  # an older build: no embedder record
     with pytest.raises(ei.StaleIndexError):
         idx.search("q", top_k=3)
+
+
+def test_the_api_key_is_not_sent_over_plain_http_to_another_host(tmp_path: Path, monkeypatch) -> None:
+    sent: list[str] = []
+
+    def post(url, **kwargs):
+        sent.append(url)
+        raise ei.requests.ConnectionError("no network here")
+
+    monkeypatch.setattr(ei.requests, "post", post)
+    monkeypatch.setenv("TEST_EMBEDDER_KEY", "k3y")
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    cfg = EmbedderProviderConfig(provider="openai-compatible", model="m", dim=4,
+                                 endpoint="http://embed.invalid/v1/embeddings", api_key_env="TEST_EMBEDDER_KEY")
+    ok, msg = EmbeddingIndex(path=str(tmp_path / "idx.faiss"), provider_config=cfg).health_check()
+    assert not ok and "ARGUS_PLAIN_HTTP_KEY_HOSTS" in msg and "k3y" not in msg
+    assert sent == []
