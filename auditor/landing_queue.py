@@ -781,7 +781,7 @@ def run(output_dir: str | Path | None = None, *, cfg: Config | None = None, hub:
     return {"stopped": "", "repos": repos}
 
 
-def summary(rows: Iterable[dict[str, Any]], *, now: datetime | None = None, days: int = 14) -> dict[str, Any]:
+def summary(rows: Iterable[dict[str, Any]], *, now: datetime | None = None, days: int = 7) -> dict[str, Any]:
     """The trial's numbers over the last *days* (#2660): PRs landed, the median minutes from approval to landing, the
     batches that landed, failed or were built again, and why PRs left. ``by_label`` and ``by_rank`` split the landings by
     who queued them: a person, or the merge route."""
