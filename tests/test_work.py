@@ -378,6 +378,30 @@ def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
     assert all(aid in mcp_server.INSTRUCTIONS for _, aid, _ in agent_tokens.LISTED_MODELS)
 
 
+def test_every_agent_surface_says_to_load_the_token_with_each_write() -> None:
+    """Exported once, the token was gone in the next command's shell, and a background validate_patch loop resolved
+    three packs under the model the settings file names."""
+    from auditor import agent_tokens
+
+    for name, text in _agent_surfaces().items():
+        if name != "mcp 401":  # that one is about the connection's header, not a shell's
+            flat = " ".join(text.split())
+            assert agent_tokens.SAME_COMMAND in flat and agent_tokens.AGENT_HEADER in flat, name
+
+
+def test_an_interactive_handoff_names_its_agent_on_every_write(tmp_path: Path) -> None:
+    """The pack loop's sessions hold their own model's token, so theirs doesn't ask."""
+    from auditor import agent_tokens, unblock
+
+    write_index(tmp_path, [entry("f1")])
+    text = work.handoff(tmp_path, "r", ["f1"], base_url="http://h")["prompt"]
+    for part in (text, "\n".join(unblock.steps("http://h"))):
+        posts = [ln for ln in part.splitlines() if "curl -s -X POST" in ln and work.AUTH_HEADER in ln]
+        assert posts and all(work.WRITE_HEADERS in ln for ln in posts), posts
+    assert f'-H "{agent_tokens.AGENT_HEADER}:' not in work.handoff(tmp_path, "r", ["f1"], base_url="http://h",
+                                                                  loop=True)["prompt"]
+
+
 def test_each_listed_model_names_the_line_its_token_is_issued_under() -> None:
     from auditor import agent_tokens
 
@@ -459,7 +483,8 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     assert trailers.LOOP_PR_STEP in loop["prompt"] and trailers.PR_STEP not in loop["prompt"]
     for said in ("watch CI,", "GET /audit/house-rules", "/audit/autonomy/decide"):
         assert said not in loop["prompt"]
-    # only the claim (the loop dealt it the pack: tests/test_reserved_packs.py), the last step and the several-packs note
+    # only the claim (the loop dealt it the pack: tests/test_reserved_packs.py), the last step, the several-packs note and
+    # the header naming the agent (the loop's session holds its own model's token)
     # differ, and the page's copy line and URL are the same
     claim = '{"status":"claimed","take_reserved":true}'
     assert claim in loop["prompt"] and "take_reserved" not in page["prompt"]
@@ -467,7 +492,8 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     assert (loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP).replace(claim, '{"status":"claimed"}')
             .replace(" take_reserved is for the pack you were given: claim any other pack without it, and leave one that "
                      "gets a 409.", "")
-            == page["prompt"].replace(work.SEVERAL_PACKS, "").replace(", or it is reserved for a comparison", ""))
+            == page["prompt"].replace(work.SEVERAL_PACKS, "").replace(", or it is reserved for a comparison", "")
+            .replace(work.WRITE_HEADERS, work.AUTH_HEADER).replace(work.NAMED, ""))
     assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))

@@ -520,7 +520,7 @@ def _claim_path(repo: str, number: int | str) -> str:
 
 def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
     """What to do with one PR, unnumbered: claim, the work its state asks for, push to its own branch, release."""
-    auth = work.AUTH_HEADER
+    auth = work.WRITE_HEADERS
     repo, number = (item["repo"], item["number"]) if item else ("<repo>", "<number>")
     url, branch = (item["url"], item["branch"] or "<head branch>") if item else ("<url>", "<head branch>")
     claim_url = f"{base}{_claim_path(repo, number)}"

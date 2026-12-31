@@ -164,13 +164,21 @@ def suite_token_command(var: str = "AUDIT_WORK_OPUS", files: tuple[str, ...] = (
 
 
 SUITE_TOKEN_COMMAND = suite_token_command()
+# The agent a write says it is (its listed agent id). Optional; when sent, the API refuses the write if the token is
+# another agent's (audit_api._refuse_other_agent), instead of crediting that agent.
+AGENT_HEADER = "X-Audit-Agent"
+# Without it an agent exported its token once and its next command, a fresh shell, was back on the one its settings set.
+SAME_COMMAND = (
+    "A shell variable may not last: Claude Code runs each command in a fresh shell, back on the token its settings "
+    "set. So load your line in the same command as every write, and inside every script and background loop.")
 SUITE_TOKEN_STEP = (
     "Use the work token of the model you are running as. Say which model that is. " + LISTED_ONLY + " Then check "
     "the token you hold: every claim and validate_patch answer names the agent it credits (`attribution.agent`), which "
-    "must be your own tool and model. If AI_AUDIT_AGENT_TOKEN is empty or credits another model, load your model's "
+    "must be your own tool and model. If AI_AUDIT_AGENT_TOKEN is empty, refused (settings may hold a placeholder) or "
+    "credits another model, load your model's "
     "line from the Argus suite file (your own ~/.config/argus/suite.env first, then " + SUITE_FILE + "), reading only "
     "that one line and never printing it: `" + SUITE_TOKEN_COMMAND + "`, with AUDIT_WORK_OPUS replaced by your line ("
-    + SUITE_OTHER_NOTE + "). Don't source the whole file: it also holds the shared token and provider keys. "
+    + SUITE_OTHER_NOTE + "). " + SAME_COMMAND + " Don't source the whole file: it also holds the shared token and provider keys. "
     + TOKEN_ASK
 )
 

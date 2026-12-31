@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A write can say which agent makes it (`X-Audit-Agent`):** the API refuses it when the token is another agent's, instead
+  of crediting that agent. The hand-offs send it, and tell agents to load their token in the same command as every write.
 - **PRs merged on an agent's rank go through the landing queue (#2660):** where the queue takes a repo's PRs (`by_rank` in
   `config/landing_queue.yaml`, on for this repo), `POST /audit/autonomy/merge` no longer merges a PR that meets every
   condition: it answers 202 with `outcome: queued`, and the queue tests the PR with the others on current `dev`, asks the

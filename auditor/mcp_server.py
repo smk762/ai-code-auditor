@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 PATH = "/mcp"
 FORWARDED_HEADERS = ("x-api-token", "x-auth-code", "authorization",
+                     agent_tokens.AGENT_HEADER.lower(),
                      "x-audit-origin", "x-audit-session", "user-agent")  # the last three: the action log's origin
 CALL_TIMEOUT_S = 60.0
 
@@ -74,6 +75,8 @@ Tools that change state need your own agent token (AI_AUDIT_AGENT_TOKEN) as an X
 server's connection, never the shared AI_AUDIT_API_TOKEN, which is for people and the CLI. pack_set_status and
 validate_patch answer with `attribution`, the agent the server credits: a `warning` there means this connection
 carries no agent token, and nothing you validate through it will count toward merge trust. Stop and say so.
+One connection's header serves every model a person runs: if it is refused or credits another model, make your writes
+with curl and your own model's token instead.
 
 """ + agent_tokens.LISTED_ONLY + " " + agent_tokens.SUITE_OTHER_NOTE[0].upper() + agent_tokens.SUITE_OTHER_NOTE[1:] + "."
 

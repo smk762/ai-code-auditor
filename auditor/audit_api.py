@@ -431,6 +431,27 @@ def _require_mutating_auth(
     """The write routes' dependency: ``_check_mutating_auth`` for this request's method and route."""
     _check_mutating_auth(authorization, x_auth_code, x_api_token,
                          method=request.method, route=_route_template(request), repo=_path_repo(request))
+    _refuse_other_agent(request.headers.get("X-Audit-Agent"))  # agent_tokens.AGENT_HEADER
+
+
+def _refuse_other_agent(declared: str | None) -> None:
+    """403 when an agent's write says it is one agent (``X-Audit-Agent``) and its token is another's: a settings file
+    or MCP header serves every model a person runs, so work was credited to whichever model's token it held. Read
+    from the token, never from the header, which only ever refuses. Nothing sent, or a person's or the host jobs'
+    token: no check."""
+    from auditor import agent_tokens, trailers
+
+    who = action_log.agent()
+    if not who or declared is None:
+        return
+    said = trailers.parse_agent(declared)
+    if said and said == trailers.parse_agent(who):
+        return
+    action_log.refuse("agent_mismatch")
+    said = said or "no agent id (<tool>:<model>)"
+    raise HTTPException(status_code=403, detail=(
+        f"{agent_tokens.AGENT_HEADER} says {said}, but this token is {who}'s: nothing was changed. Send the token of the "
+        f"model you are running as. {agent_tokens.SAME_COMMAND}"))
 
 
 # On a refusal of an agent's token that a person's gets past (a person's route, a scope, a suspension): the web app

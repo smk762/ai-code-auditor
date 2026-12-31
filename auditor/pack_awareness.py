@@ -108,10 +108,12 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
    `POST {base}/audit/packs/<id>/status` `{{"status":"claimed"}}`
    (send `X-API-Token: $AI_AUDIT_AGENT_TOKEN`, your own agent token, from your environment; the shared
    people-and-CLI token is not for agents. It must be the token of the model you are running as: the answer's
-   `attribution.agent` names who is credited. If it is empty or credits another model, read only your model's
+   `attribution.agent` names who is credited. If it is empty, refused or credits another model, read only your model's
    line from the Argus suite file (your own first, then `/etc/argus/suite.env`), with `AUDIT_WORK_OPUS` replaced by
    the line the list above gives your model: `{agent_tokens.SUITE_TOKEN_COMMAND}`;
-   never print it or source the whole file. {agent_tokens.TOKEN_ASK}
+   never print it or source the whole file. {agent_tokens.SAME_COMMAND} With every write also send
+   `{agent_tokens.AGENT_HEADER}: <your listed agent id>`: the API refuses the write when the token is another agent's.
+   {agent_tokens.TOKEN_ASK}
    Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
    HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{{"pack_id":"<id>","mode":"review"}}`),
