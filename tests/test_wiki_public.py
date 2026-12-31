@@ -326,6 +326,22 @@ def test_publish_refuses_a_symlink_before_touching_the_checkout(wiki: Path, tmp_
     assert not (tmp_path / "co").joinpath("stolen.txt").exists()
 
 
+@pytest.mark.parametrize("entry", [".git/info/planted", "argus-good/.GIT/planted"])
+def test_publish_refuses_git_metadata_in_a_bundle_before_touching_the_checkout(
+        wiki: Path, tmp_path: Path, entry: str) -> None:
+    from wiki import publish as pub
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    planted = wiki / "wiki_public" / entry
+    planted.parent.mkdir(parents=True)
+    planted.write_text("planted\n")
+    co = tmp_path / "co"
+    with pytest.raises(RuntimeError, match="git metadata"):
+        pub.publish(wiki / "wiki_public", repo=_bare(tmp_path), checkout=co, denylist_path=deny, visibility=VIS.get)
+    assert not co.exists()
+
+
 def test_publish_publishes_validated_bytes_when_a_file_is_swapped_for_a_symlink(
         wiki: Path, tmp_path: Path, monkeypatch) -> None:
     """Replacing a checked file with a symlink before the copy must not publish the link target.

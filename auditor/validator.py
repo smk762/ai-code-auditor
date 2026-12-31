@@ -1735,7 +1735,7 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
     try:
         proc = suite([*in_one, "--", *only] if only else split or in_one, timeout_s)
         if (split and _WORKERS_DISAGREE_RE.search(proc.stdout)  # both within the one run's limit
-                and not _ENV_GAP_RE.search(proc.stdout + proc.stderr)):
+                and not _ENV_GAP_RE.search(_SKIP_RE.sub("", proc.stdout) + proc.stderr)):
             proc = suite(in_one, max(1.0, timeout_s - (time.monotonic() - t0)))
     except subprocess.TimeoutExpired:
         return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=int((time.monotonic() - t0) * 1000),
