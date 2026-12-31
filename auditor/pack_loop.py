@@ -2430,7 +2430,7 @@ def _model_usage(res: dict[str, Any]) -> dict[str, Any]:
 def session_metrics(path: Path | None) -> tuple[dict[str, Any], list[str]]:
     """Counts and minutes of each kind of command the session ran, and each breach of :data:`TEST_RULES`."""
     counts: dict[str, int] = {}
-    minutes: dict[str, float] = {}
+    seconds: dict[str, float] = {}
     if path is None or not path.exists():
         return {}, []
     started: dict[str, tuple[datetime, str]] = {}
@@ -2454,9 +2454,10 @@ def session_metrics(path: Path | None) -> tuple[dict[str, Any], list[str]]:
             elif (c.get("type") == "tool_result" and c.get("tool_use_id")
                   and str(c["tool_use_id"]) in started):
                 t0, kind = started.pop(str(c.get("tool_use_id")))
-                minutes[kind] = round(minutes.get(kind, 0.0) + (ts - t0).total_seconds() / 60, 1)
+                seconds[kind] = seconds.get(kind, 0.0) + (ts - t0).total_seconds()
     counts.pop("other", None)
-    minutes.pop("other", None)
+    seconds.pop("other", None)
+    minutes = {kind: round(s / 60, 1) for kind, s in seconds.items()}  # once: a short command alone rounds to 0
     breaches = []
     if counts.get("full_suite"):
         breaches.append(f"ran the whole suite {counts['full_suite']}x (validate_patch or CI runs it)")
