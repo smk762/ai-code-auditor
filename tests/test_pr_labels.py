@@ -80,6 +80,15 @@ def test_the_house_rules_list_every_label_and_no_other() -> None:
     assert listed == set(pr_labels.LABELS)
 
 
+def test_a_repo_with_no_github_mirror_returns_the_documented_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-8d43b0716e: the early return left out ready and readable, so pr_state's row.update read
+    got["ready"] and got["readable"] and raised KeyError instead of recording the problem."""
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "")
+    got = pr_labeller.label_pr("no-mirror", 7, "/nonexistent", hub=object(), current=[], dry_run=True)
+    assert got["ready"] is False and got["readable"] is False
+    assert got["added"] == [] and got["removed"] == [] and "no GitHub mirror" in got["problem"]
+
+
 def test_no_agent_text_or_code_adds_a_label_through_gh_pr_edit() -> None:
     """``gh pr edit --add-label`` exits 1 on these repos and changes nothing: the pack loop's needs-human never
     landed, and agents told to use it left their PRs unlabelled."""

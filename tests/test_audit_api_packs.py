@@ -490,7 +490,14 @@ def test_a_diff_the_model_could_not_review_is_not_audited(monkeypatch: pytest.Mo
 
     result.unreviewed_files = set()  # reviewed: an ordinary audit, packs emitted
     out = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}).json()
-    assert out["audited"] is True and "message" not in out and emitted == [1]
+    assert out["audited"] is True and "message" not in out and emitted == [1] and "packs_error" not in out
+
+    def full(findings, **kw):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(agent_pack, "emit_packs_from_findings", full)  # reviewed, and its packs are lost: said
+    out = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}).json()
+    assert out["audited"] is True and out["agent_packs"] == [] and "couldn't all be written" in out["packs_error"]
 
 
 def test_a_mirror_missing_after_the_review_is_not_a_500(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
