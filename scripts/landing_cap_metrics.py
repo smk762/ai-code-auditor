@@ -116,7 +116,7 @@ def waits_summary(built: dict, landed_rows: list[dict]) -> tuple[dict, list[dict
         approved = when(row["approved_at"])
         landed_at = when(row["at"])
         carrying = [b for b in built.values() if row["pr"] in b.get("prs", []) and when(b["at"]) >= approved - timedelta(minutes=1)]
-        first_build = min(carrying, key=lambda b: b["at"]) if carrying else None
+        first_build = min(carrying, key=lambda b: when(b["at"])) if carrying else None
         item = {"pr": row["pr"], "batch": row.get("batch"), "approval_to_landed": minutes(approved, landed_at)}
         if first_build:
             item["approval_to_first_build"] = minutes(approved, when(first_build["at"]))
