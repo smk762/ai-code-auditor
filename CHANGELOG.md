@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A failed `ai-audit repair` run now exits non-zero:** an error event, a stream that ends without a final result, or an
+  `--apply`, `--commit` or `--push` that did not happen used to be printed and exit 0.
 - **Night briefing:** when the rest of the briefing leaves no room for a pending decision, it now says decisions are
   waiting instead of leaving them out.
 - **Verification targets:** a C++ function with a trailing return type (`auto f() -> State`) is read by that type,
