@@ -1925,6 +1925,44 @@ def test_a_merge_a_killed_session_left_started_never_blocks_the_next_one(tmp_pat
             pack_loop.branch_worktree(co, "feat/x", detached=True)
 
 
+def _pr_branches(tmp_path, *branches):
+    """A checkout whose origin has *branches*, and git run in a folder."""
+    def git(cwd, *a):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True,
+                              capture_output=True, text=True).stdout
+
+    origin, co = tmp_path / "origin.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+    for b in ("dev", *branches):
+        git(co, "commit", "-q", "--allow-empty", "-m", b)
+        git(co, "push", "-q", "origin", f"HEAD:refs/heads/{b}")
+    return co, git
+
+
+@pytest.mark.parametrize("detached", [True, False])
+def test_a_worktree_whose_folder_was_deleted_is_made_again(tmp_path, detached):
+    co, git = _pr_branches(tmp_path, "feat/x")
+    wt = pack_loop.branch_worktree(co, "feat/x", detached=detached)
+    other = tmp_path / "other"  # someone else's worktree, missing for now: its record isn't the loop's to drop
+    git(co, "worktree", "add", "-q", "--detach", str(other))
+    other.rename(tmp_path / "other-moved")
+    wt.rename(tmp_path / "gone")
+    assert pack_loop.branch_worktree(co, "feat/x", detached=detached) == wt
+    assert git(wt, "rev-parse", "HEAD") == git(co, "rev-parse", "origin/feat/x")
+    assert str(other) in git(co, "worktree", "list")
+
+
+def test_two_branches_whose_names_differ_by_a_slash_never_share_a_worktree(tmp_path):
+    co, git = _pr_branches(tmp_path, "feat/x", "feat-x")
+    first = pack_loop.branch_worktree(co, "feat/x", detached=True)
+    (first / "edit").write_text("not committed yet")
+    second = pack_loop.branch_worktree(co, "feat-x", detached=True)
+    assert second != first and (first / "edit").exists()
+    assert git(first, "rev-parse", "HEAD") == git(co, "rev-parse", "origin/feat/x")
+    assert git(second, "rev-parse", "HEAD") == git(co, "rev-parse", "origin/feat-x")
+
+
 def test_a_review_session_for_an_outside_model_never_runs_on_another_model(tmp_path, monkeypatch):
     def fake_run(binary, prompt, cwd, **kw):
         raise AssertionError("a review of a Grok PR ran on another model")
