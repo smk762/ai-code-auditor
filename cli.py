@@ -1878,11 +1878,16 @@ def _run_pr_scanner(args, out: str) -> None:
 
 
 def _run_merge_bot(args, out: str) -> None:
-    from auditor import merge_bot, pr_scanner
+    from auditor import http_credential, merge_bot, pr_scanner
     from conductor.publish import public_base_url
 
     if not (base := public_base_url()):
         raise SystemExit("merge-bot: AI_AUDIT_PUBLIC_BASE_URL is unset; it asks the audit API")
+    if not args.dry_run:  # before the pass: a refusal inside it would count as a failed try at each PR's validation
+        try:
+            http_credential.check(base, what="the agent token")
+        except http_credential.CredentialRefused as exc:
+            raise SystemExit(f"merge-bot: {exc}") from exc
     rep = merge_bot.run(out, pr_scanner.bot(merge_bot.NAME), ask=merge_bot.api(base), dry_run=args.dry_run)
     print(merge_bot.render(rep, dry_run=args.dry_run))
 

@@ -141,6 +141,19 @@ def test_the_jobs_that_ask_the_audit_api_and_github_keep_their_token_from_a_plai
     assert nothing_sent == []
 
 
+def test_the_merge_bot_stops_before_its_pass_at_a_plain_http_base(
+        nothing_sent: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import cli
+    from auditor import merge_bot
+
+    passes: list[object] = []
+    monkeypatch.setattr("conductor.publish.public_base_url", lambda: LAN)
+    monkeypatch.setattr(merge_bot, "run", lambda *args, **kwargs: passes.append(args))
+    with pytest.raises(SystemExit, match="merge-bot: the agent token is not sent over plain http to 192.0.2.10:8765"):
+        cli._run_merge_bot(cli._build_parser().parse_args(["merge-bot"]), str(tmp_path))
+    assert passes == [] and nothing_sent == []
+
+
 def test_the_embedder_keeps_its_key_from_a_plain_http_endpoint_and_its_health_check_says_so(
         nothing_sent: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outside_models_allowed: None) -> None:
     from auditor.config import EmbedderProviderConfig
