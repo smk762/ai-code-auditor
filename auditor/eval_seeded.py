@@ -223,8 +223,12 @@ def new_api_kw_probe(module_src: str, dotted: str, salt: str) -> tuple[str, str,
 def _export(mirror: Path, dest: Path) -> bool:
     """The mirror's committed ``origin/dev`` (else HEAD) as a plain tree, like validate_patch's base."""
     for ref in ("origin/dev", "HEAD"):
-        r = subprocess.run(["git", "archive", "--format=tar", ref], cwd=mirror, capture_output=True, timeout=300,
-                           check=False)
+        try:
+            r = subprocess.run(["git", "archive", "--format=tar", ref], cwd=mirror, capture_output=True, timeout=300,
+                               check=False)
+        except subprocess.TimeoutExpired:
+            logger.warning("git archive of %s in %s timed out", ref, mirror)
+            continue
         if r.returncode == 0:
             dest.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryFile() as fh:

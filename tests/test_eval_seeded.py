@@ -81,3 +81,19 @@ def test_a_test_helper_is_never_a_target(tmp_path: Path) -> None:
     t = root / "tests/test_x.py"
     t.write_text("from tests.helpers import make_face\nfrom test_support import probe\nfrom pkg.geometry import area\n")
     assert [(m.name, fn) for m, fn in eval_seeded.targets(root, t)] == [("geometry.py", "area")]
+
+
+def test_a_mirror_whose_export_times_out_has_no_scenarios_and_the_run_goes_on(tmp_path: Path, monkeypatch) -> None:
+    import random
+    import subprocess
+
+    asked: list[str] = []
+
+    def slow(cmd: list[str], **kw):
+        asked.append(cmd[-1])
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+    monkeypatch.setattr(eval_seeded.subprocess, "run", slow)
+    got = eval_seeded.scenarios_for_repo("r", tmp_path, tmp_path / "work", rng=random.Random(0), want=1,
+                                         venv_cache=tmp_path / "v", timeout_s=1, budget_s=1)
+    assert got == [] and asked == ["origin/dev", "HEAD"]
