@@ -517,6 +517,17 @@ def _line_at(text: str, off: int, base: int) -> int:
     return base + text.count("\n", 0, off)
 
 
+def _trailing_return(tail: str) -> str:
+    """The type after the ``->`` of a C++ signature's *tail* (what follows its parameters), or "". A ``->`` inside
+    brackets (``noexcept(noexcept(a->b))``) is member access."""
+    i = 0
+    while i < len(tail):
+        if tail.startswith("->", i):
+            return tail[i + 2:]
+        i = (_skip_group(tail, i) or len(tail)) if tail[i] in _CLOSE else i + 1
+    return ""
+
+
 def _return_type(u: Unit, lang: str) -> str:
     """The text of *u*'s declared return type ("" when it has none, or the signature can't be read)."""
     b = u.bare
@@ -528,10 +539,11 @@ def _return_type(u: Unit, lang: str) -> str:
     paren = go.start("paren") if go else b.find("(")
     if paren < 0 or "{" in b[:paren]:
         return ""
-    if lang in ("c", "cpp"):  # the type comes before the name
-        return re.sub(rf"(?:\w+::)*~?{re.escape(u.name)}\s*$", "", b[:paren])
     after, body = _skip_group(b, paren), _body_open(b, paren)
-    return b[after:body] if after is not None and body is not None else ""
+    tail = b[after:body] if after is not None and body is not None else ""
+    if lang in ("c", "cpp"):  # the type comes before the name, unless it trails (``auto f() -> T``)
+        return _trailing_return(tail) or re.sub(rf"(?:\w+::)*~?{re.escape(u.name)}\s*$", "", b[:paren])
+    return tail
 
 
 def _is_state_type(name: str, enums: dict[str, int]) -> bool:

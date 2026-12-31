@@ -730,6 +730,16 @@ def test_a_cpp_method_under_nested_scopes_is_read_and_its_scopes_are_no_return_t
     assert _score("core/label.cpp", reads, "app::JobState::Label.text") < vt.MIN_SCORE
 
 
+@pytest.mark.parametrize("tail", ["const -> ConnState", "const noexcept(noexcept(peer->up())) -> ConnState",
+                                  "->\n    std::optional<ConnState>"])
+def test_a_cpp_trailing_return_type_is_the_return_type(tail: str) -> None:
+    src = (f"auto Conn::next(int ev) {tail} {{\n  switch (state) {{\n    case Idle: return opened(ev);\n"
+           "    default: return state;\n  }\n}\n")
+    assert _score("core/next.cpp", src, "Conn.next") >= vt.MIN_SCORE
+    reads = src.replace("ConnState", "const char*")
+    assert _score("core/next.cpp", reads, "Conn.next") < vt.MIN_SCORE
+
+
 def test_a_switch_that_reads_a_transition_table_is_still_a_target() -> None:
     src = ("TRANSITIONS = {\"new\": [\"paid\"], \"paid\": []}\n\n\ndef allowed(order, to):\n    match order.status:\n"
            "        case \"void\":\n            return False\n    return to in TRANSITIONS[order.status]\n")
