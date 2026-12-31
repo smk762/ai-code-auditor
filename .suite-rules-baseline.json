@@ -116,20 +116,8 @@
   },
   {
    "rule": "credential-plain-http",
-   "path": "auditor/awaiting_evidence.py",
-   "text": "headers={\"Authorization\": f\"Bearer {self.token}\", \"Accept\": accept,",
-   "count": 1
-  },
-  {
-   "rule": "credential-plain-http",
    "path": "auditor/pack_loop.py",
    "text": "headers={\"Content-Type\": \"application/json\", \"X-API-Token\": self.token,",
-   "count": 1
-  },
-  {
-   "rule": "credential-plain-http",
-   "path": "semantic/embedding_index.py",
-   "text": "headers[\"Authorization\"] = f\"Bearer {self.api_key}\"",
    "count": 1
   },
   {

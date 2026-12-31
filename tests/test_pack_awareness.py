@@ -568,3 +568,10 @@ def test_a_plain_http_remote_api_base_is_refused() -> None:
     assert "https://audit.example.org/audit/packs/bundle" in pa.render_flow("argus-x", "https://audit.example.org")
     assert "http://127.0.0.1:8765/audit/packs/bundle" in pa.render_flow("argus-x", "http://127.0.0.1:8765")
     assert "$AI_AUDIT_PUBLIC_BASE_URL/audit/packs/bundle" in pa.render_flow("argus-x")
+
+
+def test_this_repos_own_rule_shows_an_https_api_base() -> None:
+    """Agents send their token to the base this rule shows (pack-ai-code-auditor-be8704c1e7)."""
+    rule = Path(__file__).resolve().parents[1] / ".cursor" / "rules" / "agent-coding-packs.mdc"
+    base = next(line for line in rule.read_text(encoding="utf-8").splitlines() if line.startswith("API base:"))
+    assert "https://<AUDIT_HOST>" in base and "http://" not in base
