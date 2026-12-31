@@ -65,6 +65,7 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
         raise MoveRefused(f"{owner_repo!r} is not a repo this auditor scans, so it has no pack list. Send blocked_on_repo "
                           "feedback instead, with blocked_on (the PR or issue it waits for) or owner_repo")
     rel, _, lines = where.partition(":")
+    line = _line_number(lines)
     mirror = Mirror(known[owner_repo])
     if rel and (files := mirror.files()) is not None and rel not in files:
         raise MoveRefused(f"{rel} is not on {owner_repo}'s dev: name the file the fix changes, or leave path out")
@@ -106,7 +107,7 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
             Finding(
                 id=finding_id,
                 type=str(said.get("finding_type") or ""), severity=str(pack.priority.get("severity") or "MEDIUM"),
-                repo=owner_repo, file_path=str(known[owner_repo] / rel) if rel else "", line=int(lines.split("-", 1)[0]) if lines else 0,
+                repo=owner_repo, file_path=str(known[owner_repo] / rel) if rel else "", line=line,
                 title=str(said.get("title") or ""),
                 description=f"{said.get('description') or ''}\n\nFound in {source_repo} at "
                             f"{_relative(loc.get('file_path'), pack.repo.get('path')) or 'no file'} ({pack_id}). "
@@ -139,6 +140,21 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
         there = load_pack(output_dir, keeper) or {}
     return {"id": pack_id, "status": (updated or {}).get("status"), "moved_to": keeper, "owner_repo": owner_repo,
             "moved_to_status": there.get("status"), "existing": (there.get("provenance") or {}).get("moved_from") != pack_id}
+
+
+def _line_number(lines: str) -> int:
+    """The line *lines* (``"12"`` or ``"12-30"``, the path's part after the colon) names, 0 for none."""
+    if not lines:
+        return 0
+    try:
+        number = int(lines.split("-", 1)[0])
+    except ValueError:
+        raise MoveRefused(f"path line {lines!r} must be a positive integer: name the line the fix is on, "
+                          "or leave it out") from None
+    if number < 1:
+        raise MoveRefused(f"path line {lines!r} must be a positive integer: name the line the fix is on, "
+                          "or leave it out")
+    return number
 
 
 def repo_name(owner_repo: str) -> str:
