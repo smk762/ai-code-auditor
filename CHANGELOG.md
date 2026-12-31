@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Stranded work:** a `git` command pointed at another checkout after other global options (`git --no-pager -C …`),
+  or through `GIT_DIR` / `GIT_WORK_TREE`, is no longer read as touching the shared checkout's files.
 - **Red `dev` rerun:** a failed `dev` run is no longer rerun while a scheduled or hand-started run of the same
   workflow on `dev` is unfinished. A rerun could cancel it.
 - **Publishing the docs bundle** refuses a bundle that holds a `.git` entry, before the checkout is touched.
