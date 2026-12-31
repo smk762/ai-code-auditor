@@ -803,3 +803,22 @@ def test_a_state_from_before_ranks_still_loads_with_no_units(tmp_path: Path) -> 
     (tmp_path / au.STATE_NAME).write_text(json.dumps({"scopes": {"old": {"level": "pr"}}}), encoding="utf-8")
     got = au.load_state(tmp_path)
     assert got["units"] == {} and got["scopes"] == {"old": {"level": "pr"}}
+
+
+def test_pack_view_treats_infinite_line_as_zero() -> None:
+    from auditor import trust_metrics as tm
+
+    assert tm.pack_view({"work_item_id": "p-inf", "location": {"line": float("inf")}}).line == 0
+    assert tm.pack_view({"work_item_id": "p-ninf", "location": {"line": float("-inf")}}).line == 0
+
+
+def test_unit_metric_came_back_pack_id_wins_over_evidence() -> None:
+    from auditor import trust_metrics as tm
+
+    packs = [tm.pack_view({"work_item_id": "p1", "priority": {"severity": "LOW"}, "repo": {"name": "demo"}})]
+    came_back = {"p1": {"pack": "wrong-pack", "kind": "reopened", "at": "2026-12-01T00:00:00+00:00"}}
+    pr_rows = [{"url": "u1", "repo": "demo", "number": 1, "merged_at": "2026-12-01T00:00:00+00:00",
+                "observed": True, "attribution": "unverified", "pack_ids": ["p1"]}]
+    got = tm.unit_metric(packs, [], came_back, pr_rows)
+    unit = next(iter(got.values()))
+    assert unit["prs"][0]["came_back"][0]["pack"] == "p1"
