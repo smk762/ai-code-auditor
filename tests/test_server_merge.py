@@ -499,8 +499,10 @@ def test_the_ci_rollup_is_read_for_the_exact_head(world, monkeypatch) -> None:
 
 def test_every_refusal_code_is_a_listed_condition() -> None:
     src = Path(server_merge.__file__).read_text(encoding="utf-8")
-    codes = set(re.findall(r'refuse\(\s*"([a-z_]+)"', src)) | set(re.findall(r'"([a-z_]+)" if m is False else', src))
+    codes = (set(re.findall(r"""refuse\(\s*["']([a-z_]+)["']""", src))
+             | set(re.findall(r"""["']([a-z_]+)["'] if m is False else""", src)))
     codes |= {"mergeable_unknown"}
+    assert {"pr_unreadable", "not_open", "head_moved"} <= codes, "the scan found too few refusal codes to mean anything"
     assert codes <= set(server_merge.CONDITIONS), codes - set(server_merge.CONDITIONS)
 
 
