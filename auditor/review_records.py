@@ -146,7 +146,7 @@ def authors(output_dir: str | Path) -> dict[tuple[str, int], str]:
         out.setdefault((row["repo"], row["pr"]), str(row["agent"]))
     try:
         prs = pack_loop._load_prs(Path(output_dir))
-    except OSError:
+    except (OSError, pack_loop.PrsUnreadable):
         return out
     for url, p in prs.items():
         if isinstance(p, dict) and (author := pack_loop.recorded_author(p)):
