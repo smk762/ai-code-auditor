@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Chancellor digest:** an open pack whose file path is blank or only `./` is no longer listed as covering a
+  proposed ADR's cited files.
 - **Security scanners:** a scanner that stops with an error but still leaves a report (semgrep on a broken rule) now
   makes the night's scan incomplete and is named in it. It used to read as clean. What it did find is kept.
 - **Stranded work:** a command that moved elsewhere with `pushd`, `git --git-dir`/`--work-tree` or `git -c … -C` no
