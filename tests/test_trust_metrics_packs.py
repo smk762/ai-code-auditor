@@ -278,6 +278,33 @@ def test_refresh_rolls_back_history_when_report_replace_fails(
     assert tm.load_history(tmp_path) == [prev["headline"]]
 
 
+@pytest.mark.parametrize("existed", [True, False])
+def test_refresh_rolls_back_a_history_row_that_could_not_be_made_durable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existed: bool,
+) -> None:
+    """The row is in the file when its fsync fails; left there, it says a report was made that never was."""
+    history = tmp_path / tm.HISTORY_NAME
+    before = b'{"at": "2026-11-01"}\n'
+    if existed:
+        history.write_bytes(before)
+    monkeypatch.setattr(tm, "build", lambda out, **kw: {"generated_at": "2026-11-02T00:00:00+00:00",
+                                                        "headline": {"at": "2026-11-02"}})
+    real, failed = os.fsync, []
+
+    def fsync(fd: int) -> None:
+        if not failed and history.exists() and os.path.samestat(os.fstat(fd), history.stat()):
+            failed.append(history.read_bytes())
+            raise OSError(28, "No space left on device")
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    with pytest.raises(OSError, match="No space left"):
+        tm.refresh(tmp_path)
+    assert failed and b"2026-11-02" in failed[0]
+    assert (history.read_bytes() if history.exists() else None) == (before if existed else None)
+    assert tm.load_report(tmp_path) is None
+
+
 def test_refresh_removes_new_history_file_when_first_report_replace_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

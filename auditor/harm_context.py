@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor import untrusted
+from auditor.diff_parser import split_lines
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,6 @@ MESSAGE_LIMIT = 4000
 FILES_LIMIT = 100
 TITLE_LIMIT = 200
 PACKS_LIMIT = 20
-COMMITS_LIMIT = 30
 _SHA_RE = re.compile(r"[0-9a-f]{7,64}")
 _FILE_RE = re.compile(r"^diff --git a/.* b/(.*)$")
 _PACK_LINE = re.compile(r"^Pack:[ \t]*(pack-[a-z0-9][a-z0-9-]*)[ \t]*$", re.MULTILINE | re.IGNORECASE)
@@ -150,7 +150,7 @@ def _git(path: Path, *args: str) -> str | None:
 def split_files(diff: str) -> list[tuple[str, str]]:
     """``[(path, that file's part of the diff)]`` in the diff's own order. Text before the first file is dropped."""
     sections: list[list[str]] = []
-    for line in diff.splitlines():
+    for line in split_lines(diff):
         if line.startswith("diff --git "):
             sections.append([line])
         elif sections:
@@ -180,7 +180,9 @@ def named(message: str, number: int, slug: str = "") -> str:
     """The paragraphs of *message* that name PR *number*, as the matcher reads a reference."""
     if not number:
         return ""
-    ref = re.compile(rf"(?<![\w/])(?:{re.escape(slug)})?#{number}\b")
+    # a slug must start at a boundary too: "some-org/repo#12" is another repo's PR, not org/repo's
+    lead = r"(?<![\w/.-])" if slug else r"(?<![\w/])"
+    ref = re.compile(rf"{lead}(?:{re.escape(slug)})?#{number}\b")
     paras = [p.strip() for p in re.split(r"\n\s*\n", message.replace("\r\n", "\n"))]
     return "\n\n".join(p for p in paras if ref.search(p))
 
@@ -194,11 +196,16 @@ def _json(path: Path) -> dict[str, Any]:
 
 
 def _pr_facts(output_dir: Path, url: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The PR as GitHub listed it (title, merge commit) and its row in the trust report (packs, what came back)."""
-    from auditor.trust_metrics import PRS_CACHE_NAME
+    """The PR or Stage 2 landed commit (title, merge commit) and its row in the trust report (packs, what came back)."""
+    from auditor.trust_metrics import PRS_CACHE_NAME, load_landed_commits
 
     listed: dict[str, Any] = next((p for p in _json(output_dir / PRS_CACHE_NAME).get("prs") or []
                    if isinstance(p, dict) and p.get("url") == url), {})
+    if not listed and url:
+        try:
+            listed = next((c for c in load_landed_commits(output_dir) if c.get("url") == url), {})
+        except (OSError, ValueError):
+            listed = {}
     row: dict[str, Any] = next((p for u in (_json(output_dir / "trust.json").get("by_unit") or {}).values()
                 for p in u.get("prs") or [] if p.get("url") == url), {})
     return listed, row
@@ -213,17 +220,18 @@ def _title(output_dir: Path, pack_id: str) -> str:
 def pr_commits(candidate: dict[str, Any], output_dir: str | Path, *,
                mirrors: dict[str, Path] | None = None) -> list[dict[str, Any]]:
     """The PR's own commits that fix packs (their ``Pack:`` trailers), oldest first, each with the files it changes.
-    A hand-off asks for one commit per root cause, so this is what a label can name. Empty where the mirror can't say."""
+    A hand-off asks for one commit per root cause, so this is what a label can name: all of them, as a label naming one
+    left out would be refused. Empty where the mirror can't say."""
     from auditor.repo_paths import mirror_paths
 
     out = Path(output_dir)
-    listed, _ = _pr_facts(out, str(candidate.get("pr") or ""))
-    merge_sha = str(listed.get("merge_sha") or "").lower()
+    listed, row = _pr_facts(out, str(candidate.get("pr") or ""))
+    merge_sha = str(listed.get("merge_sha") or row.get("commit_sha") or "").lower()
     path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
     if not path or not _SHA_RE.fullmatch(merge_sha):
         return []
-    raw = _git(path, "log", "--reverse", "--no-merges", "--no-color", f"--max-count={COMMITS_LIMIT}", "--name-only",
-               "-z", "--format=%x01%H%x02%s%x02%B%x02", f"{merge_sha}^1..{merge_sha}", "--")
+    raw = _git(path, "log", "--reverse", "--no-merges", "--no-color", "--name-only", "-z",
+               "--format=%x01%H%x02%s%x02%B%x02", f"{merge_sha}^1..{merge_sha}", "--")
     got = []
     for chunk in (raw or "").split("\x01")[1:]:
         sha, subject, message, names = (chunk.split("\x02", 3) + ["", "", ""])[:4]
@@ -259,7 +267,7 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
     out = Path(output_dir)
     url, sha = str(candidate.get("pr") or ""), str(candidate.get("sha") or "").lower()
     listed, row = _pr_facts(out, url)
-    merge_sha = str(listed.get("merge_sha") or "").lower()
+    merge_sha = str(listed.get("merge_sha") or row.get("commit_sha") or "").lower()
     path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
     message, later, pr = "", None, None
     if path and _SHA_RE.fullmatch(sha):

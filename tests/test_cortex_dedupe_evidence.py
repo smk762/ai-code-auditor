@@ -76,6 +76,14 @@ def test_a_removed_copy_is_gone(patch, tmp_path: Path, catalogue: Path) -> None:
     assert verdict["gone"] is True, verdict
 
 
+def test_judge_reads_without_a_path_symlink_check(tmp_path: Path, catalogue: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected_symlink_check(self: Path) -> bool:
+        raise AssertionError("path symlink checks reintroduce a check/use race")
+
+    monkeypatch.setattr(Path, "is_symlink", unexpected_symlink_check)
+    assert _judge(tmp_path, {PATH: FIXED})["gone"] is True
+
+
 @pytest.mark.parametrize("patch,why", [
     ({"app/other.py": "x = 2\n"}, "doesn't change app/util.py"),
     ({PATH: "import os\n\n" + BASE[PATH]}, "still finds a copy: app/util.py:6"),
@@ -201,6 +209,7 @@ def test_endpoint_resolves_only_a_patch_that_replaces_the_copy(patch, status: st
 
 LATER, EARLIER = "2099-01-01T00:00:00Z", "2020-01-01T00:00:00Z"  # than the resolution
 URL = "https://github.com/o/mono/pull/7"
+EARLIER_URL = f"{URL}0"  # another PR, from an earlier try
 
 
 @pytest.fixture
@@ -219,20 +228,23 @@ def mirror(tmp_path: Path) -> tuple[Path, str, str]:
 
 def _closed(out: Path, status: str, note: str = "closed for a reason of its own") -> str:
     [pid] = shp.emit_packs(_report(), out)["pack_ids"]
-    pack = agent_pack.AgentCodingPack.from_dict(agent_pack.load_pack(out, pid) or {})
+    loaded = agent_pack.load_pack(out, pid)
+    assert loaded, f"{pid} was not written, so there is no pack to close"  # never a bogus pack from {}
+    pack = agent_pack.AgentCodingPack.from_dict(loaded)
     pack.apply_status(status, note)
     agent_pack.write_pack(pack, out, preserve_status=False)
     return pid
 
 
-def _prs(out: Path, pid: str, *, loop: tuple[str, str] | None = None, merged: tuple[str, str] | None = None) -> None:
+def _prs(out: Path, pid: str, *, loop: tuple[str, str] | None = None, merged: tuple[str, str] | None = None,
+         merged_url: str = "") -> None:
     """The records: the pack loop's PR as ``(state, checked_at)``, the cache's merged one as ``(sha, merged_at)``."""
     if loop:
         _write(out, {"pack_loop/prs.json": json.dumps(
             {URL: {"pack_id": pid, "repo": "mono", "state": loop[0], "checked_at": loop[1]}})})
     if merged:
         _write(out, {"trust_prs.json": json.dumps({"prs": [
-            {"repo": "mono", "url": URL, "merge_sha": merged[0], "merged_at": merged[1], "pack_ids": [pid]}]})})
+            {"repo": "mono", "url": merged_url or URL, "merge_sha": merged[0], "merged_at": merged[1], "pack_ids": [pid]}]})})
 
 
 def _emit(out: Path, mirror: tuple[Path, str, str], dev_sha: str = "") -> dict:
@@ -283,8 +295,18 @@ def test_a_fix_whose_pr_was_closed_unmerged_reopens_the_pack(tmp_path: Path, mir
 @pytest.mark.parametrize("state", ["", "red", "green", "conflict", "review"])
 def test_a_pack_whose_pr_is_open_stays_resolved_while_dev_moves(state: str, tmp_path: Path, mirror, caplog) -> None:
     pid = _closed(tmp_path, "resolved")
-    _prs(tmp_path, pid, loop=(state, LATER), merged=(mirror[1], EARLIER))
+    _prs(tmp_path, pid, loop=(state, LATER), merged=(mirror[1], EARLIER), merged_url=EARLIER_URL)
     _stays(tmp_path, mirror, pid, f"still open: {URL}", caplog)
+
+
+def test_an_earlier_trys_merged_pr_is_not_read_as_open(tmp_path: Path, mirror) -> None:
+    """The first try's PR merged while the loop's record still said "red"; this try's was closed unmerged."""
+    pid = _closed(tmp_path, "resolved")
+    _write(tmp_path, {"pack_loop/prs.json": json.dumps({
+        EARLIER_URL: {"pack_id": pid, "repo": "mono", "state": "red", "checked_at": EARLIER, "needs_human": True},
+        URL: {"pack_id": pid, "repo": "mono", "state": "closed", "checked_at": LATER}})})
+    _prs(tmp_path, pid, merged=(mirror[1], EARLIER), merged_url=EARLIER_URL)
+    assert f"closed unmerged: {URL}" in _reopened(tmp_path, mirror, pid)["status_note"]
 
 
 def test_a_pack_whose_pr_nothing_knows_stays_resolved_and_is_named(tmp_path: Path, mirror, caplog) -> None:

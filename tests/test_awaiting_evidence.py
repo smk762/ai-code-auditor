@@ -22,6 +22,8 @@ class FakeHub:
         self.ready: list[str] = []
         self.compared: list[tuple[str, str, str]] = []
         self.write_calls: list[tuple[str, str]] = []
+        self.dropped: list[str] = []
+        self.on = {x for p in prs for x in p.get("labels", ())}  # what GitHub has now, whatever the list said
 
     def open_prs(self, owner, label, *, query=""):
         assert label in (ae.LABEL, ae.LEGACY)
@@ -39,6 +41,10 @@ class FakeHub:
         self.write_calls.extend(("POST", f"/repos/{slug}/issues/{number}/labels") for _ in (add,))
         self.write_calls.extend(("DELETE", f"/repos/{slug}/issues/{number}/labels/{label}") for label in remove)
         self.label_calls.append((number, add, remove))
+
+    def drop_label(self, slug, number, name):
+        self.dropped.append(name)
+        return name in self.on
 
     def mark_ready(self, node_id):
         self.write_calls.append(("POST", "/graphql"))
@@ -350,6 +356,173 @@ def test_a_failed_sweep_never_puts_a_lifted_hold_back(tmp_path, answer):
     assert ae.NEEDS_HUMAN not in hub.comments[0][1]
 
 
+@pytest.mark.parametrize("before", [(), ("needs-human", "touches-auth"), ("needs-human", "test-failing"), ("hold-lifted",)])
+@pytest.mark.parametrize("answer", [RELANDS, {"passed": False, "patch_applied": True, "failure_summary": ["test_x failed"]},
+                                    {"passed": False, "patch_applied": False, "patch_error": "does not apply"}])
+def test_a_failed_validation_ends_the_approval_to_land(tmp_path, monkeypatch, answer, before):
+    """The approval came before this verdict. A hold that was on already gets no new date, so the label itself comes off."""
+    monkeypatch.setattr(ae.pre_escalation, "evaluate_pre_escalation", lambda *a, **k: pytest.fail("no session, no close"))
+    pr = _pr(labels=(ae.LABEL, "approved-to-land", *before))
+    hub = FakeHub([pr])
+    ae.process(pr, hub, lambda b: answer, {}, output_dir=tmp_path)
+    [(_, added, _removed)] = hub.label_calls
+    assert hub.dropped == ["approved-to-land"] and "approved-to-land" in hub.comments[0][1]
+    assert (ae.NEEDS_HUMAN in added) == (not {"needs-human", "hold-lifted"} & set(before))
+
+
+def test_a_pr_that_only_lacks_proof_keeps_its_approval(tmp_path):
+    hub = FakeHub([_pr(labels=(ae.LABEL, "approved-to-land"))])
+    _run(tmp_path, hub, lambda b: WEAK)
+    [(_, added, removed)] = hub.label_calls
+    assert ae.NEEDS_HUMAN not in added and "approved-to-land" not in removed and not hub.dropped
+
+
+FAILED = {"passed": False, "patch_applied": True, "failure_summary": ["test_x failed"]}
+
+
+def test_an_approval_given_after_the_sweep_read_its_list_ends_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(ae.pre_escalation, "evaluate_pre_escalation", lambda *a, **k: pytest.fail("no session, no close"))
+    hub = FakeHub([])
+    hub.on = {"approved-to-land"}
+    ae.process(_pr(labels=(ae.LABEL, "needs-human", "touches-auth")), hub, lambda b: FAILED, {}, output_dir=tmp_path)
+    assert hub.dropped == ["approved-to-land"] and "approved-to-land" in hub.comments[0][1]
+
+
+def test_the_approval_ends_though_the_rest_of_the_label_update_is_refused(tmp_path):
+    """The labels fail one night and the comment the next: the PR is unapproved from the first, and the comment that
+    does post says so."""
+    class Refusing(FakeHub):
+        refuse = {"labels"}
+
+        def labels(self, slug, number, *, add, remove):
+            if "labels" in self.refuse:
+                raise RuntimeError("GitHub 502")
+            super().labels(slug, number, add=add, remove=remove)
+
+        def comment(self, slug, number, body):
+            if "comment" in self.refuse:
+                raise RuntimeError("GitHub 502")
+            super().comment(slug, number, body)
+
+    hub = Refusing([_pr(labels=(ae.LABEL, "approved-to-land"))])
+    _run(tmp_path, hub, lambda b: FAILED)
+    assert hub.dropped == ["approved-to-land"] and not hub.comments
+    hub.on, hub.prs, hub.refuse = set(), [_pr()], {"comment"}
+    _run(tmp_path, hub, lambda b: FAILED)
+    hub.refuse = set()
+    _run(tmp_path, hub, lambda b: TIMED_OUT)  # says nothing, and forgets nothing
+    assert not hub.comments
+    rep = _run(tmp_path, hub, lambda b: FAILED)
+    assert "`approved-to-land` was taken off" in hub.comments[0][1]
+    assert rep["prs"][_pr()["url"]]["result"] == "failed" and "approval_ended" not in rep["prs"][_pr()["url"]]
+
+
+@pytest.mark.parametrize("refusals", [1, 2])
+def test_a_refused_end_of_the_approval_is_tried_again_once_the_hold_is_on(tmp_path, refusals):
+    class Refusing(FakeHub):
+        left = refusals
+
+        def drop_label(self, slug, number, name):
+            assert bool(self.label_calls) == (self.left < refusals)  # first before the labels, then after them
+            if self.left:
+                self.left -= 1
+                raise RuntimeError("GitHub 502")
+            return super().drop_label(slug, number, name)
+
+    hub = Refusing([_pr(labels=(ae.LABEL, "approved-to-land"))])
+    rep = _run(tmp_path, hub, lambda b: FAILED)
+    assert ae.NEEDS_HUMAN in hub.label_calls[0][1]  # newer than the approval, so the queue waits
+    assert len(hub.label_calls) == 1  # and stays on
+    assert len(hub.comments) == (1 if refusals == 1 else 0)
+    assert bool(rep["prs"][_pr()["url"]].get("result")) == (refusals == 1)  # else the next night takes it again
+
+
+class Stubborn(FakeHub):
+    """GitHub's labels as they stand, refusing the calls named in ``refuse``."""
+    refuse: set[str] = set()
+
+    def drop_label(self, slug, number, name):
+        self.dropped.append(name)
+        if "drop" in self.refuse:
+            raise RuntimeError("GitHub 502")
+        was, self.on = name in self.on, self.on - {name}
+        return was
+
+    def labels(self, slug, number, *, add, remove):
+        if "labels" in self.refuse:
+            raise RuntimeError("GitHub 502")
+        super().labels(slug, number, add=add, remove=remove)
+        self.on = (self.on | set(add)) - set(remove)
+        self.prs[0]["labels"] = sorted(self.on)
+
+
+@pytest.mark.parametrize("before", [("needs-human", "touches-auth"), ("hold-lifted",)])
+@pytest.mark.parametrize("refuse", [{"drop"}, {"drop", "labels"}])
+def test_an_approval_github_wont_take_off_is_tried_again_the_next_night(tmp_path, before, refuse):
+    """On a commit an earlier night gave up on too: a person took sweeper-unblock-failed off for another try."""
+    unrunnable = {"skipped": True, "skipped_reason": "no project to run"}
+    pr = _pr(labels=(ae.LABEL, "approved-to-land", *before))
+    (tmp_path / ae.REPORT_NAME).write_text(json.dumps({"prs": {pr["url"]: {"head": HEAD, "result": "unrunnable"}}}))
+    hub = Stubborn([pr])
+    hub.refuse = refuse
+    _run(tmp_path, hub, lambda b: unrunnable)
+    assert len(hub.dropped) == 2 and "approved-to-land" in hub.on and not hub.comments
+    hub.refuse = set()
+    _run(tmp_path, hub, lambda b: unrunnable)
+    assert "approved-to-land" not in hub.on and "`approved-to-land` was taken off" in hub.comments[0][1]
+
+
+def test_an_approval_taken_off_with_the_answer_lost_is_still_told(tmp_path):
+    class Lost(Stubborn):
+        def drop_label(self, slug, number, name):
+            was = super().drop_label(slug, number, name)
+            if len(self.dropped) == 1:
+                raise TimeoutError("no answer")
+            return was
+
+    hub = Lost([_pr(labels=(ae.LABEL, "approved-to-land"))])
+    _run(tmp_path, hub, lambda b: FAILED)
+    assert "`approved-to-land` was taken off" in hub.comments[0][1]
+
+
+@pytest.mark.parametrize("answer", [FAILED, _passed(PACK)])
+def test_a_verdict_on_an_old_commit_leaves_the_pr_and_its_new_approval_alone(tmp_path, answer):
+    hub = Stubborn([_pr(labels=(ae.LABEL, "approved-to-land"))])
+    hub.pr_state, hub.pr_head = (lambda s, n: "open"), (lambda s, n: "f" * 40)
+    rep = _run(tmp_path, hub, lambda b: answer)
+    assert rep["counts"] == {"ended": 1} and rep["prs"] == {}
+    assert not (hub.dropped or hub.label_calls or hub.comments or hub.ready)
+
+
+def test_the_approval_ends_though_the_pr_cant_be_read(tmp_path):
+    def unreadable(slug, number):
+        raise RuntimeError("GitHub 502")
+
+    hub = Stubborn([_pr(labels=(ae.LABEL, "approved-to-land"))])
+    hub.pr_state = unreadable
+    rep = _run(tmp_path, hub, lambda b: FAILED)
+    assert rep["counts"] == {"error": 1} and "approved-to-land" not in hub.on
+    assert rep["prs"][_pr()["url"]]["approval_ended"] is True
+
+
+def test_an_approval_given_again_and_kept_isnt_called_off(tmp_path):
+    pr = _pr(labels=(ae.LABEL, "approved-to-land"))
+    hub = FakeHub([pr])
+    ae.process(pr, hub, lambda b: WEAK, {"head": HEAD, "approval_ended": True})
+    assert "approved-to-land" not in hub.comments[0][1] and not hub.dropped
+
+
+def test_a_commit_proven_after_its_approval_ended_says_so(tmp_path):
+    pr = _pr()
+    hub = FakeHub([pr])
+    o = ae.process(pr, hub, lambda b: _passed(PACK), {"head": HEAD, "approval_ended": True})
+    assert o.result == "proven" and "`approved-to-land` was taken off" in hub.comments[0][1] and not hub.dropped
+    pr = _pr(labels=(ae.LABEL, "approved-to-land"))  # a person has put it on again since
+    hub = FakeHub([pr])
+    ae.process(pr, hub, lambda b: _passed(PACK), {"head": HEAD, "approval_ended": True})
+    assert "approved-to-land" not in hub.comments[0][1] and not hub.dropped
+
+
 def test_the_sweeper_takes_a_held_or_test_missing_pr_once_per_commit(tmp_path):
     """A touches-* hold stops the merge, not the sweeper (argus-cull#225 was never tried); what it can't clear gets
     sweeper-unblock-failed and is left alone until a new commit."""
@@ -445,6 +618,68 @@ def test_a_given_up_pr_takes_a_place_only_after_the_others(tmp_path):
     free = {**_pr(), "url": "https://github.com/o/r/pull/2"}
     rep = ae.run(tmp_path, hub=FakeHub([held, free]), post=lambda b: _passed(PACK), repos={free["repo"]}, limit=1)
     assert [o["url"] for o in rep["outcomes"]] == [free["url"]]
+
+
+def _queue():
+    held = (ae.LABEL, ae.NEEDS_HUMAN, "touches-secrets")
+    rows = [(1, (*held, "agent-cant-fix"), "2026-12-01"), (2, held, "2026-12-02"), (3, held, "2026-12-30"),
+            (4, (ae.LABEL,), "2026-12-31"), (5, (ae.LABEL,), "2026-12-29"), (6, (ae.LABEL,), "")]
+    return [{**_pr(number=n, labels=labels), "waiting_since": since} for n, labels, since in rows]
+
+
+def test_the_longest_waiting_pr_nobody_holds_goes_first(tmp_path):
+    """2027-01-01: 34 PRs were eligible for 5 places, taken newest first, so #2735, which no person held, never got one."""
+    rep = _run(tmp_path, FakeHub(_queue()), lambda b: _passed(PACK))
+    assert [o["number"] for o in rep["outcomes"]] == [5, 4, 6, 2, 3, 1] and rep["not_reached"] == 0
+
+
+def test_no_pr_is_started_once_the_time_is_used(tmp_path, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(ae.time, "monotonic", lambda: now[0])
+
+    def post(body):
+        now[0] += 50 * 60
+        return _passed(PACK)
+
+    rep = _run(tmp_path, FakeHub(_queue()), post, minutes=90)
+    assert [o["number"] for o in rep["outcomes"]] == [5, 4] and rep["not_reached"] == 4
+
+
+def test_no_pr_is_started_too_late_in_the_night(tmp_path, monkeypatch):
+    """2026-12-31: the sweep began 5 h 52 min into a night that is stopped at 8 h, with the trust steps still to come."""
+    now, hub = [0.0], FakeHub(_queue())
+    monkeypatch.setattr(ae.time, "monotonic", lambda: now[0])
+    run = ae.run
+
+    def post(body):
+        now[0] += 14 * 60
+        return _passed(PACK)
+
+    monkeypatch.setattr(ae, "run", lambda out, **kw: run(out, hub=hub, post=post, repos={"ai-code-auditor"}, **kw))
+    now[0] = began = 1000.0
+    now[0] += (5 * 60 + 52) * 60
+    assert ae.run_quietly(tmp_path, began=began) == {"proven": 3, "not_reached": 3}
+    now[0] = began + 7 * 3600
+    assert ae.run_quietly(tmp_path, began=began) == {"not_reached": 6}
+
+
+def test_the_nightly_run_gives_the_sweep_its_start(tmp_path, monkeypatch):
+    import re
+    import time
+    from pathlib import Path
+
+    import pipelines.nightly_repo_audit as nightly
+    from tests.test_nightly_repo_audit_batch4 import _harness
+
+    _harness(tmp_path, monkeypatch, lambda *a, **k: [])
+    got = {}
+    monkeypatch.setattr(ae, "run_quietly", lambda out, **kw: got.update(kw))
+    before = time.monotonic()
+    nightly.run()
+    assert before <= got["began"] <= time.monotonic()
+    unit = Path(__file__).resolve().parents[1] / "contrib/systemd/user/ai-audit-batch-review.service"
+    hours = int(re.search(r"^TimeoutStartSec=(\d+)h$", unit.read_text(), re.M)[1])
+    assert ae.NIGHT_LAST_START_S <= (hours - 1.5) * 3600
 
 
 def test_a_verdict_nobody_saw_is_tried_again(tmp_path):
@@ -712,6 +947,19 @@ def _search_pr(number: int) -> dict:
         "labels": {"nodes": [{"name": ae.LABEL}]},
         "commits": {"pageInfo": {"hasPreviousPage": False}, "nodes": [{"commit": {"message": "c"}}]},
     }
+
+
+def test_open_prs_says_when_the_evidence_label_last_went_on(monkeypatch) -> None:
+    def event(at, name):
+        return {"createdAt": at, "label": {"name": name}}
+
+    relabelled = {**_search_pr(1), "createdAt": "2026-12-20", "timelineItems": {"nodes": [
+        event("2026-12-21", ae.LABEL), event("2026-12-25", ae.LABEL), event("2026-12-28", "touches-auth"), None]}}
+    no_events = {**_search_pr(2), "createdAt": "2026-12-22"}
+    hub = ae.GitHubHub(token="t")
+    monkeypatch.setattr(hub, "_graphql", lambda _query, _variables: {
+        "search": {"pageInfo": {"hasNextPage": False}, "nodes": [relabelled, no_events]}})
+    assert [p["waiting_since"] for p in hub.open_prs("smk762", ae.LABEL)] == ["2026-12-25", "2026-12-22"]
 
 
 def test_open_prs_follows_search_pages_past_ten(monkeypatch) -> None:

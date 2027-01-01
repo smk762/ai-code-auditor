@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [dev, main]  # any other branch is tested by its PR, on its merge with dev
+    branches: [dev, main, "landing/**"]  # landing: the queue's batches. Any other branch is tested by its PR
   pull_request:
 
 # One run per PR: a newer push cancels that PR's older run. A dev or main push is grouped by its own run id, so it
@@ -39,6 +39,17 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           scripts/install_locked.sh --editable dev
+
+      # tests/conftest.py and pyproject.toml wait for no person, and either could leave a test out. So the checks that keep
+      # sessions in the agent box, and the protected list whole, also run here without them, or any plugin.
+      - name: Run the held checks alone
+        if: matrix.shard == 0
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: >-
+          python -P -m pytest -q -c /dev/null --rootdir . -o pythonpath="$PWD" --noconftest -p no:cacheprovider
+          tests/test_agent_box_boundary.py tests/test_agent_launcher_guard.py tests/test_protected_paths.py
+          tests/test_codeowners.py
 
       - name: Run tests
         env:

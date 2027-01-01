@@ -46,7 +46,7 @@ MAX_STRING = 200_000         # a longer string (an image) is replaced by a note:
 SCREEN_S = 120.0             # the screen's time for one conversation: some patterns are quadratic in a string's length
 SHA_SHOWN = 12
 OWN_SECRET = "<secret:own-key>"
-_SECRET_VAR = re.compile(r"(?:TOKEN|SECRET|KEY|PASSWORD)$")  # a variable a session inherits and could have printed
+_SECRET_VAR = re.compile(r"(?:TOKEN|SECRET|KEY|PASSWORD)$", re.IGNORECASE)  # a variable a session inherits and could have printed
 # an audit agent token (agent_tokens.add), whoever's: the suite file holds other agents' too
 _AGENT_TOKEN = re.compile(rf"{re.escape(agent_tokens.TOKEN_PREFIX)}[A-Za-z0-9_-]{{43}}")
 _ROOT = Path(__file__).resolve().parent.parent

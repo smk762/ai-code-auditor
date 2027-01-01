@@ -100,7 +100,7 @@ def test_configs_and_the_conductor_read_the_own_key_through_the_shared_name(monk
 
     monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=completion))
     monkeypatch.setattr(cl, "get_ledger", lambda: SimpleNamespace(check=lambda *a, **k: None,
-                                                                  record=lambda *a, **k: 0.0))
+                                                                  record_usage_or_refuse=lambda *a, **k: 0.0))
     monkeypatch.setenv("AI_AUDIT_XAI_API_KEY", "mine")
     monkeypatch.setattr(cl.model_scope, "check", lambda *a, **k: None)  # scope is its own test's
     cl.completion([{"role": "user", "content": "hi"}], model="xai/grok-4.7", lane="conductor",

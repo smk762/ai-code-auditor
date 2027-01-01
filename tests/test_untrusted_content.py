@@ -180,7 +180,8 @@ def _code_spans_only(md: str) -> list[list[str]]:
     for prev, tok in zip([None, *tokens[:-1]], tokens, strict=True):
         if tok.type == "tr_open":
             rows.append([])
-        if tok.type != "inline":
+        if tok.type != "inline":  # an HTML or indented code block holds its text itself, with no children
+            assert INJECT not in tok.content, f"planted text outside a code span: {tok.type}"
             continue
         for child in tok.children or []:
             if child.type != "code_inline":
@@ -188,6 +189,14 @@ def _code_spans_only(md: str) -> list[list[str]]:
         if rows and prev is not None and prev.type in ("th_open", "td_open"):
             rows[-1].append(tok.content)
     return rows
+
+
+@pytest.mark.parametrize("escaped", [f"<div>{INJECT}</div>", f"    {INJECT}"], ids=["html_block", "code_block"])
+def test_the_containment_check_refuses_planted_text_in_a_block(escaped: str) -> None:
+    table = f"| a |\n|---|\n| `{INJECT}` |\n"
+    assert len(_code_spans_only(table)) == 2
+    with pytest.raises(AssertionError, match="planted text outside a code span"):
+        _code_spans_only(f"{table}\n{escaped}\n")
 
 
 def test_pr_summary_quotes_a_planted_title_as_code_its_cell_can_not_leave(tmp_path: Path, monkeypatch) -> None:

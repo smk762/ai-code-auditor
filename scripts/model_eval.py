@@ -76,6 +76,7 @@ from auditor.chunker import extract_code_units
 from auditor.config import ModelProviderConfig, load_ecosystem_config
 from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
+from auditor.fsutil import atomic_write_text
 from auditor.llm_client import PROMPTS, LLMClient, _parse_findings_json
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 from auditor.repo_scanner import scan_repo
@@ -202,20 +203,23 @@ Judge on the code and context alone. Do not reward length or confident wording."
 
 
 def match_prompt(context: str, known: prompt_retention.Known, labelled: list[dict]) -> str:
-    lines = [
+    """The matcher's prompt. The code, and the issue and findings written about it, are fenced as data, as in
+    :func:`judge_prompt`."""
+    from auditor import untrusted
+
+    findings = "\n".join(f"[{f['id']}] severity={f['severity']} line={f['line']}\n"
+                         f"title: {f['title']}\ndescription: {f['description']}\n" for f in labelled)
+    return "\n".join([
         MATCH_INSTRUCTIONS,
+        "",
+        untrusted.NOTE,
         "\n=== CONTEXT AND CODE THE REVIEWERS SAW ===\n",
-        context,
+        untrusted.block(context),
         "\n=== KNOWN ISSUE ===\n",
-        f"title: {known.title}\ndescription: {known.description}\n",
-        "=== FINDINGS (anonymised, shuffled) ===\n",
-    ]
-    if not labelled:
-        lines.append("(no reviewer reported any finding)")
-    for f in labelled:
-        lines.append(f"[{f['id']}] severity={f['severity']} line={f['line']}\n"
-                     f"title: {f['title']}\ndescription: {f['description']}\n")
-    return "\n".join(lines)
+        untrusted.block(f"title: {known.title}\ndescription: {known.description}"),
+        "\n=== FINDINGS (anonymised, shuffled) ===\n",
+        untrusted.block(findings or "(no reviewer reported any finding)"),
+    ])
 
 
 LEDGER_LANE = "eval"
@@ -297,11 +301,14 @@ def open_run(runs_dir: Path, prefix: str, resume: str, run_args: dict[str, Any])
 
 def write_sample(path: Path, text: str) -> None:
     """Write a run's sample file. Resuming, a sample that differs from the first run's is refused: its prompts
-    would be new requests, paid for again."""
-    if RESUMING and path.exists() and path.read_text(encoding="utf-8") != text:
-        raise ResumeRefused(f"{path.name} differs from the first run's (the code or the packs changed since): "
-                            "resuming would pay for the eval again; start a new run instead")
-    path.write_text(text, encoding="utf-8")
+    would be new requests, paid for again. One that is the same is left alone: a rewrite cut short (a full disk)
+    would refuse every later resume of a run that is already paid for."""
+    if RESUMING and path.exists():
+        if path.read_text(encoding="utf-8") != text:
+            raise ResumeRefused(f"{path.name} differs from the first run's (the code or the packs changed since): "
+                                "resuming would pay for the eval again; start a new run instead")
+        return
+    atomic_write_text(path, text)
 
 
 def eval_mode(sync: bool = False) -> str:
