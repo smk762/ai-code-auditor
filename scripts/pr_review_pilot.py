@@ -456,7 +456,7 @@ def cmd_score(a: argparse.Namespace) -> int:
     # Prefer a successful row: a later error or skip must not discard an earlier success,
     # while a successful retry supersedes an earlier error row.
     rows_by_pr = {}
-    for x in (out / f"results-{a.level}.jsonl").read_text(encoding="utf-8").splitlines():
+    for x in (out / f"results-{a.level}.jsonl").read_text(encoding="utf-8").split("\n"):
         if not x.strip():
             continue
         row = json.loads(x)
