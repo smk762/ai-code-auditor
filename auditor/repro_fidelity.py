@@ -37,6 +37,7 @@ import re
 import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -114,14 +115,23 @@ def fix_commits(commits_by_repo: dict[str, list[dict[str, Any]]]) -> dict[str, d
     from auditor.trailers import pack_ids
 
     out: dict[str, dict[str, str]] = {}
-    for repo, commits in commits_by_repo.items():
-        for c in sorted(commits, key=lambda c: str(c.get("date") or "")):
-            msg = str(c.get("message") or "")
-            if msg.lstrip().lower().startswith("revert"):
-                continue
-            for pid in pack_ids(msg):
-                out.setdefault(pid, {"repo": repo, "sha": str(c["sha"])})
+    every = [(repo, c) for repo, commits in commits_by_repo.items() for c in commits]
+    for repo, c in sorted(every, key=lambda rc: _when(rc[1].get("date"))):
+        msg = str(c.get("message") or "")
+        if msg.lstrip().lower().startswith("revert"):
+            continue
+        for pid in pack_ids(msg):
+            out.setdefault(pid, {"repo": repo, "sha": str(c["sha"])})
     return out
+
+
+def _when(date: Any) -> datetime:
+    """A commit's date as a time, so dates with different UTC offsets sort by when they were. Last when unreadable."""
+    try:
+        got = datetime.fromisoformat(str(date or ""))
+    except ValueError:
+        return datetime.max.replace(tzinfo=UTC)
+    return got if got.tzinfo else got.replace(tzinfo=UTC)
 
 
 def _git_show(mirror: Path, ref: str, path: str) -> str | None:

@@ -36,7 +36,7 @@ def rows(file: Path) -> list[dict[str, Any]]:
 
 def kept(row: dict[str, Any]) -> dict[str, Any] | None:
     """A record line as the page and the usage count show it, or None when it is not one."""
-    if row.get("kind") != "record" or not isinstance(row.get("pr"), int):
+    if row.get("kind") != "record" or type(row.get("pr")) is not int:
         return None
     head = str(row.get("head") or "")
     agent, repo, at = (str(row.get(k) or "") for k in ("agent", "repo", "at"))

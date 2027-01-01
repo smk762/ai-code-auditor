@@ -32,7 +32,8 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
 
 
 @pytest.mark.parametrize("scope", ["work", "admin", "read"])
-def test_no_agent_token_may_label_harm(api: TestClient, tmp_path: Path, scope: str) -> None:
+def test_no_agent_token_may_label_harm(api: TestClient, tmp_path: Path, set_limits, scope: str) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.5": "admin"}})  # an unlisted model gets no admin token
     tok = agent_tokens.add("claude-code:claude-opus-5.5", scope)
     r = api.post("/audit/trust/harm-labels", headers={"X-API-Token": tok}, json={"id": CAND, "label": "false_match"})
     assert r.status_code in (401, 403), r.text

@@ -909,6 +909,13 @@ def test_a_gemini_batch_still_running_is_read_the_next_night_and_not_sent_twice(
     assert world.night().already_cached == 120
 
 
+def test_a_wait_limit_of_zero_looks_at_each_batch_once(world) -> None:
+    world.w.claude_running = True
+    world.limits({"scan.batch_max_wait_s": 2})  # what a falsy 0 used to fall back to, kept short
+    world.night(max_wait_s=0)
+    assert world.w.looks and len(world.w.looks) == len(set(world.w.looks))
+
+
 def _leave_claude_running(world: SimpleNamespace) -> list[str]:
     """A night whose Claude batches still run at its end, then new code in ``open``. Returns the batches' ids."""
     world.w.claude_running = True

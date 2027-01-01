@@ -90,3 +90,14 @@ def test_a_pinned_value_is_one_short_line(tmp_path: Path) -> None:
                                              + '"\n', encoding="utf-8")
     py = pack.requires_python()
     assert "\n" not in py and len(py) <= 80
+
+
+# ── a repo's own test rule, said before the first patch ──────────────────────
+
+def test_the_briefs_say_this_repos_private_access_rule_to_its_packs_only(tmp_path: Path) -> None:
+    pack = _pack(tmp_path)
+    for text in (pack.to_brief_md(), pack.to_compact_md()):
+        assert "private names" not in text
+    pack.repo["name"] = "ai-code-auditor"
+    for text in (pack.to_brief_md(), pack.to_compact_md()):
+        assert "Tests must not add access to private names" in text

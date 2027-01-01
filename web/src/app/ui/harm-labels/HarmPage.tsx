@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppLink, ExtLink } from "@/components/AppLink";
 import { type Column, DataTable } from "@/components/DataTable";
 import { FoldCard, InfoTip } from "@/components/ui";
@@ -28,8 +28,17 @@ export function HarmPage() {
   const k = c?.council;
   const score = useApi("/audit/trust/harm-council.json");
   const [picked, setPicked] = useState<Record<string, string>>({}); // item → the commit the label is about
+  const storedFixes = useRef<Record<string, string>>({});
+  useEffect(() => {
+    if (c) storedFixes.current[c.id] = c.fix ?? "";
+  }, [c]);
   const fix = picked[id] ?? c?.fix ?? "";
-  const save = (of: string, label: string, note: string) => post(of, label, note, of === id ? fix : picked[of] ?? "");
+  const save = (of: string, label: string, note: string) => {
+    const chosen = of === id
+      ? fix
+      : (picked[of] ?? storedFixes.current[of] ?? data?.items.find((it) => it.id === of)?.fix ?? "");
+    return post(of, label, note, chosen);
+  };
   return (
     <LabelPage q={q} title="Did the PR break something that worked?" error={error} clears={false} notes save={save}
       missing="No trust report yet." empty="Nothing waits for a label: no merged agent PR has a later fix that names it."

@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import date
@@ -915,9 +916,12 @@ def _new_evidence(then: Mapping[str, Any], now: Mapping[str, Any]) -> str:
     return f"changed since: {', '.join(changed)}" if changed else ""
 
 
+_NAMED_PROPOSAL = re.compile(r'"proposal_id":\s*"(ep-[\w.:-]+)"')
+
+
 def _last_decisions(output_dir: str | Path) -> dict[str, dict[str, Any]]:
-    """Each proposal's latest decision. A line that can't be read is skipped: its proposal is asked again, never
-    hidden."""
+    """Each proposal's latest decision. A line that can't be read takes back what its proposal had before, where the
+    line still names one: that proposal is asked again, never hidden by a decision the line may have replaced."""
     try:
         text = (Path(output_dir) / DECISIONS_FILENAME).read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
@@ -932,7 +936,11 @@ def _last_decisions(output_dir: str | Path) -> dict[str, dict[str, Any]]:
         try:
             row = json.loads(line)
         except ValueError:
-            logger.warning("eval_bot: skipped an unreadable line of %s", DECISIONS_FILENAME)
+            named = _NAMED_PROPOSAL.search(line)
+            if named:
+                last.pop(named.group(1), None)
+            logger.warning("eval_bot: an unreadable line of %s, about %s", DECISIONS_FILENAME,
+                           named.group(1) if named else "no proposal it still names")
             continue
         if isinstance(row, dict) and row.get("proposal_id"):
             last[str(row["proposal_id"])] = row
@@ -944,7 +952,7 @@ def _superseded(proposal: Mapping[str, Any], cell_arms: Mapping[tuple[str, str],
     if proposal.get("kind") not in SHARE_KINDS or not proposal.get("proposed_yaml_snippet"):
         return ""
     made_from = proposal.get("replaces")
-    if not made_from:
+    if made_from is None:
         return "its snippet leaves out the cell's other models; the next run makes it again with them"
     if made_from != cell_arms.get((str(proposal.get("task_type")), str(proposal.get("severity")))):
         return f"the cell's shares in {TARGET_ROUTING_FILE} changed after it was made; the next run looks at them again"

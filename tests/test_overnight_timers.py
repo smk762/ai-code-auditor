@@ -14,7 +14,8 @@ SCRIPT = (ROOT / "scripts" / "install_overnight_timers.sh").read_text(encoding="
 # Timers the default install leaves out, each installed by its own flag: they spend money a host must opt in to.
 OPT_IN = {"ai-audit-pack-loop-day.timer": ("--day-pack-loop", "DAY_LOOP"),
           **{f"ai-audit-{b}.timer": ("--cleanup-crew", "CREW")
-             for b in ("conflict-resolution-bot", "red-ci-bot", "review-bot", "merge-bot", "issues-audit-bot")},
+             for b in ("conflict-resolution-bot", "red-ci-bot", "review-bot", "merge-bot", "issues-audit-bot",
+                       "landing-queue")},
           **{f"ai-audit-{b}.timer": ("--governance-crew", "GOV_CREW")
              for b in ("eval-bot", "chancellor", "dependency-sweeper")}}
 
@@ -58,9 +59,10 @@ def _opt_in_branch_end(script: str, start: int) -> int | None:
         leading = len(line) - len(head)
         if re.match(r"if(?:\s|$)", head):
             inline_fi = re.search(r";\s*(fi)(?=\s|#|;|$)", head)
-            if inline_fi:
+            if not inline_fi:
+                depth += 1
+            elif depth == 0:  # a nested one-liner closes itself, not the opt-in branch
                 return pos + leading + inline_fi.start(1)
-            depth += 1
         elif re.match(r"fi(?:\s|#|;|$)", head):
             depth -= 1
             if depth == 0:
@@ -137,6 +139,17 @@ def test_opt_in_branch_slice_stops_at_its_fi() -> None:
     assert "enable --now ai-audit-pack-loop-day.timer" in branch
     assert "exit 0" in branch
     assert 'if [[ "$SCANNER"' not in branch
+
+
+def test_opt_in_branch_end_passes_over_a_nested_one_line_if() -> None:
+    script = (
+        'if [[ "$DAY_LOOP" == 1 ]]; then\n'
+        '  if [[ -f x ]]; then rm x; fi\n'
+        "  exit 0\n"
+        "fi\n"
+    )
+    end = _opt_in_branch_end(script, 0)
+    assert end == script.rindex("fi\n")
 
 
 def _rewrite_home_run(tmp_path: Path, root: str) -> subprocess.CompletedProcess:

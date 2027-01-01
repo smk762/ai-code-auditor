@@ -1,0 +1,14 @@
+[Unit]
+Description=AI Code Auditor — landing queue: ask the server to test and merge the PRs a person labelled
+Documentation=file://%h/ai-code-auditor/contrib/systemd/user/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# oneshot: a timer that elapses while a pass still runs starts nothing new so two passes never overlap
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# No model and no cost. The server holds the merge identity and decides (auditor/landing_queue.py).
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit landing-queue
+TimeoutStartSec=20min

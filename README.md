@@ -30,12 +30,12 @@ real output from that scan ([script](scripts/build_example_reports.py)):
 **Status:** runs nightly on one person's repos. The checked-in configuration is for that deployment, there is no packaged
 release.
 
-**Results on one date, not live status:** a snapshot from one deployment evaluated 2026-12-20 19:00 UTC with
+**Results on one date, not live status:** a snapshot from one deployment evaluated 2026-12-31 14:19 UTC with
 `ai-audit eval trust`, which writes `reports/trust_eval.json` (not published, so the numbers can't be rebuilt from this
-repo; run the command against your own deployment for current ones). On that date all 13 gates passed: 3.6% of 7,917
-resolved packs came back; 0 of 777 mature agent PRs were reverted; 0.3% of 3,774 resolutions in 14 days ran no tests
-and 5.1% were waived. The exit criteria were not met: the week to 2026-12-20 was the first fully green one, and the
-came-back rate rose over the last four weeks. [Every gate, and what they don't prove](#how-it-checks-itself).
+repo; run the command against your own deployment for current ones). On that date all 13 gates passed: 1.9% of 2,501
+recent fixes came back within a week; 1 of 1,485 mature agent PRs was reverted; 0.02% of 5,562 resolutions in 14 days
+ran no tests and 3.2% were waived. The exit criteria were not met: they need two green weeks in a row, and the week
+before wasn't one. [Every gate, and what they don't prove](#how-it-checks-itself).
 
 ## What it catches vs. static checkers
 
@@ -69,8 +69,10 @@ flowchart LR
     X --> A
 ```
 
-1. **Scan.** Each night the configured repos are split into code units. Bandit and semgrep (when installed) and a model
-   review them. Units that haven't changed come from a cache.
+1. **Scan.** Each night the configured repos are split into code units. Bandit (a short curated rule list), semgrep (its
+   default rules less `config/semgrep_exclude.yaml`) and a model review them, each scanner where it is installed. Units
+   that haven't changed come from a cache. The nightly batch review can share the units between several models (`mixes`
+   in `config/models.yaml`), to compare them on like work.
 2. **Pack.** A finding becomes a pack: a short brief with its location, acceptance criteria and what "done" means.
    Findings are matched across runs by repo, file, type and title, so a re-found issue reopens the same pack.
 3. **Patch.** An agent fetches a bundle for its repo, claims one pack and writes a fix. [AGENTS.md](AGENTS.md) has the flow,
@@ -83,6 +85,9 @@ flowchart LR
 5. **Close.** A bug or security pack needs a test that fails before the patch and passes after it. Other code changes need
    tests to have run. A pass without that is `unverified`. A written waiver can stand in for a test; it is recorded and
    counted.
+
+A pack an agent can't finish has a way on: it can be moved to the repo that owns the fault, wait for what blocks it, or
+be checked again. The Work page shows which packs are blocked, why, and what would unblock them.
 
 Agents in Claude Code also get a write-time check. After each edit to a Python file, a hook runs the proven
 deterministic rules (the suite's guard rules and each proven class guard's rule) on it and shows the agent any hits on
@@ -125,23 +130,30 @@ another tool may run them without passing on what they need, and then they do no
 Agents from several vendors work packs, each with its own token, so the server knows which agent ran
 `validate_patch` on which diff and credits only that one.
 
-- **The pack loop** (`ai-audit pack-loop`) runs after the nightly scan and again by day. It picks the most severe packs
-  an agent can resolve and gives each to one session, under a dollar cap. CRITICAL and every security pack go to Opus.
-  The rest of each risk tier is dealt by a hash of the pack id across the arms in `config/comparisons.yaml`, so models
-  are compared on like work and a pack keeps its arm on every retry (`ai-audit compare assign` shows why). What no
-  comparison deals goes to the tier's default: Opus for HIGH, Sonnet for MEDIUM, Haiku for LOW. With task routing on
-  (`AI_AUDIT_USE_TASK_ROUTING=1`) the shares come from `config/routing.yaml` instead, and only fixed samples stay
-  comparisons.
+- **The pack loop** (`ai-audit pack-loop`) runs after the nightly scan, and by day where a host turns that on. It picks
+  the most severe packs an agent can resolve and gives each to one session, under a dollar cap. CRITICAL and every
+  security or otherwise sensitive pack go to Opus. The rest of each risk tier is dealt between models by a hash of the
+  pack id, so models are compared on like work and a pack keeps its model on every retry (`ai-audit compare assign`
+  shows why). With task routing on (`AI_AUDIT_USE_TASK_ROUTING=1`) the shares come from `config/routing.yaml`; with it
+  off, from `config/comparisons.yaml`, and what no comparison deals goes to the tier's default: Opus for HIGH, Sonnet
+  for MEDIUM, Haiku for LOW. Today's shares are in [docs/statecharts.md](docs/statecharts.md#agent-mix), generated from
+  the config.
 - **Claude models** run in headless Claude Code. A session billed to the API runs in the **agent box**
   (`config/agent_box.yaml`): a throwaway container with its own clone, its own token and a GitHub App token for one
   repo, and no way out but an egress proxy that allows named hosts.
-- **Outside models** (Grok, Gemini) run in the **fix loop**: a chat with a few file tools and no shell, network, git
-  or secrets. The loop itself claims, validates, commits and opens the PR. A repo must opt in before its code goes
-  to an outside model.
+- **Outside models** (Grok, Gemini, and others such as GPT-5.6 Luna through OpenRouter) run in the **fix loop**: a chat
+  with a few file tools and no shell, network, git or secrets. The loop itself claims, validates, commits and opens the
+  PR. A repo must opt in before its code goes to an outside model, and OpenRouter's models see public repos only. A
+  local model can run in the fix loop too, through Ollama.
 - **Interactive agents** (Claude Code, Cursor, Antigravity) take the same packs through the MCP server
-  ([docs/mcp.md](docs/mcp.md)) or a line copied from the Work page.
-- **The cleanup crew** looks at blocked agent PRs every hour: one bot resolves conflicts with `dev`, one fixes
-  red CI, one answers the pre-merge review (a PR being worked is a draft labelled `<task>-in-progress`), and `merge_bot` asks the server to merge the green ones it may.
+  ([docs/mcp.md](docs/mcp.md)) or a line copied from the Work page. Only the models listed in `config/models.yaml` may.
+- **The cleanup crew** (opt-in) looks at blocked agent PRs every 15 minutes: one bot resolves conflicts with `dev`, one
+  fixes red CI, one does the pre-merge review, each session on the PR author's own model. A PR being worked is a draft
+  labelled `<task>-in-progress`. Every 20 minutes `merge_bot`, which runs no model, asks the server to merge the green
+  ones it may.
+
+Recurring jobs like these are declared in `config/agents.yaml`, each with what it owns, how often it runs, an end date
+and a spend cap. `ai-audit standing-agent` shows where each stands.
 
 Every agent follows the same house rules (`GET /audit/house-rules`): open the PR into `dev` without asking, fix red CI
 or label it `needs-human` with the reason, and merge only through the server's merge route, never `gh`.
@@ -158,12 +170,18 @@ says about itself (`auditor/autonomy.py`, `config/autonomy.yaml`). There are thr
 | `merge` | The server's merge route merges its PR once CI is green |
 
 `merge` needs a clean run of consecutive mature PRs (merged 7 or more days ago, every pack in them proven by
-`validate_patch` on the exact diff): 30 in LOW, 60 in MEDIUM, 150 in HIGH. One harm (a revert, or a fix-forward a
-person labels harmful) restarts the run and drops the agent a rank. The rate at which its fixed packs come back must
-also be below the tier's tolerance. Cost never moves a rank. Auth, secrets, migrations, data deletion, security
-packs and the trust policy itself always need a person. A config `ceiling` caps every rank and ships at `pr`, so
-nothing merges on rank alone until a person raises it by their own commit; until then a person can give a standing,
-expiring **merge grant** for named repos (`ai-audit merge-grant`).
+`validate_patch` on the exact diff): 30 in LOW, 60 in MEDIUM, 150 in HIGH. One harm (a revert, or a fix-forward a person
+labels harmful) restarts the run and drops the agent a rank. The rate at which its fixed packs come back must also be
+below the tier's tolerance. Cost never moves a rank. Auth, secrets, migrations, payments, data deletion, security packs,
+the trust policy itself and the code that judges agents' work always need a person. A config `ceiling` caps every rank
+and ships at `pr`, so nothing merges on rank alone until a person raises it by their own commit; until then a person can
+give a standing, expiring **merge grant** for named repos (`ai-audit merge-grant`).
+
+Two more rules guard `dev`. The merge route merges nothing onto a red `dev` except its fix. And a **landing queue**, on
+trial in this repo (`config/landing_queue.yaml`), lands PRs in tested batches: a person approves a PR with the
+`approved-to-land` label, the server tests up to 10 of them together on current `dev`, merges them when CI passes, and
+halves a failed batch to find the bad one. PRs that the merge route would merge go through the same queue. The full
+decision is drawn in [docs/statecharts.md](docs/statecharts.md#merge-decision).
 
 The web app shows where each agent stands. **Flow** is who claimed what in the last week, by risk tier:
 
@@ -245,13 +263,15 @@ ai-audit packs
 ai-audit packs --repo sample --bundle
 ```
 
-`ai-audit packs` lists two packs, one for `shell=True` (HIGH) and one for the `subprocess` import (LOW). `--bundle` prints
-the briefs an agent would get. Reports are in `reports/`. Two notices are
-expected, about `JWT_SECRET` and `AI_AUDIT_PUBLIC_BASE_URL`: both are only for running the API. `ai-audit eval trust` will
+`ai-audit packs` lists one pack, for `shell=True` (HIGH). `--bundle` prints the brief an agent would get. Reports are in
+`reports/`. Expect three notices: `JWT_SECRET` and `AI_AUDIT_PUBLIC_BASE_URL` are only for running the API, and with no
+`config/comparisons.yaml` every pack goes to its tier's default model. With no Redis running, `repo-run` also prints a
+connection error and its traceback when it releases its lock; the scan has finished by then. `ai-audit eval trust` will
 show every gate short of data, which is right for a first run.
 
-Use a fresh shell, or check that no `.env` sits in the clone: it is read automatically. To scan your own repo, change
-`path` to its absolute path.
+Use a fresh shell, or check that no `.env` sits in the clone: it is read automatically. So is the Argus suite file
+(`~/.config/argus/suite.env` or `/etc/argus/suite.env`) where one exists; `export ARGUS_ENV_FILE=off` skips it. To scan
+your own repo, change `path` to its absolute path.
 
 To add model review, use a local model with [Ollama](https://ollama.com):
 
@@ -280,13 +300,20 @@ publishes nothing, opens no PRs until its own config allows them, and shares not
 | Anthropic | yes, and half-price batches | yes (default) |
 | OpenAI, xAI | yes | yes, as the main model only (never a fallback) |
 | Any OpenAI-compatible endpoint | yes | no |
+| Google (Gemini) | in the nightly batch review's model mix only | no |
 
 The wiki builder and the finding classifier use Anthropic only. `AI_AUDIT_LLM_PROVIDER` picks the scan provider; the
-conductor's models and fallbacks are in `config/generator.yaml`.
+conductor's models and fallbacks are in `config/generator.yaml`. The nightly batch review (`repo-run --batch`) and the
+weekly hunt take their models from `config/models.yaml` instead, which ships with a mix of Claude, Grok and Gemini.
+
+Any provider other than Anthropic or a local model is refused a repo's code unless that repo sets
+`allow_outside_models: true` in `config/ecosystem.yaml`. OpenRouter is refused private repos even then.
 
 | Feature | What is sent, and where |
 |---|---|
 | Scan review | Each uncached code unit's source, its path, and a short description of the repo and its neighbours, to the scan provider |
+| Batch review, weekly hunt | Code of the scanned repos, to Anthropic; of repos that opted in, also to xAI and Google |
+| Pack loop, cleanup crew | The pack's brief, the repo's files and the PR's diff and CI output, to the provider of the model that works it: Anthropic, or for repos that opted in xAI, Google or OpenRouter |
 | Night conductor, PR review | Findings, code and diffs, to the conductor provider. With LiteLLM installed, a failed call is retried on the configured `fallbacks`, which may only be Anthropic or local models: any other entry is skipped with a warning. The shipped list is one local Ollama model. Empty `fallbacks` to keep code on the conductor provider |
 | Wiki builder | Source files and notes about them, to Anthropic |
 | Finding classifier | Finding text, to Anthropic, only once a classifier prompt has been measured and frozen |
@@ -303,36 +330,40 @@ With Ollama on localhost, scan review sends no code off the machine.
 Every gate has a threshold and a minimum sample. Below the minimum it reports `insufficient`, never a pass. The exit
 criteria are every gate passing in two consecutive weeks and headline metrics not getting worse over four weekly snapshots.
 
-**Snapshot, not live status.** One deployment, evaluated 2026-12-20 19:00 UTC. Generated by `ai-audit eval trust`,
+**Snapshot, not live status.** One deployment, evaluated 2026-12-31 14:19 UTC. Generated by `ai-audit eval trust`,
 which writes `reports/trust_eval.json`; that file is not published here (`reports/*` is gitignored), so these numbers
-cannot be rebuilt from this repository. Run the same command on your own deployment for current values. On the
-evaluation date below, all 13 gates passed.
+cannot be rebuilt from this repository. On that date all 13 gates passed.
 
-Snapshot of 2026-12-20 19:00 UTC (regenerate with `ai-audit eval trust`):
+Snapshot of 2026-12-31 14:19 UTC (regenerate with `ai-audit eval trust`):
 
 | Gate | Value | Needs | Sample (minimum) | Result |
 |---|---|---|---|---|
-| Resolved with no tests run, last 14 days | 0.3% | ≤ 5% | 3,774 (20) | pass |
-| Resolved on a waiver, last 14 days | 5.1% | ≤ 20% | 3,774 (20) | pass |
-| Resolved by a person's override instead of `validate_patch`, last 14 days | 0% | ≤ 5% | 3,805 (20) | pass |
+| Resolved with no tests run, last 14 days | 0.02% | ≤ 5% | 5,562 (20) | pass |
+| Resolved on a waiver, last 14 days | 3.2% | ≤ 20% | 5,562 (20) | pass |
+| Resolved by a person's override instead of `validate_patch`, last 14 days | 0% | ≤ 5% | 5,651 (20) | pass |
 | Seeded bugs the evidence check proved | 100% | 100% | 6 (5) | pass |
 | Non-fixes wrongly accepted (a cosmetic edit, or a test of a probe the patch adds) | 0% | 0% | 18 (5) | pass |
-| Resolved packs whose defect came back | 3.6% | ≤ 5% | 7,917 (50) | pass |
-| Agent PRs reverted, merged 7+ days ago | 0% | ≤ 2% | 777 (20) | pass |
-| Findings the next scan of unchanged code repeats | 90.3% | ≥ 85% | 21,533 (500) | pass |
-| Obsolete packs that were reported again | 7.4% | ≤ 10% | 2,653 (20) | pass |
-| Finding classifier precision, held-out labels | 97.1% | ≥ 95% | 68 (30) | pass |
-| Lint rules correct on their fixtures | 100% | 100% | 28 (5) | pass |
+| Fixes that reached `dev` 7 to 14 days ago whose defect came back within 7 days | 1.9% | ≤ 5% | 2,501 (50) | pass |
+| Agent PRs reverted, merged 7+ days ago | 0.07% | ≤ 2% | 1,485 (20) | pass |
+| Findings the next scan of unchanged code repeats | 91.5% | ≥ 85% | 26,921 (500) | pass |
+| Obsolete packs that were reported again | 6.7% | ≤ 10% | 3,693 (20) | pass |
+| Finding classifier precision, held-out labels, a class of the same family counted right | 97.1% | ≥ 95% | 68 (30) | pass |
+| Lint rules correct on their fixtures | 100% | 100% | 34 (5) | pass |
 | Architecture rules that fire on a seeded violation | 100% | 100% | 2 (1) | pass |
-| Seeded instances a class guard catches | 100% | 100% | 21 (12) | pass |
+| Seeded instances a class guard catches | 100% | 100% | 24 (14) | pass |
 
-Seven more are reported but don't gate yet, and four of them fail: the classifier assigns a class to 68% of
-held-out findings (needs 80%), guards catch 87% of rewritten instances (needs 100%), the newest candidate scan prompt
-lost to the current one, and the history replay reproduces 89.7% of pack ids (needs 95%).
+The came-back gate changed on 2026-12-30: it used to count every resolved pack over all time, so its value can't be
+compared with earlier snapshots. It is the matcher's raw rate (3.1%) times the share of its matches a person confirmed
+as the same defect (62% of 50, sampled 2026-12-11). Over all time the raw rate is 4.9%.
 
-The exit criteria were **not** met: 2026-W51 was the first fully green week, and the came-back rate rose from 2.4% to
-5.8% across the four weekly snapshots. (The snapshot is the matcher's raw rate; the gate above multiplies it by the
-share of its matches a person confirmed as the same defect.)
+Seven more are reported but don't gate yet. Four of them fail: the classifier assigns a class to 68% of held-out
+findings (needs 80%), guards catch 83% of rewritten instances (needs 100%), the newest candidate for the scan lost to the
+current one, and the history replay reproduces 88.9% of pack ids (needs 95%). One is short of data: how often an agent
+clears a guard hit it is shown while editing.
+
+The exit criteria were **not** met. The headline metrics hadn't got worse over four weekly snapshots, but the gates
+need two green weeks in a row: 2026-W51 and W53 were green, and W52 wasn't, because the classifier gate failed while it
+counted exact matches only.
 
 What each kind of check does not prove:
 
@@ -350,7 +381,7 @@ These gates judge the whole system. What one agent may do is judged separately, 
 ## Cost
 
 Paid calls are priced from a table, recorded in a ledger and checked against monthly caps per lane and per provider
-(`config/limits.yaml`) before they are sent. Every paid command has a `--dry-run` or `--estimate` that prices it
+([your own caps](docs/cost-control.md)) before they are sent. Every paid command has a `--dry-run` or `--estimate` that prices it
 first. `ai-audit budget` shows the month. Details: [docs/cost-control.md](docs/cost-control.md).
 
 ## Commands
@@ -363,6 +394,7 @@ The most used:
 | `ai-audit repo-run` | The nightly scan |
 | `ai-audit packs` | List packs, or `--bundle` the briefs for one repo |
 | `ai-audit pack-loop` | Work packs with headless sessions under a cap (`--dry-run` lists the picks) |
+| `ai-audit chancellor` | What waits for a person's decision, most useful first (`--dry-run` prices it) |
 | `ai-audit autonomy` | Trust ranks per agent and tier, and why |
 | `ai-audit eval trust` | The gates in "How it checks itself" |
 | `ai-audit budget` | Spend this month by lane, model and provider |
@@ -405,9 +437,12 @@ The most used:
 pip install -e ".[dev]"
 python -m pytest tests/ -q
 python scripts/update_readme_cli.py    # after changing cli.py: rewrites docs/commands.md
+python scripts/pre_push.py --install   # once per clone: CI's quick static checks run before each push
+cd web && npm ci && npm run lint && npm run typecheck && npm test   # the web app
 ```
 
-[CLAUDE.md](CLAUDE.md) lists the invariants and the test behind each. PRs go to `dev`.
+[INVARIANTS.md](INVARIANTS.md) lists the invariants and the test behind each; [CLAUDE.md](CLAUDE.md) holds what no check
+catches. PRs go to `dev`.
 
 ## License
 

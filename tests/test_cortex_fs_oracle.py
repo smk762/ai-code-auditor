@@ -304,6 +304,14 @@ def test_what_both_accept_is_the_same_file(table: dict) -> None:
             assert _same_file(lo, co), (name, case)
 
 
+def test_the_oracle_compares_most_of_its_table(table: dict) -> None:
+    """The same-file check skips refused, bool and list results and whole KEEP helpers. Count what it does compare, so
+    a helper whose cases silently stop being compared fails here. 93 are compared today; the floor sits well under."""
+    compared = sum(1 for name, rows in table.items() for _case, (lo, co) in rows.items()
+                   if name not in KEEP and not (REFUSED in (lo, co) or isinstance(lo, (bool, list))))
+    assert compared >= 60, f"only {compared} cases compared: the oracle is skipping most of its table"
+
+
 def test_string_results_are_the_same_file_in_any_spelling(tmp_path: Path) -> None:
     """A ``str`` result is compared as a path: two spellings of one file must not read as a mismatch."""
     (tmp_path / "a.txt").write_text("a")

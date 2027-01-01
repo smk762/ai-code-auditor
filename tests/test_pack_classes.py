@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from auditor import finding_class as fc
 from auditor import finding_class_llm as llm
 from auditor import pack_classes, trust_eval
@@ -226,6 +228,48 @@ def test_a_prompt_bump_keeps_each_class_until_a_complete_new_consensus_replaces_
     got = load_pack(tmp_path, "p")["governance"]["finding_class"]
     assert (got["id"], got["by"]) == ("undecodable_input", "consensus:cls-v9")
     assert "kept" not in pack_classes._load_cache(tmp_path)["p"]
+
+
+def test_a_pack_whose_cached_answers_are_gone_keeps_its_class_until_every_model_answers(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-846139ae71, pack-ai-code-auditor-b5ab1cc076: one failed request then removed the class."""
+    llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
+    write(tmp_path, "p", "Callback URL enables SSRF")
+    pack_classes.run(tmp_path, runner_factory=lambda: Fake(lambda s, line: "ssrf"))
+    before = load_pack(tmp_path, "p")["governance"]["finding_class"]
+
+    (llm.classes_dir(tmp_path) / pack_classes.CACHE).unlink()
+    first = llm.MODELS[0]
+    rep = pack_classes.run(tmp_path, runner_factory=lambda: Fake(lambda s, line: "ssrf" if s.endswith(first) else ""))
+    assert rep["removed"] == 0 and load_pack(tmp_path, "p")["governance"]["finding_class"] == before
+
+    # the others answer, and not alike: a complete answer decides, so the class goes
+    pack_classes.run(tmp_path, runner_factory=lambda: Fake(lambda s, line: "injection"))
+    assert "finding_class" not in load_pack(tmp_path, "p")["governance"]
+
+
+@pytest.mark.parametrize("text", ['{"p": {"sha": "a", "vo', "[]", ""])
+def test_an_unreadable_answer_file_stops_the_run_instead_of_paying_for_every_pack_again(tmp_path: Path, text) -> None:
+    llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
+    write(tmp_path, "p", "Callback URL enables SSRF")
+    cache = llm.classes_dir(tmp_path) / pack_classes.CACHE
+    cache.write_text(text)
+    Fake.calls = 0
+    rep = pack_classes.run_quietly(tmp_path, runner_factory=lambda: Fake(lambda s, line: "ssrf"))
+    assert pack_classes.CACHE in rep["error"] and "move it away" in rep["error"]
+    assert Fake.calls == 0 and cache.read_text() == text
+
+
+def test_saving_replaces_the_answer_file_and_never_cuts_the_old_one(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-7056cd81cc: the file was emptied before the new text went in, so a stop between lost it."""
+    llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
+    write(tmp_path, "p", "Callback URL enables SSRF")
+    pack_classes.run(tmp_path, runner_factory=lambda: Fake(lambda s, line: "ssrf"))
+    cache = llm.classes_dir(tmp_path) / pack_classes.CACHE
+    before, old = cache.read_text(), tmp_path / "old.json"
+    old.hardlink_to(cache)  # the old file itself: a write in place would change it too
+    write(tmp_path, "q", "Another URL enables SSRF")
+    pack_classes.run(tmp_path, runner_factory=lambda: Fake(lambda s, line: "ssrf"))
+    assert old.read_text() == before and set(json.loads(cache.read_text())) == {"p", "q"}
 
 
 def test_changed_text_keeps_no_earlier_class(tmp_path: Path) -> None:

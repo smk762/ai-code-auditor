@@ -331,7 +331,8 @@ def test_the_card_gives_the_command_that_rejects_it(
     assert _cards(tmp_path) == {"eval:ep-aaaaaaaaaaaa"}
 
 
-def test_an_agents_token_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_agents_token_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.6": "admin"}})  # an unlisted model gets no admin token
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "s" * 30)
     _run(tmp_path, PROMOTE)
@@ -399,3 +400,18 @@ def test_a_models_counsel_keeps_why_it_is_back_and_the_command_that_rejects_it(t
     assert WHY in card.why_needed and "from 32 to 64" in card.why_needed
     assert [o.id for o in card.options] == ["approve_proposal", "reject_proposal", "decide_later"]
     assert card.options[1].action.startswith(f"ai-audit chancellor reject {item} ")
+
+
+def test_an_unreadable_later_decision_has_its_proposal_asked_again(tmp_path: Path) -> None:
+    _run(tmp_path, PROMOTE, TRIP)
+    for p in (PROMOTE, TRIP):
+        eval_bot.reject(tmp_path, p["proposal_id"], reason=WHY, recorded_by="smk")
+    assert set(_status(tmp_path).values()) == {"rejected"}
+    eval_bot.reopen(tmp_path, PROMOTE["proposal_id"], recorded_by="smk")
+    log = tmp_path / eval_bot.DECISIONS_FILENAME
+    log.write_bytes(log.read_bytes()[:-12] + b"\n")  # the reopening, cut short after the id
+    got = _status(tmp_path)
+    assert got[PROMOTE["proposal_id"]] != "rejected" and got[TRIP["proposal_id"]] == "rejected"
+    with log.open("a") as fh:
+        fh.write('{"at": "2026-12\n')  # names no proposal: the others keep theirs
+    assert _status(tmp_path)[TRIP["proposal_id"]] == "rejected"
