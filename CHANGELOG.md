@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The evidence sweeper no longer passes old PRs over:** it took 5 PRs a night, newest first, so a PR could wait on
+  stale evidence for good. It now takes the PRs no person holds first, then the longest-waiting, up to 15 a night
+  (`nightly.awaiting_evidence_prs`), and starts none after 90 minutes (`nightly.awaiting_evidence_minutes`) or
+  6.5 hours into the night's run, which is stopped at 8. Its result says how many it did not reach.
 - **Landing queue:** a CODEOWNERS line with no owner no longer clears the owner of a file it does not match.
 - **PR intel:** a PR with more than 50 checks was read only up to the 50th, so a failing one past it was missed. It now
   reads 100, and past that goes by the state GitHub gives the whole commit.
