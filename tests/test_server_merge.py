@@ -1004,6 +1004,10 @@ def test_only_a_person_can_add_or_revoke_a_grant_never_an_agent_token(world) -> 
         r = c.post("/audit/autonomy/grants", json=body, headers={"X-API-Token": tok})
         assert r.status_code == 403, r.text
     assert c.post("/audit/autonomy/grants", json=body).status_code == 401
+    late = {**body, "expires": (datetime.now(UTC) + timedelta(days=31)).isoformat()}
+    assert c.post("/audit/autonomy/grants", json=late, headers={"X-API-Token": SHARED}).status_code == 422
+    assert c.post("/audit/autonomy/grants", json={**body, "tier_ceiling": "EXTREME"},
+                  headers={"X-API-Token": SHARED}).status_code == 422
     assert merge_grants.live(out) == []
     r = c.post("/audit/autonomy/grants", json=body, headers={"X-API-Token": SHARED})
     assert r.status_code == 200, r.text

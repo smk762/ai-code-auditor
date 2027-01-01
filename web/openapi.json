@@ -9440,6 +9440,11 @@
           "tier_ceiling": {
             "anyOf": [
               {
+                "enum": [
+                  "LOW",
+                  "MEDIUM",
+                  "HIGH"
+                ],
                 "type": "string"
               },
               {
@@ -25589,6 +25594,7 @@
       },
       "TokenIssued": {
         "additionalProperties": false,
+        "description": "A new token, answered once, when it is issued. No list answers with this.",
         "properties": {
           "agent": {
             "title": "Agent",
@@ -25615,6 +25621,7 @@
             "type": "string"
           },
           "suite_line": {
+            "description": "holds the token: in this answer only",
             "title": "Suite Line",
             "type": "string"
           },
@@ -25623,6 +25630,7 @@
             "type": "string"
           },
           "token": {
+            "description": "the token itself, in this answer only: the store keeps its sha256",
             "title": "Token",
             "type": "string"
           }
@@ -25683,6 +25691,7 @@
       },
       "TokenRotated": {
         "additionalProperties": false,
+        "description": "A replacement token, answered once, when it is rotated. No list answers with this.",
         "properties": {
           "agent": {
             "title": "Agent",
@@ -25728,6 +25737,7 @@
             "type": "string"
           },
           "suite_line": {
+            "description": "holds the token: in this answer only",
             "title": "Suite Line",
             "type": "string"
           },
@@ -25736,6 +25746,7 @@
             "type": "string"
           },
           "token": {
+            "description": "the token itself, in this answer only: the store keeps its sha256",
             "title": "Token",
             "type": "string"
           }
@@ -29842,7 +29853,8 @@
             "type": "string"
           },
           "expires": {
-            "description": "ISO time, at most 30 days ahead",
+            "description": "ISO time, at most 30 days ahead: a later one is refused (422)",
+            "format": "date-time",
             "maxLength": 40,
             "minLength": 10,
             "title": "Expires",
@@ -29865,8 +29877,13 @@
           },
           "tier_ceiling": {
             "default": "",
-            "description": "LOW, MEDIUM or HIGH; empty for any tier",
-            "maxLength": 10,
+            "description": "empty for any tier",
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH",
+              ""
+            ],
             "title": "Tier Ceiling",
             "type": "string"
           }
@@ -30125,7 +30142,8 @@
             "type": "string"
           },
           "expires": {
-            "description": "ISO time, at most 30 days ahead",
+            "description": "ISO time, at most 30 days ahead: a later one is refused (422)",
+            "format": "date-time",
             "maxLength": 40,
             "minLength": 10,
             "title": "Expires",
@@ -30239,7 +30257,9 @@
           },
           "sha_prefix": {
             "default": "",
+            "description": "8 characters or more of a token's sha256; empty: not a filter",
             "maxLength": 64,
+            "pattern": "^(.{8,})?$",
             "title": "Sha Prefix",
             "type": "string"
           }
@@ -30791,6 +30811,32 @@
         "title": "Split",
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "AdminJwt": {
+        "bearerFormat": "JWT",
+        "description": "A person's admin login.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "AgentToken": {
+        "description": "An agent's own token, with the scope listed. Absent where only a person may call.",
+        "in": "header",
+        "name": "X-API-Token",
+        "type": "apiKey"
+      },
+      "AuthCode": {
+        "description": "A person's auth code, where the server has one set.",
+        "in": "header",
+        "name": "X-Auth-Code",
+        "type": "apiKey"
+      },
+      "SharedToken": {
+        "description": "The shared API token: people and the CLI.",
+        "in": "header",
+        "name": "X-API-Token",
+        "type": "apiKey"
+      }
     }
   },
   "info": {
@@ -30837,6 +30883,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Actions Json",
         "tags": [
           "ui"
@@ -30929,6 +30976,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Agent Token",
         "tags": [
           "ui"
@@ -31051,6 +31109,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Get Agent Tokens Json",
         "tags": [
           "ui"
@@ -31143,6 +31217,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Agent Token Revoke",
         "tags": [
           "ui"
@@ -31251,6 +31336,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Agent Token Rotate",
         "tags": [
           "ui"
@@ -31273,6 +31369,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Agent Usage Json",
         "tags": [
           "ui"
@@ -31295,6 +31392,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Alerts",
         "tags": [
           "ui"
@@ -31317,6 +31415,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Patterns Json",
         "tags": [
           "ui"
@@ -31394,6 +31493,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Violations Json",
         "tags": [
           "ui"
@@ -31486,6 +31586,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Merge Grant",
         "tags": [
           "ui"
@@ -31508,6 +31619,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Merge Grants",
         "tags": [
           "ui"
@@ -31609,6 +31721,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Merge Grant Revoke",
         "tags": [
           "ui"
@@ -31701,6 +31824,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Tag Grant",
         "tags": [
           "ui"
@@ -31723,6 +31857,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Tag Grants",
         "tags": [
           "ui"
@@ -31824,6 +31959,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Tag Grant Revoke",
         "tags": [
           "ui"
@@ -31916,6 +32062,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Class Gold",
         "tags": [
           "ui"
@@ -31970,6 +32132,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Class Gold Json",
         "tags": [
           "ui"
@@ -32062,6 +32225,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Class Gold Recheck",
         "tags": [
           "ui"
@@ -32154,6 +32333,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Class Gold Settle",
         "tags": [
           "ui"
@@ -32246,6 +32441,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Class Relabel",
         "tags": [
           "ui"
@@ -32268,6 +32479,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Class Relabel Json",
         "tags": [
           "ui"
@@ -32290,6 +32502,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Class Review Json",
         "tags": [
           "ui"
@@ -32312,6 +32525,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Cleanup",
         "tags": [
           "ui"
@@ -32378,6 +32592,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Cost Efficiency Json",
         "tags": [
           "ui"
@@ -32424,6 +32639,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Cost Prs Json",
         "tags": [
           "ui"
@@ -32480,6 +32696,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Cycles Json",
         "tags": [
           "ui"
@@ -32571,6 +32788,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Delete Cycle Decision",
         "tags": [
           "ui"
@@ -32670,6 +32903,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Cycle Decision",
         "tags": [
           "ui"
@@ -32713,6 +32962,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Cycle Proposal",
         "tags": [
           "ui"
@@ -32735,6 +32985,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Dropped Findings Json",
         "tags": [
           "ui"
@@ -32822,6 +33073,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Extraction Json",
         "tags": [
           "ui"
@@ -32865,6 +33117,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Extraction Candidate",
         "tags": [
           "ui"
@@ -32956,6 +33209,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Delete Extraction Decision",
         "tags": [
           "ui"
@@ -33055,6 +33319,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Extraction Decision",
         "tags": [
           "ui"
@@ -33205,6 +33480,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Findings List Json",
         "tags": [
           "ui"
@@ -33251,6 +33527,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Findings Trends Json",
         "tags": [
           "ui"
@@ -33297,6 +33574,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Findings Wontfix Json",
         "tags": [
           "ui"
@@ -33342,6 +33620,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Finding Json",
         "tags": [
           "ui"
@@ -33434,6 +33713,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Introduced Label",
         "tags": [
           "ui"
@@ -33503,6 +33793,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Introduced Labels Json",
         "tags": [
           "ui"
@@ -33550,6 +33841,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Jump Json",
         "tags": [
           "ui"
@@ -33572,6 +33864,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Labelling Json",
         "tags": [
           "ui"
@@ -33594,6 +33887,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Mcp Json",
         "tags": [
           "ui"
@@ -33640,6 +33934,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Night Json",
         "tags": [
           "ui"
@@ -33662,6 +33957,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Night Class Coverage",
         "tags": [
           "ui"
@@ -33684,6 +33980,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Night Provider Errors",
         "tags": [
           "ui"
@@ -33776,6 +34073,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Outcome Label",
         "tags": [
           "ui"
@@ -33833,6 +34146,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Outcome Labels Json",
         "tags": [
           "ui"
@@ -33855,6 +34169,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Pack Loop",
         "tags": [
           "ui"
@@ -33907,6 +34222,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Pack Savings Json",
         "tags": [
           "ui"
@@ -33950,6 +34266,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Pack Detail Json",
         "tags": [
           "ui"
@@ -34067,6 +34384,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Similar Packs",
         "tags": [
           "ui"
@@ -34168,6 +34486,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "work"
+            ]
+          }
+        ],
         "summary": "Set Agent Pack Status",
         "tags": [
           "ui"
@@ -34190,6 +34524,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Pr Intel Json",
         "tags": [
           "ui"
@@ -34212,6 +34547,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Pr Audit Trial",
         "tags": [
           "ui"
@@ -34282,6 +34618,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Pr Audit Handoff",
         "tags": [
           "ui"
@@ -34391,6 +34728,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Pr Fixes",
         "tags": [
           "ui"
@@ -34413,6 +34751,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Opened Prs",
         "tags": [
           "ui"
@@ -34483,6 +34822,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Opened Handoff",
         "tags": [
           "ui"
@@ -34565,6 +34905,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Pr Intel Refresh",
         "tags": [
           "ui"
@@ -34635,6 +34991,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Reviewed Handoff",
         "tags": [
           "ui"
@@ -34708,6 +35065,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Review Records",
         "tags": [
           "ui"
@@ -34800,6 +35158,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Recurrence Label",
         "tags": [
           "ui"
@@ -34868,6 +35242,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Recurrence Labels Json",
         "tags": [
           "ui"
@@ -34911,6 +35286,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Report View Json",
         "tags": [
           "ui"
@@ -34933,6 +35309,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Repos Summary Json",
         "tags": [
           "ui"
@@ -34976,6 +35353,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Repo Page Json",
         "tags": [
           "ui"
@@ -35068,6 +35446,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Repro Label",
         "tags": [
           "ui"
@@ -35125,6 +35519,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Repro Labels Json",
         "tags": [
           "ui"
@@ -35206,6 +35601,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Runs Json",
         "tags": [
           "ui"
@@ -35249,6 +35645,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Run Summary Json",
         "tags": [
           "ui"
@@ -35338,6 +35735,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Audit Search",
         "tags": [
           "ui"
@@ -35360,6 +35758,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Standing Agents",
         "tags": [
           "ui"
@@ -35417,6 +35816,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Standing Agent Handoff",
         "tags": [
           "ui"
@@ -35439,6 +35839,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Summary Json",
         "tags": [
           "ui"
@@ -35461,6 +35862,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Timers",
         "tags": [
           "ui"
@@ -35483,6 +35885,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Topology Map Json",
         "tags": [
           "ui"
@@ -35505,6 +35908,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Activity Json",
         "tags": [
           "ui"
@@ -35527,6 +35931,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Comparisons Json",
         "tags": [
           "ui"
@@ -35572,6 +35977,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Trust Comparison Assign",
         "tags": [
           "ui"
@@ -35594,6 +36000,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Earned Json",
         "tags": [
           "ui"
@@ -35616,6 +36023,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Evidence Json",
         "tags": [
           "ui"
@@ -35638,6 +36046,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Finders Json",
         "tags": [
           "ui"
@@ -35696,6 +36105,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Trust Flow Json",
         "tags": [
           "ui"
@@ -35718,6 +36128,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Gates Json",
         "tags": [
           "ui"
@@ -35785,6 +36196,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Harm Candidates Json",
         "tags": [
           "ui"
@@ -35807,6 +36219,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Harm Council Json",
         "tags": [
           "ui"
@@ -35899,6 +36312,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Harm Label",
         "tags": [
           "ui"
@@ -35976,6 +36400,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Harness Changes Json",
         "tags": [
           "ui"
@@ -35998,6 +36423,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Headline Json",
         "tags": [
           "ui"
@@ -36020,6 +36446,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust History Json",
         "tags": [
           "ui"
@@ -36042,6 +36469,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Policy Merge Json",
         "tags": [
           "ui"
@@ -36064,6 +36492,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Policy Rules Json",
         "tags": [
           "ui"
@@ -36086,6 +36515,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Policy Tag Json",
         "tags": [
           "ui"
@@ -36140,6 +36570,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Trust Ranks Json",
         "tags": [
           "ui"
@@ -36162,6 +36593,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Tagging Json",
         "tags": [
           "ui"
@@ -36184,6 +36616,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Tagging State Json",
         "tags": [
           "ui"
@@ -36206,6 +36639,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Units Json",
         "tags": [
           "ui"
@@ -36228,6 +36662,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Usage Budget",
         "tags": [
           "ui"
@@ -36250,6 +36685,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Usage Burn",
         "tags": [
           "ui"
@@ -36342,6 +36778,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Usage Credit",
         "tags": [
           "ui"
@@ -36364,6 +36811,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Usage Forecast",
         "tags": [
           "ui"
@@ -36386,6 +36834,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Usage Google",
         "tags": [
           "ui"
@@ -36437,6 +36886,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Usage Lanes",
         "tags": [
           "ui"
@@ -36488,6 +36938,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Usage Models",
         "tags": [
           "ui"
@@ -36510,6 +36961,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Usage Windows",
         "tags": [
           "ui"
@@ -36532,6 +36984,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Wiki Json",
         "tags": [
           "ui"
@@ -36599,6 +37052,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Wiki Search Json",
         "tags": [
           "ui"
@@ -36708,6 +37162,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Wiki Ask",
         "tags": [
           "ui"
@@ -36751,6 +37221,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Wiki Repo Refresh Json",
         "tags": [
           "ui"
@@ -36852,6 +37323,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Wiki Regenerate",
         "tags": [
           "ui"
@@ -36953,6 +37440,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Wiki Report",
         "tags": [
           "ui"
@@ -37005,6 +37508,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Wiki Page View Json",
         "tags": [
           "ui"
@@ -37092,6 +37596,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Clear Packs",
         "tags": [
           "ui"
@@ -37186,6 +37691,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Handoff",
         "tags": [
           "ui"
@@ -37231,6 +37737,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work History Json",
         "tags": [
           "ui"
@@ -37276,6 +37783,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Pack Json",
         "tags": [
           "ui"
@@ -37439,6 +37947,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Queue Json",
         "tags": [
           "ui"
@@ -37527,6 +38036,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Triage",
         "tags": [
           "ui"
@@ -37591,6 +38101,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Unblock",
         "tags": [
           "ui"

@@ -5372,7 +5372,7 @@ export interface components {
             /** Repos */
             repos: string[];
             /** Tier Ceiling */
-            tier_ceiling: string | null;
+            tier_ceiling: ("LOW" | "MEDIUM" | "HIGH") | null;
         };
         /** GuardedPack */
         GuardedPack: {
@@ -10368,7 +10368,10 @@ export interface components {
             /** Scope */
             scope: string[];
         };
-        /** TokenIssued */
+        /**
+         * TokenIssued
+         * @description A new token, answered once, when it is issued. No list answers with this.
+         */
         TokenIssued: {
             /** Agent */
             agent: string;
@@ -10382,11 +10385,17 @@ export interface components {
             shown_once: string;
             /** Suite File */
             suite_file: string;
-            /** Suite Line */
+            /**
+             * Suite Line
+             * @description holds the token: in this answer only
+             */
             suite_line: string;
             /** Suite Var */
             suite_var: string;
-            /** Token */
+            /**
+             * Token
+             * @description the token itself, in this answer only: the store keeps its sha256
+             */
             token: string;
         };
         /** TokenReport */
@@ -10402,7 +10411,10 @@ export interface components {
             /** Total */
             total: number;
         };
-        /** TokenRotated */
+        /**
+         * TokenRotated
+         * @description A replacement token, answered once, when it is rotated. No list answers with this.
+         */
         TokenRotated: {
             /** Agent */
             agent: string;
@@ -10422,11 +10434,17 @@ export interface components {
             shown_once: string;
             /** Suite File */
             suite_file: string;
-            /** Suite Line */
+            /**
+             * Suite Line
+             * @description holds the token: in this answer only
+             */
             suite_line: string;
             /** Suite Var */
             suite_var: string;
-            /** Token */
+            /**
+             * Token
+             * @description the token itself, in this answer only: the store keeps its sha256
+             */
             token: string;
         };
         /** Tokens */
@@ -11763,7 +11781,8 @@ export interface components {
             by: string;
             /**
              * Expires
-             * @description ISO time, at most 30 days ahead
+             * Format: date-time
+             * @description ISO time, at most 30 days ahead: a later one is refused (422)
              */
             expires: string;
             /** Reason */
@@ -11772,10 +11791,11 @@ export interface components {
             repos: string[];
             /**
              * Tier Ceiling
-             * @description LOW, MEDIUM or HIGH; empty for any tier
+             * @description empty for any tier
              * @default
+             * @enum {string}
              */
-            tier_ceiling: string;
+            tier_ceiling: "LOW" | "MEDIUM" | "HIGH" | "";
         };
         /** _GrantRevoke */
         _GrantRevoke: {
@@ -11910,7 +11930,8 @@ export interface components {
             by: string;
             /**
              * Expires
-             * @description ISO time, at most 30 days ahead
+             * Format: date-time
+             * @description ISO time, at most 30 days ahead: a later one is refused (422)
              */
             expires: string;
             /**
@@ -11976,6 +11997,7 @@ export interface components {
             label: string;
             /**
              * Sha Prefix
+             * @description 8 characters or more of a token's sha256; empty: not a filter
              * @default
              */
             sha_prefix: string;
