@@ -31,3 +31,9 @@ def unpack(path, dest):
 def waived_without_reason(path, dest):
     with tarfile.open(path) as tar:
         tar.extractall(dest, filter="data")  # noqa: S202  # expect: S202
+
+
+def member_by_member(path, dest):
+    with tarfile.open(path) as tar:
+        for member in tar.getmembers():
+            tar.extract(member, dest)  # expect: S202

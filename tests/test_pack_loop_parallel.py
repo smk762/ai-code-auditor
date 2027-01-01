@@ -217,3 +217,44 @@ def test_one_interrupt_asks_the_nightly_loop_to_stop_and_a_second_stops_it():
         assert stopping()
         os.kill(os.getpid(), signal.SIGINT)
     assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_off_the_main_thread_no_handler_is_set_and_no_stop_is_asked():
+    import signal
+
+    import cli
+
+    seen: dict[str, bool] = {}
+
+    def run() -> None:
+        with cli.stop_on_interrupt() as stopping:
+            seen["stopping"] = stopping()
+
+    before = signal.getsignal(signal.SIGINT)
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
+    assert seen == {"stopping": False}
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_a_sigint_handler_python_did_not_install_is_restored_as_the_default(monkeypatch):
+    import signal
+
+    import cli
+
+    real_signal = signal.signal
+    original = signal.getsignal(signal.SIGINT)
+    calls: list[object] = []
+
+    def fake_signal(sig, handler):
+        calls.append(handler)
+        return None if len(calls) == 1 else real_signal(sig, handler)
+
+    monkeypatch.setattr(signal, "signal", fake_signal)
+    try:
+        with cli.stop_on_interrupt() as stopping:
+            assert stopping() is False
+    finally:
+        real_signal(signal.SIGINT, original)
+    assert calls[-1] == signal.SIG_DFL

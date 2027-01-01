@@ -5,6 +5,7 @@ is tested with fakes everywhere. They run with the network allowed (conftest), s
 ``--keep-net`` path a project in config/validate_network.yaml takes."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -200,12 +201,46 @@ def test_the_real_home_and_the_auditors_checkout_are_never_readable(tmp_path, mo
         assert not resolved.is_relative_to(checkout), p
 
 
-def test_writable_is_the_tree_the_runs_tmp_and_home_and_dev(tmp_path):
+def test_writable_is_the_tree_the_runs_tmp_and_home_and_the_standard_devices(tmp_path):
     trees = tmp_path / "run"
     (trees / "repo/svc").mkdir(parents=True)
     with netns.repo_scope("mono", trees), tripwire.armed(trees / "home") as wire:
         _, rw = netns.fs_paths(trees / "repo/svc", [sys.executable])
-    assert rw == ["/dev", str((trees / "repo").resolve()), str(wire.home), str(wire.tmp)]
+    assert rw == [*netns.SYSTEM_RW, str((trees / "repo").resolve()), str(wire.home), str(wire.tmp)]
+    assert "/dev" not in map(str, map(Path, netns.SYSTEM_RW))  # it holds the container's hardware too
+
+
+def _other_device() -> str:
+    """A device this user can open that isn't one of the standard ones, else ""."""
+    for p in sorted(Path("/dev").iterdir()):
+        if str(p) in netns.SYSTEM_RW or p.is_symlink() or not p.is_char_device():
+            continue
+        try:
+            os.close(os.open(p, os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY))
+        except OSError:
+            continue
+        return str(p)
+    return ""
+
+
+def test_a_confined_run_opens_the_standard_devices_and_no_other(tmp_path, confines):
+    if not (other := _other_device()):
+        pytest.skip("this host has no other device this user can open")
+    code = '''
+import multiprocessing, os, pty, sys
+for p in ("/dev/null", "/dev/zero", "/dev/full", "/dev/urandom"):
+    os.close(os.open(p, os.O_RDWR if p != "/dev/urandom" else os.O_RDONLY))
+multiprocessing.Lock()
+master, slave = pty.openpty()
+assert os.isatty(slave) and os.ttyname(slave)
+try:
+    os.open(sys.argv[1], os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY)
+except PermissionError:
+    print("refused")
+'''
+    cmd = netns.Plan(isolate=False, fs=True, root=tmp_path).wrap([sys.executable, "-c", code, other])
+    r = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
+    assert (r.returncode, r.stdout.strip()) == (0, "refused"), r.stderr
 
 
 def test_linked_node_modules_are_readable_not_writable(tmp_path):

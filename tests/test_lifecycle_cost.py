@@ -161,7 +161,7 @@ def test_join_ignores_ci_run_without_matching_lifecycle_record() -> None:
     assert [record.pack_id for record in records] == ["pack-existing"]
 
 
-def test_pick_ci_target_returns_none_for_empty_candidates() -> None:
+def test_join_of_no_loop_rows_ignores_a_fix_loop_ci_run() -> None:
     records = lc.join_lifecycle_records(
         [],
         [_ci_row(

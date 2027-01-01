@@ -72,7 +72,7 @@ def tasks(output_dir: str | Path, base_url: str) -> list[dict[str, Any]]:
             continue
         if pack_feedback.blocked_on_repo(out, pid):
             continue
-        reported[pid] = {str(f.get("category")) for f in pack_feedback.for_pack(out, pid)} & pack_loop.BLOCKING_FEEDBACK
+        reported[pid] = {str(f.get("category")) for f in pack_feedback.standing(out, pid)} & pack_loop.BLOCKING_FEEDBACK
         repo, why = str(e["repo"]), person_packs.person_only(e)
         if str(e.get("severity") or "").upper() in work.FIRST_SEVERITIES:
             groups.append(("urgent", repo, why, [e]))

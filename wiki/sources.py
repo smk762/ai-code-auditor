@@ -151,7 +151,7 @@ def structure_block(repo) -> str:
         if text is None or len(text) > MAX_FILE_CHARS:
             continue
         s = file_structure(f, text)
-        if not (s["imports"] or s["exports"] or s["top_level"]):
+        if not (s["imports"] or s.get("lazy_imports") or s["exports"] or s["top_level"]):
             continue
         facts.append(f"\n### {rel(f, root)}")
         if s["imports"]:
