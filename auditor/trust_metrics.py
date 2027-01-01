@@ -1575,10 +1575,14 @@ def _halves(merged: str) -> tuple[str, str] | None:
 def _pr_nodes(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], scope: str, merged: str, terms: str, *,
               max_pages: int) -> Iterator[dict[str, Any]]:
     """Every PR one search matches. A range over :data:`SEARCH_CAP` is split until each part fits. Raises
-    :class:`IncompleteSearch` when a single day is over it, or *max_pages* ends before the results do."""
+    :class:`IncompleteSearch` when a single day is over it, when *max_pages* ends before the results do, or when
+    GitHub lists fewer PRs than it counted."""
     q, cursor = f"{scope} is:pr is:merged merged:{merged} {terms}", None
+    listed, counted = 0, SEARCH_CAP  # the lowest count of any page: a PR merged while we read only raises it
     for _ in range(max_pages):
         data = _search_page(graphql, q, cursor)
+        if not data:
+            raise IncompleteSearch(f"GitHub search gave no answer: {q}")
         if (count := int(data.get("issueCount") or 0)) > SEARCH_CAP:
             parts = _halves(merged)
             if parts is None:
@@ -1586,9 +1590,13 @@ def _pr_nodes(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], scope: s
             for part in parts:
                 yield from _pr_nodes(graphql, scope, part, terms, max_pages=max_pages)
             return
-        yield from (n for n in data.get("nodes") or [] if n)
+        nodes = [n for n in data.get("nodes") or [] if n]
+        listed, counted = listed + len(nodes), min(counted, count)
+        yield from nodes
         info = data.get("pageInfo") or {}
         if not info.get("hasNextPage"):
+            if listed < counted:
+                raise IncompleteSearch(f"GitHub search matches {counted} PRs and listed {listed}: {q}")
             return
         cursor = info.get("endCursor")
     raise IncompleteSearch(f"more than {max_pages} pages of PRs, the rest not read: {q}")
