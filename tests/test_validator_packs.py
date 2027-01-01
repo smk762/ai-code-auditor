@@ -170,6 +170,23 @@ def test_a_long_npm_output_still_says_what_the_patch_broke(tmp_path: Path, monke
     assert out.startswith("== .\nnew failures from this patch: tests/test_a.py::test_v\n") and "1 failed in 1.10s" in out
 
 
+def test_fit_does_not_overflow_when_verdict_budget_is_two_chars(tmp_path: Path, monkeypatch) -> None:
+    from auditor import validate_node
+    from auditor.config import RepoConfig
+
+    tree = tmp_path / "patched"
+    _write(tree, {"web/a.ts": "1\n"})
+    lbl = "w" * 7993  # "== " + lbl + "\n" is 7997 chars, leaving a 2-char share in the 8000-char budget
+    npm = _NPM_HEAD + "ab"
+    node = ValidationResult(passed=False, tool=validate_node.TOOL, duration_ms=1, errors=["x"], raw_output=npm)
+    monkeypatch.setattr(validate_node, "validate_node_projects",
+                        lambda *a, **k: validate_node.NodeOutcome(ran=[(lbl, node)]))
+    out = validator.validate_patch_tree(
+        RepoConfig(name="x", path=str(tree)), tree, ["web/a.ts"], cache_dir=tmp_path / "cache"
+    ).raw_output
+    assert out == f"== {lbl}\n{npm[-2:]}"
+
+
 def test_non_utf8_tool_output_does_not_crash(tmp_path: Path) -> None:  # fab90fed3c
     code = "import sys; sys.stdout.buffer.write(b'caf\\xe9 \\xff\\n'); sys.stderr.buffer.write(b'\\xfe'); sys.exit(1)"
     res = validator._exec([sys.executable, "-c", code], cwd=tmp_path, tool="lint_only", timeout_s=30)
