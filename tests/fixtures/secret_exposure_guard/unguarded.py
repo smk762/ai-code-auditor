@@ -1,7 +1,11 @@
 # secret_exposure guard: a credential header written by hand, so nothing has judged where it goes.
 import urllib.request
 
+import httpx as hx
 import requests
+from requests.sessions import Session as ReqSession
+
+MODULE_HDR = "Authorization"
 
 
 def literal(url: str, token: str) -> None:
@@ -36,8 +40,27 @@ def set_default(headers: dict[str, str], token: str) -> None:
 
 
 def indirect_and_client_auth(url: str, token: str) -> None:
-    hdr = "Author" + "ization"
+    part = "ization"
+    hdr = f"{'Author'}{part}"
     urllib.request.Request(url, headers={hdr: f"Bearer {token}"})  # expect: header
+    hdr = "Accept"
+    requests.get(url, headers={hdr: "application/json"}, timeout=10)
+    urllib.request.Request(url, headers={MODULE_HDR: f"Bearer {token}"})  # expect: header
     requests.get(url, auth=("x-access-token", token), timeout=10)  # expect: header
-    session = requests.Session()
-    session.headers.update(Authorization=f"Bearer {token}")  # expect: header
+    with ReqSession() as session:
+        session.auth = ("user", token)  # expect: header
+        session.headers.update(Authorization=f"Bearer {token}")  # expect: header
+    with hx.Client(timeout=10) as client:
+        client.get(url, auth=("user", token))  # expect: header
+    built = dict(Cookie=f"sid={token}")  # expect: header
+    _ = {k: token for k in ("X-API-Token",)}  # expect: header
+    _ = built
+
+
+class SharedClient:
+    def __init__(self) -> None:
+        self.client = hx.Client(timeout=10)
+
+    def send(self, url: str, token: str) -> None:
+        self.client.post(url, auth=("user", token))  # expect: header
+
