@@ -1,4 +1,9 @@
-"""FastAPI service exposing the ai-code-auditor as a submit-poll HTTP API.
+"""FastAPI service exposing the ai-code-auditor as a submit-poll HTTP API: its ordinary routes.
+
+The app, its middleware and its auth checks are in ``auditor/api_core.py``; what merges, tags, grants, resolves a pack or
+checks its caller itself is in the ``auditor/api_*.py`` modules; ``auditor/api_app.py`` serves them together. Those are on
+the protected list and this file isn't, so a route goes here only when one of ``api_core``'s checks, as its dependency, is
+all the access control it has (``tests/test_api_authority.py``).
 
 It serves no pages: those are the web app's (``web/``), and their old addresses here lead to it
 (``auditor/routes/moved.py``). The routes the app reads are in ``auditor/routes``, their shapes in ``auditor/api_models``
@@ -150,7 +155,7 @@ GET  /audit/standing-agents/{id}/handoff  One run's instructions for a recurring
 GET  /audit/pack-loop.json            The nightly pack loop: its last run (each pack's result, cost, PR) and recent days
 
 Start:
-    .venv/bin/uvicorn auditor.audit_api:app --host 0.0.0.0 --port 8765
+    .venv/bin/uvicorn auditor.api_app:app --host 0.0.0.0 --port 8765
 """
 from __future__ import annotations
 
@@ -172,7 +177,7 @@ from urllib.parse import urlsplit
 from dataclasses import asdict
 
 from argus_cortex.fs import PathRefused, safe_join
-from fastapi import Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
@@ -180,15 +185,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, api_evidence, api_harm, api_hooks, api_merge, api_packs, api_prs, api_tokens, governance_surfaces, limits, mcp_server, providers
+from auditor import action_log, limits, providers
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.handoff import HandoffMany, HandoffPart
 from auditor.api_models.labelling import (
     SavedGoldLabel, SavedIntroducedLabel, SavedPackLabel, SavedPairLabel, SavedRelabel)
-from auditor.api_models.review import (
-    PrReport,
-)
+from auditor.api_models.review import PrReport
 from auditor.api_models.search import SearchAnswer
 from auditor.api_models.spend import Account
 from auditor.api_models.structure import CycleDecided, DecisionStatus, DecisionWithdrawn, ExtractionDecided
@@ -198,7 +201,6 @@ from auditor.api_core import (
     _output_dir,
     _require_mutating_auth,
     _require_person_auth,
-    app,
     slow_requests,
 )
 from auditor.api_evidence import _validation_slot, test_timeout_s
@@ -210,35 +212,13 @@ from auditor.locks import release_lock
 from auditor.proc import release, stop
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG, person
-from auditor.routes import agents as agents_routes
-from auditor.routes import findings as findings_routes
-from auditor.routes import labelling as labelling_routes
-from auditor.routes import moved as moved_routes
-from auditor.routes import ops as ops_routes
-from auditor.routes import packs as packs_routes
-from auditor.routes import prs as prs_routes
-from auditor.routes import review as review_routes
-from auditor.routes import runs as runs_routes
-from auditor.routes import search as search_routes
-from auditor.routes import spend as spend_routes
-from auditor.routes import structure as structure_routes
-from auditor.routes import trust as trust_routes
-from auditor.routes import wiki as wiki_routes
-from auditor.routes import work as work_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.textio import LENIENT_TEXT
 
 logger = logging.getLogger(__name__)
 
-UI_ROUTERS = (runs_routes.router, labelling_routes.router, trust_routes.router, spend_routes.router, ops_routes.router, findings_routes.router, packs_routes.router, structure_routes.router, review_routes.router, wiki_routes.router, work_routes.router, agents_routes.router, search_routes.router, prs_routes.router,)
-
-
-# The web app's read routes (auditor/routes). Added as plain routes: FastAPI keeps an included router as one opaque
-# entry, so the checks that walk ``app.routes`` (every write route's auth, the action log's route names) would miss it.
-for _router in (*UI_ROUTERS, moved_routes.router):
-    app.router.routes.extend(_router.routes)
-mcp_server.mount(app)  # the agent pack loop as MCP tools at /mcp (#239), calling the routes below
-app.router.routes.extend(governance_surfaces.build_router(person_auth=_require_person_auth).routes)
+# The ordinary routes. ``auditor/api_app.py`` puts them on the app, the protected ones in their places between them.
+router = APIRouter()
 
 # ---------------------------------------------------------------------------
 # Active-run tracking (in-memory, single slot)
@@ -521,7 +501,7 @@ def _open_circuits() -> list[str]:
         return []
 
 
-@app.get("/audit/health")
+@router.get("/audit/health")
 def health() -> JSONResponse:
     """Liveness (the compose healthcheck), the active run and slow requests. GPU capacity is argus-iris's."""
     with _active_run_lock:
@@ -538,7 +518,7 @@ def health() -> JSONResponse:
     return JSONResponse(body)
 
 
-@app.post("/audit/run", status_code=202, dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/run", status_code=202, dependencies=[Depends(_require_mutating_auth)])
 def start_run() -> JSONResponse:
     """Start a new ecosystem audit run.
 
@@ -582,7 +562,7 @@ def start_run() -> JSONResponse:
     return JSONResponse({"run_id": run_id}, status_code=202)
 
 
-@app.get("/audit/runs")
+@router.get("/audit/runs")
 def list_runs(limit: int = Query(default=20, ge=1, le=200)) -> JSONResponse:
     """Return the most recent audit runs from PostgreSQL, newest first."""
     runs = _db_list_runs(limit)
@@ -597,7 +577,7 @@ def list_runs(limit: int = Query(default=20, ge=1, le=200)) -> JSONResponse:
     return JSONResponse(runs[:limit])
 
 
-@app.get("/audit/runs/{run_id}/repos")
+@router.get("/audit/runs/{run_id}/repos")
 def list_run_repos(run_id: str) -> JSONResponse:
     """Per-repository status rows, updated as the pipeline processes each repo."""
     if _db_get_run(run_id) is None:
@@ -609,7 +589,7 @@ def list_run_repos(run_id: str) -> JSONResponse:
 STREAM_MAX_S = 1800.0
 
 
-@app.get("/audit/runs/{run_id}/stream")
+@router.get("/audit/runs/{run_id}/stream")
 def stream_run(
     run_id: str,
     request: Request,
@@ -663,7 +643,7 @@ def stream_run(
     )
 
 
-@app.get("/audit/runs/{run_id}")
+@router.get("/audit/runs/{run_id}")
 def get_run(run_id: str) -> JSONResponse:
     """Return status and results for a specific run."""
     row = _db_get_run(run_id)
@@ -672,7 +652,7 @@ def get_run(run_id: str) -> JSONResponse:
     return JSONResponse(row)
 
 
-@app.post("/audit/runs/{run_id}/cancel", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/runs/{run_id}/cancel", dependencies=[Depends(_require_mutating_auth)])
 def cancel_run(run_id: str) -> JSONResponse:
     """Mark an in-flight ecosystem audit as ``cancelled`` and SIGTERM the subprocess when tracked."""
     row = _db_get_run(run_id)
@@ -704,7 +684,7 @@ def cancel_run(run_id: str) -> JSONResponse:
     return JSONResponse(out)
 
 
-@app.delete("/audit/runs/{run_id}", status_code=204, dependencies=[Depends(_require_mutating_auth)])
+@router.delete("/audit/runs/{run_id}", status_code=204, dependencies=[Depends(_require_mutating_auth)])
 def delete_run(run_id: str) -> None:
     """Remove a finished ecosystem audit row and related child rows from the database."""
     row = _db_get_run(run_id)
@@ -730,7 +710,7 @@ _REPORT_MTIME_SLACK_S = 5.0
 _REPORT_START_SLACK_S = 60.0
 
 
-@app.get("/audit/reports/{run_id}", response_class=PlainTextResponse)
+@router.get("/audit/reports/{run_id}", response_class=PlainTextResponse)
 def get_report(run_id: str) -> str:
     """Return the combined markdown reports for a completed run.
 
@@ -816,7 +796,7 @@ def get_report(run_id: str) -> str:
     return "\n\n---\n\n".join(sections)
 
 
-@app.get("/audit/topology")
+@router.get("/audit/topology")
 def get_service_topology():
     """The topology now lives on the ecosystem map; kept as a redirect for old links."""
     from fastapi.responses import RedirectResponse
@@ -824,7 +804,7 @@ def get_service_topology():
     return RedirectResponse("/ui/topology", status_code=307)
 
 
-@app.get("/audit/topology/legacy")
+@router.get("/audit/topology/legacy")
 def get_service_topology_legacy() -> FileResponse:
     """The generated single-file topology HTML (pre-map).  404 if not yet generated."""
     path = Path(_output_dir()) / "service_topology.html"
@@ -836,7 +816,7 @@ def get_service_topology_legacy() -> FileResponse:
     return FileResponse(path, media_type="text/html")
 
 
-@app.get("/audit/brand/packages/{package}.svg")
+@router.get("/audit/brand/packages/{package}.svg")
 def get_brand_mark(package: str, variant: Literal["light", "dark", "mono"] = "light"):
     """An Argus package mark (argus-cortex brand/), served from this origin for the UI."""
     from auditor.brand import mark_svg
@@ -851,7 +831,7 @@ def get_brand_mark(package: str, variant: Literal["light", "dark", "mono"] = "li
     })
 
 
-@app.get("/audit/work.json")
+@router.get("/audit/work.json")
 def get_work_json(repo: str = Query(default="", max_length=200)) -> JSONResponse:
     """Every work pack in a repo (all kinds and statuses), its counts and its trend; without repo, the repo list."""
     from auditor.work import work_data
@@ -859,7 +839,7 @@ def get_work_json(repo: str = Query(default="", max_length=200)) -> JSONResponse
     return JSONResponse(work_data(_output_dir(), repo.strip()))
 
 
-@app.get("/audit/work/handoff", tags=[UI_TAG], responses=answers(HandoffPart | HandoffMany))
+@router.get("/audit/work/handoff", tags=[UI_TAG], responses=answers(HandoffPart | HandoffMany))
 def get_work_handoff(
     repo: str = Query(default="", max_length=200, description="omit to hand over ids from several repos, one part each"),
     ids: str = Query(..., min_length=1, max_length=40000,
@@ -891,7 +871,7 @@ def get_work_handoff(
     return JSONResponse(res)
 
 
-@app.get("/audit/work/next")
+@router.get("/audit/work/next")
 def get_work_next(
     repo: str = Query(..., min_length=1, max_length=200),
     severity: str = Query(default="all", max_length=20, description="critical, high, medium, low or all"),
@@ -927,11 +907,14 @@ def get_work_next(
 # Output dirs with a regenerate claimed in this process, from the 202 until its thread ends.
 _wiki_regen_lock = threading.Lock()
 _wiki_regen_claimed: set[str] = set()
-# For the status routes: the thread takes the refresh's file lock some time after the 202.
-app.state.wiki_regenerating = lambda: _output_dir() in _wiki_regen_claimed
 
 
-@app.post("/audit/wiki/{repo}/regenerate", status_code=202, dependencies=[Depends(_require_mutating_auth)],
+def wiki_regenerating() -> bool:
+    """For the status routes: the thread takes the refresh's file lock some time after the 202."""
+    return _output_dir() in _wiki_regen_claimed
+
+
+@router.post("/audit/wiki/{repo}/regenerate", status_code=202, dependencies=[Depends(_require_mutating_auth)],
           tags=[UI_TAG], response_model=RegenerateStarted)
 def post_wiki_regenerate(repo: str, force: bool = False) -> JSONResponse:
     """Rebuild a repo's stale wiki pages now (or every page with force=1), then export + publish.
@@ -978,7 +961,7 @@ class _AskRequest(BaseModel):
     question: str
 
 
-@app.post("/audit/wiki/{repo}/ask", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+@router.post("/audit/wiki/{repo}/ask", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
           responses=answers(AskAnswer | AskRefused))
 def post_wiki_ask(repo: str, request: _AskRequest) -> JSONResponse:
     """Answer a question about one repo from its wiki, notes and structure facts, with checked citations.
@@ -1045,7 +1028,7 @@ def _hit_links(hit: dict[str, Any], base: str) -> dict[str, Any]:
     return {**hit, "url": _rebased(hit["url"], base), **({"markdown_url": md} if md else {})}
 
 
-@app.get("/audit/search", tags=[UI_TAG], responses=answers(SearchAnswer))
+@router.get("/audit/search", tags=[UI_TAG], responses=answers(SearchAnswer))
 def get_audit_search(q: str = Query(..., min_length=1, max_length=2000), repo: str | None = None,
                      kind: str | None = None, top_k: int = Query(5, ge=1, le=20)) -> JSONResponse:
     """Semantic search over the audit collection (wiki sections, agent packs) through rag-chat.
@@ -1072,16 +1055,16 @@ def get_audit_search(q: str = Query(..., min_length=1, max_length=2000), repo: s
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
-@app.get("/audit/wiki/refresh")
+@router.get("/audit/wiki/refresh")
 def get_wiki_refresh_status() -> JSONResponse:
     """Whether a wiki refresh is running or paused on purpose (``wiki.refresh_paused``), and the record of the last one."""
     from wiki.refresh import is_running, last_run, paused
 
-    running = app.state.wiki_regenerating() or is_running(_output_dir())
+    running = wiki_regenerating() or is_running(_output_dir())
     return JSONResponse({"running": running, "paused": paused(), "last": last_run(_output_dir())})
 
 
-@app.get("/audit/wiki/{repo}")
+@router.get("/audit/wiki/{repo}")
 def get_wiki_repo_json(repo: str) -> JSONResponse:
     """A repo's wiki INDEX (page tree, citation stats, cited files) plus behind-dev state."""
     from auditor.ui_wiki import repo_index
@@ -1092,7 +1075,7 @@ def get_wiki_repo_json(repo: str) -> JSONResponse:
     return JSONResponse(idx)
 
 
-@app.get("/audit/wiki/{repo}/{page}")
+@router.get("/audit/wiki/{repo}/{page}")
 def get_wiki_page_json(repo: str, page: str) -> JSONResponse:
     """One page's markdown and metadata (citations as written, unlinked)."""
     from auditor.ui_wiki import page_data
@@ -1104,7 +1087,7 @@ def get_wiki_page_json(repo: str, page: str) -> JSONResponse:
                          "source_sha": d["index"].get("source_sha")})
 
 
-@app.get("/audit/architecture.json")
+@router.get("/audit/architecture.json")
 def get_architecture_json() -> JSONResponse:
     """Architecture violations, pattern proposals and extraction candidates (with approval state)."""
     from auditor.ui_arch import architecture_data
@@ -1120,7 +1103,7 @@ class _ReportRequest(BaseModel):
     source_sha: str = ""
 
 
-@app.post("/audit/wiki/{repo}/report", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+@router.post("/audit/wiki/{repo}/report", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
           responses=answers(ReportedBug))
 def post_wiki_report(repo: str, request: _ReportRequest) -> JSONResponse:
     """File a bug spotted in an "Ask this repo" answer as an open agent coding pack."""
@@ -1180,7 +1163,7 @@ def _repo_paths() -> dict[str, str]:
     return out
 
 
-@app.post("/audit/extraction/{candidate_id}/decision", tags=[UI_TAG], responses=answers(ExtractionDecided),
+@router.post("/audit/extraction/{candidate_id}/decision", tags=[UI_TAG], responses=answers(ExtractionDecided),
           dependencies=[Depends(_require_person_auth)])
 def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) -> JSONResponse:
     """Approve (writes the candidate's pack, reopening it if closed) or dismiss (its pack becomes wontfix)."""
@@ -1193,7 +1176,7 @@ def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) ->
         repo_paths=_repo_paths(), public_base_url=public_base_url()), candidate_id, "extraction", decisions_path())
 
 
-@app.delete("/audit/extraction/{candidate_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
+@router.delete("/audit/extraction/{candidate_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
             dependencies=[Depends(_require_person_auth)])
 def delete_extraction_decision(candidate_id: str) -> JSONResponse:
     """Withdraw a decision: the candidate is a proposal again and its idle pack is closed as obsolete."""
@@ -1209,7 +1192,7 @@ class _CycleDecision(BaseModel):
     note: str = ""  # what to move; required to approve
 
 
-@app.post("/audit/cycles/{cycle_id}/decision", tags=[UI_TAG], responses=answers(CycleDecided),
+@router.post("/audit/cycles/{cycle_id}/decision", tags=[UI_TAG], responses=answers(CycleDecided),
           dependencies=[Depends(_require_mutating_auth)])
 def post_cycle_decision(cycle_id: str, request: _CycleDecision) -> JSONResponse:
     """Approve a module cycle (writes its pack) or dismiss it (its pack becomes wontfix)."""
@@ -1220,7 +1203,7 @@ def post_cycle_decision(cycle_id: str, request: _CycleDecision) -> JSONResponse:
                                          public_base_url=public_base_url()), cycle_id, "cycle", decisions_path())
 
 
-@app.delete("/audit/cycles/{cycle_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
+@router.delete("/audit/cycles/{cycle_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
             dependencies=[Depends(_require_mutating_auth)])
 def delete_cycle_decision(cycle_id: str) -> JSONResponse:
     """Withdraw a decision: the cycle is a proposal again and its idle pack is closed as obsolete."""
@@ -1247,7 +1230,7 @@ class _CycleProposal(BaseModel):
     add: list[_Edge] = []
 
 
-@app.post("/audit/cycles/{cycle_id}/proposal", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/cycles/{cycle_id}/proposal", dependencies=[Depends(_require_mutating_auth)])
 def post_cycle_proposal(cycle_id: str, request: _CycleProposal) -> JSONResponse:
     """Store an agent's proposed fix: it fills the approval note, and changes no decision or pack."""
     from auditor.structure_packs import propose
@@ -1262,7 +1245,7 @@ class _Relabel(BaseModel):
     label: str = Field(default="", max_length=40)  # "" clears the relabel
 
 
-@app.post("/audit/class-relabel", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+@router.post("/audit/class-relabel", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
           responses=answers(SavedRelabel))
 def post_class_relabel(body: _Relabel) -> JSONResponse:
     """Save one relabel to ``review_classes.jsonl`` in the eval dir (outside git)."""
@@ -1286,7 +1269,7 @@ class _GoldLabel(BaseModel):
     label: str = Field(default="", max_length=40)  # "" removes the label
 
 
-@app.post("/audit/class-gold", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+@router.post("/audit/class-gold", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
           responses=answers(SavedGoldLabel))
 def post_class_gold(body: _GoldLabel) -> JSONResponse:
     """Save one blind label as a gold row in the eval dir (outside git)."""
@@ -1302,7 +1285,7 @@ def post_class_gold(body: _GoldLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the gold file: {exc}") from exc
 
 
-@app.post("/audit/class-gold/settle", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+@router.post("/audit/class-gold/settle", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
           responses=answers(SavedGoldLabel))
 def post_class_gold_settle(body: _GoldLabel) -> JSONResponse:
     """Save one re-pick of a scored set's label to ``review_classes.jsonl`` in the eval dir (outside git)."""
@@ -1318,7 +1301,7 @@ def post_class_gold_settle(body: _GoldLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
 
 
-@app.post("/audit/class-gold/recheck", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+@router.post("/audit/class-gold/recheck", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
           responses=answers(SavedGoldLabel))
 def post_class_gold_recheck(body: _GoldLabel) -> JSONResponse:
     """Save one re-check of a blind-set label to ``review_classes.jsonl`` in the eval dir (outside git)."""
@@ -1334,7 +1317,7 @@ def post_class_gold_recheck(body: _GoldLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
 
 
-@app.get("/audit/findings.json")
+@router.get("/audit/findings.json")
 def get_findings_json(
     run_id: str = Query(default="", description="default: newest finished run with findings stored"),
     repo: str = Query(default=""),
@@ -1361,7 +1344,7 @@ def get_findings_json(
     return JSONResponse(out)
 
 
-@app.get("/audit/usage.json")
+@router.get("/audit/usage.json")
 def get_usage_json(range: str = "month") -> Response:
     """Spend-ledger aggregates for the usage dashboard. range: month | 7d | 14d | 30d | 90d. Rebuilt when the ledger
     changes, else served from memory for up to 30 s (``usage_dashboard.usage_json``)."""
@@ -1372,9 +1355,6 @@ def get_usage_json(range: str = "month") -> Response:
     return Response(usage_json(range), media_type="application/json")
 
 
-app.router.routes.extend(api_tokens.router.routes)
-
-
 class _CreditReading(BaseModel):
     provider: str = Field(min_length=1, max_length=40, description="a provider's account id; any other is refused (422)",
                           json_schema_extra={"enum": list(providers.BY_ID)})
@@ -1382,7 +1362,7 @@ class _CreditReading(BaseModel):
     note: str = Field(default="", max_length=200)
 
 
-@app.post("/audit/usage/credit", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
+@router.post("/audit/usage/credit", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
           responses=answers(Account))
 def post_usage_credit(body: _CreditReading) -> JSONResponse:
     """Record a person's reading of a provider account's prepaid balance (no provider has a balance API we trust).
@@ -1396,7 +1376,7 @@ def post_usage_credit(body: _CreditReading) -> JSONResponse:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@app.post("/audit/prs/refresh", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+@router.post("/audit/prs/refresh", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
           responses=answers(PrReport))
 def post_pr_intel_refresh() -> JSONResponse:
     """Rebuild PR intel from GitHub now (read-only on GitHub; rewrites the cache)."""
@@ -1409,7 +1389,7 @@ def post_pr_intel_refresh() -> JSONResponse:
     return JSONResponse(report)
 
 
-@app.get("/audit/test-env.json")
+@router.get("/audit/test-env.json")
 def get_test_env_json() -> JSONResponse:
     """Last test-env readiness report: per project, whether validate_patch can collect its tests
     (``ai-audit test-env``, nightly). Reads the file; the check itself never runs in the API."""
@@ -1421,7 +1401,7 @@ def get_test_env_json() -> JSONResponse:
     return JSONResponse(rep)
 
 
-@app.get("/audit/readiness.json")
+@router.get("/audit/readiness.json")
 def get_readiness_json() -> JSONResponse:
     """Last agent-readiness report (#164): each repo's level, its checks, and level beside waived and unverified
     rates (``ai-audit readiness``, nightly). Served for people; read by no gate or autonomy. Its failed checks open
@@ -1434,7 +1414,7 @@ def get_readiness_json() -> JSONResponse:
     return JSONResponse(rep)
 
 
-@app.get("/audit/prose-rules.json")
+@router.get("/audit/prose-rules.json")
 def get_prose_rules_json() -> JSONResponse:
     """Last prose-rules report (#59): each repo's agent-doc rules and the check enforcing each, or that none
     does (``ai-audit prose-rules``). Report-only: served for people, read by no gate, autonomy or pack writer."""
@@ -1446,7 +1426,7 @@ def get_prose_rules_json() -> JSONResponse:
     return JSONResponse(rep)
 
 
-@app.get("/audit/verification-targets.json")
+@router.get("/audit/verification-targets.json")
 def get_verification_targets_json(repo: str = "") -> JSONResponse:
     """Last verification-targets report (#917): per repo, up to three places a property test, a model-based test
     or a model checker would pay off, the tool for the file's language and the property to state
@@ -1466,7 +1446,7 @@ def get_verification_targets_json(repo: str = "") -> JSONResponse:
     return JSONResponse(rep)
 
 
-@app.post("/audit/pack-savings/refresh", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/pack-savings/refresh", dependencies=[Depends(_require_mutating_auth)])
 def post_pack_savings_refresh() -> JSONResponse:
     """Re-measure pack token savings now (reads mirrors and packs; appends to the history)."""
     from auditor.pack_savings import refresh
@@ -1474,7 +1454,7 @@ def post_pack_savings_refresh() -> JSONResponse:
     return JSONResponse(refresh(output_dir=_output_dir()))
 
 
-@app.post("/audit/packs/gc", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/packs/gc", dependencies=[Depends(_require_mutating_auth)])
 def post_pack_gc(dry_run: bool = True, force: bool = False, repo: str = "") -> JSONResponse:
     """Pack GC (#67): close open finding packs no scan reports any more as ``obsolete``, and wontfix
     packs whose code is gone or whose duplicate-of pack is closed.
@@ -1486,7 +1466,7 @@ def post_pack_gc(dry_run: bool = True, force: bool = False, repo: str = "") -> J
                                     public_base_url=public_base_url()))
 
 
-@app.get("/audit/trust.json")
+@router.get("/audit/trust.json")
 def get_trust_json(history: bool = False) -> JSONResponse:
     """Trust metrics (#52): false-resolve, reopen, recurrence, scan persistence, agent PR reverts, flow.
     ``?history=1`` returns the recorded headline trend instead."""
@@ -1506,7 +1486,7 @@ class _OutcomeLabel(BaseModel):
     label: str = Field(default="", max_length=40)  # "" removes the label
 
 
-@app.post("/audit/outcome-labels", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+@router.post("/audit/outcome-labels", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
           responses=answers(SavedPackLabel))
 def post_outcome_label(body: _OutcomeLabel) -> JSONResponse:
     """Save one hand label to ``AI_AUDIT_EVAL_DIR/outcome_cause_labels.json`` (outside git)."""
@@ -1525,7 +1505,7 @@ def post_outcome_label(body: _OutcomeLabel) -> JSONResponse:
 _actions_refresh_lock = threading.Lock()
 
 
-@app.get("/audit/actions/records.json")
+@router.get("/audit/actions/records.json")
 def get_action_records_json(agent: str | None = None, model: str | None = None, tier: str | None = None,
                             action_type: str | None = None, repo: str | None = None, since: str | None = None,
                             until: str | None = None, group_by: str | None = None, limit: int = 500,
@@ -1547,7 +1527,7 @@ def get_action_records_json(agent: str | None = None, model: str | None = None, 
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.get("/audit/actions/summary.json")
+@router.get("/audit/actions/summary.json")
 def get_action_summary_json(group_by: str = "action_type,model,tier", agent: str | None = None,
                             model: str | None = None, tier: str | None = None, action_type: str | None = None,
                             repo: str | None = None, since: str | None = None, until: str | None = None) -> JSONResponse:
@@ -1557,7 +1537,7 @@ def get_action_summary_json(group_by: str = "action_type,model,tier", agent: str
                                    since=since, until=until, group_by=group_by or "action_type,model,tier")
 
 
-@app.post("/audit/actions/refresh", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/actions/refresh", dependencies=[Depends(_require_mutating_auth)])
 def post_actions_refresh() -> JSONResponse:
     """Rebuild the stored action record and per-agent usage now, in a child process (never this one); one at a time
     (409 while one runs). Answers a headline."""
@@ -1576,7 +1556,7 @@ def post_actions_refresh() -> JSONResponse:
 _cost_refresh_lock = threading.Lock()
 
 
-@app.post("/audit/cost/refresh", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/cost/refresh", dependencies=[Depends(_require_mutating_auth)])
 def post_cost_refresh() -> JSONResponse:
     """Rebuild the stored cost efficiency report now, in a child process (never this one); one at a time (409 while
     one runs). Answers its headline."""
@@ -1592,7 +1572,7 @@ def post_cost_refresh() -> JSONResponse:
         _cost_refresh_lock.release()
 
 
-@app.post("/audit/repro-labels", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+@router.post("/audit/repro-labels", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
           responses=answers(SavedPackLabel))
 def post_repro_label(body: _OutcomeLabel) -> JSONResponse:
     """Save one hand label to ``AI_AUDIT_EVAL_DIR/repro_fidelity_labels.json`` (outside git)."""
@@ -1614,7 +1594,7 @@ class _PairLabel(BaseModel):
     round: str = Field(default="", max_length=20)  # "" is round 1; "recheck" the #336 recheck; "matched" the matcher
 
 
-@app.post("/audit/recurrence-labels", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+@router.post("/audit/recurrence-labels", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
           responses=answers(SavedPairLabel))
 def post_recurrence_label(body: _PairLabel) -> JSONResponse:
     """Save one hand label to ``AI_AUDIT_EVAL_DIR/recurrence_labels.json`` (outside git), with its time."""
@@ -1631,16 +1611,13 @@ def post_recurrence_label(body: _PairLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
 
 
-app.router.routes.extend(api_harm.router.routes)
-
-
 class _IntroducedLabel(BaseModel):
     id: str = Field(min_length=3, max_length=200)
     label: str = Field(max_length=40)
     note: str = Field(default="", max_length=500)
 
 
-@app.post("/audit/introduced-labels", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
+@router.post("/audit/introduced-labels", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
           responses=answers(SavedIntroducedLabel))
 def post_introduced_label(body: _IntroducedLabel) -> JSONResponse:
     """Append one label to ``introduced_labels.jsonl`` (the latest per pack wins). Changes no pack or gate."""
@@ -1656,7 +1633,7 @@ def post_introduced_label(body: _IntroducedLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the introduced labels: {exc}") from exc
 
 
-@app.get("/audit/trust/eval.json")
+@router.get("/audit/trust/eval.json")
 def get_trust_eval_json() -> JSONResponse:
     """Reliability gates (#63): pass / fail / insufficient data / not built, plus the epic's exit criteria."""
     from auditor.trust_eval import REPORT_NAME
@@ -1667,7 +1644,7 @@ def get_trust_eval_json() -> JSONResponse:
     return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
 
 
-@app.get("/audit/trust/policy.json")
+@router.get("/audit/trust/policy.json")
 def get_trust_policy_json() -> JSONResponse:
     """The trust policy (#546), assembled now from the config, constants and reports the code loads. Read-only.
     500 when the autonomy config is invalid: then nothing that decides autonomy can run either."""
@@ -1685,7 +1662,7 @@ def get_trust_policy_json() -> JSONResponse:
 _comparisons_refresh_lock = threading.Lock()
 
 
-@app.post("/audit/trust/comparisons/refresh", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/trust/comparisons/refresh", dependencies=[Depends(_require_mutating_auth)])
 def post_trust_comparisons_refresh() -> JSONResponse:
     """Rebuild the stored comparisons report now, in a child process (never this one); one at a time (409 while one
     runs). Answers its headline: resolved/attempted per arm."""
@@ -1704,7 +1681,7 @@ def post_trust_comparisons_refresh() -> JSONResponse:
         _comparisons_refresh_lock.release()
 
 
-@app.post("/audit/trust/refresh", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/trust/refresh", dependencies=[Depends(_require_mutating_auth)])
 def post_trust_refresh(github: bool = False) -> JSONResponse:
     """Recompute trust metrics now (``?github=1`` also re-lists agent PRs); appends to the history. 503, with
     the last report kept, when the build lost the scans or the mirrors that report had."""
@@ -1716,7 +1693,7 @@ def post_trust_refresh(github: bool = False) -> JSONResponse:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@app.get("/audit/topology.json")
+@router.get("/audit/topology.json")
 def get_service_topology_json() -> FileResponse:
     """Return the structured JSON sidecar for the latest topology.  404 if absent."""
     path = Path(_output_dir()) / "service_topology.json"
@@ -1733,7 +1710,7 @@ class _ValidateRequest(BaseModel):
     timeout_s: int = 120
 
 
-@app.post("/audit/validate", dependencies=[Depends(_require_mutating_auth), Depends(_validation_slot)])
+@router.post("/audit/validate", dependencies=[Depends(_require_mutating_auth), Depends(_validation_slot)])
 def validate_repo(request: _ValidateRequest) -> JSONResponse:
     """Run the test/lint suite for a configured repository.
 
@@ -1778,10 +1755,7 @@ class _DiffAuditRequest(BaseModel):
     background: bool = False
 
 
-app.router.routes.extend(api_hooks.router.routes)
-
-
-@app.post("/audit/diff", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/diff", dependencies=[Depends(_require_mutating_auth)])
 def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     """Audit the files touched by a unified diff.
 
@@ -1907,12 +1881,9 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     })
 
 
-app.router.routes.extend(api_evidence.router.routes)
-
-
 # ── Repo status + raw diff endpoints ─────────────────────────────────────────
 
-@app.get("/audit/repos/status")
+@router.get("/audit/repos/status")
 def repos_status() -> JSONResponse:
     """Return live status for every enabled repo.
 
@@ -2011,7 +1982,7 @@ class _RawDiffRequest(BaseModel):
     compare_branch: str
 
 
-@app.post("/audit/git/diff", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/git/diff", dependencies=[Depends(_require_mutating_auth)])
 def git_raw_diff(request: _RawDiffRequest) -> JSONResponse:
     """Return the raw unified diff for *repo* between *compare_branch* and HEAD.
 
@@ -2152,7 +2123,7 @@ def _push_args(branch: str, remote: str) -> tuple[str, str]:
     return branch, remote
 
 
-@app.post("/audit/git/branch", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/git/branch", dependencies=[Depends(_require_mutating_auth)])
 def git_create_branch(request: _GitBranchRequest) -> JSONResponse:
     """Create (and check out) a ``repair/<slug>`` branch for *repo*.
 
@@ -2190,7 +2161,7 @@ def git_create_branch(request: _GitBranchRequest) -> JSONResponse:
     })
 
 
-@app.post("/audit/git/commit", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/git/commit", dependencies=[Depends(_require_mutating_auth)])
 def git_commit(request: _GitCommitRequest) -> JSONResponse:
     """Stage the repair-touched files and commit them to the current branch.
 
@@ -2233,7 +2204,7 @@ def git_commit(request: _GitCommitRequest) -> JSONResponse:
     })
 
 
-@app.post("/audit/git/push", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/git/push", dependencies=[Depends(_require_mutating_auth)])
 def git_push(request: _GitPushRequest) -> JSONResponse:
     """Push *branch* (default: current branch) to *remote*.
 
@@ -2283,7 +2254,7 @@ def git_push(request: _GitPushRequest) -> JSONResponse:
     })
 
 
-@app.get("/reports/mithrandir/LATEST.json")
+@router.get("/reports/mithrandir/LATEST.json")
 def mithrandir_latest_json() -> JSONResponse:
     """Serve the latest rest-session status for mithrandir (atomic on-disk publish)."""
     from conductor.publish import mithrandir_dir
@@ -2298,7 +2269,7 @@ def mithrandir_latest_json() -> JSONResponse:
     return JSONResponse(data)
 
 
-@app.get("/reports/mithrandir/LATEST.md", response_class=PlainTextResponse)
+@router.get("/reports/mithrandir/LATEST.md", response_class=PlainTextResponse)
 def mithrandir_latest_md() -> str:
     """Serve the TTS-safe companion briefing for Holly."""
     from conductor.publish import mithrandir_dir
@@ -2309,7 +2280,7 @@ def mithrandir_latest_md() -> str:
     return path.read_text(encoding="utf-8")
 
 
-@app.get("/audit/packs")
+@router.get("/audit/packs")
 def list_agent_packs(
     repo: str = Query(default=""),
     severity: str = Query(default=""),
@@ -2364,7 +2335,7 @@ def list_agent_packs(
     })
 
 
-@app.get("/audit/packs/board.json")
+@router.get("/audit/packs/board.json")
 def get_packs_board_json(
     repo: str = Query(default=""),
     layer: str = Query(default="", description="world_model | specialist"),
@@ -2381,17 +2352,14 @@ def get_packs_board_json(
                                     severity=severity, q=q, cls=cls, per_column=per_column))
 
 
-@app.get("/audit/house-rules", response_class=PlainTextResponse)
+@router.get("/audit/house-rules", response_class=PlainTextResponse)
 def get_house_rules() -> PlainTextResponse:
     """How an agent takes work to a merged PR without being prompted at each step. Read-only, no auth."""
     return PlainTextResponse((Path(__file__).parent / "house_rules.md").read_text(encoding="utf-8"),
                              media_type="text/markdown; charset=utf-8")
 
 
-app.router.routes.extend(api_prs.router.routes)
-
-
-@app.post("/audit/cleanup/{bot}/run", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/cleanup/{bot}/run", dependencies=[Depends(_require_mutating_auth)])
 def post_cleanup_run(bot: str) -> JSONResponse:
     """Ask for *bot*'s next pass to skip its retry wait (``pr_scanner.request``). The host's timer starts the pass, so
     this starts nothing itself, and the bot's switch, the caps, the leases and each PR's attempts hold. 404 for an
@@ -2406,7 +2374,7 @@ def post_cleanup_run(bot: str) -> JSONResponse:
     return JSONResponse({"requested": bot, **row, "next_pass": "within 5 minutes, when its timer is installed"})
 
 
-@app.get("/audit/agent-flow", response_class=PlainTextResponse)
+@router.get("/audit/agent-flow", response_class=PlainTextResponse)
 def get_agent_flow(repo: str = Query(..., min_length=1, max_length=200)) -> PlainTextResponse:
     """The pack flow for one scanned repo (markdown): what each suite repo's committed stub fetches, so the flow
     changes here, in one commit, not in a PR per repo. 404 for a repo not enabled in the ecosystem config, so a
@@ -2419,7 +2387,7 @@ def get_agent_flow(repo: str = Query(..., min_length=1, max_length=200)) -> Plai
     return PlainTextResponse(render_flow(repo), media_type="text/markdown; charset=utf-8")
 
 
-@app.get("/audit/watchdog.json")
+@router.get("/audit/watchdog.json")
 def get_watchdog(detail: bool = Depends(person)) -> JSONResponse:
     """The last ``ai-audit watchdog`` run (#364), as the host timer wrote it. Read-only, no auth; the agent box's
     failing check is named in full only to a person's credential."""
@@ -2436,7 +2404,7 @@ class _CircuitClear(BaseModel):
     reason: str = Field(default="", max_length=300)
 
 
-@app.get("/audit/validate/circuits.json")
+@router.get("/audit/validate/circuits.json")
 def get_validate_circuits() -> JSONResponse:
     """The timeout circuit (``auditor/validate_circuit.py``): each (repo, base commit) with timed-out validate_patch
     runs counted, and which are open (refused at once). Read-only, no auth."""
@@ -2448,7 +2416,7 @@ def get_validate_circuits() -> JSONResponse:
                                                                                        if not r.get("opened_at")]})
 
 
-@app.post("/audit/validate/circuits/clear", dependencies=[Depends(_require_person_auth)])
+@router.post("/audit/validate/circuits/clear", dependencies=[Depends(_require_person_auth)])
 def post_validate_circuit_clear(body: _CircuitClear) -> JSONResponse:
     """A person closes a repo's timeout circuits (every base commit) after fixing the slow suite or raising
     ``validate.test_timeout_s``. A person only: no agent token (admin included) reopens validation it timed out. Same as
@@ -2461,10 +2429,7 @@ def post_validate_circuit_clear(body: _CircuitClear) -> JSONResponse:
     return JSONResponse({"repo": body.repo.strip(), "cleared": cleared, "reason": body.reason.strip()})
 
 
-app.router.routes.extend(api_merge.router.routes)
-
-
-@app.get("/audit/pr-summary")
+@router.get("/audit/pr-summary")
 def get_pr_summary(
     packs: str = Query(..., min_length=1, description="comma-separated pack ids the change fixes"),
     evidence: str = Query(default="", description="evidence kind validate_patch reported"),
@@ -2516,7 +2481,7 @@ class IssueBodyRequest(BaseModel):
     references: list[_SchemaItem] = Field(default_factory=list, max_length=50)
 
 
-@app.post("/audit/pr-body", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/pr-body", dependencies=[Depends(_require_mutating_auth)])
 def post_pr_body(req: PrBodyRequest) -> JSONResponse:
     """Render a v1 structured PR body with at-a-glance status card and derived labels (#1458)."""
     from auditor import github_schema, trailers
@@ -2552,7 +2517,7 @@ def post_pr_body(req: PrBodyRequest) -> JSONResponse:
     })
 
 
-@app.post("/audit/issue-body", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/issue-body", dependencies=[Depends(_require_mutating_auth)])
 def post_issue_body(req: IssueBodyRequest) -> JSONResponse:
     """Render a v1 structured GitHub issue body (#1458)."""
     from auditor import github_schema
@@ -2576,7 +2541,7 @@ def post_issue_body(req: IssueBodyRequest) -> JSONResponse:
     })
 
 
-@app.get("/audit/packs/bundle")
+@router.get("/audit/packs/bundle")
 def get_agent_pack_bundle(
     repo: str = Query(..., min_length=1, description="Target repo name (e.g. argus-cortex)"),
     token_budget: int = Query(
@@ -2616,9 +2581,6 @@ def get_agent_pack_bundle(
     return JSONResponse(bundle)
 
 
-app.router.routes.extend(api_packs.router.routes)
-
-
 class _PackFeedbackRequest(BaseModel):
     category: FeedbackCategory  # auditor/pack_feedback.py: one list for the route, MCP and the hand-off
     message: str = Field(..., min_length=10, max_length=2000)
@@ -2634,7 +2596,7 @@ class _PackFeedbackRequest(BaseModel):
                                         "to name. For a repo scanned here, move the pack instead")
 
 
-@app.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
 def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONResponse:
     """Record why an agent couldn't fix a pack (#242). Never changes the pack's status or any gate."""
     from auditor import pack_feedback
@@ -2657,7 +2619,7 @@ def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONRespo
     return JSONResponse({**entry, "count": len(pack_feedback.for_pack(_output_dir(), pack_id))})
 
 
-@app.get("/audit/feedback.json")
+@router.get("/audit/feedback.json")
 def get_pack_feedback_json(limit: int = Query(default=100, ge=1, le=1000)) -> JSONResponse:
     """Agent feedback across packs (#242): counts by category and pack, latest entries first."""
     from auditor import pack_feedback
@@ -2665,7 +2627,7 @@ def get_pack_feedback_json(limit: int = Query(default=100, ge=1, le=1000)) -> JS
     return JSONResponse(pack_feedback.summary(_output_dir(), limit=limit))
 
 
-@app.get("/audit/feedback/patterns")
+@router.get("/audit/feedback/patterns")
 def get_pack_feedback_patterns() -> JSONResponse:
     """What agents' feedback says again and again: scanner rules they keep calling wrong, and what stops them."""
     from auditor import pack_feedback
@@ -2673,7 +2635,7 @@ def get_pack_feedback_patterns() -> JSONResponse:
     return JSONResponse(pack_feedback.patterns(_output_dir()))
 
 
-@app.get("/audit/packs/{pack_id}")
+@router.get("/audit/packs/{pack_id}")
 def get_agent_pack(pack_id: str) -> JSONResponse:
     """Return the full agent coding pack for *pack_id*."""
     from auditor.agent_pack import load_pack
@@ -2684,7 +2646,7 @@ def get_agent_pack(pack_id: str) -> JSONResponse:
     return JSONResponse(data)
 
 
-@app.get("/audit/area-recurrence.json")
+@router.get("/audit/area-recurrence.json")
 def get_area_recurrence_json(repo: str = Query("", max_length=200)) -> JSONResponse:
     """Area recurrence (#336): active packs with a close, earlier-resolved pack in the same file, plus the gate
     (the rule's precision on the hand labels). Evidence only."""
@@ -2702,7 +2664,7 @@ def get_area_recurrence_json(repo: str = Query("", max_length=200)) -> JSONRespo
     return JSONResponse(res | {"gate": g, "curve": area_recurrence.curve(_output_dir())})
 
 
-@app.get("/audit/packs/{pack_id}/brief", response_class=PlainTextResponse)
+@router.get("/audit/packs/{pack_id}/brief", response_class=PlainTextResponse)
 def get_agent_pack_brief(pack_id: str) -> PlainTextResponse:
     """Markdown brief for a coding agent (also written as ``.md`` beside the YAML)."""
     from auditor import pack_feedback
@@ -2731,7 +2693,7 @@ def _ingest_timeout_s() -> int:
         return 600
 
 
-@app.post("/audit/ingest", dependencies=[Depends(_require_mutating_auth)])
+@router.post("/audit/ingest", dependencies=[Depends(_require_mutating_auth)])
 def trigger_ingest() -> JSONResponse:
     """Push the latest audit briefings to the RAG ingest service (audit_docs collection)."""
     script = Path(__file__).resolve().parents[1] / "scripts" / "ingest_ecosystem_to_rag.py"
