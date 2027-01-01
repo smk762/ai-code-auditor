@@ -779,3 +779,18 @@ def test_config_path_refuses_traversal_and_escaping_symlinks_in_active_profile(
         profile.config_path("../outside.yaml")
     with pytest.raises(PathRefused):
         profile.config_path("escaped.yaml")
+
+
+@pytest.mark.parametrize(("duration", "expected"), [("2.05h", 123), ("4.1h", 246), ("1.5h", 90)])
+def test_busy_windows_rounds_fractional_hours_without_float_truncation(
+    tmp_path: Path, duration: str, expected: int
+) -> None:
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    (cfg / "gpu_lease.yaml").write_text(
+        f'windows:\n  - name: w\n    start: "02:00"\n    duration: "{duration}"\n',
+        encoding="utf-8",
+    )
+    windows = [w for w in profile.busy_windows(tmp_path) if w.name == "GPU lease window w"]
+    assert len(windows) == 1
+    assert windows[0].end - windows[0].start == expected

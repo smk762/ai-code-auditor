@@ -432,10 +432,13 @@ class Busy:
 
 def _minutes(duration: Any) -> int:
     """A lease window's length in minutes: ``5h``, ``90m``, ``1h30m`` or ``1.5h``, as argus-iris writes them."""
+    from decimal import ROUND_HALF_UP, Decimal
+
     m = re.fullmatch(r"\s*(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+)m)?\s*", str(duration))
     if not m or not (m.group(1) or m.group(2)):
         raise ProfileError(f"config/gpu_lease.yaml: duration {duration!r} is not like 5h, 90m or 1h30m")
-    return int(float(m.group(1) or 0) * 60) + int(m.group(2) or 0)
+    hours = Decimal(m.group(1) or 0) * 60
+    return int(hours.quantize(Decimal("1"), rounding=ROUND_HALF_UP)) + int(m.group(2) or 0)
 
 
 def _hhmm(s: str) -> int:
