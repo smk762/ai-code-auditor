@@ -184,12 +184,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, api_hooks, api_tokens, governance_surfaces, limits, mcp_server, providers
+from auditor import action_log, api_harm, api_hooks, api_tokens, governance_surfaces, limits, mcp_server, providers
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.handoff import HandoffMany, HandoffPart
 from auditor.api_models.labelling import (
-    SavedGoldLabel, SavedHarmLabel, SavedIntroducedLabel, SavedPackLabel, SavedPairLabel, SavedRelabel)
+    SavedGoldLabel, SavedIntroducedLabel, SavedPackLabel, SavedPairLabel, SavedRelabel)
 from auditor.api_models.packs import StatusSaved
 from auditor.api_models.review import (
     LandingHoldAnswer,
@@ -1645,28 +1645,7 @@ def post_recurrence_label(body: _PairLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
 
 
-class _HarmLabel(BaseModel):
-    id: str = Field(min_length=3, max_length=600)
-    label: str = Field(max_length=40)
-    note: str = Field(default="", max_length=500)
-    fix: str = Field(default="", max_length=64)  # the PR's commit the label is about, when it is one of several
-
-
-@app.post("/audit/trust/harm-labels", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
-          responses=answers(SavedHarmLabel))
-def post_harm_label(body: _HarmLabel) -> JSONResponse:
-    """Append one harm label to ``harm_labels.jsonl``. The next ranks refresh reads it (``autonomy.refresh``)."""
-    from auditor import harm_context, harm_labels
-
-    by = action_log.caller() or "person"
-    try:
-        out = _output_dir()
-        fix = harm_context.full_fix(harm_labels.candidates(out), body.id, body.fix, out)
-        return JSONResponse(harm_labels.add(body.id, body.label, by=by, note=body.note, fix=fix, output_dir=out))
-    except ValueError as exc:  # LabelError, or a fix that isn't the PR's
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except OSError as exc:
-        raise HTTPException(status_code=503, detail=f"can't write the harm labels: {exc}") from exc
+app.router.routes.extend(api_harm.router.routes)
 
 
 class _IntroducedLabel(BaseModel):
