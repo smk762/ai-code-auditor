@@ -236,6 +236,16 @@ def test_a_finding_knows_its_wording_in_the_run_before_and_that_it_is_gone(clien
     assert _get(client, "/audit/findings/7/detail.json")["previous"] is None  # run-2 didn't scan harbour
 
 
+def test_runs_that_skipped_the_repo_never_hide_the_ones_that_scanned_it(client: TestClient, runs: Path, memdb) -> None:
+    skipped = ui_runs.BASELINE_LOOKBACK + 1
+    with memdb() as s:
+        for n in range(skipped):
+            _run(s, f"between-{n}", 47 - n / 100, ("harbour",))
+            _run(s, f"after-{n}", 23 - n / 100, ("harbour",))
+    assert _get(client, "/audit/findings/6/detail.json")["previous"]["run_id"] == "run-2"
+    assert _get(client, "/audit/findings/3/detail.json")["newest"]["run_id"] == "run-3"
+
+
 def test_a_run_that_didnt_review_the_file_says_so(client: TestClient, runs: Path, memdb) -> None:
     assert _get(client, "/audit/findings/3/detail.json")["newest"]["unreviewed"] is False
     with memdb() as s:

@@ -207,12 +207,14 @@ def judge_outside(output_dir: str | Path, *, model: str, labelled_only: bool = T
     preds: dict[str, str] = {}
     reasons: dict[str, str] = {}
     failed, cost = 0, 0.0
-    for it in sendable:
+    sent = len(sendable)
+    for i, it in enumerate(sendable):
         try:
             text = client.complete(SYSTEM, pair_prompt(it), note=f"recurrence_judge:{PROMPT_VERSION}",
                                    max_tokens=MAX_TOKENS)
             cost += float((getattr(client, "last", None) or {}).get("cost") or 0.0)
         except BudgetExceeded:
+            sent = i
             break
         except Exception:  # one failed call is a missing answer, not a failed run
             logger.warning("%s: no answer for %s", model, it["pair_id"], exc_info=True)
@@ -222,7 +224,10 @@ def judge_outside(output_dir: str | Path, *, model: str, labelled_only: bool = T
             failed += 1
             continue
         preds[it["pair_id"]], reasons[it["pair_id"]] = lab, why
-    return base | {"cost_usd": round(cost, 4), "failed": failed, "preds": preds, "reasons": reasons}
+    res = base | {"cost_usd": round(cost, 4), "failed": failed, "preds": preds, "reasons": reasons}
+    if sent < len(sendable):  # out of budget: the pairs never sent aren't in scope, so they aren't scored as misses
+        res |= {"scope": base["scope"][:sent], "unattempted": len(sendable) - sent}
+    return res
 
 
 PREDS_FILE = f"preds-{PROMPT_VERSION}.json"

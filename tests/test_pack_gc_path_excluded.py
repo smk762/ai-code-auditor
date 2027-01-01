@@ -88,3 +88,13 @@ def test_path_excludes_come_from_the_ecosystem_config(tmp_path, monkeypatch):
                    "  - name: y\n    path: /m/y\n")
     assert pack_gc.path_excludes(cfg) == {"x": FIXTURES}
     assert pack_gc.path_excludes(tmp_path / "missing.yaml") == {}
+
+
+def test_path_excludes_ignores_disabled_repos(monkeypatch):
+    from auditor.config import EcosystemConfig, RepoConfig
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda path: EcosystemConfig(repos=[
+        RepoConfig("x", "/m/x", exclude=FIXTURES),
+        RepoConfig("off", "/m/off", enabled=False, exclude=("private/**",)),
+    ]))
+    assert pack_gc.path_excludes("ignored.yaml") == {"x": FIXTURES}

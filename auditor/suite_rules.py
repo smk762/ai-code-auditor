@@ -72,6 +72,17 @@ def catalogue_dir(mirrors_path: str | Path | None = None, *,
 
 
 def export_catalogue(mirror: Path, cache: Path) -> Path | None:
+    """The mirror's catalogue in *cache*, or None. A git that hangs or can't be started is recorded as a failed
+    export, never raised: some callers ask for the catalogue outside any try."""
+    try:
+        return _export_catalogue(mirror, cache)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("suite rules export from %s failed: %s", mirror, exc)
+        record_failure(TOOL, "catalogue export failed", str(exc))
+        return None
+
+
+def _export_catalogue(mirror: Path, cache: Path) -> Path | None:
     def git(*args: str, **kw: Any) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *args], cwd=mirror, capture_output=True, timeout=60, check=False, **kw)
 
@@ -108,6 +119,8 @@ def export_catalogue(mirror: Path, cache: Path) -> Path | None:
         logger.warning("suite rules export of %s failed: %s", tree[:16], exc)
         record_failure(TOOL, "catalogue export failed", str(exc))
         return None
+    if dest.is_dir() and not (dest / "suite-rules" / "check.py").is_file():
+        shutil.rmtree(dest, ignore_errors=True)  # a half-removed export: it would block the rename on every run
     try:
         tmp.rename(dest)
     except OSError:  # another process exported the same tree first
@@ -305,7 +318,7 @@ def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None 
             continue
         try:
             line = int(h.get("line") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # OverflowError: JSON's Infinity
             line = 0
         cls = str(m.get("class") or "")
         sev = str(m.get("severity") or "MEDIUM").upper()

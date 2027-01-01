@@ -615,6 +615,20 @@ def test_a_model_priced_at_zero_is_the_cheapest_not_the_dearest(monkeypatch) -> 
     assert ("local-free", SONNET) in pairs and not any(d == "local-free" for _c, d in pairs), pairs
 
 
+def test_p90_of_ten_sizes_is_the_ninth_not_the_largest() -> None:
+    """pack-ai-code-auditor-f62c2f63f1: int(0.9 * n) indexed one past the 90th percentile, so with ten sizes the
+    reported p90 was the largest one."""
+    work = []
+    for n in range(1, 11):
+        w = Work(kind="session", id=f"s{n}", at=NOW, agent="a", model=OPUS, tier="LOW", repo="r", pack_id="p",
+                 bucket="shipped", cause=None, billing="api", usd=1.0, cost_basis="ledger")
+        w.added = n
+        w.size_band = "<20"
+        work.append(w)
+    (row,) = cost_efficiency.size_by_tier(work)
+    assert (row["sized"], row["p90_added"]) == (10, 9)
+
+
 def test_comparables_counts_a_bucketless_or_tierless_session_once_per_key() -> None:
     """pack-ai-code-auditor-468df4000e: (model, tier, None) and (model, None, None) collapse into one key when the
     session has no bucket or tier; its cost goes in once, not two or three times."""

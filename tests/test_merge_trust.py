@@ -413,6 +413,19 @@ def test_the_class_is_the_validated_packs_not_the_callers(client, tmp_path: Path
     assert body["sensitive"] and "security class injection" in body["reason"] and body["may_merge"] is False, body
 
 
+@pytest.mark.parametrize("recorded", [("", "ssrf"), ("ssrf", ""), ("style", "ssrf"), ("ssrf", "style")])
+def test_a_class_any_run_on_the_diff_gave_the_pack_counts(client, tmp_path: Path, merge_ceiling, monkeypatch,
+                                                          recorded: tuple[str, str]) -> None:
+    # a pack validated before it had its class, then again on the same diff: the first run's answer hid the second's
+    _pr(monkeypatch)
+    for cls in recorded:
+        _validated(tmp_path, cls=cls)
+    _state(tmp_path, CC)
+    body = _ask(client)
+    assert body["sensitive"] and "security class ssrf" in body["reason"] and body["may_merge"] is False, body
+    assert body["derived"]["classes"] == sorted({*recorded} - {""})
+
+
 def test_a_github_failure_fails_closed(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
     _validated(tmp_path)
     _state(tmp_path, CC)
@@ -465,11 +478,18 @@ def test_the_tier_is_the_highest_of_the_validated_packs(client, tmp_path: Path, 
     _validated(tmp_path)
     body = _ask(client)
     assert (body["unit"], body["may_merge"]) == (f"{CC}/LOW", True), body
+    # every run on this diff counts: the MEDIUM pack is neither the first nor the last of the three
     pack("pack-demo-2", "MEDIUM")
+    pack("pack-demo-3", "LOW")
     assert merge_trust.record(tmp_path, repo="demo", patch=FIX, agent=CC, base_sha="0123456789abcdef",
-                              packs=[{"id": "pack-demo-2", "class": ""}])
+                              packs=[{"id": "pack-demo-2", "class": ""}, {"id": "pack-demo-3", "class": ""}])
     body = _ask(client)
     assert (body["unit"], body["may_merge"]) == (f"{CC}/MEDIUM", False), body
+    # a pack with no file to read its severity from
+    assert merge_trust.record(tmp_path, repo="demo", patch=FIX, agent=CC, base_sha="0123456789abcdef",
+                              packs=[{"id": "pack-demo-gone", "class": ""}])
+    body = _ask(client)
+    assert (body["unit"], body["may_merge"]) == (f"{CC}/HIGH", False), body
 
 
 def test_a_pr_merges_only_where_the_agent_may_merge_in_every_tier_present(client, tmp_path: Path, merge_ceiling,

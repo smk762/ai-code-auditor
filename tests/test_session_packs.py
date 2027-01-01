@@ -201,7 +201,7 @@ def test_the_conductors_unit_is_its_own_and_follows_its_model(monkeypatch: pytes
     (tmp_path / "out").mkdir(exist_ok=True)
     (tmp_path / "out" / "autonomy.json").write_text(json.dumps({"units": {
         "claude-code:claude-opus-5.5/HIGH": {"rank": "report", "reason": "pinned"},
-        "conductor:claude-opus-4-5/HIGH": {"rank": "report", "reason": "pinned"}}}))
+        "conductor:claude-opus-4.5/HIGH": {"rank": "report", "reason": "pinned"}}}))
     out = cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False,
                               ingest_rag=False)
     assert seen["draft"] is True and seen["agent"] == "conductor:claude-opus-5.5"
