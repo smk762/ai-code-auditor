@@ -164,13 +164,23 @@ def suite_token_command(var: str = "AUDIT_WORK_OPUS", files: tuple[str, ...] = (
 
 
 SUITE_TOKEN_COMMAND = suite_token_command()
+# The agent a write says it is (its listed agent id). Optional; when sent, the API refuses the write if the token is
+# another agent's (audit_api._refuse_other_agent), instead of crediting that agent.
+AGENT_HEADER = "X-Audit-Agent"
+# Without it an agent exported its token once and its next command, a fresh shell, was back on the one its settings set.
+# "Where you load": a pack-loop session already holds its own, and in the agent box has no suite file to load from.
+SAME_COMMAND = (
+    "A shell variable may not last: Claude Code runs each command in a fresh shell, back on the token its settings "
+    "set. So where you load your line, load it in the same command as every write, and inside every script and "
+    "background loop.")
 SUITE_TOKEN_STEP = (
     "Use the work token of the model you are running as. Say which model that is. " + LISTED_ONLY + " Then check "
     "the token you hold: every claim and validate_patch answer names the agent it credits (`attribution.agent`), which "
-    "must be your own tool and model. If AI_AUDIT_AGENT_TOKEN is empty or credits another model, load your model's "
+    "must be your own tool and model. If AI_AUDIT_AGENT_TOKEN is empty, refused (settings may hold a placeholder) or "
+    "credits another model, load your model's "
     "line from the Argus suite file (your own ~/.config/argus/suite.env first, then " + SUITE_FILE + "), reading only "
     "that one line and never printing it: `" + SUITE_TOKEN_COMMAND + "`, with AUDIT_WORK_OPUS replaced by your line ("
-    + SUITE_OTHER_NOTE + "). Don't source the whole file: it also holds the shared token and provider keys. "
+    + SUITE_OTHER_NOTE + "). " + SAME_COMMAND + " Don't source the whole file: it also holds the shared token and provider keys. "
     + TOKEN_ASK
 )
 
@@ -593,7 +603,8 @@ def rotate(sha_prefix: str, *, grace_hours: float | None = None, now: datetime |
         days = None
         created, expires = _when(old.get("created")), _when(old.get("expires"))
         if expires:
-            days = max(1.0, round((expires - created).total_seconds() / 86400, 3)) if created else 30.0
+            ran_for = (expires - created).total_seconds() / 86400 if created else 0.0
+            days = ran_for if ran_for > 0 else 30.0
         token, row = _new_row(str(old.get("agent") or ""), str(old.get("scope") or ""), expires_days=days,
                               label=label_of(old), note=str(old.get("note") or ""), now=now)
         row["rotated_from"] = str(old.get("sha256", ""))[:SHA_SHOWN]
@@ -726,8 +737,12 @@ def session_token(agent: str, *, now: datetime | None = None) -> str:
                 note=SESSION_NOTE)
     store[aid] = token
     p = session_store_path()
-    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    atomic_write_text(p, yaml.safe_dump({"sessions": store}, sort_keys=True), mode=0o600)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write_text(p, yaml.safe_dump({"sessions": store}, sort_keys=True), mode=0o600)
+    except OSError:  # not stored, so nobody would use it or know to revoke it
+        revoke(sha_prefix=digest(token), now=now, by="pack-loop")
+        raise
     return token
 
 

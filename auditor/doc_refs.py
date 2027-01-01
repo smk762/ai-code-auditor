@@ -113,6 +113,14 @@ class Ref:
         return {"doc": self.doc, "line": self.line, "kind": self.kind, "text": self.text}
 
 
+@dataclass(frozen=True)
+class _IgnoreRule:
+    pattern: str
+    negated: bool
+    anchored: bool
+    directory_only: bool
+
+
 def agent_docs(tree: Tree) -> list[str]:
     docs = [f for f in tree.files if not skipped(f) and (
         PurePosixPath(f).name in DOC_NAMES or f in _DOC_FILES
@@ -127,8 +135,11 @@ def _blank(m: re.Match[str]) -> str:
 
 
 def _clean(tok: str) -> str:
-    tok = tok.strip("\"'").rstrip(".,;:").removesuffix("()").rstrip(")")
-    return _LINE_SUFFIX_RE.sub("", tok)
+    """*tok* without its quotes, the punctuation after it, a closing bracket it doesn't open, and a call's ``()``."""
+    tok = tok.strip("\"'")
+    while tok and (tok[-1] in ".,;:" or (tok[-1] == ")" and tok.count(")") > tok.count("("))):
+        tok = tok[:-1]
+    return _LINE_SUFFIX_RE.sub("", tok.removesuffix("()"))
 
 
 def _pathish(tok: str) -> bool:
@@ -144,7 +155,7 @@ def _pathish(tok: str) -> bool:
 
 
 def _is_file_name(tok: str) -> bool:
-    return tok.rpartition(".")[2] in _EXTS
+    return "." in tok and tok.rpartition(".")[2] in _EXTS  # the word ``json`` names no file
 
 
 def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[Ref]:
@@ -167,7 +178,7 @@ def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[
         comment = code.lstrip().startswith("#")
         verb = next((t for t in toks if t not in ("$", "sudo")), "")
         for i, raw in enumerate(toks):
-            tok = _clean(raw)
+            tok = _clean(raw.rstrip(".,;:\"'"))  # the punctuation may come after the closing quote
             if tok in scripts:
                 # A command only where one starts: "# demo is installed by pip" names no subcommand.
                 starts = i == 0 or toks[i - 1] in _LEADS or "=" in toks[i - 1]
@@ -218,7 +229,7 @@ class Index:
         for f in tree.files:
             self.dirs.update(_parents(f))
         self.top = {f.split("/", 1)[0] for f in tree.files}
-        self._ignored: dict[str, list[str]] = {}  # directory ("" is the root) → its .gitignore's patterns
+        self._ignored: dict[str, list[_IgnoreRule]] = {}  # directory ("" is the root) → its .gitignore's patterns
         self._deleted: set[str] | None = None
         self._scripts: frozenset[str] | None = None
         self._grep: dict[str, bool] = {}
@@ -249,7 +260,7 @@ class Index:
         tail = "/" + path
         return path in self._deleted or any(f.endswith(tail) for f in self._deleted)
 
-    def _ignore_patterns(self, base: str) -> list[str]:
+    def _ignore_patterns(self, base: str) -> list[_IgnoreRule]:
         """The patterns of the ``.gitignore`` in directory *base* ("" is the root), in file order. A leading
         ``!`` is kept so :meth:`ignored` can re-include; comments and blank lines are not."""
         if base not in self._ignored:
@@ -258,15 +269,18 @@ class Index:
                 lines = self.tree.text(name).splitlines() if self.tree.has(name) else []
             except Unreadable:
                 lines = []
-            kept: list[str] = []
+            kept: list[_IgnoreRule] = []
             for raw in lines:
                 raw = raw.strip()
                 if not raw or raw.startswith("#"):
                     continue
                 neg = raw.startswith("!")
-                pat = (raw[1:] if neg else raw).strip().strip("/")
+                pattern = (raw[1:] if neg else raw).strip()
+                anchored = pattern.startswith("/") or "/" in pattern.rstrip("/")
+                directory_only = pattern.endswith("/")
+                pat = pattern.strip("/")
                 if pat:
-                    kept.append(f"!{pat}" if neg else pat)
+                    kept.append(_IgnoreRule(pat, neg, anchored, directory_only))
             self._ignored[base] = kept
         return self._ignored[base]
 
@@ -279,20 +293,20 @@ class Index:
         rules = [(depth, pat) for depth in range(len(parts))
                  for pat in self._ignore_patterns("/".join(parts[:depth]))]
 
-        def hits(pat: str, rel: list[str]) -> bool:
-            if "/" in pat:
-                return fnmatch.fnmatchcase("/".join(rel), pat)
-            return fnmatch.fnmatchcase(rel[-1], pat)
+        def hits(rule: _IgnoreRule, rel: list[str], n: int) -> bool:
+            if rule.directory_only and n == len(parts) and not path.endswith("/"):
+                return False
+            target = "/".join(rel) if rule.anchored else rel[-1]
+            return fnmatch.fnmatchcase(target, rule.pattern)
 
         def prefix_ignored(n: int) -> bool:
             """Whether ``parts[:n]`` is ignored by the rules that name it (the last matching one wins)."""
             out = False
-            for depth, raw in rules:
+            for depth, rule in rules:
                 if depth >= n:
                     continue
-                neg = raw.startswith("!")
-                if hits(raw[1:] if neg else raw, parts[depth:n]):
-                    out = not neg
+                if hits(rule, parts[depth:n], n):
+                    out = not rule.negated
             return out
 
         return any(prefix_ignored(n) for n in range(1, len(parts) + 1))

@@ -303,8 +303,8 @@ def _migrate():
 
 def test_the_migration_writes_the_stub_keeps_the_repos_prose_and_then_has_nothing_to_do() -> None:
     m = _migrate()
-    old = "# Mine\n\nKeep me.\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** the whole old flow\n" + pa.MARKER_END + "\n\n## After\nstay\n"
-    files, why = m.stub_files("argus-x", old, pa.MARKER_START + "\n1. **Bundle (one call):** old rule\n" + pa.MARKER_END)
+    old = "# Mine\n\nKeep me.\n\n" + _older(pa.render_agents_section("argus-x")).strip() + "\n\n## After\nstay\n"
+    files, why = m.stub_files("argus-x", old, _older(pa.render_rule("argus-x")))
     assert why == "" and set(files) == {"AGENTS.md", ".cursor/rules/agent-coding-packs.mdc"}
     assert files["AGENTS.md"].startswith("# Mine\n\nKeep me.\n") and files["AGENTS.md"].endswith("## After\nstay\n")
     for rel, text in files.items():
@@ -363,6 +363,18 @@ def test_a_refresh_leaves_a_line_the_repo_made_stricter_in_place(theirs: str, ou
         assert files == {} and "reworded" in why
 
 
+def test_a_refresh_leaves_a_block_that_keeps_a_whole_flow_line_among_the_repos_own_rules() -> None:
+    """One line of the pre-#667 flow marked the whole block as generated, so the repo's rules around it were lost."""
+    m = _migrate()
+    agents, rule = pa.render_agents_section("argus-x"), pa.render_rule("argus-x")
+    own = "1. **Bundle (one call):** only when the user asks.\n\nNever work a security pack here.\n"
+    for a, c in ((agents.replace(pa.MARKER_END, own + pa.MARKER_END), rule),
+                 (agents, rule.replace(pa.MARKER_END, own + pa.MARKER_END))):
+        assert own in a + c
+        files, why = m.stub_files("argus-x", a, c)
+        assert files == {} and "reworded" in why
+
+
 def test_a_refresh_knows_a_renamed_repos_stub_and_one_with_crlf_endings() -> None:
     m = _migrate()
     agents, rule = pa.render_agents_section("old-name"), pa.render_rule("old-name")
@@ -384,9 +396,10 @@ def test_the_migration_writes_from_the_clone_not_the_cached_raw_read(monkeypatch
     import subprocess
 
     m = _migrate()
-    stale = "# Old prose\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** old flow\n" + pa.MARKER_END + "\n"
-    fresh = "# Fresh prose, committed after the cache\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** old flow\n" + pa.MARKER_END + "\n"
-    rule = pa.MARKER_START + "\n1. **Bundle (one call):** old rule\n" + pa.MARKER_END + "\n"
+    block = _older(pa.render_agents_section("argus-x"))
+    stale = "# Old prose\n\n" + block
+    fresh = "# Fresh prose, committed after the cache\n\n" + block
+    rule = _older(pa.render_rule("argus-x"))
     monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
     monkeypatch.setattr(m.drift, "fetch_file", lambda _s, _b, rel: stale if rel == "AGENTS.md" else rule)
     monkeypatch.setattr(m, "_open_pr", lambda _s: "")
@@ -491,8 +504,9 @@ def test_the_migration_pushes_nothing_until_the_api_serves_the_flow(monkeypatch)
     monkeypatch.setattr(m, "_run_bounded", lambda *a, **k: pytest.fail(f"ran {a}"))
     assert "unset" in m.flow_served("argus-x", base="")
     monkeypatch.setattr(m, "flow_served", lambda _r: "https://api/audit/agent-flow?repo=argus-x does not serve")
-    out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=True)
-    assert out.startswith("argus-x: skipped (") and "does not serve" in out
+    for yes in (True, False):  # the dry run says the same: pack-ai-code-auditor-3a39b7d10a
+        out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=yes)
+        assert out.startswith("argus-x: skipped (") and "does not serve" in out
 
 
 def test_the_github_token_goes_to_the_api_only_and_never_through_a_redirect(monkeypatch) -> None:
@@ -663,6 +677,8 @@ def test_survey_waivers_require_human_review() -> None:
 
 def test_the_served_flow_says_to_encode_every_free_text_query_value() -> None:
     """pack-argus-safelight-5fe3801735: a question with "&" or "#" in it cut the query short."""
-    for para in pa.render_flow("argus-x").replace("\n   ", " ").split("\n\n"):
-        if re.search(r"[?&]q=<", para):
-            assert "URL-encode" in para, para[:200]
+    paras = pa.render_flow("argus-x").replace("\n   ", " ").split("\n\n")
+    templates = [para for para in paras if re.search(r"[?&]q=<", para)]
+    assert templates, "no ?q=<...> template found in the served flow: this test would check nothing"
+    for para in templates:
+        assert "URL-encode" in para, para[:200]

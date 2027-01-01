@@ -56,14 +56,15 @@ import statistics
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from auditor import check_runs, fsutil, landing_entries, pr_labels, server_merge
+from auditor import blast_radius, check_runs, fsutil, landing_entries, limits, pr_labels, server_merge
 from auditor.landing_entries import BLOCKING, NOT_BY_RANK, PARKED, UNPROVEN, Config, load_config, when
 from auditor.textio import read_text_lenient
 
@@ -160,7 +161,8 @@ class GitHubQueueHub(server_merge.GitHubMergeHub):
 
 def owned(codeowners: str, path: str) -> bool:
     """Whether CODEOWNERS text gives *path* an owner. The last matching rule decides, as on GitHub. A pattern of a
-    shape not read here (a wildcard, an unrooted directory) counts as a match: such a file isn't landed."""
+    shape not read here (a wildcard, an unrooted directory) errs towards an owner, so such a file isn't landed: with
+    owners it counts as a match, without any it clears one only where it is a name glob that surely matches."""
     hit = False
     for line in codeowners.splitlines():
         words = line.split("#", 1)[0].split()
@@ -168,7 +170,9 @@ def owned(codeowners: str, path: str) -> bool:
             continue
         pattern, owners = words[0], words[1:]
         if set(pattern) & set("*?[\\") or ("/" in pattern and not pattern.startswith("/")):
-            hit = bool(owners)
+            names_glob = not set(pattern) & set("/[\\")
+            if owners or (names_glob and any(fnmatchcase(part, pattern) for part in path.split("/"))):
+                hit = bool(owners)
         elif "/" not in pattern:
             hit = bool(owners) if pattern in path.split("/") else hit
         elif f"/{path}" == pattern or f"/{path}".startswith(pattern.rstrip("/") + "/"):
@@ -350,7 +354,8 @@ class _Pass:
     ``waiting`` (each the ``checks`` ``dev`` fails too and the ``approvals``, a head and its time, that wait for them)."""
 
     def __init__(self, repo: str, slug: str, st: dict[str, Any], *, cfg: Config, hub: Any, notify: Callable[..., None],
-                 save: Callable[[], None], out: Path, now: datetime, sleep: Callable[[float], None]) -> None:
+                 save: Callable[[], None], out: Path, now: datetime, sleep: Callable[[float], None],
+                 mirror_dirs: Mapping[str, Path] | None = None) -> None:
         self.repo, self.slug, self.st, self.cfg, self.hub = repo, slug, st, cfg, hub
         self.notify, self.save, self.out, self.now, self.sleep = notify, save, out, now, sleep
         self.began = time.monotonic()
@@ -358,6 +363,9 @@ class _Pass:
         self.was_read = False
         self.prs: dict[int, _Pr] = {}
         self.owners = ""  # CODEOWNERS, as :meth:`read` read it
+        self._br = blast_radius.BlastRadiusTracker(
+            out, mirror_dirs=mirror_dirs, hub_importers=limits.blast_radius_hub_importers()
+        )
 
     def at(self) -> datetime:
         """The time now. *now* is when the pass began: a pass can last minutes, and a grant may end during it."""
@@ -567,11 +575,13 @@ class _Pass:
         work, sha = BUILD_BRANCH + bid, tip
         members: list[dict[str, Any]] = []
         files: set[str] = set()
+        batch_br = blast_radius.BlastRadius.empty(self.repo)
         refused = False
         self.hub.create_branch(self.slug, work, tip)
         try:
             for p in prs:
-                if p.by_rank and files & p.files:
+                p_br = self._br.for_file_lines(self.repo, {f: () for f in p.files})
+                if p.by_rank and (files & p.files or (members and blast_radius.overlaps_open_pr(p_br, batch_br))):
                     continue  # a later batch's: it is compared again with the dev this one makes
                 try:
                     merged = self.hub.merge_into(self.slug, work, p.head, f"Test #{p.number} for landing")
@@ -589,6 +599,7 @@ class _Pass:
                     sha = merged
                     members.append(p.row())
                     files |= p.files
+                    batch_br = batch_br.union(p_br)
                 elif not members:  # else a PR before it holds it: once that one lands, GitHub closes this one
                     self.leave(p, "empty", "dev already has everything in it")
             if members:
@@ -721,7 +732,8 @@ def _new() -> dict[str, Any]:
 
 
 def _repo(repo: str, state: dict[str, Any], *, cfg: Config, hub: Any, notify: Callable[..., None], save: Callable[[], None],
-          out: Path, now: datetime, sleep: Callable[[float], None]) -> dict[str, Any]:
+          out: Path, now: datetime, sleep: Callable[[float], None],
+          mirror_dirs: Mapping[str, Path] | None = None) -> dict[str, Any]:
     from auditor import suspension
 
     if held := suspension.covering(repo=repo, output_dir=out):
@@ -735,7 +747,8 @@ def _repo(repo: str, state: dict[str, Any], *, cfg: Config, hub: Any, notify: Ca
             return {"failed": "; ".join(o.reasons)}
         hub = GitHubQueueHub(token)
     st = state[repo] = {**_new(), **state.get(repo, {})}  # one saved by an older version may lack a key
-    step = _Pass(repo, slug, st, cfg=cfg, hub=hub, notify=notify, save=save, out=out, now=now, sleep=sleep)
+    step = _Pass(repo, slug, st, cfg=cfg, hub=hub, notify=notify, save=save, out=out, now=now, sleep=sleep,
+                 mirror_dirs=mirror_dirs)
     for _ in range(STEPS):
         if not step.step():
             break
@@ -748,7 +761,8 @@ def _repo(repo: str, state: dict[str, Any], *, cfg: Config, hub: Any, notify: Ca
 
 def run(output_dir: str | Path | None = None, *, cfg: Config | None = None, hub: Any = None,
         notify: Callable[..., None] = _tell, now: datetime | None = None,
-        sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+        sleep: Callable[[float], None] = time.sleep,
+        mirror_dirs: Mapping[str, Path] | None = None) -> dict[str, Any]:
     """One pass over every repo of the config. Only one runs at a time. A repo that fails is reported and left as it
     was: nothing lands on an answer that couldn't be read."""
     from auditor import profile
@@ -773,7 +787,7 @@ def run(output_dir: str | Path | None = None, *, cfg: Config | None = None, hub:
         for repo in cfg.repos:
             try:
                 repos[repo] = _repo(repo, state, cfg=cfg, hub=hub, notify=notify, save=save, out=out, sleep=sleep,
-                                    now=now + timedelta(seconds=time.monotonic() - began))
+                                    now=now + timedelta(seconds=time.monotonic() - began), mirror_dirs=mirror_dirs)
             except Exception as exc:  # the next pass starts from the state saved last
                 logger.exception("landing queue: %s", repo)
                 repos[repo] = {"failed": type(exc).__name__}

@@ -158,6 +158,9 @@ def cited_code(reader: RepoReader, findings: list[dict[str, Any]]) -> str:
 def judge_task(client: Any, task: WorkerTask, by_arm: dict[str, list[dict[str, Any]]], seed: int) -> dict[str, Any]:
     import model_eval
 
+    if not all(arm in by_arm for arm in stats.ARMS):
+        return {"labels": {}, "judgement": {"findings": [], "missed_issues": []}, "cost": 0.0, "skipped": True}
+
     labelled: list[dict[str, Any]] = []
     owners: list[tuple[str, int]] = []
     for arm in stats.ARMS:
@@ -319,7 +322,7 @@ def run(args: argparse.Namespace, tasks: list[WorkerTask], db: Path) -> int:
 
     jobs = [(t, arm) for t in tasks for arm in stats.ARMS]
     with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
-        rows = [r for r in ex.map(guarded, jobs) if r["status"] != "SKIPPED"]
+        rows = list(ex.map(guarded, jobs))
     # each arm's cost from the ledger rows it wrote (single-shot calls return no usage of their own)
     from auditor.spend_ledger import get_ledger
 
@@ -327,7 +330,10 @@ def run(args: argparse.Namespace, tasks: list[WorkerTask], db: Path) -> int:
     for _ts, _lane, _model, note, *_rest, usd in get_ledger().rows_since(since):
         cost_by_note[note] = cost_by_note.get(note, 0.0) + float(usd)
     for r in rows:
-        r["cost_usd"] = round(cost_by_note.get(f"{NOTE}:{run_id}:{r['arm']}:{r['task_id']}", 0.0), 6)
+        if r.get("status") != "SKIPPED":
+            r["cost_usd"] = round(cost_by_note.get(f"{NOTE}:{run_id}:{r['arm']}:{r['task_id']}", 0.0), 6)
+        else:
+            r["cost_usd"] = 0.0
     with (out / "raw.jsonl").open("w") as fh:
         for r in rows:
             fh.write(json.dumps(r, default=str) + "\n")
@@ -340,6 +346,8 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
     """Judge every task's pooled findings, then write ``judgements.jsonl`` and ``summary.json``."""
     by_task: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for r in rows:
+        if r.get("status") == "SKIPPED":
+            continue
         by_task.setdefault(r["task_id"], {})[r["arm"]] = list(r.get("findings") or [])
     task_of = {t.id: t for t in tasks}
     judgements: dict[str, dict[str, Any]] = {}

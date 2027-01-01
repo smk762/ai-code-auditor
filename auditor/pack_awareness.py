@@ -90,8 +90,8 @@ def _body(repo: str, api_base: str) -> str:
     base = _checked_api_base(api_base)
     return f"""Do not wait for a pasted brief — fetch the audit packs for `{repo}` yourself.
 
-The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (Claude Code sets it,
-beside your agent token) or else the Argus suite file `~/.config/argus/suite.env` or `/etc/argus/suite.env` (`python -m argus_cortex.settings`
+The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (Claude Code sets it)
+or else the Argus suite file `~/.config/argus/suite.env` or `/etc/argus/suite.env` (`python -m argus_cortex.settings`
 says which file is in use and what it sets, never a value). It is not kept in this repo's `.env`.
 The suite file is read only by one named line, with `sed`: here
 `sed -n 's/^AI_AUDIT_PUBLIC_BASE_URL=//p' {agent_tokens.USER_SUITE_FILE} {agent_tokens.SUITE_FILE} | head -n 1`, and your
@@ -108,10 +108,12 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
    `POST {base}/audit/packs/<id>/status` `{{"status":"claimed"}}`
    (send `X-API-Token: $AI_AUDIT_AGENT_TOKEN`, your own agent token, from your environment; the shared
    people-and-CLI token is not for agents. It must be the token of the model you are running as: the answer's
-   `attribution.agent` names who is credited. If it is empty or credits another model, read only your model's
+   `attribution.agent` names who is credited. If it is empty, refused or credits another model, read only your model's
    line from the Argus suite file (your own first, then `/etc/argus/suite.env`), with `AUDIT_WORK_OPUS` replaced by
    the line the list above gives your model: `{agent_tokens.SUITE_TOKEN_COMMAND}`;
-   never print it or source the whole file. {agent_tokens.TOKEN_ASK}
+   never print it or source the whole file. {agent_tokens.SAME_COMMAND} With every write also send
+   `{agent_tokens.AGENT_HEADER}: <your listed agent id>`: the API refuses the write when the token is another agent's.
+   {agent_tokens.TOKEN_ASK}
    Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
    HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{{"pack_id":"<id>","mode":"review"}}`),
@@ -277,7 +279,7 @@ def render_issue_form() -> str:
         "    id: pack",
         "    attributes:",
         "      label: Pack id",
-        f"      description: {q('The pack-<repo>-<hash> id from /ui/packs, if the auditor already has one')}",
+        f"      description: {q('The `pack-<repo>-<hash>` id from /ui/packs, if the auditor already has one')}",
         "      placeholder: pack-",
         "  - type: input",
         "    id: location",

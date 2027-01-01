@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`validation-in-progress`:** while `validate_patch` runs on a PR that lacks evidence, the PR carries this blue label and is a
+  draft. When the run ends its evidence labels are worked out again, it is made ready if it was ready before, and the label
+  comes off. Its other labels stay. Off with `AI_AUDIT_VALIDATION_LABEL=0`.
+- **A write can say which agent makes it (`X-Audit-Agent`):** the API refuses it when the token is another agent's, instead
+  of crediting that agent. The hand-offs send it, and tell agents to load their token in the same command as every write.
 - **PRs merged on an agent's rank go through the landing queue (#2660):** where the queue takes a repo's PRs (`by_rank` in
   `config/landing_queue.yaml`, on for this repo), `POST /audit/autonomy/merge` no longer merges a PR that meets every
   condition: it answers 202 with `outcome: queued`, and the queue tests the PR with the others on current `dev`, asks the
@@ -28,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`validate_patch` no longer runs a Bombadil package's browser test (#3084):** it drives the real app in Chrome, which
+  the validator doesn't have, so every patch to such a folder failed. Its `.js` files get a syntax check and the patch's
+  other tests decide; a `.ts` or JSON file there with no other check still can't pass. An npm check that fails on `dev` too
+  is now discounted when its output names a file outside the npm project.
+- **The evidence sweeper no longer passes old PRs over:** it took 5 PRs a night, newest first, so a PR could wait on
+  stale evidence for good. It now takes the PRs no person holds first, then the longest-waiting, up to 15 a night
+  (`nightly.awaiting_evidence_prs`), and starts none after 90 minutes (`nightly.awaiting_evidence_minutes`) or
+  6.5 hours into the night's run, which is stopped at 8. Its result says how many it did not reach.
+- **Landing queue:** a CODEOWNERS line with no owner no longer clears the owner of a file it does not match.
 - **PR intel:** a PR with more than 50 checks was read only up to the 50th, so a failing one past it was missed. It now
   reads 100, and past that goes by the state GitHub gives the whole commit.
 - **A failed `ai-audit repair` run now exits non-zero:** an error event, a stream that ends without a final result, or an
@@ -325,8 +339,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now starts at 00:45 (was 01:30), which gives the loop 45 more minutes.
 - **merge_bot:** asks the server every 5 minutes to merge the green pack-loop PRs whose agent may merge them, by rank
   or a person's grant. Every other green PR shows the server's reason on `/ui/prs/fixes`.
-- **Cleanup crew:** the PR scanner is now three bots, each on its own 5-minute timer and switch
-  (`config/cleanup_crew.yaml`): `conflict_resolution_bot`, `red_ci_bot` and `review_bot`. They share one day cap, and
+- **Cleanup crew:** the PR scanner is now three bots, each on its own timer and switch
+  (`config/agents.yaml`): `conflict_resolution_bot`, `red_ci_bot` and `review_bot`. They share one day cap, and
   MCP `cleanup_status` and `cleanup_run` show and prompt them. The fix loop can now review its own models' PRs.
 - **PR fixes page and tracking:** `/ui/prs/fixes` (`GET /audit/prs/fixes.json`) shows each session sent to a blocked
   agent PR and whether it unblocked it. The result feeds the cost report and the trust report's history.

@@ -415,3 +415,9 @@ def test_the_page_hides_a_host_directory_named_like_the_repo(world) -> None:
     assert il.shown_file("/srv/mirrors/demo/demo/a.py", "demo", "") == "a.py"
     # a sibling directory that only starts like the repo path isn't under it
     assert il.shown_file("/srv/mirrors/demo-host/a.py", "demo", "/srv/mirrors/demo") == "a.py"
+
+
+@pytest.mark.parametrize("repo_root", ["/", "//"])
+def test_shown_file_ignores_root_slash_repo_root(repo_root: str) -> None:
+    assert il.shown_file("/srv/mirrors/demo/a/b.py", "demo", repo_root) == "a/b.py"
+    assert il.shown_file("/srv/other/b.py", "demo", repo_root) == "b.py"

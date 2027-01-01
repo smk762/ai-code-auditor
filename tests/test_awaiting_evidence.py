@@ -620,6 +620,68 @@ def test_a_given_up_pr_takes_a_place_only_after_the_others(tmp_path):
     assert [o["url"] for o in rep["outcomes"]] == [free["url"]]
 
 
+def _queue():
+    held = (ae.LABEL, ae.NEEDS_HUMAN, "touches-secrets")
+    rows = [(1, (*held, "agent-cant-fix"), "2026-12-01"), (2, held, "2026-12-02"), (3, held, "2026-12-30"),
+            (4, (ae.LABEL,), "2026-12-31"), (5, (ae.LABEL,), "2026-12-29"), (6, (ae.LABEL,), "")]
+    return [{**_pr(number=n, labels=labels), "waiting_since": since} for n, labels, since in rows]
+
+
+def test_the_longest_waiting_pr_nobody_holds_goes_first(tmp_path):
+    """2027-01-01: 34 PRs were eligible for 5 places, taken newest first, so #2735, which no person held, never got one."""
+    rep = _run(tmp_path, FakeHub(_queue()), lambda b: _passed(PACK))
+    assert [o["number"] for o in rep["outcomes"]] == [5, 4, 6, 2, 3, 1] and rep["not_reached"] == 0
+
+
+def test_no_pr_is_started_once_the_time_is_used(tmp_path, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(ae.time, "monotonic", lambda: now[0])
+
+    def post(body):
+        now[0] += 50 * 60
+        return _passed(PACK)
+
+    rep = _run(tmp_path, FakeHub(_queue()), post, minutes=90)
+    assert [o["number"] for o in rep["outcomes"]] == [5, 4] and rep["not_reached"] == 4
+
+
+def test_no_pr_is_started_too_late_in_the_night(tmp_path, monkeypatch):
+    """2026-12-31: the sweep began 5 h 52 min into a night that is stopped at 8 h, with the trust steps still to come."""
+    now, hub = [0.0], FakeHub(_queue())
+    monkeypatch.setattr(ae.time, "monotonic", lambda: now[0])
+    run = ae.run
+
+    def post(body):
+        now[0] += 14 * 60
+        return _passed(PACK)
+
+    monkeypatch.setattr(ae, "run", lambda out, **kw: run(out, hub=hub, post=post, repos={"ai-code-auditor"}, **kw))
+    now[0] = began = 1000.0
+    now[0] += (5 * 60 + 52) * 60
+    assert ae.run_quietly(tmp_path, began=began) == {"proven": 3, "not_reached": 3}
+    now[0] = began + 7 * 3600
+    assert ae.run_quietly(tmp_path, began=began) == {"not_reached": 6}
+
+
+def test_the_nightly_run_gives_the_sweep_its_start(tmp_path, monkeypatch):
+    import re
+    import time
+    from pathlib import Path
+
+    import pipelines.nightly_repo_audit as nightly
+    from tests.test_nightly_repo_audit_batch4 import _harness
+
+    _harness(tmp_path, monkeypatch, lambda *a, **k: [])
+    got = {}
+    monkeypatch.setattr(ae, "run_quietly", lambda out, **kw: got.update(kw))
+    before = time.monotonic()
+    nightly.run()
+    assert before <= got["began"] <= time.monotonic()
+    unit = Path(__file__).resolve().parents[1] / "contrib/systemd/user/ai-audit-batch-review.service"
+    hours = int(re.search(r"^TimeoutStartSec=(\d+)h$", unit.read_text(), re.M)[1])
+    assert ae.NIGHT_LAST_START_S <= (hours - 1.5) * 3600
+
+
 def test_a_verdict_nobody_saw_is_tried_again(tmp_path):
     class Hub(FakeHub):
         def comment(self, slug, number, body):
@@ -885,6 +947,19 @@ def _search_pr(number: int) -> dict:
         "labels": {"nodes": [{"name": ae.LABEL}]},
         "commits": {"pageInfo": {"hasPreviousPage": False}, "nodes": [{"commit": {"message": "c"}}]},
     }
+
+
+def test_open_prs_says_when_the_evidence_label_last_went_on(monkeypatch) -> None:
+    def event(at, name):
+        return {"createdAt": at, "label": {"name": name}}
+
+    relabelled = {**_search_pr(1), "createdAt": "2026-12-20", "timelineItems": {"nodes": [
+        event("2026-12-21", ae.LABEL), event("2026-12-25", ae.LABEL), event("2026-12-28", "touches-auth"), None]}}
+    no_events = {**_search_pr(2), "createdAt": "2026-12-22"}
+    hub = ae.GitHubHub(token="t")
+    monkeypatch.setattr(hub, "_graphql", lambda _query, _variables: {
+        "search": {"pageInfo": {"hasNextPage": False}, "nodes": [relabelled, no_events]}})
+    assert [p["waiting_since"] for p in hub.open_prs("smk762", ae.LABEL)] == ["2026-12-25", "2026-12-22"]
 
 
 def test_open_prs_follows_search_pages_past_ten(monkeypatch) -> None:

@@ -328,9 +328,9 @@ def test_with_the_ceiling_at_pr_and_no_grant_every_merge_is_refused(world, monke
     assert body["rank"] == "pr"
 
 
-def test_the_checked_in_ceiling_is_pr() -> None:
-    """Raising it is a person's later commit: on this PR nothing merges without a grant."""
-    assert autonomy.load_config("config/autonomy.yaml").ceiling == "pr"
+def test_the_checked_in_ceiling_is_merge() -> None:
+    """Changing it is a person's later commit: on this PR nothing merges without a grant, unless earned the rank."""
+    assert autonomy.load_config("config/autonomy.yaml").ceiling == "merge"
 
 
 def test_a_sensitive_change_is_refused(world) -> None:
@@ -1004,6 +1004,10 @@ def test_only_a_person_can_add_or_revoke_a_grant_never_an_agent_token(world) -> 
         r = c.post("/audit/autonomy/grants", json=body, headers={"X-API-Token": tok})
         assert r.status_code == 403, r.text
     assert c.post("/audit/autonomy/grants", json=body).status_code == 401
+    late = {**body, "expires": (datetime.now(UTC) + timedelta(days=31)).isoformat()}
+    assert c.post("/audit/autonomy/grants", json=late, headers={"X-API-Token": SHARED}).status_code == 422
+    assert c.post("/audit/autonomy/grants", json={**body, "tier_ceiling": "EXTREME"},
+                  headers={"X-API-Token": SHARED}).status_code == 422
     assert merge_grants.live(out) == []
     r = c.post("/audit/autonomy/grants", json=body, headers={"X-API-Token": SHARED})
     assert r.status_code == 200, r.text
