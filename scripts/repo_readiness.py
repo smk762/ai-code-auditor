@@ -49,7 +49,7 @@ import anthropic
 
 from auditor import secret_screen
 from auditor.config import load_ecosystem_config
-from auditor.llm_client import anthropic_sdk_client, anthropic_stream
+from auditor.llm_client import anthropic_sdk_client, anthropic_stream, cut_short
 from auditor.repo_resolver import resolve_repo_path
 from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS
 from auditor.safe_paths import extract_tar, tree_file
@@ -284,7 +284,9 @@ def prechecks(root: Path) -> dict:
 
 
 def numbered(text: str) -> str:
-    return "\n".join(f"{i:>5}| {line}" for i, line in enumerate(text.splitlines(), 1))
+    # newlines only, as an editor counts: splitlines() also breaks at a form feed and other separators
+    lines = text.removesuffix("\n").split("\n") if text else []
+    return "\n".join(f"{i:>5}| {line}" for i, line in enumerate(lines, 1))
 
 
 def llm_review(cl: Any, root: Path, pre: dict) -> dict:
@@ -311,7 +313,7 @@ def llm_review(cl: Any, root: Path, pre: dict) -> dict:
     try:
         review = json.loads(text)
     except json.JSONDecodeError:
-        return {"error": "parse", "cost": usd}
+        return {"error": "truncated" if cut_short(msg.stop_reason) else "parse", "cost": usd}
     return {**review, "cost": usd, "input_tokens": msg.usage.input_tokens, "latency_s": round(time.time() - t0, 1)}
 
 

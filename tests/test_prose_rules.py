@@ -600,6 +600,9 @@ def _uses_auditor_prose_rules(fn: ast.AST) -> bool:
     for node in ast.walk(fn):
         if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "auditor.prose_rules":
             return True
+        if (isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "auditor"
+                and any(a.name == "prose_rules" for a in node.names)):
+            return True
         if isinstance(node, ast.Import) and any(a.name == "auditor.prose_rules" for a in node.names):
             return True
         if (isinstance(node, ast.Attribute) and node.attr == "prose_rules"
@@ -635,6 +638,8 @@ def test_a_longer_name_or_a_string_is_not_taken_for_a_reader() -> None:
     # The exact module still counts, however it is reached.
     for body in ("    from auditor.prose_rules import load_report\n",
                  "    import auditor.prose_rules\n",
+                 "    from auditor import prose_rules\n",
+                 "    from auditor import profile, prose_rules as pr\n",
                  "    return auditor.prose_rules.load_report()\n"):
         assert _prose_rules_readers(f"def c():\n{body}") == [""], body
 
@@ -795,6 +800,15 @@ def test_a_line_suffix_a_bare_test_file_name_and_a_ci_script_resolve_as_cited() 
     assert [c["ref"] for c in r["A clock skews"]["checks"]] == ["tests/test_time.py::test_clock_is_utc"]
     assert [c["where"] for c in r["A lint is skipped"]["checks"]] == ["scripts/lint.sh"]
     assert [c["where"] for c in r["A format drifts"]["checks"]] == ["scripts/fmt.sh (run in CI)"]
+
+
+def test_a_cited_directory_is_never_called_run_in_ci() -> None:
+    # pack-ai-code-auditor-49a2e6b542: `ruff check scripts` made every rule citing `scripts/` read as run in CI
+    doc = "| Must never happen | Enforced by |\n|---|---|\n| A release is cut by hand | `scripts/release/` |\n"
+    files = {"CLAUDE.md": doc, "scripts/release/cut.sh": "#!/bin/sh\n",
+             ".github/workflows/ci.yml": "name: CI\njobs:\n  b:\n    steps:\n      - run: ruff check scripts/release\n"}
+    rules = pr.assess("demo", DictTree(files), Ctx("demo", Mirrors({}, {}, {}), None))["rules"]
+    assert [c["where"] for r in rules for c in r["checks"]] == ["scripts/release"]
 
 
 def test_a_bare_path_matching_several_files_picks_the_same_one_every_time() -> None:

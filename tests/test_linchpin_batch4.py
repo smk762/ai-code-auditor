@@ -87,3 +87,32 @@ def test_a_label_in_a_repo_that_was_not_read_stays(tmp_path: Path, monkeypatch: 
     pr_intel.refresh(output_dir=tmp_path, token="t", label=True)
     assert calls == ["DELETE /repos/smk762/argus-b/issues/2/labels/P0"]
     assert list(json.loads(ledger.read_text())["applied"]) == ["smk762/Argus-A#1"]
+
+
+def test_a_label_renamed_only_in_case_is_the_same_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str]] = []
+    ledger = tmp_path / linchpin.LEDGER_NAME
+    ledger.write_text(json.dumps({"label": "P0", "applied": {"smk762/argus-a#1": "x"},
+                                  "stale": {"Po": {"smk762/argus-c#3": "x"}, "P0": {"smk762/argus-b#2": "x"}}}))
+    monkeypatch.setenv("AI_AUDIT_LINCHPIN_LABEL", "p0")
+    report = {"linchpins": [_lp("argus-a", 1, labels=["P0"]), _lp("argus-b", 2, labels=["P0"])]}
+    apply_labels(report, output_dir=tmp_path, rest=lambda m, p, b=None: calls.append((m, p)))
+    # GitHub ignores the case, so taking "P0" off would take the current label off too
+    assert calls == [("DELETE", "/repos/smk762/argus-c/issues/3/labels/Po")]
+    assert set(json.loads(ledger.read_text())["applied"]) == {"smk762/argus-a#1", "smk762/argus-b#2"}
+
+
+def test_an_old_label_stays_while_its_repo_is_unread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str]] = []
+    ledger = tmp_path / linchpin.LEDGER_NAME
+    ledger.write_text(json.dumps({"label": "P0", "applied": {"smk762/Argus-A#1": "x", "smk762/argus-b#2": "x"}}))
+    monkeypatch.setenv("AI_AUDIT_LINCHPIN_LABEL", "blocker")
+
+    def run(unread: set[str]) -> None:
+        apply_labels({"linchpins": []}, output_dir=tmp_path, unread=unread,
+                     rest=lambda m, p, b=None: calls.append((m, p)))
+
+    run({"smk762/argus-a"})
+    assert calls == [("DELETE", "/repos/smk762/argus-b/issues/2/labels/P0")]
+    run(set())  # read again: now it comes off
+    assert calls[1:] == [("DELETE", "/repos/smk762/Argus-A/issues/1/labels/P0")]

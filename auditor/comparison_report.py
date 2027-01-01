@@ -55,6 +55,7 @@ from __future__ import annotations
 import glob
 import json
 import math
+import re
 import statistics
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, timedelta
@@ -142,12 +143,16 @@ def _config_hold(arm: Arm, e: dict[str, Any]) -> str:
     return arm_hold(arm.model, _pick(e), runtime=False)
 
 
+class NotFound(KeyError):
+    """The pack or comparison asked for isn't there. Its own type, so a KeyError from a bug isn't read as one."""
+
+
 def assign(output_dir: str | Path, pack_id: str, *, today: date | None = None,
            comps: list[Comparison] | None = None) -> dict[str, Any]:
     """Which arm *pack_id* falls in and why: every running comparison of its tier in order, the hash each one computed,
     and the route the pack loop would give it now (with the loop's own holds, so a key missing here shows). With task
     routing on that route is the answer (``agent``, ``model``, ``comparison``), since ``config/routing.yaml`` deals every
-    pack no fixed sample does. The route doesn't count sessions the pack already had. Read-only. Raises KeyError for a
+    pack no fixed sample does. The route doesn't count sessions the pack already had. Read-only. Raises NotFound for a
     pack the index doesn't hold."""
     from auditor import autonomy, task_routing, work
     from auditor.pack_loop import (
@@ -160,7 +165,7 @@ def assign(output_dir: str | Path, pack_id: str, *, today: date | None = None,
 
     entry = next((e for e in work._index_entries(Path(output_dir)) if str(e.get("id")) == pack_id), None)
     if entry is None:
-        raise KeyError(pack_id)
+        raise NotFound(pack_id)
     routed = use_task_routing()
     comps = running_comparisons(comps)
     out: dict[str, Any] = {"pack_id": pack_id, "repo": entry.get("repo"), "severity": entry.get("severity"),
@@ -324,11 +329,16 @@ def _prs_by_pack(trust: dict[str, Any], agent: str, tier: str) -> dict[str, list
 
 # ── per arm ──────────────────────────────────────────────────────────────────
 
+# whole words, "_" counted as a break: "error_max_turns" is one, "capacity" and "returns" are not
+_CAP_RE = re.compile(r"budget|(?<![a-z])cap(?![a-z])")
+_TIMEOUT_RE = re.compile(r"timeout|timed out|(?<![a-z])turns(?![a-z])")
+
+
 def _error_cause(row: dict[str, Any]) -> str:
     text = f"{row.get('subtype') or ''} {row.get('error') or ''}".lower()
-    if "budget" in text or "cap" in text:
+    if _CAP_RE.search(text):
         return "cap"
-    if "timeout" in text or "timed out" in text or "max_turns" in text or "turns" in text:
+    if _TIMEOUT_RE.search(text):
         return "timeout"
     return "error"
 
@@ -767,7 +777,7 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
     comps = comparisons.load() if comps is None else comps
     c = comparisons.by_name(name, comps)
     if c is None:
-        raise KeyError(name)
+        raise NotFound(name)
     from auditor.pack_loop import refused_outright, running_comparisons, select
 
     # Only what the loop itself would pick (open, a checkout, not stale-claimed by another, tries left), so the

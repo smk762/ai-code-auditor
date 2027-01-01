@@ -12,11 +12,13 @@ from types import UnionType
 from typing import Any, Union, get_args, get_origin
 
 from fastapi import FastAPI
+from fastapi.dependencies.models import Dependant
 from fastapi.openapi.utils import get_openapi
 from fastapi.routing import APIRoute
 from pydantic import TypeAdapter, ValidationError
 from starlette.routing import Match
 
+from auditor.agent_tokens import WORK_ROUTES
 from auditor.api_models import Shape
 from auditor.routes import UI_TAG
 
@@ -25,9 +27,46 @@ def ui_routes(app: FastAPI) -> list[APIRoute]:
     return [r for r in app.routes if isinstance(r, APIRoute) and UI_TAG in (r.tags or [])]
 
 
+# How a caller may authenticate. A guarded route takes any one of the ones listed for it, so each header alone stays
+# optional in the document.
+SECURITY_SCHEMES: dict[str, dict[str, str]] = {
+    "SharedToken": {"type": "apiKey", "in": "header", "name": "X-API-Token",
+                    "description": "The shared API token: people and the CLI."},
+    "AuthCode": {"type": "apiKey", "in": "header", "name": "X-Auth-Code",
+                 "description": "A person's auth code, where the server has one set."},
+    "AdminJwt": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT", "description": "A person's admin login."},
+    "AgentToken": {"type": "apiKey", "in": "header", "name": "X-API-Token",
+                   "description": "An agent's own token, with the scope listed. Absent where only a person may call."},
+}
+
+
+def _checks(dependant: Dependant) -> set[Any]:
+    """Every dependency a route runs, at any depth."""
+    return {dependant.call}.union(*(_checks(d) for d in dependant.dependencies))
+
+
+def security_of(app: FastAPI, route: APIRoute, method: str) -> list[dict[str, list[str]]]:
+    """The credentials ``method route`` takes, any one of them, read from the auth checks it runs (the app names them in
+    ``app.state``); [] for an open read."""
+    ran = _checks(route.dependant)
+    if getattr(app.state, "write_auth", None) not in ran:
+        return []
+    person: list[dict[str, list[str]]] = [{"SharedToken": []}, {"AuthCode": []}, {"AdminJwt": []}]
+    if ran & getattr(app.state, "person_auth", frozenset()):
+        return person
+    return [*person, {"AgentToken": ["work" if (method, route.path) in WORK_ROUTES else "admin"]}]
+
+
 def document(app: FastAPI) -> dict[str, Any]:
-    """The OpenAPI document of the app's routes, without the release version (a release would change it)."""
-    return get_openapi(title="ai-code-auditor UI contract", version="1", routes=ui_routes(app))
+    """The OpenAPI document of the app's routes, without the release version (a release would change it). Each operation
+    says which credentials it takes: ``security`` is [] on an open read."""
+    routes = ui_routes(app)
+    doc = get_openapi(title="ai-code-auditor UI contract", version="1", routes=routes)
+    for r in routes:
+        for method in r.methods or ():
+            doc["paths"][r.path_format][method.lower()]["security"] = security_of(app, r, method)
+    doc.setdefault("components", {})["securitySchemes"] = SECURITY_SCHEMES
+    return doc
 
 
 def model_of(route: APIRoute) -> Any:

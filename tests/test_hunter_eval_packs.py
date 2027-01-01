@@ -211,3 +211,25 @@ def test_a_dry_run_never_prices_a_model_from_another_models_tasks(
     out = capsys.readouterr().out
     assert "(assumed" in next(line for line in out.splitlines() if line.strip().startswith("loop"))
     assert "(assumed" in next(line for line in out.splitlines() if line.strip().startswith("judge"))
+
+
+def test_skipped_jobs_kept_in_raw_jsonl_and_judge_stats_exclude_unpaired(tmp_path: Path) -> None:
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    from auditor import hunter_eval_stats as stats
+    from conductor.missions import WorkerTask
+
+    tasks = [WorkerTask(id="t1", mission="bughunt", title="t1", repo="r", repo_path="p", prompt="x")]
+    rows = [
+        {"task_id": "t1", "repo": "r", "mission": "bughunt", "arm": "single", "status": "COMPLETED", "findings": [{"title": "f"}], "cost_usd": 0.1},
+        {"task_id": "t1", "repo": "r", "mission": "bughunt", "arm": "loop", "status": "SKIPPED", "findings": [], "cost_usd": 0.0},
+    ]
+
+    res = he.judge_task(None, tasks[0], {"single": [{"title": "f"}]}, 1)
+    assert res.get("skipped") is True
+
+    summary = stats.summarize(rows, {"t1": res})
+    assert summary["comparisons"]["bughunt"]["paired_tasks"] == 0
+    assert summary["comparisons"]["bughunt"]["skipped_pairs"] == 1
+
