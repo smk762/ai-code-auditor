@@ -64,3 +64,11 @@ def test_a_copied_file_sets_no_placeholder_over_the_suite_files_value(tmp_path: 
     monkeypatch.chdir(tmp_path)
     load_env_file()
     assert {n: os.environ[n] for n in names} == dict.fromkeys(names, "from-suite")
+
+
+def test_a_commented_placeholder_line_works_once_uncommented_and_filled_in() -> None:
+    """A note after the value would become part of it: the loader keeps the rest of the line."""
+    lines = re.findall(r"^# ?([A-Z][A-Z0-9_]*)=(.*<[^<>]+>.*)$", EXAMPLE.read_text(encoding="utf-8"), re.MULTILINE)
+    assert "DATABASE_URL" in dict(lines)
+    filled = {k: re.sub(r"<[^<>]+>", "x", v).strip() for k, v in lines}
+    assert [k for k, v in filled.items() if re.search(r"\s", v) and not re.fullmatch(r"'[^']*'|\"[^\"]*\"", v)] == []
