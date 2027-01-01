@@ -16,7 +16,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, agent_usage, audit_api, watchdog
+from auditor import action_log, agent_tokens, agent_usage, api_app, watchdog
 
 SHARED = "shared-" + "t" * 25
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +27,7 @@ OPUS, HAIKU = "claude-code:claude-opus-5.5", "claude-code:claude-haiku-5.5"
 def api(tmp_path: Path, monkeypatch) -> TestClient:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def _h(token: str) -> dict[str, str]:

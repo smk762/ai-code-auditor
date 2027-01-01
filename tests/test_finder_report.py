@@ -556,7 +556,7 @@ def test_the_report_lists_models_in_the_mixs_order_and_says_what_it_cannot_see(n
 def test_the_route_serves_the_stored_report_in_its_shape(nights: Nights, monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
 
-    import auditor.audit_api as api
+    from auditor import api_app as api
     from auditor.api_models.trust import Finders
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(nights.out))

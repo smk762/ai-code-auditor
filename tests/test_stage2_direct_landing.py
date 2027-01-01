@@ -14,8 +14,7 @@ from fastapi.testclient import TestClient
 
 from auditor import (
     agent_pack,
-    agent_tokens,
-    audit_api,
+    agent_tokens, api_app,
     autonomy,
     harm_labels,
     landing_entries,
@@ -223,7 +222,7 @@ def test_checked_in_landing_queue_config_keeps_stage2_direct_disabled_by_default
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_AGENT_TOKENS", str(tmp_path / "tokens.json"))
     tok = agent_tokens.add(AGENT, "work")
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     resp = client.post(
         "/audit/landing/submit",
         headers={"X-API-Token": tok, "X-Audit-Agent": AGENT},
@@ -497,7 +496,7 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
 
     agent_tok = agent_tokens.add(AGENT, "work")
     other_tok = agent_tokens.add(OTHER_AGENT, "work")
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
 
     _write_pack(tmp_path, "pack-demo-s1", severity="LOW", title="Ignore <script>alert(1)</script> in helper")
     _write_pack(tmp_path, "pack-demo-s2", severity="LOW", title="Unused return in b.py")
@@ -619,11 +618,11 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
 
     list_resp = client.get("/audit/landing/submissions")
     assert list_resp.status_code == 200
-    list_route = ui_contract.route_for(audit_api.app, "GET", "/audit/landing/submissions")
+    list_route = ui_contract.route_for(api_app.app, "GET", "/audit/landing/submissions")
     assert list_route is not None and ui_contract.mismatch(list_route, list_resp.json()) == ""
     one_resp = client.get(f"/audit/landing/submissions/{sid1}")
     assert one_resp.status_code == 200 and one_resp.json()["stages"]["landed"] != ""
-    one_route = ui_contract.route_for(audit_api.app, "GET", "/audit/landing/submissions/{submission_id}")
+    one_route = ui_contract.route_for(api_app.app, "GET", "/audit/landing/submissions/{submission_id}")
     assert one_route is not None and ui_contract.mismatch(one_route, one_resp.json()) == ""
 
     # Check stale flag on an unlanded submission when dev_tip differs from base_sha

@@ -533,7 +533,7 @@ def test_schedule_sends_the_api_the_credentials_the_cli_accepted(monkeypatch, tm
     from fastapi.testclient import TestClient
 
     import auditor.merge_poll
-    from auditor import audit_api, http_open
+    from auditor import api_app, api_hooks, http_open
     from auditor.merge_hook import MergeEvent
     from auditor.settings import get_settings
 
@@ -553,11 +553,11 @@ def test_schedule_sends_the_api_the_credentials_the_cli_accepted(monkeypatch, tm
     monkeypatch.setenv("AI_AUDIT_AUTH_CODE_INPUT", "the-code")
 
     queued: list = []
-    monkeypatch.setattr(audit_api, "merge_scheduler", lambda: SimpleNamespace(
+    monkeypatch.setattr(api_hooks, "merge_scheduler", lambda: SimpleNamespace(
         enqueue=lambda event: queued.append(event.repo) or {"accepted": True}))
     monkeypatch.setattr(auditor.merge_poll, "poll_dev_tips", lambda **kw: SimpleNamespace(
         queued=[], retried=[], refused=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
-    api = TestClient(audit_api.app)
+    api = TestClient(api_app.app)
     sent: list = []
 
     def urlopen(req, *, timeout):
@@ -589,7 +589,7 @@ def test_schedule_keeps_the_api_token_off_a_redirect(monkeypatch, tmp_path: Path
     from fastapi.testclient import TestClient
 
     import auditor.merge_poll
-    from auditor import audit_api, http_open
+    from auditor import api_app, api_hooks, http_open
     from auditor.merge_hook import MergeEvent
     from auditor.settings import get_settings
 
@@ -610,11 +610,11 @@ def test_schedule_keeps_the_api_token_off_a_redirect(monkeypatch, tmp_path: Path
     monkeypatch.setenv(token_env, token_value)
 
     queued: list = []
-    monkeypatch.setattr(audit_api, "merge_scheduler", lambda: SimpleNamespace(
+    monkeypatch.setattr(api_hooks, "merge_scheduler", lambda: SimpleNamespace(
         enqueue=lambda event: queued.append(event.repo) or {"accepted": True}))
     monkeypatch.setattr(auditor.merge_poll, "poll_dev_tips", lambda **kw: SimpleNamespace(
         queued=[], retried=[], refused=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
-    api = TestClient(audit_api.app)
+    api = TestClient(api_app.app)
     sent: list = []
 
     def urlopen(req, *, timeout):

@@ -14,7 +14,7 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import (action_log, agent_tokens, audit_api, autonomy, landing_entries, merge_enforcement, merge_grants, merge_trust,
+from auditor import (action_log, agent_tokens, api_app, autonomy, landing_entries, merge_enforcement, merge_grants, merge_trust,
                      repo_readiness, server_merge, suspension, trust_policy, watchdog)
 
 REAL_LOAD_CONFIG = autonomy.load_config  # the fixture replaces it; the policy-file tests need the real loader
@@ -156,7 +156,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _validated(tmp_path, FIX, CC)
     _rank(tmp_path, CC, "merge")
     w["token"] = agent_tokens.add(CC, "work", note="test")
-    w["client"] = TestClient(audit_api.app, raise_server_exceptions=False)
+    w["client"] = TestClient(api_app.app, raise_server_exceptions=False)
     return w
 
 

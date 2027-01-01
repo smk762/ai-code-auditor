@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, untrusted
+from auditor import agent_tokens, api_app, api_core, audit_api, untrusted
 from auditor import introduced_labels as il
 
 SHARED = "shared-" + "t" * 25
@@ -70,7 +70,7 @@ def world(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": m})
     il._origin_cache.clear()
-    return out, TestClient(audit_api.app, raise_server_exceptions=False)
+    return out, TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def test_the_population_is_open_introduced_medium_plus_diff_audit_packs(world) -> None:
@@ -176,7 +176,7 @@ def test_the_routes_are_in_the_api_docstring_and_the_write_is_person_only() -> N
     doc = audit_api.__doc__ or ""
     assert "GET  /audit/introduced-labels.json " in doc
     assert "POST /audit/introduced-labels" in doc
-    assert ("POST", "/audit/introduced-labels") in audit_api.PERSON_ROUTES
+    assert ("POST", "/audit/introduced-labels") in api_core.PERSON_ROUTES
     assert action_record.ROUTE_TYPES["POST /audit/introduced-labels"] == "label"
 
 
@@ -243,7 +243,7 @@ def test_a_form_feed_in_the_merge_file_does_not_shift_the_excerpt(tmp_path: Path
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": m})
-    items = {c["id"]: c for c in TestClient(audit_api.app).get("/audit/introduced-labels.json").json()["items"]}
+    items = {c["id"]: c for c in TestClient(api_app.app).get("/audit/introduced-labels.json").json()["items"]}
     marked = items["pack-demo-0000000001"]["code"]
     assert f"     2| form{breaks}feed = 2" in marked
     assert ">    4| flagged = eval(input())" in marked
@@ -293,7 +293,7 @@ def test_a_later_commit_ending_with_the_pr_number_does_not_overwrite_the_squash_
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": m})
-    (c,) = TestClient(audit_api.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
+    (c,) = TestClient(api_app.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
     assert (c["pr_number"], c["pr_title"]) == (8, "the real squash title (#8)")
 
 
@@ -397,7 +397,7 @@ def test_a_failed_git_prefix_is_not_an_empty_offset(tmp_path: Path, monkeypatch)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": mirror})
-    (c,) = TestClient(audit_api.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
+    (c,) = TestClient(api_app.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
     assert "WRONG" not in c["code"] and snippet in c["code"]
     assert c["code_from"] == "the pack (read at detection)" and c["pr_number"] is None
 

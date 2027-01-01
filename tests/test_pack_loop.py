@@ -1015,7 +1015,7 @@ def test_prs_from_run_lines_are_followed(tmp_path):
 def test_status_cuts_the_last_run_and_sums_recent_nights(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     d = tmp_path / pack_loop.REPORT_DIR
     d.mkdir()
@@ -1042,7 +1042,7 @@ def test_status_cuts_the_last_run_and_sums_recent_nights(tmp_path, monkeypatch):
     assert s["days"] == [{"date": "2026-12-05", **opus, "preflight_skipped": 0, "by_model": {pack_loop.UNRECORDED_MODEL: opus},
                           "by_billing": {"api": {**opus, "attempts": 3, "limited": 0, "errors": 0, "mean_min": 0.0}}}]
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    assert TestClient(audit_api.app).get("/audit/pack-loop.json").json()["last"]["stopped"] == "no packs left to try"
+    assert TestClient(api_app.app).get("/audit/pack-loop.json").json()["last"]["stopped"] == "no packs left to try"
 
 
 def test_the_nightly_unit_follows_the_batch_review_and_spends_nothing_unbudgeted():

@@ -7,7 +7,7 @@ import re
 import pytest
 
 from auditor import validator
-from auditor.audit_api import _failed_attempt_reason
+from auditor.api_evidence import _failed_attempt_reason
 from auditor.contracts import ValidationResult
 
 

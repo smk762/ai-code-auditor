@@ -211,13 +211,13 @@ def test_the_queue_sorts_by_last_moved_or_newest_found(tmp_path: Path) -> None:
 
 
 def test_the_web_apps_work_routes_answer_one_part_each(tmp_path: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
 
     write_index(tmp_path, [entry("f1")])
     (tmp_path / work.TREND_NAME).write_text(json.dumps({"generated_at": "2026-01-02", "repos": {"r": {
         "closed": [{"week": "2025-12-29", "resolved": 1, "wontfix": 0, "obsolete": 0}], "backlog": []}}}))
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    c = TestClient(audit_api.app)
+    c = TestClient(api_app.app)
     every = c.get("/audit/work/queue.json").json()
     assert [r["repo"] for r in every["repos"]] == ["r"] and [i["id"] for i in every["rows"]] == ["f1"]
     assert c.get("/audit/work/queue.json", params={"sort": "found", "cls": "x", "layer": "world_model"}).json()["total"] == 0
@@ -231,7 +231,7 @@ def test_the_web_apps_work_routes_answer_one_part_each(tmp_path: Path, monkeypat
 
 
 def test_the_work_panel_renders_a_brief_with_raw_html_escaped(tmp_path: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
     from auditor.agent_pack import AgentCodingPack
 
     write_index(tmp_path, [entry("f1")])
@@ -240,7 +240,7 @@ def test_the_work_panel_renders_a_brief_with_raw_html_escaped(tmp_path: Path, mo
     monkeypatch.setattr(AgentCodingPack, "to_brief_md", lambda *_, **__: "# Title\n\n<script>alert(1)</script>\n\n## Why\n")
     monkeypatch.setattr("auditor.pack_feedback.for_pack", lambda *_: [
         {"category": "blocked_on_repo", "agent": "a:b", "at": "2026-01-02", "message": "fix <b>elsewhere</b>"}])
-    html = TestClient(audit_api.app).get("/audit/work/pack.json", params={"id": "f1"}).json()["brief_html"]
+    html = TestClient(api_app.app).get("/audit/work/pack.json", params={"id": "f1"}).json()["brief_html"]
     assert "<script" not in html and "&lt;script&gt;" in html and "Title" not in html and "Why" in html
     assert "Agent feedback" in html and "blocked_on_repo" in html and "<b>elsewhere" not in html
 
@@ -500,7 +500,7 @@ def test_handoff_many_gives_each_repo_its_part_and_one_instruction(tmp_path: Pat
 
 def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tmp_path: Path, monkeypatch) -> None:
     """#417: the pack loop's session must not be told both "watch CI" (the hand-off) and "don't" (its preamble)."""
-    from auditor import audit_api, trailers
+    from auditor import api_app, trailers
 
     write_index(tmp_path, [entry("f1")])
     page = work.handoff(tmp_path, "r", ["f1"], base_url="http://h")
@@ -524,7 +524,7 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h")
-    c = TestClient(audit_api.app)
+    c = TestClient(api_app.app)
     assert c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1", "loop": 1}).json()["prompt"] == loop["prompt"]
     assert c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1"}).json()["prompt"] == page["prompt"]
 
@@ -532,7 +532,7 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
 def test_only_the_interactive_hand_off_says_to_send_several_packs_in_one_call() -> None:
     """Agents sent one patch once per pack because the step showed only ``pack_id``. The loop's session works one pack,
     and its prompt is under test in running trials: its validate step is pinned word for word."""
-    from auditor import audit_api
+    from auditor import api_evidence
 
     loop = work.pack_steps("https://api", "r", loop=True)[3]
     assert loop == (
@@ -545,7 +545,7 @@ def test_only_the_interactive_hand_off_says_to_send_several_packs_in_one_call() 
     page = work.pack_steps("https://api", "r")[3]
     assert page.replace(work.SEVERAL_PACKS, "") == loop
     for said in ('"pack_ids": ["<id>", "<id>"] in place of "pack_id"',
-                 f"{audit_api.MAX_PACKS_PER_VALIDATION} packs at most",
+                 f"{api_evidence.MAX_PACKS_PER_VALIDATION} packs at most",
                  'a pack that cites no file needs its tests named in "pack_tests"',
                  '"evidence_waiver" applies to every pack, so send a pack that needs a waiver in its own call',
                  'each pack\'s result in the answer\'s "packs"', 'top-level "pack" and "evidence" describe only the first'):
@@ -564,12 +564,12 @@ def test_a_hand_off_of_several_packs_asks_for_a_commit_per_root_cause_and_gated_
 
 
 def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
 
     write_index(tmp_path, [entry("f1")])
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h:8765")
-    c = TestClient(audit_api.app)
+    c = TestClient(api_app.app)
     assert [i["id"] for i in c.get("/audit/work.json", params={"repo": "r"}).json()["items"]] == ["f1"]
     j = c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1"}).json()
     assert j["ids"] == ["f1"]

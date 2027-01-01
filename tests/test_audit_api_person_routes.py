@@ -1,4 +1,4 @@
-"""A person's decisions on the API (``audit_api.PERSON_ROUTES``): grants, harm labels, issuing, revoking and
+"""A person's decisions on the API (``api_core.PERSON_ROUTES``): grants, harm labels, issuing, revoking and
 rotating agent tokens, a timeout circuit clear, a credit reading and an extraction decision refuse every agent
 token, admin scope included, and still take a person's credential (the shared token the UI pages send)."""
 from __future__ import annotations
@@ -10,7 +10,7 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api
+from auditor import agent_tokens, api_app, api_core
 
 SHARED = "shared-" + "p" * 25
 BAD_BODY = {"not": "a valid body"}  # past auth, the body is checked: a person gets 422 here, never 401 or 403
@@ -21,7 +21,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.delenv("AI_AUDIT_AUTH_OPEN", raising=False)
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def _url(route: str) -> str:
@@ -35,26 +35,26 @@ def _person_gated(route: APIRoute) -> bool:
         d = todo.pop()
         calls.add(d.call)
         todo += d.dependencies
-    return bool(calls & {audit_api._require_person_auth, audit_api._require_person})
+    return bool(calls & {api_core._require_person_auth, api_core._require_person})
 
 
 def test_every_person_route_is_gated_and_every_gated_route_is_listed() -> None:
-    gated = {(m, r.path) for r in audit_api.app.routes if isinstance(r, APIRoute) and _person_gated(r)
+    gated = {(m, r.path) for r in api_app.app.routes if isinstance(r, APIRoute) and _person_gated(r)
              for m in r.methods}
-    assert audit_api.PERSON_ROUTES
+    assert api_core.PERSON_ROUTES
     assert gated
-    assert gated == set(audit_api.PERSON_ROUTES)
+    assert gated == set(api_core.PERSON_ROUTES)
 
 
 def test_the_gating_guard_fails_when_both_sets_are_empty(monkeypatch) -> None:
     # Nothing gated and nothing listed: the equality alone would pass, so the guard must refuse it.
-    monkeypatch.setattr(audit_api, "PERSON_ROUTES", frozenset())
+    monkeypatch.setattr(api_core, "PERSON_ROUTES", frozenset())
     monkeypatch.setattr(sys.modules[__name__], "_person_gated", lambda route: False)
     with pytest.raises(AssertionError):
         test_every_person_route_is_gated_and_every_gated_route_is_listed()
 
 
-@pytest.mark.parametrize("method, route", sorted(audit_api.PERSON_ROUTES))
+@pytest.mark.parametrize("method, route", sorted(api_core.PERSON_ROUTES))
 def test_an_admin_agent_token_is_refused_and_a_person_is_not(api: TestClient, set_limits, method: str,
                                                               route: str) -> None:
     set_limits({"tokens.max_scope_by_model": {"claude-opus-5.5": "admin"}})  # an unlisted model gets no admin token
@@ -69,7 +69,7 @@ def test_an_admin_agent_token_is_refused_and_a_person_is_not(api: TestClient, se
 
 
 @pytest.mark.parametrize("scope", ["work", "read"])
-@pytest.mark.parametrize("method, route", sorted(audit_api.PERSON_ROUTES))
+@pytest.mark.parametrize("method, route", sorted(api_core.PERSON_ROUTES))
 def test_a_lesser_agent_token_is_told_to_ask_for_a_person_too(api: TestClient, method: str, route: str,
                                                               scope: str) -> None:
     token = agent_tokens.add("claude-code:claude-opus-5.5", scope)  # refused by scope, before the person gate

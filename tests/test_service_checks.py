@@ -344,7 +344,7 @@ def test_future_dated_watchdog_is_the_first_alert(tmp_path: Path) -> None:
 
 
 def test_future_dated_watchdog_timestamp_alerts(tmp_path: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
 
     future = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
     (tmp_path / "watchdog.json").write_text(json.dumps({
@@ -352,7 +352,7 @@ def test_future_dated_watchdog_timestamp_alerts(tmp_path: Path, monkeypatch) -> 
         "checks": [{"name": "services", "status": "ok"}, {"name": "jobs", "status": "ok"}]
     }))
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     body = client.get("/audit/alerts.json").json()
     assert [a["kind"] for a in body["alerts"]] == ["watchdog"]
     assert body["alerts"][0]["level"] == "critical"
@@ -364,7 +364,7 @@ def test_a_few_seconds_of_publisher_clock_skew_is_not_a_stopped_watchdog(tmp_pat
     ``GET /audit/alerts.json`` reads that ``watchdog.json``. ``_stopped`` used to require ``now >= ran_at``, so any
     future timestamp became a critical watchdog-stopped alert.
     """
-    from auditor import audit_api
+    from auditor import api_app
 
     now = datetime(2026, 12, 19, 12, tzinfo=UTC)
     skewed = now + timedelta(seconds=5)
@@ -380,7 +380,7 @@ def test_a_few_seconds_of_publisher_clock_skew_is_not_a_stopped_watchdog(tmp_pat
         "ran_at": skewed.isoformat(),
         "checks": [{"name": "services", "status": "ok"}, {"name": "jobs", "status": "ok"}],
     }))
-    body = TestClient(audit_api.app).get("/audit/alerts.json").json()
+    body = TestClient(api_app.app).get("/audit/alerts.json").json()
     assert body["ran_at"] == skewed.isoformat()
     assert body["alerts"] == []
     # exactly the bound is fresh; one second further ahead is not a running watchdog
@@ -390,10 +390,10 @@ def test_a_few_seconds_of_publisher_clock_skew_is_not_a_stopped_watchdog(tmp_pat
 
 
 def test_the_route_never_reads_a_broken_report_as_all_clear(tmp_path: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     assert client.get("/audit/alerts.json").json() == {"ran_at": None, "alerts": []}
     (tmp_path / "watchdog.json").write_text("{half")
     assert client.get("/audit/alerts.json").status_code == 500

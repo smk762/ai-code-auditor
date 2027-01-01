@@ -16,10 +16,11 @@ from auditor.agent_pack import (
     stable_pack_id,
     write_pack,
 )
-from auditor.audit_api import app
+from auditor.api_app import app
 from auditor.contracts import Finding
 from auditor.validator import suggest_test_commands
 from conductor.missions import WorkerResult, WorkerTask
+from tests.api_config import patch_api_config
 
 
 def test_stable_pack_id_deterministic():
@@ -517,7 +518,7 @@ def _client(tmp_path: Path, monkeypatch) -> TestClient:
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos: list = []
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")  # never hit the network in tests
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
     return TestClient(app)
@@ -608,7 +609,7 @@ def _validate_setup(tmp_path: Path, monkeypatch, *, passed: bool):
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda repo: Path(repo.path))

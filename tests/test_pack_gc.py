@@ -690,7 +690,7 @@ def test_a_write_failing_midway_still_takes_the_packs_already_closed_out_of_the_
 def test_api_is_dry_run_by_default_and_needs_auth(live, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(live["out"]))
     monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {"x": live["mirrors"].parent / "mirror" / "x"})
@@ -709,7 +709,7 @@ def test_api_is_dry_run_by_default_and_needs_auth(live, monkeypatch) -> None:
 def test_gc_is_refused_when_no_auth_is_configured(live, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(live["out"]))
     monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {"x": live["mirrors"].parent / "mirror" / "x"})

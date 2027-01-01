@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api
+from auditor import api_app
 
 
 def _signed(body: bytes, secret: str) -> str:
@@ -50,7 +50,7 @@ def test_webhook_filters_ref_against_merge_branch_before_enqueue(monkeypatch: py
             "after": "b" * 40,
             "repository": {"name": "argus-cortex"},
         }).encode()
-        return TestClient(audit_api.app).post(
+        return TestClient(api_app.app).post(
             "/audit/hooks/github",
             content=body,
             headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _signed(body, "s3cret")},

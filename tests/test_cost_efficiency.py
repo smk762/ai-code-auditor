@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_record, audit_api, cost_efficiency
+from auditor import action_record, api_app, audit_api, cost_efficiency
 from auditor.action_record import ActionRecord
 from auditor.cost_efficiency import Work
 
@@ -489,7 +489,7 @@ def test_cost_guard_allows_clean_subpackage_imports(tmp_path: Path) -> None:
 def api(tmp_path: Path, monkeypatch) -> TestClient:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "missing.db"))
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 TOKEN = "tok-" + "c" * 28

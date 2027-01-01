@@ -17,7 +17,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_grants, merge_trust,
+from auditor import (agent_tokens, api_app, autonomy, merge_app, merge_enforcement, merge_grants, merge_trust,
                      profile, server_merge, server_tag, tag_grants, trust_status)
 
 SHARED = "shared-" + "s" * 30
@@ -147,7 +147,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: w["cfg"])
     _trust(tmp_path, [_pr(1, "2026-12-01T10:00:00Z")])
     w["token"] = agent_tokens.add("claude-code:claude-opus-5.5", "work", note="test")
-    w["client"] = TestClient(audit_api.app)
+    w["client"] = TestClient(api_app.app)
     return w
 
 
