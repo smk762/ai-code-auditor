@@ -482,8 +482,10 @@ def refresh_facts(output_dir: str | Path, *, hub: Any = None, now: datetime | No
             except (LookupError, TypeError, ValueError) as exc:
                 problems.append(_problem(repo, exc))
         broken = {p["repo"] for p in problems}
+        # a broken repo's URLs are dropped before the budget is cut, or they would use up its slots
         older = [u for u in sorted(named - listed, key=lambda u: (pr_sizes.parse_url(u) or ("", 0))[1], reverse=True)
-                 if (prs.get(u) or {}).get("state") not in ("merged", "closed")]
+                 if (prs.get(u) or {}).get("state") not in ("merged", "closed")
+                 and (pr_sizes.parse_url(u) or ("", 0))[0] not in broken]
         for url in older[:MAX_SINGLE]:
             repo, number = pr_sizes.parse_url(url) or ("", 0)
             if repo in broken:

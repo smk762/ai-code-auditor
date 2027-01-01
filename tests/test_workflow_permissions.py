@@ -25,9 +25,24 @@ def _join_shell_continuations(text: str) -> str:
     return re.sub(r"\\[ \t]*\r?\n[ \t]*", " ", text)
 
 
+_SHELL_SEPARATORS = re.compile(r"&&|\|\||;|\|")
+
+
 def _ruff_install_lines(text: str) -> list[str]:
-    installs = re.findall(r"pip install[^\n]*", _join_shell_continuations(text))
-    return [line for line in installs if "ruff" in line]
+    """Each pip-install command that names ruff. A chained command is split at its separators first, so
+    ``pip install pytest && ruff check .`` installs no ruff."""
+    lines: list[str] = []
+    for line in _join_shell_continuations(text).splitlines():
+        for segment in _SHELL_SEPARATORS.split(line):
+            install = re.search(r"\bpip3?\s+install\b.*", segment)
+            if install and "ruff" in install.group(0):
+                lines.append(install.group(0))
+    return lines
+
+
+def test_a_chained_command_that_only_runs_ruff_is_not_a_ruff_install() -> None:
+    assert _ruff_install_lines("pip install pytest && ruff check .\n") == []
+    assert _ruff_install_lines("pip install pytest; ruff format\n") == []
 
 
 def _ruff_install_is_pinned(text: str) -> bool:
@@ -72,3 +87,12 @@ def test_the_alembic_head_step_fails_off_the_head() -> None:
     text = (WORKFLOWS / "migrations.yml").read_text(encoding="utf-8")
     step = text.split("name: Verify Alembic head", 1)[1].split("\n\n", 1)[0]
     assert re.search(r"alembic current[^\n]*grep -q \"\(head\)\"", step), step
+
+
+def test_a_pinned_ruff_install_does_not_hide_an_unpinned_pip3_one() -> None:
+    """pack-ai-code-auditor-603a699c2e: `pip3 install ruff` and spaced `pip  install` are installs too; one pinned
+    line must not pass the check while an unpinned one from another spelling is still there."""
+    text = 'run: python -m pip install --upgrade pip "ruff==0.17.7"\nrun: pip3 install ruff\n'
+    assert not _ruff_install_is_pinned(text)
+    assert not _ruff_install_is_pinned('run: pip  install ruff\n')
+    assert _ruff_install_is_pinned('run: pip3 install "ruff==0.17.7"\n')

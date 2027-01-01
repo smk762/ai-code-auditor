@@ -142,14 +142,14 @@ def summary(rows: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     for r in rows:
         if r.get("outcome") not in OUTCOMES:
             continue
-        a = out.setdefault(str(r["agent"]), {**dict.fromkeys(OUTCOMES, 0), "prs": 0,
-                                             "corrected_credited_to": Counter()})
+        agent = str(r["agent"])
+        a = out.setdefault(agent, {**dict.fromkeys(OUTCOMES, 0), "prs": 0, "corrected_credited_to": Counter()})
         a["prs"] += 1
         a[r["outcome"]] += 1
         if r["outcome"] == CORRECTED:
             now = str(r.get("credited") or "unknown")
             a["corrected_credited_to"]["nobody" if now == "unknown" else
-                                       "by_self" if now == r["agent"] else "another"] += 1
+                                       "by_self" if now == agent else "another"] += 1
     for a in out.values():
         a["corrected_credited_to"] = dict(a["corrected_credited_to"])
         enough = a["prs"] >= MIN_PRS

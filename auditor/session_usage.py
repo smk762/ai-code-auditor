@@ -411,9 +411,15 @@ def _repo(cwd: str, cache: dict[str, str]) -> str:
 # ── the store ───────────────────────────────────────────────────────────────
 
 def _open(path: Path) -> sqlite3.Connection:
-    """The store, created 0600: it names private repos."""
+    """The store, created 0600: it names private repos. A store an older version left looser is tightened too: the
+    mode in os.open applies only when the file is created."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if os.fstat(fd).st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
     conn = sqlite3.connect(str(path), timeout=30)
     for ddl in _DDL:
         conn.execute(ddl)

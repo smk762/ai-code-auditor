@@ -203,8 +203,9 @@ def phase(name: str) -> Iterator[None]:
             key = f"ms_{name}"
             if key in detail or len(detail) < DETAIL_KEYS_MAX:
                 before = detail.get(key)
+                # kept to the microsecond: rounding the running total to whole ms drops every sub-ms step
                 detail[key] = round((before if isinstance(before, int | float) else 0)
-                                    + (time.perf_counter() - started) * 1000)
+                                    + (time.perf_counter() - started) * 1000, 3)
 
 
 def set_caller(caller: str, *, agent: str = "", scope: str = "", token_sha: str = "") -> None:
@@ -267,12 +268,12 @@ def log_path(output_dir: str | Path | None = None) -> Path:
 def append(entry: dict[str, Any], output_dir: str | Path | None = None) -> None:
     """Append one line. A failure is logged, never raised: the request has already been served."""
     path = log_path(output_dir)
-    line = json.dumps(entry, sort_keys=True, default=str) + "\n"
     try:
+        line = json.dumps(entry, sort_keys=True, default=str) + "\n"
         path.parent.mkdir(parents=True, exist_ok=True)
         with _write_lock, path.open("a", encoding="utf-8") as fh:
             fh.write(line)
-    except OSError:
+    except (OSError, TypeError, ValueError):  # the last two: an entry json can't write
         logger.exception("action log: could not append to %s", path)
 
 

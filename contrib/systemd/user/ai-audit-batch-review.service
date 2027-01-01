@@ -6,7 +6,7 @@ Wants=network-online.target
 # The pipeline starts the pack loop itself once the night's packs are ready (AI_AUDIT_PACKS_READY_UNIT below), and
 # runs its tail beside it. Started again when this ends, either way: a backstop for that start, and the fallback
 # when this fails before its packs are ready (the loop then works the packs it has). Only the night's first start
-# runs (the loop unit's ExecCondition, auditor/night_start.py); the loop skips itself while config/limits.yaml gives
+# runs (the loop unit's ExecCondition, auditor/night_start.py); the loop skips itself while the spend caps give
 # it no night budget.
 OnSuccess=ai-audit-pack-loop.service
 OnFailure=ai-audit-pack-loop.service

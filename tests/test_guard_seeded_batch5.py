@@ -85,6 +85,26 @@ def test_the_tracer_survives_a_bytes_path(tmp_path: Path) -> None:
     assert "data.txt" in json.loads(out.read_text())
 
 
+def test_the_tracer_records_what_fixtures_read(tmp_path: Path) -> None:
+    from auditor import validator
+
+    tree = tmp_path / "tree"
+    (tree / "tests").mkdir(parents=True)
+    for name in ("setup", "teardown", "called", "collected"):
+        (tree / f"{name}.txt").write_text("hi")
+    (tree / "tests" / "test_f.py").write_text(
+        "from pathlib import Path\n\nimport pytest\n\nROOT = Path(__file__).resolve().parents[1]\n"
+        "(ROOT / 'collected.txt').read_text()\n\n\n"
+        "@pytest.fixture(scope='session')\ndef src():\n    yield (ROOT / 'setup.txt').read_text()\n"
+        "    (ROOT / 'teardown.txt').read_text()\n\n\n"
+        "def test_it(src):\n    assert src == (ROOT / 'called.txt').read_text()\n")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(validator, "ensure_test_venv", lambda *_a, **_k: (Path(sys.executable), ""))
+        got = gs.trace_proof(tree, "tests/test_f.py", venv_cache=tmp_path / "venvs", timeout_s=60)
+    assert set(got.outcomes.values()) == {"passed"}, got.note
+    assert {f for f in got.files if f.endswith(".txt")} == {"setup.txt", "teardown.txt", "called.txt"}
+
+
 def _class_pack(d: Path, name: str, data: dict) -> None:
     (d / f"{name}.yaml").write_text(json.dumps({"kind": "class_guard", **data}))
 

@@ -11,11 +11,14 @@ start; per-file prompts get a compact repo-scoped summary.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
 
 from ecosystem.api_mapper import discover_api_endpoints
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -145,13 +148,23 @@ _ENDPOINT_SKIP_DIRS = frozenset({
 
 
 def _discover_repo_endpoints(repo_path: Path) -> list[str]:
-    """Endpoints in the repo's own .py files: deduplicated, sorted, env/build dirs pruned."""
+    """Endpoints in the repo's own .py files: deduplicated, sorted, env/build dirs pruned. A file that can't be read
+    is left out, and so is a link that leads nowhere or out of the repo, as in ``repo_scanner.scan_repo``: one bad
+    file must not cost the repo its briefing, and with it its audit."""
     found: set[str] = set()
+    real_root = repo_path.resolve()
     for dirpath, dirnames, filenames in os.walk(repo_path):
         dirnames[:] = sorted(d for d in dirnames if d not in _ENDPOINT_SKIP_DIRS)
         for name in sorted(filenames):
-            if name.endswith(".py"):
-                found.update(discover_api_endpoints(Path(dirpath) / name))
+            path = Path(dirpath) / name
+            if not name.endswith(".py"):
+                continue
+            try:
+                if path.is_symlink() and not (path.is_file() and path.resolve().is_relative_to(real_root)):
+                    continue
+                found.update(discover_api_endpoints(path))
+            except OSError as exc:
+                logger.warning("endpoints of %s not read: %s", path, exc)
     return sorted(found)
 
 
