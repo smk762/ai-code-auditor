@@ -116,7 +116,11 @@ def render_speakable_markdown(status: MithrandirStatus) -> str:
 
     decisions: Sequence[DecisionNeeded] = status.decisions_needed[:2]
     if decisions:
-        parts.append(_spoken_decisions([d.summary for d in decisions], room()))
+        said = _spoken_decisions([d.summary for d in decisions], room())
+        if said:
+            parts.append(said)
+        else:  # no room for any of them: the tail, which the body gives way to, still says they are waiting
+            tail.insert(0, f"Decisions are waiting. {_MORE}")
     elif status.findings.top:
         top = status.findings.top[0]
         parts.append(

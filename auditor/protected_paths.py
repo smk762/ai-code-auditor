@@ -35,7 +35,8 @@ MERGE_POLICY: tuple[str, ...] = (
     # the server-side merge (#546 task 5): the route's gate and the grants it honours
     "auditor/server_merge.py", "auditor/merge_grants.py", "auditor/authority_log.py",
     # the landing queue (#2660): it merges what a person labelled, and its config says whose label counts
-    "auditor/landing_queue.py", "auditor/landing_entries.py", "config/landing_queue.yaml",
+    "auditor/landing_queue.py", "auditor/landing_entries.py", "auditor/landing_submissions.py",
+    "config/landing_queue.yaml",
     "auditor/fsutil.py",  # append_line: every row of the suspension and grant logs is written by it
     # the server-side tags (#608): the tag route's gate and the tag grants it honours
     "auditor/server_tag.py", "auditor/tag_grants.py",
@@ -94,6 +95,8 @@ MERGE_POLICY: tuple[str, ...] = (
     "auditor/change_kinds.py", "auditor/finding_match.py",
     # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
     "config/models.yaml", "auditor/model_registry.py",
+    # which model gets which packs, and so whose record they count in: an agent could deal itself more work
+    "config/comparisons.yaml",
     # the highest token scope each model may hold (tokens.max_scope_by_model). A host's spend caps are not in it
     "config/limits.yaml",
     # centralized agent registry & germline routing policy (#2265, Weismann Barrier) and its loader
@@ -127,6 +130,7 @@ AGENT_TEXT: tuple[str, ...] = (
     "config/agent_box.yaml",
     "auditor/pack_awareness.py", "auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py",
     "auditor/pr_state.py",  # applies them to every open PR whose state changed
+    "auditor/validation_progress.py",  # makes a PR a draft while a validation runs, and ready again
     "claude.md", "*/claude.md", "agents.md", "*/agents.md",
     ".claude/*", ".cursor/rules/*", "suite.md", "*/suite.md",
 )

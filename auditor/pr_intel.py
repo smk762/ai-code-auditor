@@ -62,11 +62,16 @@ BLOCKER_ORDER = (
 # Blockers the PR's author can act on right now (vs waiting on something else).
 ACTIONABLE = {"dep_closed", "wrong_base", "conflict", "ci_failing", "behind", "changes_requested"}
 
+# GitHub gives a query about ten seconds. 50 PRs with their checks took 7 to 10 of them in a busy repo, so the read timed
+# out most hours; 20 take about 3, and the whole read no longer than before.
+PRS_PER_PAGE = 20
+_TIMED_OUT = frozenset({502, 504})
+
 _PR_QUERY = """
-query($owner: String!, $name: String!, $prAfter: String, $issueAfter: String, $withIssues: Boolean!) {
+query($owner: String!, $name: String!, $prs: Int!, $prAfter: String, $issueAfter: String, $withIssues: Boolean!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
-    pullRequests(states: OPEN, first: 50, after: $prAfter, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(states: OPEN, first: $prs, after: $prAfter, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number title url isDraft createdAt updatedAt baseRefName headRefName isCrossRepository body
@@ -75,7 +80,7 @@ query($owner: String!, $name: String!, $prAfter: String, $issueAfter: String, $w
         labels(first: 10) { nodes { name } }
         closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
         commits(last: 1) { nodes { commit { statusCheckRollup { state
-          contexts(first: 50) { nodes {
+          contexts(first: 100) { pageInfo { hasNextPage } nodes {
             __typename
             ... on CheckRun { name conclusion status detailsUrl """ + check_runs.RUN_FIELDS + """ }
             ... on StatusContext { context state targetUrl }
@@ -171,6 +176,13 @@ def _checks(node: dict[str, Any]) -> tuple[list[dict[str, str]], int]:
                 failed.append({"name": c.get("context") or "status", "url": c.get("targetUrl") or ""})
             elif check_runs.pending(c):
                 pending += 1
+    # More checks than were read: GitHub's state for the whole commit says whether an unread one failed or still runs.
+    if ((rollup.get("contexts") or {}).get("pageInfo") or {}).get("hasNextPage"):
+        state = str(rollup.get("state") or "").upper()
+        if state in ("FAILURE", "ERROR") and not failed:
+            failed.append({"name": "a check that was not read", "url": ""})
+        elif state in ("PENDING", "EXPECTED"):
+            pending = max(pending, 1)
     return failed, pending
 
 
@@ -248,11 +260,16 @@ def _fetch_repo_pages(
     pr_after: str | None = None
     issue_after: str | None = None
     pr_done = issue_done = False
-    with_issues = True
+    with_issues, per_page = True, PRS_PER_PAGE
     while not (pr_done and issue_done):
         try:
-            data = gql(_PR_QUERY, {"owner": owner, "name": name, "prAfter": pr_after, "issueAfter": issue_after,
-                                   "withIssues": with_issues})
+            data = gql(_PR_QUERY, {"owner": owner, "name": name, "prs": per_page, "prAfter": pr_after,
+                                   "issueAfter": issue_after, "withIssues": with_issues})
+        except urllib.error.HTTPError as exc:
+            if exc.code not in _TIMED_OUT or per_page == 1:
+                raise
+            per_page = max(per_page // 4, 1)  # 20, 5, 1: the same page again, with less on it
+            continue
         except GraphQLError as exc:
             if not (with_issues and exc.only_issues_refused):
                 raise
@@ -518,8 +535,13 @@ def spoken_summary(report: dict[str, Any], *, max_items: int = 2) -> str:
     """Two or three TTS-safe sentences: counts, then the top actionable blockers."""
     c = report.get("counts") or {}
     total = int(c.get("open") or 0)
+    unread = [str(e["repo"]) for e in report.get("errors") or []]
+    missing = ""
+    if unread:  # the counts leave these repos out, so say so
+        more = f" and {len(unread) - 3} more" if len(unread) > 3 else ""
+        missing = f"Not read, so not counted: {', '.join(unread[:3])}{more}."
     if not total and not report.get("linchpins"):
-        return ""
+        return missing
     blocked = int(c.get("blocked") or 0)
     waiting = int(c.get("waiting") or 0)
     ready = int(c.get("ready") or 0)
@@ -527,6 +549,8 @@ def spoken_summary(report: dict[str, Any], *, max_items: int = 2) -> str:
         f"Pull requests: {total} open, {blocked} blocked, {waiting} waiting on another, "
         f"{ready} ready to merge."
     ]
+    if missing:
+        parts.append(missing)
     lp = linchpin.spoken_linchpins(report)
     if lp:
         parts.append(lp)
@@ -645,8 +669,10 @@ def refresh(
     targets = list_poll_targets(mirrors_path)
     report = build_report(targets, github_graphql(tok))
     if label if label is not None else linchpin.labels_enabled():
+        failed = {e["repo"] for e in report["errors"]}
         report["labels"] = linchpin.apply_labels(
             report, token=tok, output_dir=output_dir, dry_run=label_dry_run,
+            unread={slug.lower() for name, slug in targets if name in failed},
         )
     path = report_path(output_dir)
     path.parent.mkdir(parents=True, exist_ok=True)

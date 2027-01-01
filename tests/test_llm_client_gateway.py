@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from auditor import llm_client as lc
-from auditor.spend_ledger import BudgetExceeded, SpendLedger
+from auditor.spend_ledger import BudgetExceeded, SpendLedger, cost_usd
 from tests.test_repo_readiness_packs import _load as load_repo_readiness
 
 
@@ -84,6 +84,38 @@ def test_anthropic_stream_checks_cap_before_sending_and_records_usage(
     assert msg.stop_reason == "end_turn"
     assert usd > 0
     assert ledger.spent("wiki") == pytest.approx(usd)
+
+
+@pytest.mark.parametrize("arrived", [True, False])
+def test_a_stream_that_fails_part_way_is_still_charged(tmp_path: Path, set_limits, arrived: bool) -> None:
+    set_limits({"spend": {"lanes": {"wiki_usd": 10}}})
+    ledger = SpendLedger(tmp_path / "spend.db")
+    usage = SimpleNamespace(input_tokens=1_000_000, output_tokens=1, cache_read_input_tokens=0,
+                            cache_creation_input_tokens=0)
+
+    class _Cut:
+        def __init__(self, **kw: Any) -> None:
+            pass
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *a: object) -> bool:
+            return False
+
+        @property
+        def current_message_snapshot(self) -> Any:
+            assert arrived  # as the SDK does before the first event
+            return SimpleNamespace(usage=usage)
+
+        def get_final_message(self) -> Any:
+            raise ConnectionError("dropped")
+
+    with pytest.raises(ConnectionError, match="dropped"):
+        lc.anthropic_stream("wiki", "claude-sonnet-5-5", client=SimpleNamespace(messages=SimpleNamespace(stream=_Cut)),
+                            ledger=ledger, max_tokens=100, messages=[{"role": "user", "content": "hi"}])
+    want = cost_usd("claude-sonnet-5-5", 1_000_000, 1) if arrived else 0
+    assert ledger.spent("wiki") == pytest.approx(want)
 
 
 def test_repo_readiness_llm_review_respects_wiki_lane_cap(

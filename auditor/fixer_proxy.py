@@ -70,14 +70,15 @@ class Meter:
             return self._next
 
     def settle(self, token: int, model: str, usage: dict[str, Any] | None, *, sent: bool = True) -> None:
+        """Record what the request cost, then let its reservation go. A ledger write that fails raises with the
+        reservation still held, so the spend nobody recorded keeps counting against the caps."""
         with self._lock:
-            run, usd = self._open.pop(token)
-            if not sent:
-                return
-            if usage:
+            run, usd = self._open[token]
+            if sent and usage:
                 self.ledger.record_usage(LANE, model, usage, note=run)
-            else:
+            elif sent:
                 self.ledger.record_manual(LANE, usd, note=run)
+            del self._open[token]
 
 
 def check(body: dict[str, Any], models: str) -> dict[str, Any]:
@@ -172,7 +173,7 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
             headers = {k: v for k, v in self.headers.items() if k.lower() not in _SKIP_HEADERS}
             headers["x-api-key"] = key
             got = b""
-            # billed only once the upstream answered: an error raised before the status is in sent nothing
+            # billed once the upstream answered 200, or may have taken a request it never answered
             sent = False
             answered = False  # once the status line is out, an error can only cut the stream short
             try:
@@ -192,12 +193,13 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
                     if not sent:
                         logger.warning("upstream %s: %s", r.status_code, got[:300])
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-                # no connection was made, so no request went out and nothing can be billed. `sent` only turns
-                # True once a status is back, so a failure before that is unbilled too; a failure after it (a
-                # read timeout mid-stream, a reset) leaves a request upstream may still charge: that one stays
-                # charged.
+                # no connection was made, so no request went out and nothing can be billed
                 reply = f"fixer proxy: upstream unreachable: {exc}"
             except (httpx.HTTPError, OSError) as exc:
+                # connected, then a read timeout or a reset before any status: upstream has the request and may
+                # charge for it, so it stays charged. An error status that was read is not: nothing ran
+                if isinstance(exc, httpx.TransportError) and not answered:
+                    sent = True
                 logger.warning("stream ended early: %s", exc)
                 reply = f"fixer proxy: upstream failed: {type(exc).__name__}"
             else:

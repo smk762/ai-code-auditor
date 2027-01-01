@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
@@ -399,9 +400,9 @@ def test_budget_check_hold_and_record_name_the_same_model(monkeypatch, tmp_path)
             seen["hold"].append(model)
             yield
 
-        def record(self, lane, model, tin, tout, **kw):
+        def record_usage_or_refuse(self, lane, model, usage, **kw):
             seen["record"].append(model)
-            costs.append(cost_usd(model, tin, tout))
+            costs.append(cost_usd(model, usage["input_tokens"], usage["output_tokens"]))
 
     monkeypatch.setattr(om, "get_ledger", Ledger)
     monkeypatch.setenv("XAI_API_KEY", "k")
@@ -438,3 +439,55 @@ def test_a_model_name_with_a_slash_caches_and_a_failed_save_keeps_the_reply(monk
     # the patch must actually run: a save through another name would still return the reply
     assert writes["n"] == 1
     assert reply == "answer" and len(post.calls) == 2
+
+
+# ── a call that was paid for but couldn't be recorded ────────────────────────
+
+def _unwritable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def record(*_: object, **__: object) -> float:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(type(get_ledger()), "record", record)
+
+
+def test_an_unrecorded_outside_call_keeps_its_answer_and_stops_the_next(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    _unwritable(monkeypatch)
+    post = FakePost(finish_reason="stop")
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert c.complete("S", "one") == "answer"
+    with pytest.raises(BudgetExceeded, match="couldn't record"):
+        c.complete("S", "two")
+    assert len(post.calls) == 1
+
+
+def test_an_unrecorded_timeout_stops_the_next_call(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr("auditor.retry.time.sleep", lambda s: None)
+    _unwritable(monkeypatch)
+
+    def post(*_: object, **__: object) -> None:
+        raise requests.ReadTimeout("slow")
+
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    with pytest.raises(requests.ReadTimeout):
+        c.complete("S", "one")
+    with pytest.raises(BudgetExceeded, match="couldn't record"):
+        c.complete("S", "two")
+
+
+def test_the_next_page_of_batches_is_asked_for_by_its_exact_token(monkeypatch) -> None:
+    """Else a batch on a later page isn't found, and is sent and paid for again."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    token = "a+b/c=&pageSize=1#d"
+    pages = {"": {"operations": [{"name": "batches/1", "metadata": {"displayName": "other"}}], "nextPageToken": token},
+             token: {"operations": [{"name": "batches/2", "metadata": {"displayName": "mine"}}]}}
+
+    def get(url: str, **_: object) -> requests.Response:
+        asked = parse_qs(urlsplit(url).query).get("pageToken", [""])[0]
+        resp = requests.Response()
+        resp.status_code = 200 if asked in pages else 400
+        resp._content = json.dumps(pages.get(asked, {})).encode()
+        return resp
+
+    assert om.GeminiBatches(get=get).find("mine") == "batches/2"

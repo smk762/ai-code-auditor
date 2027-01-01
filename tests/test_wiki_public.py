@@ -541,6 +541,13 @@ def test_publish_tolerates_a_null_generated_at(wiki: Path, tmp_path: Path) -> No
     assert res["changed"] and res["commit"] and res["repos"] == ["argus-good"]
 
 
+def test_a_denylist_saved_with_a_byte_order_mark_keeps_its_first_term(tmp_path: Path) -> None:
+    path = tmp_path / "deny.txt"
+    path.write_text("secretbox\nsecond\n", encoding="utf-8-sig")
+    terms = public.load_denylist(path)
+    assert terms == ["secretbox", "second"] and public.gate("runs on secretbox", terms, []) == ("deny-listed term", "secretbox")
+
+
 @pytest.mark.parametrize("content", ["", "\n\n", "# only comments\n   # and blanks\n"])
 def test_an_empty_denylist_fails_closed(wiki: Path, content: str) -> None:
     # an empty or comment-only deny-list filters nothing, so it must stop the export like a missing one
@@ -674,9 +681,12 @@ def test_export_never_reads_a_wiki_outside_the_wiki_dir(wiki: Path, monkeypatch)
 
     monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
     vis = {"argus-/../../outside": "public"}
+    before = {p: p.read_bytes() for p in outside.rglob("*") if p.is_file()}
     rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=vis.get)
     assert "argus-/../../outside" not in rep.exported
-    assert not (wiki / "wiki_public" / "outside").exists()
+    # where the name leads from either folder: wiki/<name> and wiki_public/<name> are both wiki/outside
+    assert {p: p.read_bytes() for p in outside.rglob("*") if p.is_file()} == before
+    assert not any("Built by `make`" in f.read_text() for f in (wiki / "wiki_public").rglob("*") if f.is_file())
 
 
 @pytest.mark.parametrize("reply", [http.client.IncompleteRead(b'{"vis'), http.client.BadStatusLine("garbage"), b"[]"])

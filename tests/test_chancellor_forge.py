@@ -185,6 +185,40 @@ def test_a_pr_not_listed_is_read_and_a_missing_one_is_none(github: GitHub) -> No
         client.get_pr("smk762/a", 3)
 
 
+def test_a_listed_open_pr_is_re_read_after_the_ttl(github: GitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 100.0
+    monkeypatch.setattr(chancellor_forge.time, "monotonic", lambda: now)
+    client = GhForgeClient(repos=("a",))
+    listed = client.list_open_prs()
+    assert listed and listed[0].number == 1 and listed[0].head_sha == "sha1"
+    github.asked.clear()
+
+    pr = github.repos["smk762/a"][0]
+    pr["headRefOid"] = "sha1-new"
+    pr["state"] = "MERGED"
+    pr["mergedAt"] = _at(0)
+
+    # A second client reading the cached listing keeps the original fetch timestamp (hit[0]).
+    now += chancellor_forge.CACHE_S - 10.0
+    client2 = GhForgeClient(repos=("a",))
+    client2.list_open_prs()
+    assert github.asked == []
+
+    # At exactly CACHE_S old: still served from the listing without asking GitHub.
+    now = 100.0 + chancellor_forge.CACHE_S
+    still_cached = client.get_pr("smk762/a", 1)
+    assert still_cached is not None and still_cached.head_sha == "sha1" and still_cached.state == "open"
+    assert github.asked == []
+
+    # Past CACHE_S: both clients must fall through to the single-PR query.
+    now += 1.0
+    fresh = client.get_pr("smk762/a", 1)
+    fresh2 = client2.get_pr("smk762/a", 1)
+    assert fresh is not None and fresh.head_sha == "sha1-new" and fresh.state == "merged"
+    assert fresh2 is not None and fresh2.head_sha == "sha1-new" and fresh2.state == "merged"
+    assert [what for _, what in github.asked] == ["one", "one"]
+
+
 def test_a_single_pr_respects_repo_visibility(github: GitHub) -> None:
     github.hidden["smk762/a"] = {"tok"}
     with pytest.raises(FeedUnread):

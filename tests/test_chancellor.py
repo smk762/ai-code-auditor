@@ -143,6 +143,21 @@ def test_stale_needs_human_prs_dropped_and_leverage_sorted(tmp_path: Path) -> No
 # ── Feed 2: Unapplied harness commands ───────────────────────────────────────
 
 
+@pytest.mark.parametrize(("text", "recorded"), [
+    ("Recorded PR#502 prompt weights", True),
+    ("Recorded pr#502 prompt weights", True),
+    ("Recorded argus-core#502 prompt weights", False),
+])
+def test_a_number_written_as_pr_hash_names_no_other_repo(tmp_path: Path, text: str, recorded: bool) -> None:
+    """pack-ai-code-auditor-3a278a048e: "PR#502" was read as number 502 of a repo called PR, so a recorded change was
+    listed as unrecorded."""
+    pr = _pr(502, repo="repo-a", state="merged", labels=(), merged_at="2026-12-25T11:00:00+00:00",
+             body='ai-audit harness-change add --component scan_prompt --change "Tune weights" --metric scan.persistence')
+    row = {"repo": "repo-a", "change": text, "metric": "other", "rationale": ""}
+    digest = build_digest(tmp_path, sources=FakeSources(merged_prs=[pr], harness_changes=[row]))
+    assert ("harness:repo-a#502" in {c.item_id for c in digest.cards}) is not recorded
+
+
 def test_unapplied_harness_commands_detection_and_cross_check(tmp_path: Path) -> None:
     unapplied_body_cmd = (
         "After merge run:\n"
@@ -242,6 +257,17 @@ def test_a_post_merge_command_with_shell_syntax_never_becomes_a_card(tmp_path: P
     """Dropped when it is extracted, so there is no card to carry it."""
     sources = FakeSources(merged_prs=[_pr(510, state="merged", labels=(), body=planted)])
     assert build_digest(tmp_path, sources=sources).cards == ()
+
+
+def test_a_provider_that_fails_leaves_the_digest_as_if_it_were_not_called(tmp_path: Path) -> None:
+    sources = FakeSources(open_prs=[_pr(10, title="Multi-blocker"), _pr(12, title="Noisy single PR")])
+
+    def down(_model: str, _prompt: str) -> str:
+        raise RuntimeError("provider down")
+
+    without_llm = build_digest(tmp_path, sources=sources)
+    with_down_llm = build_digest(tmp_path, sources=sources, dry_run=False, prescreen_complete=down, llm_complete=down)
+    assert with_down_llm.cards == without_llm.cards and with_down_llm.cards
 
 
 def test_a_recommended_flag_the_model_sent_as_text_is_not_taken_as_true(tmp_path: Path) -> None:
@@ -500,6 +526,18 @@ def test_a_pack_path_that_normalises_to_nothing_matches_no_adr(tmp_path: Path, b
              {"id": "pack-cited", "repo": "ai-code-auditor", "file_path": "./src/router.py"}]
     (card,) = build_digest(tmp_path, sources=FakeSources(adrs=[adr], open_packs=packs)).cards
     assert [p["id"] for p in card.metadata["related_open_packs"]] == ["pack-cited"]
+
+
+def test_a_pack_is_related_to_an_adr_only_through_a_whole_path(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-0e09e0f463: any shared substring related a pack to the ADR
+    adr = AdrFile(repo="ai-code-auditor", path="docs/adr/0001-x.md", slug="0001-x",
+                  content="# ADR 1\n\nStatus: proposed\n\nTouches `src/router.py`.\n",
+                  landed_at="2026-01-01T00:00:00+00:00", landed_sha="adrsha1")
+    packs = [{"id": f"pack-{i}", "repo": "ai-code-auditor", "file_path": p} for i, p in enumerate(
+        ("src/router.py", "/home/x/mirrors/ai-code-auditor/src/router.py", "src/router.pyi", "lib-src/router.py",
+         "router.py", "src"))]
+    (card,) = build_digest(tmp_path, sources=FakeSources(adrs=[adr], open_packs=packs)).cards
+    assert [p["id"] for p in card.metadata["related_open_packs"]] == ["pack-0", "pack-1"]
 
 
 # ── Feeds 4 & 5 via DefaultChancellorSources ─────────────────────────────────

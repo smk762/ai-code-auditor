@@ -85,7 +85,9 @@ def _pinned_tarball(text: str, step: str) -> bool:
     """True when the step fetches the interpreter, checks that tarball against a recorded sha256, and only then
     unpacks it: the hash may be written out or come from the ARG (the micromamba shape). The three are commands of one
     ``&&`` chain, in that order, so a failed check stops the build before anything is unpacked. Between the check and
-    the unpack only ``mkdir -p`` may run: any other command could replace the tarball that was checked."""
+    the unpack only ``mkdir -p`` may run: any other command could replace the tarball that was checked. The check
+    directly follows the fetch, and apart from the check's own pipe the step has no ``&``, ``|``, backtick or ``$(``
+    that could run a command outside the chain."""
     sha = re.search(r"^ARG SCAN_PYTHON_SHA256=([0-9a-f]{64})$", text, re.M)
     if not sha or ";" in step or "||" in step:
         return False
@@ -97,8 +99,11 @@ def _pinned_tarball(text: str, step: str) -> bool:
     fetched, tarball = fetches[0]
     checks = [i for i, c in enumerate(commands) if c in {
         f'echo "{digest}  {tarball}" | sha256sum -c -' for digest in (sha[1], "${SCAN_PYTHON_SHA256}")}]
-    unpacks = [i for i, c in enumerate(commands) if c.startswith("tar ") and tarball in c.split()]
-    if not (checks and unpacks and fetched < checks[0] < unpacks[0]):
+    unpacks = [i for i, c in enumerate(commands) if re.match(rf"tar -xz?f {re.escape(tarball)}( |$)", c)]
+    read = [i for i, c in enumerate(commands) if c.startswith("tar ") and tarball in c.split()]  # by any flags
+    if not (checks and unpacks and checks[0] == fetched + 1 < min(read)):
+        return False
+    if any(re.search(r"[&|`]|\$\(", c) for i, c in enumerate(commands) if i not in checks):
         return False
     return all(re.fullmatch(r"mkdir -p [\w./-]+", c) for c in commands[checks[0] + 1:unpacks[0]])
 
@@ -131,12 +136,20 @@ _UNPACK = "tar -xzf /tmp/scan-python.tar.gz -C /opt/scan-python --strip-componen
 
 @pytest.mark.parametrize(("old", "new"), [
     (f"&& {_CHECK}", f"&& {_UNPACK} && {_CHECK}"),  # unpacked first, checked later
+    (f"&& {_CHECK}", f"&& tar -xvzf /tmp/scan-python.tar.gz && {_CHECK}"),  # the same, by other flags
     (f"&& {_UNPACK}", "&& true"),  # nothing unpacks it
+    (f"&& {_UNPACK}", "&& tar -tzf /tmp/scan-python.tar.gz"),  # only listed
+    (f"&& {_UNPACK}", "&& tar -xzf /tmp/other.tar.gz /tmp/scan-python.tar.gz"),  # another archive is unpacked
     (f"&& {_CHECK}", f"&& {_CHECK} || true"),  # a failed check doesn't stop the step
     (f"&& {_CHECK}", f"; {_CHECK} ;"),
     (f"&& {_CHECK}", f"&& {_CHECK} && curl -o /tmp/scan-python.tar.gz https://example.invalid/x"),  # replaced
     (f"&& {_CHECK}", f"&& {_CHECK} && mkdir -p /opt | cp /etc/hostname /tmp/scan-python.tar.gz"),
     (f"&& {_CHECK}", '&& echo "${SCAN_PYTHON_SHA256}  /tmp/scan-python.tar.gz" && echo sha256sum -c -'),  # only printed
+    (f"&& {_CHECK}", f"& {_UNPACK} && {_CHECK}"),  # backgrounded fetch: unpacked before the check
+    (f"&& {_CHECK}", f"| {_UNPACK} && {_CHECK}"),  # piped into the unpack, ahead of the check
+    ("RUN ", f"RUN true | {_UNPACK} && "),  # unpacked ahead of the fetch
+    (f"&& {_CHECK}", f"&& true $({_UNPACK}) && {_CHECK}"),
+    (f"&& {_CHECK}", f"&& true && {_CHECK}"),  # something between the fetch and its check
 ])
 def test_a_scan_python_step_that_does_not_check_before_it_unpacks_is_caught(old: str, new: str) -> None:
     text = (ROOT / "Dockerfile").read_text()

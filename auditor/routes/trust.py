@@ -254,7 +254,7 @@ def get_trust_comparison_assign(pack: str = Query(..., min_length=1, max_length=
 
     try:
         return JSONResponse(comparison_report.assign(out_dir, pack))
-    except KeyError:
+    except comparison_report.NotFound:
         raise HTTPException(status_code=404, detail=f"no pack {pack!r} in the pack index") from None
     except ComparisonsError as exc:
         raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {exc}") from exc
