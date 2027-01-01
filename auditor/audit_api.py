@@ -194,7 +194,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, governance_surfaces, limits, mcp_server, providers
+from auditor import action_log, governance_surfaces, limits, mcp_server, providers, validate_slots
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
@@ -2351,34 +2351,20 @@ class _ValidateRequest(BaseModel):
 # validate_patch runs a project's tests twice (patched and base) plus the repro, for minutes. Past
 # a few at once they starve each other and the thread pool every other route shares, and agents
 # that time out and retry stack duplicates behind them. Over the cap the API answers 429 with
-# Retry-After instead of queueing (a queued request still holds a thread).
+# Retry-After instead of queueing (a queued request still holds a thread). Which one starts: auditor/validate_slots.py.
 # The wait grows with the refusals of the last minute and is jittered, so many waiting agents spread out
 # instead of all coming back every 30 s (2026-12-03 to 12-09: 655 of 3,335 requests were refusals).
 VALIDATE_RETRY_AFTER_S = 30      # the least a refusal asks for
 VALIDATE_RETRY_AFTER_MAX_S = 240
 _REFUSALS_PER_STEP = 4           # refusals a minute for each further 30 s
 _validate_refusals: deque[float] = deque(maxlen=500)
-_validate_slots_lock = threading.Lock()
-_validate_slots: threading.BoundedSemaphore | None = None
-
-
-def validate_max_concurrent() -> int:
-    """validate_patch runs taken at once (``validate.max_concurrent`` in config/limits.yaml)."""
-    return limits.count("validate.max_concurrent")
-
-
-def _slots() -> threading.BoundedSemaphore:
-    global _validate_slots
-    with _validate_slots_lock:
-        if _validate_slots is None:
-            _validate_slots = threading.BoundedSemaphore(validate_max_concurrent())
-        return _validate_slots
+_validate_refusals_lock = threading.Lock()
 
 
 def _retry_after_s(now: float) -> int:
     """Seconds a refused validation should wait: VALIDATE_RETRY_AFTER_S when the validator was quiet, more the more
     refusals the last minute saw, plus up to a third so clients refused together don't return together."""
-    with _validate_slots_lock:
+    with _validate_refusals_lock:
         while _validate_refusals and now - _validate_refusals[0] > 60:
             _validate_refusals.popleft()
         steps = len(_validate_refusals) // _REFUSALS_PER_STEP
@@ -2387,21 +2373,31 @@ def _retry_after_s(now: float) -> int:
     return wait + random.randint(0, wait // 3)  # spacing retries, not a secret
 
 
-def _validation_slot():
-    slots = _slots()
-    if not slots.acquire(blocking=False):
+async def _validated_repo(http: Request) -> str:
+    """The repo a validation's body names, or "" when the body can't say (the route then answers 422)."""
+    try:
+        body = await http.json()
+    except ValueError:
+        return ""
+    repo = body.get("repo") if isinstance(body, dict) else None
+    return repo if isinstance(repo, str) else ""
+
+
+def _validation_slot(repo: str = Depends(_validated_repo)):
+    slots = validate_slots.SLOTS
+    if not slots.take(repo):
         action_log.refuse("validate_busy")
         wait = _retry_after_s(time.monotonic())
         raise HTTPException(
             status_code=429,
-            detail=(f"{validate_max_concurrent()} validations are already running. Retry in "
+            detail=(f"{slots.running()} validations are already running. Retry in "
                     f"{wait}s (the Retry-After header), not sooner; the patch was not applied."),
             headers={"Retry-After": str(wait)},
         )
     try:
         yield
     finally:
-        slots.release()
+        slots.give(repo)
 
 
 @app.post("/audit/validate", dependencies=[Depends(_require_mutating_auth), Depends(_validation_slot)])
