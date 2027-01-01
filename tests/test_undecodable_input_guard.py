@@ -413,10 +413,14 @@ def _strict_process_output(scope: ast.AST) -> list[ast.Call]:
                 raw_procs.discard(name)
                 raw_bytes.discard(name)
         elif isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Tuple):
-            if _is_raw_proc_bytes(n.value, raw_procs, raw_bytes, params, lists):
-                for elt in n.targets[0].elts:
-                    if isinstance(elt, ast.Name):
+            is_tainted = _is_raw_proc_bytes(n.value, raw_procs, raw_bytes, params, lists)
+            for elt in n.targets[0].elts:
+                if isinstance(elt, ast.Name):
+                    raw_procs.discard(elt.id)
+                    if is_tainted:
                         raw_bytes.add(elt.id)
+                    else:
+                        raw_bytes.discard(elt.id)
     covered = _covered_decodes(scope)
     out = []
     for c in nodes:

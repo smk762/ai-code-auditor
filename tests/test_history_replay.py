@@ -244,24 +244,31 @@ def test_a_pack_born_outside_the_replayed_runs_is_seeded_with_its_lifecycle(worl
 def test_a_merge_pack_later_absorbed_by_a_nightly_run_is_still_seeded(world: World) -> None:
     """When an open merge-refresh pack absorbs a later nightly repeat, ``emit_packs_from_findings`` overwrites its
     ``provenance.run_id`` and ``kind='nightly'`` while keeping ``first_run_id`` / ``first_detected_at``. The replay
-    must still seed that outside-born merge target at its birth so the nightly finding merges into the same id."""
+    must restore the seed's outside birth run and kind so the nightly finding merges into the same id without leaving
+    a spurious ``replay_only`` duplicate, and downstream recurrences link cleanly."""
     world.scan(0, [(CODE, "Unrelated finding elsewhere", 90)])
-    merge = AgentCodingPack.from_dict({
-        "work_item_id": "pack-x-abcdef0123", "kind": "diff_audit", "repo": {"name": "x"},
-        "location": {"file_path": CODE, "line": 10}, "narrative": {"title": "Pickle loaded with weights_only=False"},
-        "provenance": {"run_id": f"merge-x-{int(day(0.5).timestamp())}", "detected_at": day(0.5).isoformat()}})
-    write_pack(merge, world.out)
-    upsert_index_entries(world.out, [merge])
-    # Nightly scan 1 repeats the open merge-refresh pack and absorbs into pack-x-abcdef0123.
+    merge_packs = emit_packs_from_findings(
+        [hr.finding_from_row({"repo": "x", "file_path": CODE, "line": 10, "finding_type": "bug", "severity": "HIGH",
+                              "title": "Pickle loaded with weights_only=False", "source": "llm",
+                              "created_at": day(0.5)})],
+        output_dir=world.out, kind="diff_audit", run_id=f"merge-x-{int(day(0.5).timestamp())}",
+    )
+    merge_id = merge_packs[0].work_item_id
+    # Nightly scan 1 repeats the open merge-refresh pack and absorbs into merge_id.
     world.scan(1, [(CODE, "Pickle loaded with weights_only=False", 11)])
-    stored = load_pack(world.out, "pack-x-abcdef0123")
+    stored = load_pack(world.out, merge_id)
     assert stored is not None
     assert stored["kind"] == "nightly" and stored["provenance"]["run_id"] == run_id(1)
     assert stored["provenance"]["first_run_id"].startswith("merge-x-")
+    # Resolve the absorbed pack, then have scan 2 report a comeback so recurrence_of must link to merge_id.
+    world.status(merge_id, "resolved", "validate_patch passed (repo=x, tool=pytest, evidence=repro)", day(1.3))
+    world.scan(2, [(CODE, "Pickle loaded with weights_only=False again", 12)])
     rep = world.replay()
     assert rep["seeded_packs"] == 1
-    assert rep["identity"]["same_id"] == rep["identity"]["real"] == 2
+    assert rep["identity"]["real"] == rep["identity"]["replay"] == rep["identity"]["same_id"] == 3
+    assert rep["identity"]["real_only"] == rep["identity"]["replay_only"] == 0
     assert rep["identity"]["rate"] == 1.0
+    assert rep["recurrence"]["same_link"] == 1 and rep["recurrence"]["agreement"] == 1.0
 
 
 def test_a_miss_names_its_reason(world: World) -> None:

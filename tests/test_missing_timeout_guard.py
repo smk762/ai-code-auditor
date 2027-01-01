@@ -173,8 +173,9 @@ def findings(path: Path) -> list[tuple[int, str]]:
     own_by_scope = {id(s): [*_own(s), *(ast.walk(s.args) if isinstance(s, _FUNCS) else ())] for s in scopes}
     defs_by_name: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
     for s in scopes:
-        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            defs_by_name.setdefault(s.name, []).append(s)
+        for child in ast.iter_child_nodes(s):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defs_by_name.setdefault(child.name, []).append(child)
     children_by_scope: dict[int, set[str]] = {}
     sessions_by_scope: dict[int, set[str]] = {}
     for s in scopes:
@@ -216,7 +217,7 @@ def findings(path: Path) -> list[tuple[int, str]]:
                     params = _param_names(fn)
                     kw_params = {a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
                     for idx, arg in enumerate(node.args):
-                        if idx >= len(params):
+                        if isinstance(arg, ast.Starred) or idx >= len(params):
                             break
                         unparsed = ast.unparse(arg)
                         if unparsed in c_here or _is_popen(arg, modules, names):
