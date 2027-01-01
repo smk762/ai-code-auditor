@@ -326,10 +326,10 @@ def migrate(target: drift.Target, *, yes: bool) -> str:
     if existing := _open_pr(target.slug):
         return f"{target.repo}: skipped (PR already open: {existing})"
     plan = f"{target.repo}: {', '.join(sorted(files))} -> PR into {target.branch}"
+    if unserved := flow_served(target.repo):  # before the dry run's answer, so it says what the real run would do
+        return f"{target.repo}: skipped ({unserved})"
     if not yes:
         return f"would do {plan}"
-    if unserved := flow_served(target.repo):
-        return f"{target.repo}: skipped ({unserved})"
     with tempfile.TemporaryDirectory(prefix="agent-flow-stub-") as tmp:
         work = Path(tmp) / target.repo
         _run_bounded(["gh", "repo", "clone", target.slug, str(work), "--", "--depth", "1", "--branch",

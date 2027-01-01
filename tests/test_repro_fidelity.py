@@ -127,6 +127,17 @@ def test_source_of_a_test_follows_its_class_and_drops_parameters() -> None:
     assert rf.source_of_test("def (:", "t.py::test_b") is None
 
 
+def test_the_first_fix_is_the_earliest_in_time_whatever_repo_or_offset_it_has() -> None:
+    def c(sha: str, date: str) -> dict[str, str]:
+        return {"sha": sha, "date": date, "message": "fix\n\nPack: pack-p1"}
+
+    later, first = c("b" * 40, "2026-12-02T09:00:00+00:00"), c("a" * 40, "2026-12-02T10:00:00+08:00")
+    undated = c("c" * 40, "")
+    want = {"pack-p1": {"repo": "y", "sha": "a" * 40}}
+    assert rf.fix_commits({"x": [later, undated], "y": [first]}) == want
+    assert rf.fix_commits({"y": [undated, later, first]}) == want
+
+
 def test_the_queue_reads_tests_from_the_fix_commit_and_never_writes_the_mirror(tmp_path: Path) -> None:
     m, sha = _mirror(tmp_path)
     head, status = _git(m, "rev-parse", "HEAD"), _git(m, "status", "--porcelain")

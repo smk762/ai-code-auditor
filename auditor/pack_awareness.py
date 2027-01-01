@@ -279,7 +279,7 @@ def render_issue_form() -> str:
         "    id: pack",
         "    attributes:",
         "      label: Pack id",
-        f"      description: {q('The pack-<repo>-<hash> id from /ui/packs, if the auditor already has one')}",
+        f"      description: {q('The `pack-<repo>-<hash>` id from /ui/packs, if the auditor already has one')}",
         "      placeholder: pack-",
         "  - type: input",
         "    id: location",

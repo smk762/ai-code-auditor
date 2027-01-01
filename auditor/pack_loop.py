@@ -190,6 +190,7 @@ from auditor import (
     action_log,
     agent_box,
     agent_tokens,
+    blast_radius,
     check_runs,
     comparisons,
     dev_blocked,
@@ -394,6 +395,28 @@ decide, act, and finish.
 
 """ + TEST_RULES + "\n\n"
 
+COASSIGN_PREAMBLE = """You are running unattended in the nightly pack loop of the ai-code-auditor. Nobody will answer a question:
+decide, act, and finish.
+
+- Your working directory is a fresh git worktree of {repo}, on branch {branch}, cut from origin/dev. Work only here;
+  don't create another worktree or switch branch.
+- Work this co-assigned bundle of coupled packs ({pack_ids}) on this single branch, by the instructions below. Say who
+  you are as "{agent}".
+- Validate all packs you fixed together in one validate_patch call with "pack_ids": [{pack_ids_json}], naming each
+  pack's repro test in "pack_tests".
+- Unproven-pack quarantine: include in pr-summary (?packs=...) and commit Pack: trailers ONLY the pack ids that
+  validate_patch resolved with evidence on your final diff. For any co-assigned pack that is wrong, blocked, or could
+  not be proven, revert any edit specific to it, record pack feedback with the reason, set that pack back to "open"
+  (or "wontfix" if wrong), re-validate the remaining diff if it changed, and open the PR carrying ONLY the resolved
+  packs. If NONE of the packs can be resolved, release them all and stop without a PR.
+- Don't watch CI or wait for it: the loop checks every PR it opened later and sends a session to fix it if it's
+  red.
+- End with one line: RESULT: resolved|unverified|gave_up|blocked, then the PR URL if there is one.
+
+""" + TEST_RULES + "\n\n"
+
+_SOLO_COASSIGN_KINDS = frozenset({"class_guard", "extraction", "module_cycle", "private_import", "readiness"})
+
 CI_FIX = """You are running unattended in the CI pass of the ai-code-auditor's pack loop. Nobody will answer a question:
 decide, act, and finish.
 
@@ -533,6 +556,7 @@ class Pick:
     # a lower model failed it, so it was raised to HIGH (auditor/pre_escalation.py): each model then gets one try
     raised: bool = False
     tried_since: tuple[str, ...] = ()  # the agents that had theirs, and left it unresolved
+    line: int = 0
 
 
 @dataclass(frozen=True)
@@ -1199,6 +1223,8 @@ class Outcome:
     served_models: list[str] = field(default_factory=list)  # the models that answered, as the provider names them
     transcript: str = ""      # its kept conversation, in pack_loop/transcripts/ (auditor/session_archive.py)
     preflight: str = ""  # why the pre-flight skipped this pick without a session (pack_preflight); "" when it ran
+    coassigned: list[str] = field(default_factory=list)  # passenger pack ids co-assigned into this session
+    pr_packs: list[str] = field(default_factory=list)    # pack ids actually carried by pr_url (after quarantine)
 
     @property
     def hit(self) -> bool:
@@ -1602,7 +1628,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
                           outside_failed=outside_failed, outside_agents=tuple(sorted(outside_agents)),
                           worked=history.worked[pid] + tried.total, was_handed=pid in history.handed,
                           raised=one_each,
-                          tried_since=_tried_since(failures, history.paid.get(pid, []), esc) if one_each and esc else ())
+                          tried_since=_tried_since(failures, history.paid.get(pid, []), esc) if one_each and esc else (),
+                          line=int(e.get("line") or 0))
         if one_each and (rules := raised_rules()) and (why := _nobody_left(
                 pick, out, post_esc_fails, rules[0], cfg=rules[1],
                 hold=None if routing_cfg is not None else arm_hold_code)):
@@ -2487,11 +2514,14 @@ def _result_line(text: str) -> str:
 
 def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd: float, stale_days: int,
              model: str | None = None, handed: Route | None = None,
-             routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None) -> Outcome:
-    """Work one pick on *model*, or on the model :func:`route` gives it when *model* is None. *handed*: the route of a
-    pack another model has from one that is down. A plan-billed Claude session with the agent box on raises
-    :class:`NotStarted` before the pack is claimed (#1143)."""
+             routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+             coassigned: Iterable[Pick] = ()) -> Outcome:
+    """Work one pick (plus optional *coassigned* coupled passengers) on *model*, or on the model :func:`route` gives it
+    when *model* is None. *handed*: the route of a pack another model has from one that is down. A plan-billed Claude
+    session with the agent box on raises :class:`NotStarted` before the pack is claimed (#1143)."""
     from auditor.agent_pack import load_pack
+
+    extra_picks = tuple(p for p in coassigned if p.id != pick.id)
 
     if model:
         r = Route(model, "forced", "--model")
@@ -2528,6 +2558,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
     pr_unknown = False  # the session ran and GitHub couldn't say whether it opened a PR: one may hold the pack
     asked = False  # GitHub was asked for that PR: a session that raised never got that far
+    passengers: list[Pick] = []
+    res_pr_packs: list[str] = []
 
     def find_pr() -> str | None:
         since = datetime.fromisoformat(o.started_at)
@@ -2537,11 +2569,15 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         if pick.stale_claim:
             api.release_stale(pick, stale_days)
             o.released_stale = True
-        hand = api.handoff(pick.repo, pick.id)
-        if pick.id not in (hand.get("ids") or []):
+        want_ids = [pick.id, *(p.id for p in extra_picks)]
+        hand = api.handoff(pick.repo, ",".join(want_ids))
+        handed_ids = list(hand.get("ids") or [])
+        if pick.id not in handed_ids:
             o.taken = bool(hand.get("skipped"))
             o.error = "hand-off skipped it: " + "; ".join(s.get("why", "") for s in hand.get("skipped") or [])[:300]
             return o
+        passengers = [p for p in extra_picks if p.id in handed_ids]
+        o.coassigned = [p.id for p in passengers]
         handed = True
         if not outside and agent_box.wanted():
             box = make_box(pick)
@@ -2554,20 +2590,38 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         if outside:
             from auditor import fix_loop
 
-            res = fix_loop.run_pack(repo=pick.repo, pack_id=pick.id, title=pick.title,
-                                    finding_class=pick.finding_class, file_path=pick.file_path, kind=pick.kind,
-                                    worktree=wt, branch=branch, model=o.model,
-                                    agent=o.agent, lane=LANE, harness_paths=HARNESS_PATHS,
-                                    max_validates=MAX_VALIDATES, budget_usd=budget_usd, api_base=api.base,
-                                    output_dir=output_dir, effort=o.effort,
-                                    push_lock=repo_git_lock(Path(pick.checkout)))
+            res = fix_loop.run_pack(
+                repo=pick.repo, pack_id=pick.id, title=pick.title,
+                finding_class=pick.finding_class, file_path=pick.file_path, kind=pick.kind,
+                worktree=wt, branch=branch, model=o.model,
+                agent=o.agent, lane=LANE, harness_paths=HARNESS_PATHS,
+                max_validates=MAX_VALIDATES, budget_usd=budget_usd, api_base=api.base,
+                output_dir=output_dir, effort=o.effort,
+                push_lock=repo_git_lock(Path(pick.checkout)),
+                **({"coassigned": [
+                    {"id": p.id, "title": p.title, "finding_class": p.finding_class,
+                     "file_path": p.file_path, "kind": p.kind}
+                    for p in passengers
+                ]} if passengers else {}),
+            )
         else:
-            prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=o.agent,
-                                     max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s()) + \
-                str(hand.get("prompt") or "")
+            if passengers:
+                bundle_ids = [pick.id, *o.coassigned]
+                pre = COASSIGN_PREAMBLE.format(
+                    repo=pick.repo, branch=branch, pack_id=pick.id,
+                    pack_ids=", ".join(bundle_ids),
+                    pack_ids_json=", ".join(json.dumps(i) for i in bundle_ids),
+                    agent=o.agent, max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s(),
+                )
+                tmpl = COASSIGN_PREAMBLE
+            else:
+                pre = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=o.agent,
+                                      max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s())
+                tmpl = PREAMBLE
+            prompt = pre + str(hand.get("prompt") or "")
             if box is not None:
                 prompt = BOX_NOTE.format(branch=branch) + prompt
-            o.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "", PREAMBLE)
+            o.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "", tmpl)
             # Before the call: a raise after the session starts (the client dies once it has committed)
             # must not discard the clone. box_refused means the session never started.
             box_ran = box is not None
@@ -2595,6 +2649,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.tokens, o.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
             o.prompt_sha, o.transcript = str(res.get("prompt_sha") or ""), str(res.get("transcript") or "")
             o.served_models = list(res.get("served_models") or [])
+            res_pr_packs = [str(x) for x in (res.get("pr_packs") or []) if str(x)]
         else:
             o.tokens = session_tokens(res)
             path = _session_transcript(box, o.session_id)
@@ -2622,20 +2677,51 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         if handed and not o.pr_url:
             # the session stopped (its cap, an error, a crash here) holding the claim: free it for the next agent.
             # Guarded, so a failed release never masks the error that brought us here.
-            try:
-                now_status = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
-                if now_status in CLAIMED and pr_unknown:
-                    # Released, the pack would go to a second agent beside a PR that may be open. recover() asks again
-                    # for an empty worktree; any other claim is taken back once it is stale.
+            for rel_id in (pick.id, *o.coassigned):
+                try:
+                    now_status = str((load_pack(output_dir, rel_id) or {}).get("status") or "")
+                    if now_status in CLAIMED and pr_unknown:
+                        # Released, the pack would go to a second agent beside a PR that may be open. recover() asks again
+                        # for an empty worktree; any other claim is taken back once it is stale.
+                        freed = False
+                        if rel_id == pick.id:
+                            o.error = (o.error + "; " if o.error else "") + error_signatures.PR_UNKNOWN
+                            logger.warning("pack-loop: %s: %s", pick.id, o.error)
+                    elif now_status in CLAIMED:
+                        why = o.subtype or (o.error and "error") or "no result"
+                        api.release(rel_id, now_status, f"pack-loop: session ended without a PR ({why}); claim released")
+                except Exception as exc:  # the worktree stays, so recover() retries it on the next run
+                    logger.warning("pack-loop: couldn't release %s: %s", rel_id, exc, exc_info=True)
                     freed = False
-                    o.error = (o.error + "; " if o.error else "") + error_signatures.PR_UNKNOWN
-                    logger.warning("pack-loop: %s: %s", pick.id, o.error)
-                elif now_status in CLAIMED:
-                    why = o.subtype or (o.error and "error") or "no result"
-                    api.release(pick.id, now_status, f"pack-loop: session ended without a PR ({why}); claim released")
-            except Exception as exc:  # the worktree stays, so recover() retries it on the next run
-                logger.warning("pack-loop: couldn't release %s: %s", pick.id, exc, exc_info=True)
-                freed = False
+        elif handed and o.pr_url and o.coassigned:
+            # Determine which co-assigned packs actually entered the PR and release any left merely claimed.
+            bundle_picks = (pick, *passengers)
+            by_id = {bp.id: bp for bp in bundle_picks}
+            statuses = {bp.id: str((load_pack(output_dir, bp.id) or {}).get("status") or "") for bp in bundle_picks}
+            if res_pr_packs:
+                kept = [pid for pid in res_pr_packs if pid in by_id]
+                to_release = [bp.id for bp in bundle_picks if bp.id not in kept and statuses[bp.id] == "claimed"]
+            else:
+                progressed = [
+                    bp.id for bp in bundle_picks if statuses[bp.id] in ("resolved", "in_progress", "unverified")
+                ]
+                if progressed:
+                    kept = progressed
+                    to_release = [bp.id for bp in bundle_picks if statuses[bp.id] == "claimed"]
+                else:
+                    kept = [pick.id]
+                    to_release = [pid for pid in o.coassigned if statuses.get(pid) == "claimed"]
+            for rel_id in to_release:
+                try:
+                    api.release(rel_id, "claimed", "pack-loop: quarantined unclaimed/unproven co-assigned pack")
+                except (urllib.error.URLError, OSError, ValueError) as exc:
+                    logger.warning("pack-loop: couldn't release unused co-assigned pack %s: %s", rel_id, exc)
+            o.pr_packs = kept or [pick.id]
+            if o.pr_packs[0] != pick.id and o.pr_packs[0] in by_id:
+                o.pick = by_id[o.pr_packs[0]]
+                o.coassigned = [bp.id for bp in bundle_picks if bp.id != o.pick.id]
+        elif handed and o.pr_url:
+            o.pr_packs = [pick.id]
         if o.worktree and not o.pr_url and freed:
             remove_if_empty(pick.checkout, Path(o.worktree), o.branch)
         if box is not None and box_ran and not o.pr_url:  # work with no PR: kept for a person, like a worktree
@@ -2644,7 +2730,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 f"agent box kept at {box.dir} (no PR; {agent_box.KEPT_HOW})"
         elif box is not None:  # the PR (if any) is on GitHub; the clone is the session's and never read again
             agent_box.discard(box)
-        o.status_after = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
+        o.status_after = str((load_pack(output_dir, o.pick.id) or {}).get("status") or "")
         o.duration_s = round(time.monotonic() - t0, 1)
         o.ended_at = datetime.now(UTC).isoformat(timespec="seconds")
     return o
@@ -2814,7 +2900,16 @@ def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
             url = row.get("pr_url")
             if url and url not in prs:
                 pick = row.get("pick") or {}
-                prs[url] = {"pack_id": pick.get("id"), "repo": pick.get("repo"), "checkout": pick.get("checkout"),
+                raw_pr_packs = row.get("pr_packs")
+                pr_packs = (
+                    [str(x).strip() for x in raw_pr_packs if str(x).strip()]
+                    if isinstance(raw_pr_packs, list)
+                    else []
+                )
+                primary_pack = pr_packs[0] if pr_packs else pick.get("id")
+                prs[url] = {"pack_id": primary_pack,
+                            **({"pack_ids": pr_packs} if len(pr_packs) > 1 else {}),
+                            "repo": pick.get("repo"), "checkout": pick.get("checkout"),
                             "branch": row.get("branch"), "model": row.get("model") or "", "fixes": 0, "state": "",
                             "needs_human": False, "box": row.get("box") or "",
                             # its CI fixes run at the effort its session ran at (auditor/effort_trial.py)
@@ -3327,6 +3422,13 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     for url, (state, v) in states.items():
         p = live[url]
         p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
+        pr_pack_ids = list(
+            dict.fromkeys(
+                str(x).strip()
+                for x in [p.get("pack_id"), *(p.get("pack_ids") or ())]
+                if str(x or "").strip()
+            )
+        )
         r = CiResult(url=url, pack_id=str(p.get("pack_id")), repo=str(p.get("repo")), state=state)
         if state != "unknown" and pr_labels.BLOCKED_BY_DEV not in {str((lb or {}).get("name") or "").lower()
                                                                    for lb in v.get("labels") or []}:
@@ -3418,7 +3520,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     reason=why,
                     author=author,
                     model=recorded,
-                    pack_ids=[r.pack_id] if r.pack_id else [],
+                    pack_ids=pr_pack_ids,
                     labels=pr_label_names,
                     diff_excerpt=diag_diff,
                     failure_detail=diag_detail,
@@ -3459,8 +3561,15 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 p["needs_human"] = True
             elif not want:
                 r.action, r.error = "left", left[:500]
-            elif sus := next((s for a in dict.fromkeys((author, session_agent(want))) if (
-                    s := suspension.covering(r.repo, classes.get(r.pack_id) or UNCLASSIFIED, a, output_dir=out))), None):
+            elif sus := next(
+                (
+                    s
+                    for pid_chk in (pr_pack_ids or [r.pack_id])
+                    for a in dict.fromkeys((author, session_agent(want)))
+                    if (s := suspension.covering(r.repo, classes.get(pid_chk) or UNCLASSIFIED, a, output_dir=out))
+                ),
+                None,
+            ):
                 # the agent fix_pr would run as, in its repo and its pack's class: a suspension there starts nothing
                 r.action, r.error = "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}"[:500]
             elif box_down and _boxable(want, r.pack_id):
@@ -4260,6 +4369,8 @@ class _Flight:
     usd: float
     room: bool = False  # it is one of the provider's *hand_over_room* packs, not of its per-severity cap's
     below: bool = False  # paid from *below_high_usd*, not from the provider's night budget
+    coassigned: tuple[Pick, ...] = ()
+    blast_radius: blast_radius.BlastRadius | None = None
 
 
 _SKIP, _STOP = "skip", "stop"
@@ -4316,7 +4427,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         below_high_usd: float = 0.0, below_high_session_usd: float | None = None,
         assign: dict[str, str] | None = None, by_lane: bool = False,
         hold: Callable[[float], Any] | None = None,
-        routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None) -> Report:
+        routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+        mirror_dirs: Mapping[str, Path] | None = None,
+        max_coassigned: int | None = None,
+        coassign_extra_usd_pct: int | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -4484,6 +4598,18 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         plan_limited = False
         night = rep.started_at[:10]  # rule holds (auditor/rule_hold.py) last this night
         check = holds if holds is not None else pack_preflight.Preflight(out, night=night)
+        hub_cap = getattr(limits, "blast_radius_hub_importers", lambda: blast_radius.DEFAULT_HUB_IMPORTERS)()
+        coassign_cap = (
+            max_coassigned
+            if max_coassigned is not None
+            else getattr(limits, "max_coassigned_packs", lambda: blast_radius.DEFAULT_MAX_COASSIGNED_PACKS)()
+        )
+        extra_pct = (
+            coassign_extra_usd_pct
+            if coassign_extra_usd_pct is not None
+            else getattr(limits, "coassign_extra_pack_usd_pct", lambda: blast_radius.DEFAULT_COASSIGN_EXTRA_PACK_USD_PCT)()
+        )
+        br_tracker = blast_radius.BlastRadiusTracker(out, mirror_dirs=mirror_dirs, hub_importers=hub_cap)
         ours: Counter[str] = Counter()    # and how many of the misses were our own budget's
         worked: Counter[tuple[str, str]] = Counter()  # sessions per (provider, severity), under per_severity
         roomed: Counter[tuple[str, str]] = Counter()  # and those under hand_over_room
@@ -4713,7 +4839,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             mine = in_flight(provider)
             if len(mine) >= (1 if provider == providers.LOCAL else per_provider) or any(
                     pick.file_path and f.pick.repo == pick.repo  # a stored path is absolute or repo-relative
-                    and work._rel(f.pick.repo, f.pick.file_path) == work._rel(pick.repo, pick.file_path)
+                    and any(
+                        fp.file_path and work._rel(f.pick.repo, fp.file_path) == work._rel(pick.repo, pick.file_path)
+                        for fp in (f.pick, *f.coassigned)
+                    )
                     for f in flying.values()):
                 return _Wait(provider)  # two sessions on one file would conflict with each other's PR
             room, held_back = place
@@ -4760,6 +4889,17 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 return _SKIP  # nothing spent: not a session, not a miss
             if over():  # again: a repo's first fetch can take minutes
                 return _STOP
+            pick_br = br_tracker.for_pack(pick.repo, pick.file_path, pick.line)
+            if any(
+                f.pick.repo == pick.repo
+                and f.blast_radius is not None
+                and blast_radius.overlaps_open_pr(pick_br, f.blast_radius)
+                for f in flying.values()
+            ):
+                return _Wait(provider)  # semantic/1-hop blast-radius overlap with a running session
+            if not ids and (pr_why := br_tracker.open_pr_overlap(pick.repo, pick.id, pick_br)):
+                skip_preflight(out, rep, pick, f"open_pr_blast_radius: {pr_why}", feedback=False)
+                return _SKIP  # deferred while an open unmerged dev PR touches this blast radius
             if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
                 # the rest of the plan's would be refused too (not a miss)
                 return _No("plan_limited", "the plan refused a session tonight")
@@ -4777,7 +4917,131 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 return _SKIP  # nothing spent: not a session, not a miss
             if stopping and stopping() and over():  # asked during the pre-flight
                 return _STOP
-            return _Flight(pick, r, slot, agent, session_usd, room, below)
+
+            passengers, bundle_br, final_usd = _bundle_coassigned(
+                pick, r, on=on, agent=agent, provider=provider, pick_br=pick_br,
+                base_usd=session_usd, below=below, boxed=boxed, held=held, spent=spent,
+            )
+            return _Flight(pick, r, slot, agent, final_usd, room, below, passengers, bundle_br)
+
+        def _eligible_for_coassign(p: Pick, r_p: Route | None, *, cfg_sec: Any) -> bool:
+            """Guardrails 1 & 2: non-RCT/non-trial/non-standby, non-raised, non-CRITICAL, non-sensitive, standard fix kind."""
+            if p.severity == "CRITICAL" or p.kind in _SOLO_COASSIGN_KINDS:
+                return False
+            if p.raised or pre_escalation.is_pack_escalated(out, p.id):
+                return False
+            if r_p is not None and (r_p.comparison or r_p.handed or r_p.deal.get("pool") in ("trial", "standby")):
+                return False
+            if security_reason(p, cfg=cfg_sec):
+                return False
+            return True
+
+        def _bundle_coassigned(
+            anchor: Pick,
+            r_anchor: Route | None,
+            *,
+            on: str,
+            agent: str,
+            provider: str,
+            pick_br: blast_radius.BlastRadius,
+            base_usd: float,
+            below: bool,
+            boxed: bool,
+            held: float,
+            spent: float,
+        ) -> tuple[tuple[Pick, ...], blast_radius.BlastRadius, float]:
+            """Greedily attach up to ``coassign_cap - 1`` coupled same-tier passengers in *anchor.repo*."""
+            nonlocal ahead
+            if (
+                coassign_cap <= 1
+                or abreast
+                or ids
+                or forced(anchor)
+                or not pick_br.direct_files
+                or not br_tracker.has_mirror(anchor.repo)
+                or provider == providers.LOCAL
+            ):
+                return (), pick_br, base_usd
+            cfg_sec = security_cfg()
+            if not _eligible_for_coassign(anchor, r_anchor, cfg_sec=cfg_sec):
+                return (), pick_br, base_usd
+
+            waiting_ids = {wp.id for wp, _ in waiting}
+            held_below = sum(f.usd for f in in_flight(provider) if f.below) if below else 0.0
+            chosen: list[Pick] = []
+            bundle_br = pick_br
+            cur_usd = base_usd
+
+            for cand in picks:
+                if len(chosen) >= coassign_cap - 1:
+                    break
+                if (
+                    cand.repo != anchor.repo
+                    or cand.id == anchor.id
+                    or cand.id in reached
+                    or cand.id in early
+                    or cand.id in waiting_ids
+                    or cand.id in handing
+                    or cand.status != "open"
+                    or cand.stale_claim
+                    or cand.severity != anchor.severity
+                ):
+                    continue
+                if forced(cand):
+                    continue
+                r_cand = _route_pick(cand)
+                if r_cand.model != on or r_cand.deal.get("no_model_left"):
+                    continue
+                if not _eligible_for_coassign(cand, r_cand, cfg_sec=cfg_sec):
+                    continue
+                if ended_no(on, cand) is not None:
+                    continue
+                if suspension.covering(cand.repo, cand.finding_class or UNCLASSIFIED, agent, output_dir=out):
+                    continue
+                if provider == ANTHROPIC and billing_for(cand.id) != billing_for(anchor.id):
+                    continue
+
+                cand_br = br_tracker.for_pack(cand.repo, cand.file_path, cand.line)
+                if not blast_radius.couples_for_coassign(bundle_br, cand_br):
+                    continue
+                if any(
+                    f.pick.repo == cand.repo
+                    and f.blast_radius is not None
+                    and blast_radius.overlaps_open_pr(cand_br, f.blast_radius)
+                    for f in flying.values()
+                ):
+                    continue
+                if br_tracker.open_pr_overlap(cand.repo, cand.id, cand_br):
+                    continue
+                if _attempt_closed(out, cand.id) and clear_closed_attempt(cand.checkout, cand.id, boxed=boxed):
+                    continue
+                if not boxed and worktree_left(cand.checkout, cand.id):
+                    continue
+                if check(cand.id, cand.status):
+                    continue
+
+                next_k = len(chosen) + 1
+                next_usd = round(base_usd * (1.0 + (extra_pct / 100.0) * next_k), 2)
+                if below:
+                    if below_left() - held_below < next_usd or month_left() < next_usd:
+                        break
+                elif provider == ANTHROPIC:
+                    if spent + held + next_usd > budgets[provider] or month_left() < next_usd:
+                        break
+                else:
+                    avail = left(provider) - held
+                    if avail < next_usd:
+                        break
+
+                chosen.append(cand)
+                bundle_br = bundle_br.union(cand_br)
+                cur_usd = next_usd
+                reached.add(cand.id)
+                early.add(cand.id)
+                if ahead is not None and ahead.id == cand.id:
+                    ahead = None
+
+            return tuple(chosen), bundle_br, cur_usd
 
         def settle(f: _Flight, result: Callable[[], Outcome]) -> None:
             """Book a session that ended: its outcome, its provider's spend and misses."""
@@ -4789,9 +5053,13 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 if no.code == "month_budget" and flying:
                     # only what the running sessions hold of the month's lane is missing, and that can come back
                     # (consider() may have read the lane before the last session held its cap)
-                    waiting.insert(0, (pick, provider))
+                    for wp in reversed((pick, *f.coassigned)):
+                        waiting.insert(0, (wp, provider))
                     return
                 end(provider, _No(no.code, no.why))
+                for cp in f.coassigned:
+                    reached.discard(cp.id)
+                    early.discard(cp.id)
                 if pick.id in handing:  # a taker that can't start it: on to the next
                     spare.insert(0, pick)
                 else:
@@ -4817,6 +5085,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if stop and (stop[0] not in ended or stop[1].down and not ended[stop[0]].down):
                 o.ended_night = stop[1].code
             rep.outcomes.append(o)
+            if o.pr_url and f.blast_radius is not None:
+                recorded_pids = tuple(o.pr_packs) if o.pr_packs else (o.pick.id, *o.coassigned)
+                br_tracker.record_opened_pr(o.pick.repo, o.pr_url, recorded_pids, f.blast_radius)
             if not o.taken:
                 (roomed if f.room else worked)[f.slot] += 1
             _append(out, o)
@@ -4830,6 +5101,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 handing[pick.id] = own
                 # as the session left it: a stale claim it released is not released again
                 insort(spare, replace(pick, status=o.status_after, stale_claim=False), key=lambda p: rank[p.id])
+                for cp in f.coassigned:
+                    handing[cp.id] = _route_pick(cp)
+                    insort(spare, cp, key=lambda p: rank[p.id])
 
         def book(o: Outcome, provider: str) -> tuple[str, _No] | None:
             """Count what *o* says of its provider and its model: the one whose night it ends, and why, or None."""
@@ -4966,11 +5240,18 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     del waiting[i]
                 if not isinstance(got, _Flight):
                     continue
-                logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
+                logger.info(
+                    "pack-loop: %s %s %s%s",
+                    pick.severity,
+                    pick.repo,
+                    pick.id,
+                    f" (+coassigned: {','.join(p.id for p in got.coassigned)})" if got.coassigned else "",
+                )
                 start = partial(session, pick, api=api, output_dir=out, binary=binary, budget_usd=got.usd,
                                 stale_days=stale_days, model=forced(pick),
                                 **({"handed": got.route} if got.route and got.route.handed else {}),
-                                **({"routing_cfg": routing_cfg} if routing_cfg is not None else {}))
+                                **({"routing_cfg": routing_cfg} if routing_cfg is not None else {}),
+                                **({"coassigned": got.coassigned} if got.coassigned else {}))
                 if pool is None:
                     settle(got, start)
                 else:

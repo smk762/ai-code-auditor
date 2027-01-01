@@ -191,6 +191,8 @@ def parse(text: str) -> dict[str, Any] | None:
     for m in re.finditer(r"\{", text or ""):
         try:
             got, _ = json.JSONDecoder().raw_decode(text[m.start():])
+        except RecursionError:  # nested past what the decoder reads: each later brace would fail the same way
+            return None
         except ValueError:
             continue
         if isinstance(got, dict) and got.get("label") in harm_labels.COUNCIL_LABELS:
@@ -340,8 +342,13 @@ def plan(output_dir: str | Path | None = None, *, only: str = "", limit: int = 0
     from auditor.spend_ledger import cost_usd
 
     answers, rows = load(output_dir), []
+    out_path = _out(output_dir)
+    try:
+        landed_rows = trust_metrics.load_landed_commits(out_path)
+    except (OSError, ValueError):
+        landed_rows = []
     claimed = {str(p["url"]): trust_metrics.claimed_agents(p)
-               for p in trust_metrics.load_prs_cache(_out(output_dir)) or []
+               for p in [*(trust_metrics.load_prs_cache(out_path) or []), *landed_rows]
                if isinstance(p, dict) and p.get("url")}
     for c in harm_labels.candidates(output_dir):
         if only and c["id"] != only:

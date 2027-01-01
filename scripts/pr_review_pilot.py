@@ -453,12 +453,20 @@ def cmd_run(a: argparse.Namespace) -> int:
 def cmd_score(a: argparse.Namespace) -> int:
     out = Path(a.out)
     plan = {p["number"]: p for p in json.loads((out / "plan.json").read_text(encoding="utf-8"))["prs"]}
-    # Keep the latest row per PR so a successful retry supersedes an earlier error row.
-    rows = list({
-        (row := json.loads(x))["number"]: row
-        for x in (out / f"results-{a.level}.jsonl").read_text(encoding="utf-8").splitlines()
-        if x.strip()
-    }.values())
+    # Prefer a successful row: a later error or skip must not discard an earlier success,
+    # while a successful retry supersedes an earlier error row.
+    rows_by_pr = {}
+    for x in (out / f"results-{a.level}.jsonl").read_text(encoding="utf-8").split("\n"):
+        if not x.strip():
+            continue
+        row = json.loads(x)
+        previous = rows_by_pr.get(row["number"])
+        success = not row.get("skipped") and not row["is_error"] and row["findings"] is not None
+        previous_success = (previous is not None and not previous.get("skipped")
+                            and not previous["is_error"] and previous["findings"] is not None)
+        if previous is None or success or not previous_success:
+            rows_by_pr[row["number"]] = row
+    rows = list(rows_by_pr.values())
     # A results file can outlive its plan (`select` ran again): a row for a PR the plan lacks is reported, not scored.
     unplanned = [r["number"] for r in rows if r["number"] not in plan]
     rows = [r for r in rows if r["number"] in plan]

@@ -79,6 +79,16 @@ def test_a_sick_model_is_alerted_once_per_reason_and_the_merge_says_why(tmp_path
     assert REAL_MODEL_UNHEALTHY(tmp_path, notify=sent.append) == "" and len(sent) == 2
 
 
+def test_the_same_reason_after_a_recovery_alerts_again(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-2cbe1c4c1a: a second outage within a day, for the same reason, went out to nobody."""
+    sent: list[dict] = []
+    monkeypatch.setattr(llm_client.LLMClient, "__init__", lambda self, *a, **k: None)
+    for ok, reason in ((False, "404 page not found"), (True, "ok"), (False, "404 page not found")):
+        monkeypatch.setattr(llm_client.LLMClient, "health_check", lambda self, r=(ok, reason): r)
+        REAL_MODEL_UNHEALTHY(tmp_path, notify=sent.append)
+    assert len(sent) == 2
+
+
 def test_an_alert_state_that_cant_be_written_still_returns_the_reason(tmp_path: Path, monkeypatch) -> None:
     # pack-ai-code-auditor-24522f8aa8: the alert state write sat outside any try, so an output dir that is missing
     # (or full, or read-only) raised out of model_unhealthy and aborted the refresh instead of marking it not audited.

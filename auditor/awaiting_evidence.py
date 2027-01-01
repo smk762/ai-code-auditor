@@ -889,8 +889,9 @@ class GitHubHub:
         return found
 
     def compare(self, slug: str, base: str, head: str) -> tuple[str, str]:
-        meta = self._call("GET", f"/repos/{slug}/compare/{base}...{head}")
-        diff = self._call("GET", f"/repos/{slug}/compare/{base}...{head}", accept="application/vnd.github.diff")
+        path = f"/repos/{slug}/compare/{urllib.parse.quote(base)}...{urllib.parse.quote(head)}"  # a branch name may hold # or %
+        meta = self._call("GET", path)
+        diff = self._call("GET", path, accept="application/vnd.github.diff")
         return str(((meta or {}).get("merge_base_commit") or {}).get("sha") or ""), diff
 
     def pull(self, slug: str, number: int) -> dict[str, Any]:
@@ -1033,6 +1034,10 @@ class GitHubHub:
 
     def mark_ready(self, node_id: str) -> None:
         self._graphql("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
+                      "{ pullRequest { isDraft } } }", {"id": node_id})
+
+    def mark_draft(self, node_id: str) -> None:
+        self._graphql("mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) "
                       "{ pullRequest { isDraft } } }", {"id": node_id})
 
     def pr_state(self, slug: str, number: int) -> str:

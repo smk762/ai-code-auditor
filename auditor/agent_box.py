@@ -376,6 +376,27 @@ def _git(cwd: Path, *args: str) -> str:
                           timeout=600).stdout
 
 
+def _clone(box: Box, checkout: Path, start: str, identity: tuple[str, str]) -> None:
+    """The git part of :func:`prepare`."""
+    _git(checkout, "fetch", "-q", "origin")
+    _git(box.work, "init", "-q")
+    refs = ["+refs/remotes/origin/dev:refs/remotes/origin/dev"]
+    if start:
+        _git(checkout, "fetch", "-q", "origin", start)
+        refs.append(f"+refs/remotes/origin/{start}:refs/remotes/origin/{start}")
+    _git(box.work, "fetch", "-q", "--no-tags", str(checkout.resolve()), *refs)
+    _git(box.work, "checkout", "-q", "-b", box.branch, f"refs/remotes/origin/{start or 'dev'}")
+    if start:  # `git push` from the PR branch updates the PR, with no -u needed
+        _git(box.work, "config", f"branch.{box.branch}.remote", "origin")
+        _git(box.work, "config", f"branch.{box.branch}.merge", f"refs/heads/{start}")
+    _git(box.work, "remote", "add", "origin", f"https://github.com/{box.slug}.git")
+    _git(box.work, "config", "user.name", identity[0])
+    _git(box.work, "config", "user.email", identity[1])
+    # the token is the box's GH_TOKEN; the helper only reads it, so the clone's config holds no secret
+    _git(box.work, "config", "credential.helper",
+         '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f')
+
+
 def prepare(checkout: str | Path, pack_id: str, slug: str, branch: str, cfg: BoxConfig, *,
             identity: tuple[str, str], start: str = "") -> Box:
     """A fresh clone of *checkout*'s ``origin/dev`` on *branch*, in a new box dir, its remote the forge's https
@@ -398,23 +419,11 @@ def prepare(checkout: str | Path, pack_id: str, slug: str, branch: str, cfg: Box
     box.dir.mkdir(mode=0o700)
     for d in (box.work, box.state, box.cfg):
         d.mkdir(mode=0o700)
-    _git(checkout, "fetch", "-q", "origin")
-    _git(box.work, "init", "-q")
-    refs = ["+refs/remotes/origin/dev:refs/remotes/origin/dev"]
-    if start:
-        _git(checkout, "fetch", "-q", "origin", start)
-        refs.append(f"+refs/remotes/origin/{start}:refs/remotes/origin/{start}")
-    _git(box.work, "fetch", "-q", "--no-tags", str(checkout.resolve()), *refs)
-    _git(box.work, "checkout", "-q", "-b", branch, f"refs/remotes/origin/{start or 'dev'}")
-    if start:  # `git push` from the PR branch updates the PR, with no -u needed
-        _git(box.work, "config", f"branch.{branch}.remote", "origin")
-        _git(box.work, "config", f"branch.{branch}.merge", f"refs/heads/{start}")
-    _git(box.work, "remote", "add", "origin", f"https://github.com/{slug}.git")
-    _git(box.work, "config", "user.name", identity[0])
-    _git(box.work, "config", "user.email", identity[1])
-    # the token is the box's GH_TOKEN; the helper only reads it, so the clone's config holds no secret
-    _git(box.work, "config", "credential.helper",
-         '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f')
+    try:
+        _clone(box, checkout, start, identity)
+    except BaseException:  # a box no session will start in: nothing else would remove it
+        shutil.rmtree(box.dir, ignore_errors=True)
+        raise
     return box
 
 

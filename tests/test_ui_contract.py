@@ -16,9 +16,11 @@ from pydantic import ConfigDict
 
 from auditor import ui_contract
 from auditor.agent_pack import PACK_STATUSES
+from auditor.agent_tokens import WORK_ROUTES
 from auditor.api_models import Shape, answers
 from auditor.api_models.search import SearchAnswer, SearchHit
-from auditor.audit_api import app
+from auditor.audit_api import PERSON_ROUTES, app
+from auditor.merge_grants import MAX_DAYS
 from auditor.providers import BY_ID
 from scripts import ui_contract as script
 
@@ -97,6 +99,63 @@ def test_every_fixture_has_the_shape_of_the_route_it_stands_for(name: str) -> No
 def test_every_fixture_file_is_listed() -> None:
     files = {str(p.relative_to(FIXTURES)) for p in FIXTURES.rglob("*.json") if p.name != "index.json"}
     assert files == set(_fixtures()) and files
+
+
+def _operations() -> list[tuple[str, str, dict]]:
+    return [(method.upper(), path, op) for path, ops in ui_contract.document(app)["paths"].items()
+            for method, op in ops.items()]
+
+
+def test_the_contract_says_which_credentials_each_route_takes() -> None:
+    """pack-ai-code-auditor-072d5728f3, pack-ai-code-auditor-c6e2684eef: every auth header was optional and nothing
+    said which routes need one."""
+    schemes = ui_contract.document(app)["components"]["securitySchemes"]
+    person = {"SharedToken", "AuthCode", "AdminJwt"}
+    seen = set()
+    for method, path, op in _operations():
+        takes = {name: scopes for alternative in op["security"] for name, scopes in alternative.items()}
+        assert set(takes) <= set(schemes), path
+        if method == "GET" and path != "/audit/agents/tokens.json":
+            assert takes == {}, path
+        elif (method, path) in PERSON_ROUTES:
+            assert set(takes) == person, path
+        else:
+            assert set(takes) == person | {"AgentToken"}, path
+            assert takes["AgentToken"] == ["work" if (method, path) in WORK_ROUTES else "admin"], path
+        seen.add((method == "GET", tuple(sorted(takes))))
+    assert len(seen) == 4  # an open read, the admin's read, a person's write, a write an agent may make
+
+
+def test_a_new_token_is_in_the_answer_to_issuing_or_rotating_it_and_no_other() -> None:
+    """pack-ai-code-auditor-460cc600c4"""
+    schemas = ui_contract.document(app)["components"]["schemas"]
+
+    def reached(node: object, seen: set[str]) -> set[str]:
+        for name in re.findall(r'"#/components/schemas/([^"]+)"', json.dumps(node)):
+            if name not in seen:
+                seen.add(name)
+                reached(schemas[name], seen)
+        return seen
+
+    shown = {"TokenIssued", "TokenRotated"}
+    for name in shown:
+        assert all("in this answer only" in schemas[name]["properties"][f].get("description", "")
+                   for f in ("token", "suite_line"))
+    assert {path for _, path, op in _operations() if reached(op["responses"], set()) & shown} == {
+        "/audit/agents/tokens", "/audit/agents/tokens/{sha_prefix}/rotate"}
+
+
+def test_a_grant_names_its_tiers_and_its_expiry_and_a_revoke_its_shortest_prefix() -> None:
+    """pack-ai-code-auditor-1143345cd1, pack-ai-code-auditor-2a128a3c52, pack-ai-code-auditor-ae41cdb102,
+    pack-ai-code-auditor-c26ed0e218"""
+    schemas = {k: v["properties"] for k, v in ui_contract.document(app)["components"]["schemas"].items()
+               if "properties" in v}
+    assert schemas["_GrantAdd"]["tier_ceiling"].get("enum") == ["LOW", "MEDIUM", "HIGH", ""]
+    for request in ("_GrantAdd", "_TagGrantAdd"):
+        expires = schemas[request]["expires"]
+        assert expires.get("format") == "date-time" and f"at most {MAX_DAYS} days" in expires["description"]
+    allowed = re.compile(schemas["_TokenRevoke"]["sha_prefix"].get("pattern", ""))
+    assert [bool(allowed.search(p)) for p in ("", "a" * 7, "a" * 8, "a" * 64)] == [True, False, True, True]
 
 
 def _field(schema: str, field: str) -> dict:

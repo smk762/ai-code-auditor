@@ -101,7 +101,8 @@ def test_campaign_lanes_and_lanes_active_on_too_few_days_are_not_flagged(tmp_pat
     monkeypatch.setenv("AI_AUDIT_WATCHDOG_QUIET_IGNORE", "eval")
     rows = [(T0 + d * DAY, "eval") for d in range(5)] + [(T0 + d * DAY, "ask") for d in (0, 1)]
     db = _ledger(tmp_path, rows)
-    assert [c.status for c in watchdog.check_lanes(ledger_path=db, now=T0 + 8 * DAY)] == ["ok"]
+    (ok,) = watchdog.check_lanes(ledger_path=db, now=T0 + 7.5 * DAY)
+    assert ok.status == "ok" and ok.detail.startswith("1 lane(s) spent")  # eval isn't watched, so isn't counted
 
 
 def test_a_cleanup_crew_lane_with_nothing_to_do_is_not_flagged(tmp_path: Path, monkeypatch) -> None:

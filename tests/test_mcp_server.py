@@ -364,3 +364,11 @@ def test_the_doc_says_merge_decide_is_a_no_token_read_that_grants_nothing() -> N
     section = doc.split("### `merge_decide(repo, pr)`", 1)[1].split("### ", 1)[0]
     assert "takes no token" in " ".join(section.split()) and "grants nothing" in " ".join(section.split())
     assert "takes no token" in " ".join(mcp_server.merge_decide.__doc__.split())
+
+
+def test_the_client_setup_line_leaves_the_token_out_of_the_command() -> None:
+    """In double quotes the shell would put the token itself into the command line and the client's config file."""
+    from scripts import gen_mcp_docs
+
+    setup = gen_mcp_docs.DOC.read_text(encoding="utf-8").split("claude mcp add", 1)[1].split("```", 1)[0]
+    assert "--header 'X-API-Token: ${AI_AUDIT_AGENT_TOKEN}'" in setup

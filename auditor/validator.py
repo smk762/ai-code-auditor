@@ -289,7 +289,8 @@ def suggest_test_commands(repo_path: Path, file_path: str = "") -> tuple[str, li
     if lang == "python":
         cmds = ["pytest -x --tb=short -q"]
         if rel.endswith(".py"):
-            cmds.insert(0, f"pytest {shlex.quote(rel)} -q --tb=short")
+            path = f"./{rel}" if rel.startswith("-") else rel  # else pytest reads it as an option
+            cmds.insert(0, f"pytest {shlex.quote(path)} -q --tb=short")
         return "pytest", cmds
     if lang == "node":
         return "npm_test", ["npm test -- --passWithNoTests"]
