@@ -342,7 +342,8 @@ def build_settle(output_dir: str | Path, *, directory: Path | None = None) -> di
         raise ValueError(f"{name} has no stored answers: score it first (ai-audit eval classes --llm ... --set {name})")
     order = sorted(got, key=lambda pid: _order(f"settle-{name}", pid))
     missed = [pid for pid in order if tax.family(got[pid]) != tax.family(labels[pid]["label"])]
-    agreed = [pid for pid in order if pid not in set(missed)][:len(missed)]
+    missed_set = set(missed)
+    agreed = [pid for pid in order if pid not in missed_set][:len(missed)]
     ids = sorted(missed + agreed, key=lambda pid: _order(f"settle-show-{name}", pid))
     q = {"set": name, "generated_at": datetime.now(UTC).isoformat(timespec="seconds"), "ids": ids}
     (directory / SETTLE_NAME).write_text(json.dumps(q, indent=1), encoding="utf-8")

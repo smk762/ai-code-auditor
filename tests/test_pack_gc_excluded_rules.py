@@ -123,6 +123,13 @@ def test_the_exclude_reasons_come_from_the_file(tmp_path, monkeypatch):
     assert static_tools.semgrep_exclude_reasons(f) == {"a.b": "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES"}
 
 
+def test_a_listed_rule_with_no_reason_is_blamed_on_the_config_not_the_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    f = tmp_path / "x.yaml"
+    f.write_text(f"rules:\n  - id: {RULE}\n    reason: ''\npaths: []\n")
+    assert static_tools.semgrep_exclude_reasons(f) == {RULE: "excluded by semgrep exclude config (no reason given)"}
+
+
 # ── bandit: a test left out of the curated set (static_tools.BANDIT_LEFT_OUT) ────────────────────────────────────
 
 B608_WHY = "0 of 88 packs was a real injection path"

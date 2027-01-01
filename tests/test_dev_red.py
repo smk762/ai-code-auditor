@@ -12,6 +12,8 @@ import pytest
 
 from auditor import dev_blocked, pack_loop, pr_lease, pr_scanner, watchdog
 
+pytestmark = pytest.mark.usefixtures("crew_since_2026_12_19")
+
 SLUG = "acme/demo"
 NOW = datetime(2026, 12, 24, 21, tzinfo=UTC)
 

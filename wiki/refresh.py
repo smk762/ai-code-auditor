@@ -469,6 +469,19 @@ def last_run(output_dir: str | Path) -> dict[str, Any] | None:
         return None
 
 
+def _half_done(md: str, e: dict[str, Any], page_moves: dict[str, dict[tuple[int, int], tuple[int, int]]]) -> str:
+    """How far an earlier run that stopped between a page and its index got: "" when the page still cites the lines its
+    entry *e* records, "renumbered" when it already cites the ones they moved to, "unknown" when it cites neither."""
+    from wiki.citations import _ranges
+
+    built = {path: {tuple(r) for r in (e.get("cited_ranges") or {}).get(path, {}).get("ranges", [])} for path in page_moves}
+    cited = {path: {tuple(r) for r in ranges} for path, ranges in _ranges(md).items()}
+    if all(not was or cited.get(path) == was for path, was in built.items()):
+        return ""
+    moved = {path: {page_moves[path].get(r, r) for r in was} for path, was in built.items() if was}
+    return "renumbered" if all(cited.get(path) == now for path, now in moved.items()) else "unknown"
+
+
 def _renumber(out: Path, moves: dict[str, dict[str, dict[str, dict[tuple[int, int], tuple[int, int]]]]],
               *, dry_run: bool) -> dict[str, list[str]]:
     """Point kept pages' citations at the lines their code moved to, and re-baseline those pages' cited ranges
@@ -491,20 +504,28 @@ def _renumber(out: Path, moves: dict[str, dict[str, dict[str, dict[tuple[int, in
         if idx is None or name not in repos:
             continue
         root, head = resolve_scan_root(repos[name]), _head(repos[name].path)
+        changed = False
         for e in idx.get("pages", []):
             page_moves = per_page.get(e.get("slug"))
             f = _inside(d, e.get("file") or "")
             if not page_moves or f is None or (md := read_text(f)) is None:
                 continue
-            md = critical.reanchor(md, page_moves)
-            atomic_write_text(f, md)
+            changed = True
+            if (before := _half_done(md, e, page_moves)) == "unknown":
+                logger.warning("wiki refresh: %s page %s cites neither the old nor the new lines: to be rebuilt", key, e["slug"])
+                e["stale"] = True
+                continue
             done.setdefault(key, []).append(e["slug"])
+            if not before:  # renumbering twice would point a citation at other code
+                md = critical.reanchor(md, page_moves)
+                atomic_write_text(f, md)
             e |= {"cited_ranges": cited_ranges(md, root), "cited_files": cited_files(md, root),
                   "renumbered_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             if head:
                 e["source_sha"] = head  # the baseline is now: what changed since was checked and isn't critical
         if key in done:
             done[key].sort()
+        if changed:
             atomic_write_text(d / "INDEX.json", json.dumps(idx, indent=2))
     return done
 

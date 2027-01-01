@@ -266,7 +266,9 @@ def _parse_int(raw: Any, where: str, *, lo: int) -> int:
 
 
 def _parse_nonempty_str(raw: Any, where: str) -> str:
-    val = str(raw or "").strip()
+    if not isinstance(raw, str):
+        raise RoutingConfigError(f"{where}: must be a non-empty string, got {raw!r}")
+    val = raw.strip()
     if not val:
         raise RoutingConfigError(f"{where}: must be a non-empty string")
     return val
@@ -524,6 +526,8 @@ def parse_routing_config(
         ttype = str(ttype_raw).strip()
         if ttype not in TASK_TYPES:
             raise RoutingConfigError(f"{source}: unknown task_type {ttype!r} (expected one of {TASK_TYPES})")
+        if ttype in tasks:
+            raise RoutingConfigError(f"{source}: tasks.{ttype} is given twice (again as {ttype_raw!r})")
         if not isinstance(tiers_raw, Mapping) or not tiers_raw:
             raise RoutingConfigError(f"{source}: tasks.{ttype} must be a non-empty mapping")
         cells: dict[str, TaskCell] = {}
@@ -531,6 +535,8 @@ def parse_routing_config(
             tier = str(tier_raw).strip().upper()
             if tier not in ROUTING_TIERS:
                 raise RoutingConfigError(f"{source}: tasks.{ttype}: unknown tier {tier_raw!r}")
+            if tier in cells:
+                raise RoutingConfigError(f"{source}: tasks.{ttype}.{tier} is given twice (again as {tier_raw!r})")
             cells[tier] = _parse_cell(ttype, tier, cell_raw, default_standby_pct, f"{source}: tasks.{ttype}.{tier}")
         tasks[ttype] = cells
 
@@ -666,6 +672,11 @@ def get_circuit_state(output_dir: str | Path, *, task_type: str, tier: str, agen
     return _entry_to_state(task_type, tier, agent, data.get(_circuit_key(task_type, tier, agent)))
 
 
+def last_reset(state: CircuitState) -> str:
+    """When a person last reset *state*'s breaker, "" for never."""
+    return str(state.reset_history[-1].get("reset_at") or "") if state.reset_history else ""
+
+
 def is_circuit_tripped(output_dir: str | Path, *, task_type: str, tier: str, agent: str) -> bool:
     """Whether ``(task_type, tier, agent)`` is currently tripped."""
     return get_circuit_state(output_dir, task_type=task_type, tier=tier, agent=agent).tripped
@@ -699,10 +710,14 @@ def evaluate_and_trip(
     n_resolved: int,
     harm: bool = False,
     thresholds: CircuitThresholds | Mapping[str, Any] | None = None,
+    counted_since: str | None = None,
 ) -> CircuitState:
     """Evaluate metrics for ``(task_type, tier, agent)`` and trip if any safety threshold is breached.
 
     Strict Weismann invariant: once tripped, subsequent calls with improved metrics NEVER untrip the breaker.
+
+    *counted_since* is the :func:`last_reset` the metrics were counted from. When a person has reset the breaker since,
+    they count outcomes that reset cleared: nothing changes, and the next outcome counts from the new reset.
     """
     if consecutive_failures < 0 or n_completed < 0 or n_resolved < 0 or n_resolved > n_completed:
         raise ValueError(
@@ -729,6 +744,8 @@ def evaluate_and_trip(
         prev = _entry_to_state(task_type, norm_tier, agent, existing)
         if prev.tripped:
             # Downward-only invariant: never auto-untrip even when new metrics are healthy.
+            return prev
+        if counted_since is not None and last_reset(prev) != counted_since:
             return prev
 
         reasons: list[str] = []

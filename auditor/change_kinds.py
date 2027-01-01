@@ -39,7 +39,7 @@ def is_test_file(path: str, sources: frozenset[str] = frozenset()) -> bool:
 def named_like_a_test(path: str) -> bool:
     """A Python file that is a test by its own name alone: not in a tests directory, and not a ``conftest.py``
     (pytest loads that one whatever it holds)."""
-    return (path.endswith(".py") and not path.endswith("conftest.py") and not _TEST_DIR_RE.search(path)
+    return (path.endswith(".py") and path.rsplit("/", 1)[-1] != "conftest.py" and not _TEST_DIR_RE.search(path)
             and is_test_file(path))
 
 

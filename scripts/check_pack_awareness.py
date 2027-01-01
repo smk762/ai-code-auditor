@@ -22,6 +22,7 @@ is refused.
 from __future__ import annotations
 
 import argparse
+import http.client
 import os
 import re
 import sys
@@ -108,13 +109,13 @@ def _get(url: str, timeout: float = 20) -> tuple[int, bytes]:
     except urllib.error.HTTPError as exc:
         try:
             body = exc.read() if exc.fp is not None else b""
-        except OSError:  # the server failed mid-body: report the status, not a raw socket error
+        except (OSError, http.client.HTTPException):  # the server failed mid-body: report the status, not a raw socket error
             body = b""
         finally:
             if exc.fp is not None:
                 exc.close()
         return exc.code, body
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:  # a cut or malformed response too
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         raise ReadFailure(str(reason) or type(exc).__name__) from exc
 

@@ -102,3 +102,13 @@ def test_a_page_filtered_by_state_lists_only_that_state() -> None:
         assert body["counts"].get(state, 0) >= len(body["changes"]), (
             f"{name}: counts say {body['counts'].get(state)} are {state}, fewer than the changes listed"
         )
+
+
+def test_a_change_s_spend_is_its_ledger_part_plus_its_manual_lines() -> None:
+    """As ``harness_changes`` adds it up. pack-ai-code-auditor-448f2ab75f, d51553c841: the manual lines were left out."""
+    for name in _pages():
+        for c in _body(name)["changes"]:
+            spend = c["spend"]
+            if spend["usd"] is not None:
+                parts = (spend["ledger_usd"] or 0) + (spend["manual_usd"] or 0)
+                assert abs(spend["usd"] - parts) < 1e-6, f"{name}: {c['id']} spent {spend['usd']}, its parts sum to {parts}"
