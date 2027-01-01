@@ -57,3 +57,18 @@ def fetch_checked(url: str) -> bytes:
 
 def http_get(url: str) -> str:
     return requests.get(url, timeout=10).text
+
+
+def _reap_bounded(proc) -> None:
+    proc.kill()
+    proc.wait(timeout=5)
+
+
+def popen_helper_bounded(cmd: list[str]) -> None:
+    proc = subprocess.Popen(cmd)
+    _reap_bounded(proc)
+
+
+def http_session_get(url: str) -> str:
+    with requests.Session() as session:
+        return session.get(url, timeout=10).text

@@ -206,12 +206,6 @@
   },
   {
    "rule": "jsonl-splitlines",
-   "path": "auditor/dev_blocked.py",
-   "text": "return [json.loads(line) for line in text.splitlines() if line.strip()]",
-   "count": 1
-  },
-  {
-   "rule": "jsonl-splitlines",
    "path": "auditor/eval_bot.py",
    "text": "for line in text.splitlines():",
    "count": 1

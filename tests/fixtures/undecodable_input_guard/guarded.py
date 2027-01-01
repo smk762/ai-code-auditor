@@ -134,6 +134,11 @@ def branch_tip(repo: str) -> str:
     return subprocess.run(cmd, capture_output=True, text=True).stdout  # ASCII only
 
 
+def subjects_from_bytes_lenient(repo: str) -> list[str]:
+    out = subprocess.run(["git", "-C", repo, "log", "--format=%s"], capture_output=True, check=True).stdout
+    return out.decode("utf-8", errors="replace").splitlines()
+
+
 def version() -> str:
     cmd = ["node", "--version"]
     return subprocess.run(cmd, capture_output=True, text=True).stdout

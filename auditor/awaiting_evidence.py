@@ -59,6 +59,7 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 from collections.abc import Callable, Mapping
@@ -81,6 +82,9 @@ SWEEP_FAILED = pr_labels.SWEEP_FAILED
 NOT_RERUN = frozenset({pr_labels.TEST_MISSING, pr_labels.TEST_FAILING})
 REPORT_NAME = "awaiting_evidence.json"
 MAX_ENV_FAILURES = 3
+# The nightly service is stopped 8 h after it starts (TimeoutStartSec in contrib/systemd/user/ai-audit-batch-review.service).
+# The sweep starts no PR this long into it: the last one, then the trust, autonomy and suspension steps, need the rest.
+NIGHT_LAST_START_S = 6.5 * 3600
 # 4xx a later night can clear (429: every validation slot busy). 408 is no answer in time and counts like a timeout.
 # Any other 4xx is the request itself (an unknown pack, a bad diff).
 _RETRYABLE_CLIENT_ERRORS = frozenset({409, 429})
@@ -565,8 +569,8 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
 
 
 def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None = None, owner: str = "smk762",
-        repos: set[str] | None = None, limit: int = 0, timeout_s: int | None = None,
-        dry_run: bool = False, held: Held | None = None,
+        repos: set[str] | None = None, limit: int = 0, minutes: float = 0, stop_at: float | None = None,
+        timeout_s: int | None = None, dry_run: bool = False, held: Held | None = None,
         senior_llm_fn: pre_escalation.SeniorLlmFn | None = None,
         routing_cfg: Any = None) -> dict[str, Any]:
     from auditor.validate_client import test_timeout_s
@@ -614,12 +618,19 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
                 found[p["url"]] = p
     prs = [p for p in found.values() if p.get("repo") in repos]
     prs = [p for p in prs if selected(p, saved)]
-    # a night's few places go first to the PRs that could merge on the answer, then to those a person has to act on
-    prs.sort(key=lambda p: bool(pr_labels.LOOP_HANDOFFS & {str(x).lower() for x in p.get("labels") or []}))
+    prs.sort(key=_turn)
+    eligible = len(prs)
     if limit:
         prs = prs[:limit]
     outcomes: list[Outcome] = []
+    started = time.monotonic()
     for p in prs:
+        if stop_at is not None and time.monotonic() >= stop_at:  # even the first: the steps after this come before it
+            logger.warning("awaiting-evidence: too late in the night to start another PR, after %s", len(outcomes))
+            break
+        if minutes and outcomes and time.monotonic() - started >= minutes * 60:
+            logger.info("awaiting-evidence: %s minutes used after %s PRs; the rest wait", minutes, len(outcomes))
+            break
         outcomes.append(process(p, hub, post, saved.get(p["url"]) or {}, timeout_s=timeout_s, dry_run=dry_run,
                                 held=held, output_dir=out, senior_llm_fn=senior_llm_fn, routing_cfg=routing_cfg))
         if not dry_run:
@@ -627,8 +638,25 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
             # half way must keep it, or the next one validates that PR again and posts the same handoff twice.
             _remember(saved, outcomes[-1])
             _write_report(out, saved, outcomes)
+    not_reached = eligible - len(outcomes)
     outcomes.extend(search_errors.values())
-    return {**_write_report(out, saved, outcomes, dry_run=dry_run), "blind": blind}
+    return {**_write_report(out, saved, outcomes, dry_run=dry_run), "blind": blind, "not_reached": not_reached}
+
+
+def _turn(pr: dict[str, Any]) -> tuple[int, str]:
+    """Where *pr* stands in the night's queue: first the PRs no person holds, which could merge on the answer, then those
+    held for what the diff touches, then those an agent gave up on. Within each, the one that has carried the label
+    longest: a PR proven and stale again goes to the back, so no PR is passed over every night for newer ones."""
+    labels = {str(x).lower() for x in pr.get("labels") or []}
+    held = 2 if labels & pr_labels.LOOP_HANDOFFS else 1 if NEEDS_HUMAN in labels else 0
+    return held, str(pr.get("waiting_since") or "9999")  # unknown: after the known
+
+
+def _waiting_since(node: dict[str, Any]) -> str:
+    """When a searched PR last got its evidence label, else when it was opened (ISO 8601, UTC)."""
+    got = [str(e.get("createdAt") or "") for e in (node.get("timelineItems") or {}).get("nodes") or []
+           if e and (e.get("label") or {}).get("name") in (LABEL, LEGACY)]
+    return max(got, default="") or str(node.get("createdAt") or "")
 
 
 def _remember(saved: dict[str, Any], o: Outcome) -> None:
@@ -691,9 +719,12 @@ def enabled() -> bool:
     return os.getenv("AI_AUDIT_AWAITING_EVIDENCE", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = None) -> dict[str, Any]:
-    """Pipeline tail: at most ``nightly.awaiting_evidence_prs`` PRs a night (config/limits.yaml; each validation can
-    take up to three test runs of ``validate.test_timeout_s``). Never raises. Recorded as a run of the
+def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = None,
+                began: float | None = None) -> dict[str, Any]:
+    """Pipeline tail: at most ``nightly.awaiting_evidence_prs`` PRs a night, none started after
+    ``nightly.awaiting_evidence_minutes`` (config/limits.yaml; each validation can take up to three test runs of
+    ``validate.test_timeout_s``), nor :data:`NIGHT_LAST_START_S` after *began*, when the night's run started
+    (``time.monotonic()``). Never raises. Recorded as a run of the
     ``evidence-sweeper`` standing agent, failed when no search answered, or every validation it set
     out on errored or timed out."""
     out = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
@@ -702,8 +733,12 @@ def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = Non
         standing_agents.record_quietly(AGENT_ID, out, note=f"switched off: {off}")
         return {"skipped": off}
     try:
-        r = run(out, limit=limits.count("nightly.awaiting_evidence_prs"), held=held)
+        r = run(out, limit=limits.count("nightly.awaiting_evidence_prs"),
+                minutes=limits.count("nightly.awaiting_evidence_minutes"), held=held,
+                stop_at=None if began is None else began + NIGHT_LAST_START_S)
         got = {"skipped": r["skipped"]} if r.get("skipped") else dict(r["counts"])
+        if r.get("not_reached"):
+            got["not_reached"] = r["not_reached"]
         said = ", ".join(f"{n} {what}" for what, n in sorted(got.items())) or "no PR to re-validate"
         tried = [o["result"] for o in r["outcomes"] if o["number"]]  # 0: a search or a PR that couldn't be read
         failed = ("skipped" if r.get("skipped") else
@@ -722,9 +757,10 @@ _SEARCH = """query($q: String!, $cursor: String) {
   search(query: $q, type: ISSUE, first: 50, after: $cursor) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
-      id number url isDraft title body headRefOid baseRefName
+      id number url isDraft title body headRefOid baseRefName createdAt
       repository { name nameWithOwner }
       labels(first: 30) { nodes { name } }
+      timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } }
       commits(last: 100) { pageInfo { hasPreviousPage } nodes { commit { message } } }
     } }
   }
@@ -833,7 +869,7 @@ class GitHubHub:
                         "repo": repo_name,
                         "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
                         "labels": [x["name"] for x in ((n.get("labels") or {}).get("nodes") or []) if x],
-                        "messages": msgs,
+                        "messages": msgs, "waiting_since": _waiting_since(n),
                     })
                 info = search.get("pageInfo") or {}
                 if not info.get("hasNextPage"):
@@ -852,8 +888,9 @@ class GitHubHub:
         return found
 
     def compare(self, slug: str, base: str, head: str) -> tuple[str, str]:
-        meta = self._call("GET", f"/repos/{slug}/compare/{base}...{head}")
-        diff = self._call("GET", f"/repos/{slug}/compare/{base}...{head}", accept="application/vnd.github.diff")
+        path = f"/repos/{slug}/compare/{urllib.parse.quote(base)}...{urllib.parse.quote(head)}"  # a branch name may hold # or %
+        meta = self._call("GET", path)
+        diff = self._call("GET", path, accept="application/vnd.github.diff")
         return str(((meta or {}).get("merge_base_commit") or {}).get("sha") or ""), diff
 
     def pull(self, slug: str, number: int) -> dict[str, Any]:
@@ -996,6 +1033,10 @@ class GitHubHub:
 
     def mark_ready(self, node_id: str) -> None:
         self._graphql("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
+                      "{ pullRequest { isDraft } } }", {"id": node_id})
+
+    def mark_draft(self, node_id: str) -> None:
+        self._graphql("mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) "
                       "{ pullRequest { isDraft } } }", {"id": node_id})
 
     def pr_state(self, slug: str, number: int) -> str:

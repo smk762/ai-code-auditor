@@ -96,6 +96,9 @@ def test_a_file_with_no_repo_path_shows_relative_to_its_repo_never_the_host_path
     assert il.shown_file(host, "demo", "") == "pkg/app.py"
     assert il.shown_file(host, "demo", "/srv/home/op/mirrors/demo") == "pkg/app.py"  # the repo path, as before
     assert il.shown_file("/elsewhere/app.py", "demo", "") == "app.py"
+    # a repo whose name starts with this one's is another repo: the page showed "-tools/pkg/app.py"
+    assert il.shown_file("/srv/mirrors/demo-tools/pkg/app.py", "demo", "/srv/mirrors/demo") == "app.py"
+    assert il.shown_file(host, "demo", "/srv/home/op/mirrors/demo/") == "pkg/app.py"
     assert all("/srv" not in il.shown_file(host, r, "") for r in ("demo", "other", ""))
 
 
@@ -397,3 +400,9 @@ def test_a_failed_git_prefix_is_not_an_empty_offset(tmp_path: Path, monkeypatch)
     (c,) = TestClient(audit_api.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
     assert "WRONG" not in c["code"] and snippet in c["code"]
     assert c["code_from"] == "the pack (read at detection)" and c["pr_number"] is None
+
+
+@pytest.mark.parametrize("repo_root", ["/", "//"])
+def test_shown_file_ignores_root_slash_repo_root(repo_root: str) -> None:
+    assert il.shown_file("/srv/mirrors/demo/a/b.py", "demo", repo_root) == "a/b.py"
+    assert il.shown_file("/srv/other/b.py", "demo", repo_root) == "b.py"

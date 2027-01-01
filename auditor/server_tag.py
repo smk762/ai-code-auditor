@@ -343,7 +343,8 @@ def _gate(o: Outcome, output_dir: str | Path | None, now: datetime) -> bool:
 
 
 def _credential(o: Outcome) -> str | None:
-    """The credential from its settings alone (nothing minted) and the repo's GitHub slug, or None, refused."""
+    """The repo's GitHub slug once the server's credential is known to be set up, from its settings alone (nothing
+    minted), or None, refused."""
     from auditor import github_auth, merge_trust
 
     cred = github_auth.merge_credential()

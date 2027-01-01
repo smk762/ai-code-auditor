@@ -37,6 +37,7 @@ from typing import Any
 from auditor import fix_loop, local_models, model_outage, model_scope
 from auditor.agent_pack import AgentCodingPack, load_pack
 from auditor.fsutil import atomic_write_text
+from auditor.merge_trust import DiffError, diff_paths
 from auditor.providers import LOCAL, provider_of
 from auditor.textio import read_text_lenient
 
@@ -229,7 +230,12 @@ def replay(case: Case, model: str, *, output_dir: str | Path, mirror: Callable[[
 
 
 def _files(diff: str) -> list[str]:
-    return re.findall(r"(?m)^diff --git a/(\S+) b/", diff)
+    """The paths *diff* changes, read as the merge gate reads them: a name with a space or a quoted one included."""
+    try:
+        return diff_paths(diff)
+    except DiffError as exc:  # the model's answer is paid for by now: keep it, without the file comparison
+        logger.warning("taste: can't name the files of a diff: %s", exc)
+        return []
 
 
 def run(models: list[str], picked: list[Case], *, output_dir: str | Path, mirror: Callable[[str], Path],

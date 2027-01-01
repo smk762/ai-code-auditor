@@ -156,3 +156,24 @@ def test_text_that_only_shows_markup_is_not_inline_code() -> None:
     build = _build_module()
     assert build.inline_code(f"<p>{build.md('set `<p style=x>`, a style = b, <script>')}</p>"
                              '<script src="/a.js" defer></script>') == []
+
+
+def test_javascript_urls_are_inline_code() -> None:
+    build = _build_module()
+    assert build.inline_code('<a href="  JavaScript:alert(1)">x</a><form action="/ok">') == [
+        "href=javascript: on <a>",
+    ]
+
+
+@pytest.mark.parametrize("url", ["java\tscript:f()", "java\nscript:f()", "j&#13;avascript&Tab;:f()", "\x01 javascript:f()"])
+def test_a_javascript_url_split_by_characters_a_browser_drops_stops_the_build(tmp_path: Path, monkeypatch, url: str) -> None:
+    monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
+    build = _build_module()
+    page = build.page
+    monkeypatch.setattr(build, "page", lambda *a, **kw: page(*a, **kw).replace("</main>", f'<a href="{url}">x</a></main>'))
+    with pytest.raises(SystemExit, match="has inline style or script"):
+        build.build(tmp_path / "out", json.loads(TAPE.read_text()))
+
+
+def test_a_url_a_browser_would_not_run_is_not_inline_code() -> None:
+    assert _build_module().inline_code('<a href="java script:f()">x</a><a href="/javascript:f()">y</a>') == []

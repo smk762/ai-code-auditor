@@ -55,6 +55,7 @@ from __future__ import annotations
 import glob
 import json
 import math
+import re
 import statistics
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, timedelta
@@ -328,11 +329,16 @@ def _prs_by_pack(trust: dict[str, Any], agent: str, tier: str) -> dict[str, list
 
 # ── per arm ──────────────────────────────────────────────────────────────────
 
+# whole words, "_" counted as a break: "error_max_turns" is one, "capacity" and "returns" are not
+_CAP_RE = re.compile(r"budget|(?<![a-z])cap(?![a-z])")
+_TIMEOUT_RE = re.compile(r"timeout|timed out|(?<![a-z])turns(?![a-z])")
+
+
 def _error_cause(row: dict[str, Any]) -> str:
     text = f"{row.get('subtype') or ''} {row.get('error') or ''}".lower()
-    if "budget" in text or "cap" in text:
+    if _CAP_RE.search(text):
         return "cap"
-    if "timeout" in text or "timed out" in text or "max_turns" in text or "turns" in text:
+    if _TIMEOUT_RE.search(text):
         return "timeout"
     return "error"
 
