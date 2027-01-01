@@ -183,7 +183,7 @@ from argus_cortex import limits as cortex_limits
 from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.server import env_flag
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -200,7 +200,12 @@ from auditor.api_models.handoff import HandoffMany, HandoffPart
 from auditor.api_models.labelling import (
     SavedGoldLabel, SavedHarmLabel, SavedIntroducedLabel, SavedPackLabel, SavedPairLabel, SavedRelabel)
 from auditor.api_models.packs import StatusSaved
-from auditor.api_models.review import PrReport
+from auditor.api_models.review import (
+    LandingHoldAnswer,
+    LandingSubmissionsReport,
+    LandingSubmissionView,
+    PrReport,
+)
 from auditor.api_models.search import SearchAnswer
 from auditor.api_models.spend import Account
 from auditor.api_models.structure import CycleDecided, DecisionStatus, DecisionWithdrawn, ExtractionDecided
@@ -4751,7 +4756,12 @@ def post_landing_submit(body: LandingSubmitRequest) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": {**out, "error": "not queued: " + "; ".join(res.get("reasons") or [])}})
 
 
-@app.post("/audit/landing/hold", dependencies=[Depends(_require_person_auth)])
+@app.post(
+    "/audit/landing/hold",
+    tags=["ui"],
+    responses=answers(LandingHoldAnswer),
+    dependencies=[Depends(_require_person_auth)],
+)
 def post_landing_hold(
     body: LandingHoldRequest,
     authorization: str | None = Header(default=None),
@@ -4781,7 +4791,7 @@ def post_landing_hold(
     return JSONResponse({"ok": True, "submission": view})
 
 
-@app.get("/audit/landing/submissions")
+@app.get("/audit/landing/submissions", tags=["ui"], responses=answers(LandingSubmissionsReport))
 def get_landing_submissions(repo: str = "") -> JSONResponse:
     """List Stage 2 PR-free submissions and landed commits (#2660). Read-only."""
     from auditor import landing_submissions
@@ -4789,7 +4799,7 @@ def get_landing_submissions(repo: str = "") -> JSONResponse:
     return JSONResponse(landing_submissions.list_submissions(repo=repo, output_dir=_output_dir()))
 
 
-@app.get("/audit/landing/submissions/{submission_id}")
+@app.get("/audit/landing/submissions/{submission_id}", tags=["ui"], responses=answers(LandingSubmissionView))
 def get_landing_submission(submission_id: str, dev_tip: str = "") -> JSONResponse:
     """Inspect one Stage 2 PR-free submission (#2660). Read-only."""
     from auditor import landing_submissions
@@ -4798,18 +4808,6 @@ def get_landing_submission(submission_id: str, dev_tip: str = "") -> JSONRespons
     if got is None:
         raise HTTPException(status_code=404, detail=f"no submission {submission_id!r}")
     return JSONResponse(got)
-
-
-@app.get("/audit/landing/submissions/{submission_id}/page", response_class=HTMLResponse)
-def get_landing_submission_page(submission_id: str, dev_tip: str = "") -> HTMLResponse:
-    """Per-change HTML inspection page with stage timestamps, stale banner, hold button, and landed history (#2660)."""
-    from auditor import landing_submissions
-
-    got = landing_submissions.get_submission(submission_id, output_dir=_output_dir(), dev_tip=dev_tip)
-    if got is None:
-        raise HTTPException(status_code=404, detail=f"no submission {submission_id!r}")
-    recent = landing_submissions.list_submissions(repo=str(got.get("repo") or ""), output_dir=_output_dir())["landed"]
-    return HTMLResponse(landing_submissions.render_submission_html(got, recent))
 
 
 def _require_person(

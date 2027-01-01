@@ -1237,7 +1237,7 @@ def load_landed_commits(output_dir: str | Path) -> list[dict[str, Any]]:
     except FileNotFoundError:
         return []
     out: list[dict[str, Any]] = []
-    for idx, line in enumerate(raw_text.splitlines(), 1):
+    for idx, line in enumerate(raw_text.split("\n"), 1):
         if not line.strip():
             continue
         rec = json.loads(line)

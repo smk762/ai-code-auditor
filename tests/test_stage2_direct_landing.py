@@ -299,6 +299,20 @@ def test_decide_direct_enforces_low_tier_100_lines_exact_evidence_non_sensitive_
     d_pol = autonomy.decide_direct("demo", p_pol, title="fix: policy", output_dir=tmp_path, cfg=policy)
     assert not d_pol.eligible and "policy_path" in d_pol.codes
 
+    # 5b. touches-harness (AGENT_TEXT) and .github/actions/* -> refused
+    for hpath in ("config/prompts.yaml", "AGENTS.md", "sub/CLAUDE.md"):
+        p_har = _make_patch(hpath, added_count=2)
+        assert merge_trust.record(tmp_path, repo="demo", patch=p_har, agent=AGENT, base_sha=BASE_SHA,
+                                  packs=[{"id": "pack-demo-low1", "class": "silent_failure"}])
+        d_har = autonomy.decide_direct("demo", p_har, title="fix: harness", output_dir=tmp_path, cfg=policy)
+        assert not d_har.eligible and "harness_path" in d_har.codes, hpath
+
+    p_act = _make_patch(".github/actions/ci/action.yml", added_count=2)
+    assert merge_trust.record(tmp_path, repo="demo", patch=p_act, agent=AGENT, base_sha=BASE_SHA,
+                              packs=[{"id": "pack-demo-low1", "class": "silent_failure"}])
+    d_act = autonomy.decide_direct("demo", p_act, title="fix: gh action", output_dir=tmp_path, cfg=policy)
+    assert not d_act.eligible and "workflow_change" in d_act.codes
+
     # 6. Rank drops to 'pr' (e.g. after harm) -> refused (rank_below_merge), putting agent back to PRs
     _set_rank(tmp_path, AGENT, "pr")
     d_demoted = autonomy.decide_direct("demo", p_ok, title="fix(silent_failure): orders (pack-demo-low1)",
@@ -376,7 +390,7 @@ def test_verified_landed_commits_earn_in_low_and_revert_or_harmful_fix_demotes_a
             "slug": "o/demo",
             "commit_sha": csha,
             "url": f"https://github.com/o/demo/commit/{csha}",
-            "title": f"fix: commit {i}",
+            "title": f"fix: commit {i}\u2028detail",
             "landed_at": t_commit.isoformat(),
             "pack_ids": [pid],
             "claimed_agents": [OTHER_AGENT],  # forged trailer claim: server must credit AGENT, never OTHER_AGENT
@@ -419,8 +433,20 @@ def test_verified_landed_commits_earn_in_low_and_revert_or_harmful_fix_demotes_a
     )
     ff_sha = subprocess.run(["git", "-C", str(mirror), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
     rep2 = trust_metrics.compute(packs_views, [], [], git_log, now=now, attribution=attr, landed_commits=commits)
+    (tmp_path / trust_metrics.REPORT_NAME).write_text(json.dumps(rep2), encoding="utf-8")
     cands = harm_labels.candidates(tmp_path, report=rep2, labels={})
     assert len(cands) == 1 and cands[0]["sha"] == ff_sha
+
+    # Verify harm_context and harm_council read Stage 2 landed commit diffs, commits, fix= shas, and titles cleanly
+    from auditor import harm_context, harm_council
+
+    hctx = harm_context.context(cands[0], tmp_path, mirrors={"demo": mirror}, unread_as_none=True)
+    assert hctx["pr_files"] == 1 and hctx["later_files"] == 1
+    assert "fix: commit 1" in hctx["pr_title"]
+    assert harm_context.full_fix(cands, cands[0]["id"], landed_shas[1][:10], tmp_path, mirrors={"demo": mirror}) == landed_shas[1]
+    council_rows = harm_council.plan(tmp_path, mirrors={"demo": mirror})
+    assert len(council_rows) == 1 and council_rows[0]["unread"] == ""
+
     harm_labels.add(cands[0]["id"], "harmful", by="smk762", note="broke caller", output_dir=tmp_path, report=rep2)
     units_after_harm = autonomy.compute(
         rep2["by_unit"], c_pol, now, prev={f"{AGENT}/LOW": {"rank": "merge", "earned": "merge", "since": "x"}},
@@ -588,11 +614,18 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     )
     assert late_hold.status_code == 409
 
-    # Per-change HTML page escapes untrusted HTML and shows stages + landed commits; stale banner triggers on older base
-    page = client.get(f"/audit/landing/submissions/{sid1}/page")
-    assert page.status_code == 200
-    assert "&lt;tag&gt;" in page.text and "<tag>" not in page.text
-    assert sid1 in page.text and tip[:12] in page.text
+    # JSON UI contract routes expose stage timestamps, landed commits, and stale-base detection cleanly
+    from auditor import repo_paths, ui_contract
+
+    list_resp = client.get("/audit/landing/submissions")
+    assert list_resp.status_code == 200
+    list_route = ui_contract.route_for(audit_api.app, "GET", "/audit/landing/submissions")
+    assert list_route is not None and ui_contract.mismatch(list_route, list_resp.json()) == ""
+    one_resp = client.get(f"/audit/landing/submissions/{sid1}")
+    assert one_resp.status_code == 200 and one_resp.json()["stages"]["landed"] != ""
+    one_route = ui_contract.route_for(audit_api.app, "GET", "/audit/landing/submissions/{submission_id}")
+    assert one_route is not None and ui_contract.mismatch(one_route, one_resp.json()) == ""
+
     # Check stale flag on an unlanded submission when dev_tip differs from base_sha
     _write_pack(tmp_path, "pack-demo-s3", severity="LOW", title="Third low pack")
     patch3 = _make_patch("pkg/c.py", added_count=1)
@@ -613,9 +646,32 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     assert trailers.pack_ids(r3.json()["submission"]["commit_message"]) == ["pack-demo-s3"]
     stale_json = client.get(f"/audit/landing/submissions/{sid3}?dev_tip={'b' * 40}").json()
     assert stale_json["stale"] is True and "older dev commit" in stale_json["stale_reason"]
-    stale_page = client.get(f"/audit/landing/submissions/{sid3}/page?dev_tip={'b' * 40}")
-    assert "Older / Stale Commit:" in stale_page.text
-    assert "X-API-Token" in stale_page.text and "JSON.stringify" in stale_page.text
+
+    # Mirror CODEOWNERS check at submit time refuses code_owned immediately with 409 (route='pr')
+    co_mirror = tmp_path / "co_mirror"
+    git_env = {
+        "PATH": "/usr/bin:/bin",
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    subprocess.run(["git", "init", "-q", "-b", "dev", str(co_mirror)], check=True, env=git_env)
+    (co_mirror / ".github").mkdir()
+    (co_mirror / ".github" / "CODEOWNERS").write_text("/pkg/owned.py @owner\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(co_mirror), "add", "."], check=True, env=git_env)
+    subprocess.run(["git", "-C", str(co_mirror), "commit", "-q", "-m", "owners"], check=True, env=git_env)
+    monkeypatch.setattr(repo_paths, "mirror_paths", lambda: {"demo": co_mirror})
+    _write_pack(tmp_path, "pack-demo-owned", severity="LOW", title="Owned file pack")
+    p_owned = _make_patch("pkg/owned.py", added_count=1)
+    assert merge_trust.record(tmp_path, repo="demo", patch=p_owned, agent=AGENT, base_sha=BASE_SHA,
+                              packs=[{"id": "pack-demo-owned", "class": "silent_failure"}])
+    co_resp = client.post(
+        "/audit/landing/submit",
+        headers={"X-API-Token": agent_tok, "X-Audit-Agent": AGENT},
+        json={"repo": "demo", "patch": p_owned, "base_sha": BASE_SHA, "title": "fix: pkg/owned.py (pack-demo-owned)"},
+    )
+    assert co_resp.status_code == 409 and "code_owned" in co_resp.json()["detail"]["codes"]
 
     # 1-paragraph trailer mismatch & existing trailer paragraph preservation
     mismatch = client.post(

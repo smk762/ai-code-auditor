@@ -25,9 +25,9 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
-import html
 import json
 import re
+import subprocess
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -35,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from auditor import autonomy, fsutil, landing_entries, merge_trust, profile, repo_readiness, trailers
+from auditor import autonomy, fsutil, landing_entries, merge_trust, profile, repo_paths, server_merge, trailers
 from auditor.diff_parser import split_lines
 from auditor.textio import read_text_lenient
 
@@ -361,9 +361,32 @@ def _pack_evidence_summary(out: Path, packs: Sequence[str]) -> list[dict[str, An
     return rows
 
 
+def _mirror_codeowners(repo: str) -> str:
+    """Read ``.github/CODEOWNERS`` (or ``CODEOWNERS`` / ``docs/CODEOWNERS``) from *repo*'s local mirror on ``dev``."""
+    mirror = repo_paths.mirror_paths().get(repo)
+    if mirror is None or not mirror.is_dir():
+        return ""
+    for ref in ("origin/dev", "dev", "HEAD"):
+        for rel in (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"):
+            res = subprocess.run(
+                ["git", "-C", str(mirror), "show", f"{ref}:{rel}"],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0:
+                return res.stdout.decode("utf-8", errors="replace")
+    return ""
+
+
 def _build_commit_message(title: str, body: str, packs: Sequence[str], evidence_kind: str, agent: str, sub_id: str) -> str:
     subj = " ".join((title or "").strip().splitlines()[:1]).strip().replace("[", "(").replace("]", ")")
-    clean_body = (body or "").strip()
+    raw_lines = [
+        ln
+        for ln in (body or "").strip().splitlines()
+        if not re.match(r"^\s*(?:Landing-Submission|Agent)\s*:", ln, re.IGNORECASE)
+    ]
+    clean_body = "\n".join(raw_lines).strip()
     probe = f"{subj}\n\n{clean_body}" if clean_body else subj
     parsed_trailers = trailers.parse(probe)
     existing_packs = set(trailers.pack_ids(probe))
@@ -374,10 +397,8 @@ def _build_commit_message(title: str, body: str, packs: Sequence[str], evidence_
             trailer_lines.append(f"Pack: {pid}")
     if "evidence" not in existing_keys:
         trailer_lines.append(f"Evidence: {evidence_kind or 'repro'}")
-    if "agent" not in existing_keys:
-        trailer_lines.append(f"Agent: {agent}")
-    if "landing-submission" not in existing_keys:
-        trailer_lines.append(f"Landing-Submission: {sub_id}")
+    trailer_lines.append(f"Agent: {agent}")
+    trailer_lines.append(f"Landing-Submission: {sub_id}")
     if clean_body:
         if parsed_trailers:
             lines = [subj, "", clean_body, *trailer_lines]
@@ -403,7 +424,7 @@ def submit(
     output_dir: str | Path | None = None,
     cfg: landing_entries.Config | None = None,
     autonomy_cfg: autonomy.Config | None = None,
-    codeowners: str = "",
+    codeowners: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Submit a single-commit PR-free fix for Stage 2 batch landing (#2660)."""
@@ -473,16 +494,17 @@ def submit(
             f"message Pack: trailers {sorted(set(claimed_packs))} do not match validated packs {sorted(decision.packs)}"
         )
 
-    if codeowners and decision.paths:
-        owned_hits = sorted(p for p in decision.paths if _owned(codeowners, p))
+    owners_text = _mirror_codeowners(repo) if codeowners is None else codeowners
+    if owners_text and decision.paths:
+        owned_hits = sorted(p for p in decision.paths if _owned(owners_text, p))
         if owned_hits:
             codes.append("code_owned")
             reasons.append(f"changes {owned_hits[0]}, which has a CODEOWNERS entry and requires a PR")
 
-    sig = repo_readiness.ci_merge_signal(repo, output_dir=out)
-    if not sig.ok:
+    sig_ok, sig_reason = server_merge.merge_signal(repo, out, now=now_dt)
+    if not sig_ok:
         codes.append("no_merge_signal")
-        reasons.append(f"CI merge signal not green for {repo}: {sig.reason}")
+        reasons.append(f"CI merge signal not green for {repo}: {sig_reason}")
 
     if why_left := landing_entries.turned_away(repo, decision.fingerprint, output_dir=out):
         codes.append("left_queue")
@@ -516,7 +538,7 @@ def submit(
     with _editing(out) as subs:
         pack_set_lookup = set(decision.packs)
         for old_id, old in subs.items():
-            if old.get("repo") != repo or old.get("state") not in ("queued", "testing", "held"):
+            if old.get("repo") != repo or old.get("state") not in ("queued", "testing", "held", "landed"):
                 continue
             overlaps = (
                 old_id == sub_id
@@ -524,6 +546,17 @@ def submit(
                 or bool(set(old.get("packs") or []) & pack_set_lookup)
             )
             if not overlaps:
+                continue
+            if old.get("state") == "landed" and (
+                old_id == sub_id or old.get("fingerprint") == decision.fingerprint
+            ):
+                return {
+                    "accepted": True,
+                    "route": "direct_land",
+                    "trial_arm": arm,
+                    "submission": decorate_submission(old, subs),
+                }
+            if old.get("state") == "landed":
                 continue
             if old.get("held") or old.get("state") == "held":
                 hold_why = str(old.get("hold_reason") or "held by a person")
@@ -593,6 +626,7 @@ def submit(
             "left_code": "",
             "left_reason": "",
             "superseded_by": "",
+            "superseded_at": "",
             "stages": {
                 "submitted": stamp,
                 "validated": decision.validated_at or stamp,
@@ -711,7 +745,7 @@ def list_submissions(
     ]
     rows.sort(key=lambda r: str((r.get("stages") or {}).get("submitted") or ""), reverse=True)
     landed: list[dict[str, Any]] = []
-    for ln in read_text_lenient(out / LANDED_COMMITS_NAME, default="").splitlines():
+    for ln in read_text_lenient(out / LANDED_COMMITS_NAME, default="").split("\n"):
         if not ln.strip():
             continue
         try:
@@ -771,9 +805,9 @@ def recheck_submission(
     if owners:
         if hit := next((p for p in d.paths if _owned(owners, p)), ""):
             return False, "code_owned", f"changes {hit}, which has a code owner"
-    sig = repo_readiness.ci_merge_signal(repo, output_dir=out)
-    if not sig.ok:
-        return False, "no_merge_signal", sig.reason
+    sig_ok, sig_reason = server_merge.merge_signal(repo, out, now=now)
+    if not sig_ok:
+        return False, "no_merge_signal", sig_reason
     return True, "", ""
 
 
@@ -874,117 +908,3 @@ def mark_landed(
         view = decorate_submission(rec, subs)
     fsutil.append_line(out / LANDED_COMMITS_NAME, json.dumps(landed_row, sort_keys=True))
     return view
-
-
-def render_submission_html(sub: Mapping[str, Any], landed: Sequence[Mapping[str, Any]] = ()) -> str:
-    """Server-rendered per-change page (#2660): agent, packs, evidence, stage times, stale badge, hold controls."""
-    e = html.escape
-    sid = e(str(sub.get("id") or ""))
-    state = e(str(sub.get("state") or ""))
-    stale = bool(sub.get("stale"))
-    stale_reason = e(str(sub.get("stale_reason") or ""))
-    raw_stages = sub.get("stages")
-    stages: Mapping[str, Any] = raw_stages if isinstance(raw_stages, Mapping) else {}
-    stage_rows = "".join(
-        f"<tr><th>{e(label)}</th><td><code>{e(str(stages.get(key) or '—'))}</code></td></tr>"
-        for key, label in (
-            ("submitted", "1. Submitted"),
-            ("validated", "2. Validated"),
-            ("queued", "3. Queued"),
-            ("tested", "4. Batch tested"),
-            ("landed", "5. Landed"),
-        )
-    )
-    ev_items = "".join(
-        f"<li><code>{e(str(ev.get('pack') or ''))}</code> — <strong>{e(str(ev.get('kind') or 'unverified'))}</strong> "
-        f"({e(str(ev.get('tool') or ''))}): {e(str(ev.get('reason') or ''))}</li>"
-        for ev in (sub.get("evidence") or [])
-        if isinstance(ev, Mapping)
-    )
-    paths_html = ", ".join(f"<code>{e(str(p))}</code>" for p in (sub.get("paths") or []))
-    stale_banner = (
-        f'<div class="stale-banner" style="background:#fef3c7;border:1px solid #d97706;padding:10px 14px;'
-        f'border-radius:6px;margin:12px 0;"><strong>Older / Stale Commit:</strong> {stale_reason}</div>'
-        if stale
-        else ""
-    )
-    can_hold = sub.get("state") in ("queued", "testing", "held")
-    is_held = bool(sub.get("held"))
-    controls = ""
-    if can_hold:
-        next_hold = "false" if is_held else "true"
-        btn_label = "Lift Hold & Resume Queuing" if is_held else "Hold Before Landing"
-        controls = (
-            f'<form method="post" action="/audit/landing/hold" id="hold-form" style="margin:14px 0;">'
-            f'<input type="hidden" name="id" value="{sid}"/>'
-            f'<input type="hidden" name="hold" value="{next_hold}"/>'
-            f'<input type="password" name="token" placeholder="Person token (X-API-Token)" autocomplete="off" '
-            f'required style="padding:6px 10px;width:220px;margin-right:8px;"/>'
-            f'<input type="text" name="reason" placeholder="Hold reason (required to hold)" '
-            f'style="padding:6px 10px;width:260px;margin-right:8px;"/>'
-            f'<button type="submit" style="padding:6px 14px;cursor:pointer;">{e(btn_label)}</button>'
-            f'<div id="hold-status" role="status" style="margin-top:8px;color:#b91c1c;"></div>'
-            f"</form>"
-            "<script>"
-            "(function(){var f=document.getElementById('hold-form');if(!f)return;"
-            "f.addEventListener('submit',function(ev){ev.preventDefault();"
-            "var st=document.getElementById('hold-status');st.textContent='Submitting...';"
-            "var tok=f.elements.token.value.trim();f.elements.token.value='';"
-            "fetch('/audit/landing/hold',{method:'POST',"
-            "headers:{'Content-Type':'application/json','X-API-Token':tok},"
-            "body:JSON.stringify({id:f.elements.id.value,hold:f.elements.hold.value==='true',"
-            "reason:f.elements.reason.value})}).then(function(r){"
-            "if(r.ok){window.location.reload();return;}"
-            "return r.text().then(function(t){st.textContent='Hold failed ('+r.status+'): '+t;});"
-            "}).catch(function(err){st.textContent='Request failed: '+err;});});})();"
-            "</script>"
-        )
-    commit_html = (
-        f'<a href="{e(str(sub.get("commit_url")))}"><code>{e(str(sub.get("commit_sha")))}</code></a>'
-        if sub.get("commit_sha")
-        else "<code>not landed</code>"
-    )
-    landed_rows = "".join(
-        f"<tr><td><code>{e(str(r.get('id') or ''))}</code></td>"
-        f"<td><code>{e(str(r.get('commit_sha') or '')[:12])}</code></td>"
-        f"<td>{e(', '.join(str(x) for x in (r.get('pack_ids') or [])))}</td>"
-        f"<td><code>{e(', '.join(str(x) for x in (r.get('claimed_agents') or [])))}</code></td>"
-        f"<td><code>{e(str(r.get('landed_at') or ''))}</code></td></tr>"
-        for r in landed[:20]
-    )
-    return (
-        "<!doctype html><html lang='en'><head><meta charset='utf-8'/>"
-        f"<title>Landing Submission {sid}</title>"
-        "<style>body{font-family:system-ui,sans-serif;max-width:920px;margin:28px auto;padding:0 16px;color:#111}"
-        "table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #ddd;padding:8px;text-align:left}"
-        "th{background:#f8fafc;width:180px}code{background:#f1f5f9;padding:2px 5px;border-radius:4px}</style></head><body>"
-        f"<h1>Stage 2 Landing Change <code>{sid}</code></h1>"
-        f"{stale_banner}"
-        f"<p><strong>Title:</strong> {e(str(sub.get('title') or ''))}<br/>"
-        f"<strong>Repo:</strong> <code>{e(str(sub.get('repo') or ''))}</code> &middot; "
-        f"<strong>Agent:</strong> <code>{e(str(sub.get('agent') or ''))}</code> &middot; "
-        f"<strong>State:</strong> <code>{state}</code> &middot; "
-        f"<strong>Added lines:</strong> {int(sub.get('added_lines') or 0)} &middot; "
-        f"<strong>Base commit:</strong> <code>{e(str(sub.get('base_sha') or ''))}</code> &middot; "
-        f"<strong>Landed commit:</strong> {commit_html}</p>"
-        f"<p><strong>Changed files:</strong> {paths_html or '—'}</p>"
-        + (
-            f"<p><strong>Active hold:</strong> {e(str(sub.get('hold_reason') or ''))} "
-            f"(by <code>{e(str(sub.get('held_by') or ''))}</code> at <code>{e(str(sub.get('held_at') or ''))}</code>)</p>"
-            if is_held
-            else ""
-        )
-        + controls
-        + "<h2>Stage Timestamps</h2>"
-        + f"<table><tbody>{stage_rows}</tbody></table>"
-        + "<h2>Pack Evidence (validate_patch)</h2>"
-        + f"<ul>{ev_items or '<li>none</li>'}</ul>"
-        + "<h2>Recent PR-Free Landed Commits</h2>"
-        + (
-            "<table><thead><tr><th>Submission</th><th>Commit</th><th>Packs</th><th>Agent</th><th>Landed at</th></tr></thead>"
-            f"<tbody>{landed_rows}</tbody></table>"
-            if landed_rows
-            else "<p>No PR-free commits landed yet.</p>"
-        )
-        + "</body></html>"
-    )

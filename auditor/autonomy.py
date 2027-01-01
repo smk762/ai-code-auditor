@@ -1281,12 +1281,28 @@ def decide_direct(
     if added > max_added_lines:
         codes.append("too_large")
         reasons.append(f"direct landing allows at most {max_added_lines} added lines (patch adds {added})")
-    if any(posixpath.normpath(p.strip()).startswith(_WORKFLOWS_PREFIX) for p in got.paths):
+    norm_paths = [posixpath.normpath(p.strip()).removeprefix("./").lower() for p in got.paths]
+    if any(
+        fnmatch.fnmatch(np, ".github/workflows/*") or fnmatch.fnmatch(np, ".github/actions/*")
+        for np in norm_paths
+    ):
         codes.append("workflow_change")
-        reasons.append("changes under .github/workflows/ always require a PR and human merge")
+        reasons.append("changes under .github/workflows/ or .github/actions/ always require a PR and human merge")
     if pol := policy_reason(got.paths):
         codes.append("policy_path")
         reasons.append(f"merge policy ({pol}): a person merges it")
+    harness_hit = next(
+        (
+            f"{orig} matches {g}"
+            for orig, np in zip(got.paths, norm_paths, strict=True)
+            for g in protected_paths.AGENT_TEXT
+            if fnmatch.fnmatch(np, g.lower())
+        ),
+        "",
+    )
+    if harness_hit:
+        codes.append("harness_path")
+        reasons.append(f"touches-harness ({harness_hit}): a person merges agent/harness controls via a PR")
     if sens := sensitive_reason(cfg, got.classes, got.paths, title, pack_titles=pack_titles):
         codes.append("sensitive")
         reasons.append(f"sensitive ({sens}): a person signs it off via a PR")
