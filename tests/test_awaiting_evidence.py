@@ -633,21 +633,6 @@ def test_the_longest_waiting_pr_nobody_holds_goes_first(tmp_path):
     assert [o["number"] for o in rep["outcomes"]] == [5, 4, 6, 2, 3, 1] and rep["not_reached"] == 0
 
 
-def test_a_reason_label_without_needs_human_is_no_hold(tmp_path):
-    """A person takes needs-human off; agent-cant-fix stays on, as no code removes it."""
-    freed = {**_pr(number=7, labels=(ae.LABEL, "agent-cant-fix")), "waiting_since": "2026-12-01"}
-    rep = _run(tmp_path, FakeHub([*_queue(), freed]), lambda b: _passed(PACK), limit=1)
-    assert [o["number"] for o in rep["outcomes"]] == [7]
-
-
-def test_a_pr_that_timed_out_waits_from_that_try(tmp_path):
-    """One try can take 70 of the night's 90 minutes, so two PRs that time out would hold the front for three nights."""
-    first = _run(tmp_path, FakeHub(_queue()), lambda b: TIMED_OUT, limit=1)
-    assert [(o["number"], o["result"]) for o in first["outcomes"]] == [(5, "env")]
-    rep = _run(tmp_path, FakeHub(_queue()), lambda b: _passed(PACK), limit=2)
-    assert [o["number"] for o in rep["outcomes"]] == [4, 5]
-
-
 def test_no_pr_is_started_once_the_time_is_used(tmp_path, monkeypatch):
     now = [0.0]
     monkeypatch.setattr(ae.time, "monotonic", lambda: now[0])

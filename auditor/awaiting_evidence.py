@@ -616,7 +616,7 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
                 found[p["url"]] = p
     prs = [p for p in found.values() if p.get("repo") in repos]
     prs = [p for p in prs if selected(p, saved)]
-    prs.sort(key=lambda p: _turn(p, saved.get(p["url"]) or {}))
+    prs.sort(key=_turn)
     eligible = len(prs)
     if limit:
         prs = prs[:limit]
@@ -638,18 +638,13 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
     return {**_write_report(out, saved, outcomes, dry_run=dry_run), "blind": blind, "not_reached": not_reached}
 
 
-def _turn(pr: dict[str, Any], last: dict[str, Any]) -> tuple[int, str]:
+def _turn(pr: dict[str, Any]) -> tuple[int, str]:
     """Where *pr* stands in the night's queue: first the PRs no person holds, which could merge on the answer, then those
     held for what the diff touches, then those an agent gave up on. Within each, the one that has carried the label
-    longest: a PR proven and stale again goes to the back, so no PR is passed over every night for newer ones. One whose
-    try at this commit timed out (*last*, its saved record) waits from that try: one such try can take most of the
-    night's minutes. Only ``needs-human`` is a hold: an agent's reason label stays on after a person takes that off."""
+    longest: a PR proven and stale again goes to the back, so no PR is passed over every night for newer ones."""
     labels = {str(x).lower() for x in pr.get("labels") or []}
-    held = 0 if NEEDS_HUMAN not in labels else 2 if labels & pr_labels.LOOP_HANDOFFS else 1
-    since = str(pr.get("waiting_since") or "9999")  # unknown: after the known
-    if last.get("env_failures") and last.get("head") == pr.get("head"):
-        since = max(since, str(last.get("at") or ""))
-    return held, since
+    held = 2 if labels & pr_labels.LOOP_HANDOFFS else 1 if NEEDS_HUMAN in labels else 0
+    return held, str(pr.get("waiting_since") or "9999")  # unknown: after the known
 
 
 def _waiting_since(node: dict[str, Any]) -> str:
