@@ -65,7 +65,8 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
     # Outputs of an earlier run must not stand in for this one, whether it fails or the
     # script is missing.
     resolved_out = output_dir.resolve()
-    for name in (*(f"{t}.sarif" for t in SCANNER_TOOLS), "exit-codes.txt", "tool-versions.txt", "run-scanners.log"):
+    for name in (*(f"{t}.sarif" for t in SCANNER_TOOLS), "exit-codes.txt", "tool-versions.txt", "run-meta.txt",
+                 "run-scanners.log"):
         target = safe_join(resolved_out, name, label="scanner output")
         if target != resolved_out / name:
             raise PathRefused("scanner output: is a symlink")

@@ -209,7 +209,7 @@ def test_kill_group_waits_with_a_timeout_after_sigkill(tmp_path: Path, monkeypat
     assert len(timeouts) == 3 and all(t is not None and t > 0 for t in timeouts)
 
 
-@pytest.mark.parametrize("name", ["exit-codes.txt", "run-scanners.log"])
+@pytest.mark.parametrize("name", ["exit-codes.txt", "run-meta.txt", "run-scanners.log"])
 def test_run_scanners_refuses_symlinked_output_file_outside_output_dir(tmp_path: Path, name: str) -> None:
     from argus_cortex.fs import PathRefused
 

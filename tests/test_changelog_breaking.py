@@ -68,4 +68,4 @@ def test_the_plain_http_rule_is_not_promised_for_the_senders_that_lack_it() -> N
 def test_an_added_entry_names_no_config_file_the_same_release_removes() -> None:
     # pack-ai-code-auditor-46e4ad25ea: the cleanup crew's entry still sent operators to config/cleanup_crew.yaml
     named = {kind: set(re.findall(r"`(config/[\w.-]+)`", text)) for kind, text in _unreleased().items()}
-    assert not {f for f in named["Added"] & named["Removed"] if not (ROOT / f).exists()}
+    assert not {f for f in named.get("Added", set()) & named.get("Removed", set()) if not (ROOT / f).exists()}
