@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
+from typing import Any
 
 import pytest
 
@@ -124,6 +125,50 @@ def test_the_scan_learns_at_its_health_check_that_its_key_is_not_sent(nothing_se
     assert client.generate("hi") == "" and client._failures == 1
     assert not client.breaker.is_open
     assert nothing_sent == []
+
+
+def test_the_anthropic_sdk_is_not_given_the_key_for_a_plain_http_host(monkeypatch: pytest.MonkeyPatch,
+                                                                      tmp_path: Path) -> None:
+    """The SDK writes the key's header itself, so the header guard never sees it: the client isn't built for a
+    configured endpoint, or an ``ANTHROPIC_BASE_URL``, that is plain http to another host."""
+    from auditor import http_credential, llm_client
+    from auditor.config import ModelProviderConfig
+    from conductor import llm as conductor_llm
+    from wiki.batch import Runner
+
+    sent: list[str] = []
+
+    def post(self: Any, *_args: object, **_kw: object) -> None:
+        sent.append(self.base_url.host)
+        raise RuntimeError("no network here")
+
+    monkeypatch.setattr("anthropic.Anthropic.post", post)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "t0ken")
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+
+    def scan(endpoint: str) -> llm_client.LLMClient:
+        return llm_client.LLMClient(provider_config=ModelProviderConfig(
+            provider="anthropic", model="claude-haiku-5-5", endpoint=endpoint, api_key_env="ANTHROPIC_API_KEY"))
+
+    ok, why = scan(f"{LAN}/v1/messages").health_check()
+    assert sent == [], "the key went out in the clear"
+    assert not ok and "not sent over plain http to 192.0.2.10:8765" in why and "t0ken" not in why
+    with pytest.raises(http_credential.CredentialRefused):
+        scan(f"{LAN}/v1/messages").anthropic_client()
+
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", LAN)  # what the SDK reads when it is given no base URL
+    with pytest.raises(http_credential.CredentialRefused):
+        conductor_llm.anthropic_client()
+    with pytest.raises(http_credential.CredentialRefused):
+        _ = Runner(tmp_path).client
+    assert sent == []
+
+    # a listed host, this machine and an https endpoint (which wins over the variable) are still asked
+    assert not scan("https://llm.example/v1/messages").health_check()[0]
+    assert not scan("http://127.0.0.1:9/v1/messages").health_check()[0]
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "192.0.2.10:8765")
+    assert not scan(f"{LAN}/v1/messages").health_check()[0]
+    assert sent == ["llm.example", "127.0.0.1", "192.0.2.10"]
 
 
 @pytest.fixture

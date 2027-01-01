@@ -217,7 +217,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   affected. At an unlisted plain-http address these stop: the merge refreshes `ai-audit merge-poll` and `merge-refresh`
   schedule and the calls of `ai-audit revalidate` (a token set), `ai-audit pack-loop` and `ai-audit compare run` (they
   refuse to start with a token set), a status webhook with a token (skipped), search and
-  repair with a `RAG_CHAT_API_KEY`, and an LLM endpoint on the LAN with an API key. This machine (`localhost`,
+  repair with a `RAG_CHAT_API_KEY`, and an LLM endpoint on the LAN with an API key, Claude's included (its configured
+  endpoint, or `ANTHROPIC_BASE_URL`). This machine (`localhost`,
   `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or, if you trust that network, list
   its `host:port` (comma-separated) in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, in the suite file or `.env`. `merge-poll` now exits
   1 when it could send none of the merges it found for this reason; it keeps them, and the next poll after the fix
