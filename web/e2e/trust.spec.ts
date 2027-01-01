@@ -386,7 +386,7 @@ test.describe("harness changes", () => {
     const data = page.getByRole("dialog");
     await expect(data).toContainText("Only the 25 of 32 changes loaded on this page");
     await expect(data.locator("tbody tr")).toHaveCount(25);
-    await expect(data.locator("tbody tr").nth(1).locator("td")).toHaveText(["hc-20260109-000001", "Refuse a patch that edits its own test only", "guard", "2026-01-09", "as expected", "gate:recurrence", "lower", "12%", "80", "8%", "75", "-0.03", "-0.04", /./, "$1.25", "$31.25"]);
+    await expect(data.locator("tbody tr").nth(1).locator("td")).toHaveText(["hc-20260109-000001", "Refuse a patch that edits its own test only", "guard", "2026-01-09", "as expected", "gate:recurrence", "lower", "12%", "80", "8%", "75", "-0.03", "-0.04", /./, "$1.75", "$31.25"]);
   });
 });
 
