@@ -200,7 +200,12 @@ from auditor.api_models.handoff import HandoffMany, HandoffPart
 from auditor.api_models.labelling import (
     SavedGoldLabel, SavedHarmLabel, SavedIntroducedLabel, SavedPackLabel, SavedPairLabel, SavedRelabel)
 from auditor.api_models.packs import StatusSaved
-from auditor.api_models.review import PrReport
+from auditor.api_models.review import (
+    LandingHoldAnswer,
+    LandingSubmissionsReport,
+    LandingSubmissionView,
+    PrReport,
+)
 from auditor.api_models.search import SearchAnswer
 from auditor.api_models.spend import Account
 from auditor.api_models.structure import CycleDecided, DecisionStatus, DecisionWithdrawn, ExtractionDecided
@@ -539,6 +544,7 @@ PERSON_ROUTES = frozenset({
     ("POST", "/audit/autonomy/tag-grants/{grant_id}/revoke"),
     ("POST", "/audit/chancellor/defer"),
     ("POST", "/audit/chancellor/reject"),
+    ("POST", "/audit/landing/hold"),
 })
 app.router.routes.extend(governance_surfaces.build_router(person_auth=_require_person_auth).routes)
 
@@ -4712,6 +4718,96 @@ def get_landing() -> JSONResponse:
     from auditor import landing_queue
 
     return JSONResponse(landing_queue.status(_output_dir()))
+
+
+class LandingSubmitRequest(BaseModel):
+    repo: str
+    patch: str
+    base_sha: str
+    title: str
+    message: str = ""
+
+
+class LandingHoldRequest(BaseModel):
+    id: str
+    hold: bool = True
+    reason: str = ""
+
+
+@app.post("/audit/landing/submit", dependencies=[Depends(_require_mutating_auth)])
+def post_landing_submit(body: LandingSubmitRequest) -> JSONResponse:
+    """Stage 2 PR-free submission (#2660): verify exact-diff ``validate_patch`` evidence, ``LOW`` tier, ``<= 100`` added
+    lines, non-sensitive paths, and ``merge`` rank, then split by deterministic pack hash or queue for batch testing."""
+    from auditor import landing_submissions
+
+    _refuse_if_suspended(body.repo)
+    res = landing_submissions.submit(
+        body.repo,
+        patch=body.patch,
+        base_sha=body.base_sha,
+        title=body.title,
+        message=body.message,
+        agent=action_log.agent(),
+        output_dir=_output_dir(),
+    )
+    out = {**res, "attribution": _attribution()}
+    if res.get("accepted"):
+        return JSONResponse(status_code=202, content=out)
+    return JSONResponse(status_code=409, content={"detail": {**out, "error": "not queued: " + "; ".join(res.get("reasons") or [])}})
+
+
+@app.post(
+    "/audit/landing/hold",
+    tags=["ui"],
+    responses=answers(LandingHoldAnswer),
+    dependencies=[Depends(_require_person_auth)],
+)
+def post_landing_hold(
+    body: LandingHoldRequest,
+    authorization: str | None = Header(default=None),
+) -> JSONResponse:
+    """Hold or release an unlanded Stage 2 submission (#2660). Person-only: every agent token is refused."""
+    from auditor import landing_submissions
+
+    by = "person"
+    if action_log.caller() == "jwt":
+        from auditor.auth import verify_jwt_token
+
+        by = verify_jwt_token((authorization or "").strip()[7:].strip()).subject or "person"
+    try:
+        view = landing_submissions.set_hold(
+            body.id,
+            hold=body.hold,
+            by=by,
+            reason=body.reason,
+            output_dir=_output_dir(),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc), headers=_PERSON_ONLY) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse({"ok": True, "submission": view})
+
+
+@app.get("/audit/landing/submissions", tags=["ui"], responses=answers(LandingSubmissionsReport))
+def get_landing_submissions(repo: str = "") -> JSONResponse:
+    """List Stage 2 PR-free submissions and landed commits (#2660). Read-only."""
+    from auditor import landing_submissions
+
+    return JSONResponse(landing_submissions.list_submissions(repo=repo, output_dir=_output_dir()))
+
+
+@app.get("/audit/landing/submissions/{submission_id}", tags=["ui"], responses=answers(LandingSubmissionView))
+def get_landing_submission(submission_id: str, dev_tip: str = "") -> JSONResponse:
+    """Inspect one Stage 2 PR-free submission (#2660). Read-only."""
+    from auditor import landing_submissions
+
+    got = landing_submissions.get_submission(submission_id, output_dir=_output_dir(), dev_tip=dev_tip)
+    if got is None:
+        raise HTTPException(status_code=404, detail=f"no submission {submission_id!r}")
+    return JSONResponse(got)
 
 
 def _require_person(
