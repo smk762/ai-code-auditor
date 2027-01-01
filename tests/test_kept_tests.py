@@ -180,6 +180,8 @@ WEAKER = {
         "\n\ndef test_two() -> None:\n    out = ''\n    assert KEY not in out\n    assert re"),
     "a new test that takes an old one's decorator": edited(
         "])\ndef test_a_key", "])\ndef test_two(prefix: str) -> None:\n    assert prefix\n\n\ndef test_a_key"),
+    "a new test that takes a decorator over blank lines": edited(
+        "])\ndef test_a_key", "])\n\n\ndef test_two(prefix: str) -> None:\n    assert prefix\n\n\ndef test_a_key"),
     "a line hidden behind a carriage return": OLD + "    assert out  # \rdel out\n",
     "only a comment": edited("KEY = ", "# a key\nKEY = "),
     "a comment removed": OLD,
@@ -204,6 +206,12 @@ def test_a_change_that_may_weaken_a_test_is_held_by_every_gate(tmp_path: Path, n
 ])
 def test_a_file_that_is_no_plain_test_module_is_held_whatever_it_changes(tmp_path: Path, path: str) -> None:
     assert gates(diff(tmp_path, (path, None, NEW_TEST.lstrip().replace("KEY", "'k'")))) == HELD
+
+
+def test_a_new_test_never_takes_a_decorator_over_a_comment(tmp_path: Path) -> None:
+    old = edited("def test_last", '@pytest.mark.usefixtures("text")\n# the newest\ndef test_last')
+    new = old.replace("def test_last", NEW_TEST.lstrip() + "\n\ndef test_last")
+    assert merge_trust.kept_tests(diff(tmp_path, (SCREEN, old, new))) == frozenset()
 
 
 def test_a_deleted_renamed_or_binary_test_file_is_held(tmp_path: Path) -> None:

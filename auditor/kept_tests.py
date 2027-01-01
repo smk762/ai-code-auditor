@@ -256,8 +256,9 @@ def _new_functions(run: _Run, lines: list[str], before: list[str], margin: str) 
     if margin and any(ln.strip() and not ln.startswith(margin) for ln in lines):
         raise _Held("added lines at mixed depths")
     above = [*before, *lines[:next(i for i, ln in enumerate(lines) if _is_code(ln))]]
-    last = next((ln for ln in reversed(above) if ln.strip()), "@")
-    if last.lstrip().startswith("@") or above[-1].strip() and not last.lstrip().startswith("#"):
+    # past comments: a decorator holds over them, and one written over several lines ends in its closing bracket
+    last = next((ln for ln in reversed(above) if _is_code(ln)), "@")
+    if last.lstrip()[0] in "@)]}" or above[-1].strip() and not above[-1].lstrip().startswith("#"):
         raise _Held("a new function with no blank line above it: a decorator may move to it")
     after = _next_code(run)
     if after is not None and (_indent(after) > len(margin) or not re.match(r"[@A-Za-z_]", after.lstrip(" "))):

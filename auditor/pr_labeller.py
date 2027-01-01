@@ -68,7 +68,7 @@ def sensitive(paths: Sequence[str], title: str, classes: Iterable[str] = (), pac
     from auditor import autonomy, risk
 
     cfg = cfg or autonomy.load_config()
-    classes, pack_titles = [c for c in classes if c], list(pack_titles)
+    classes, pack_titles, kept_tests = [c for c in classes if c], list(pack_titles), frozenset(kept_tests)
     got: dict[str, str] = {}
 
     def put(label: str, why: str) -> None:
