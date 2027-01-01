@@ -31,9 +31,11 @@ def _repo_relative(file_path: Path, repo_files: list[Path]) -> str:
     """
     try:
         common = Path(*Path(repo_files[0]).parts[: _common_prefix_len(repo_files)])
-        return str(file_path.relative_to(common))
+        rel = file_path.relative_to(common)
     except (ValueError, IndexError):
         return str(file_path)
+    # a single file's common prefix is the file itself, which would read as "."
+    return str(file_path) if rel == Path(".") else str(rel)
 
 
 def _common_prefix_len(paths: list[Path]) -> int:

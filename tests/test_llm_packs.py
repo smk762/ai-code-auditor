@@ -215,6 +215,18 @@ def test_claude_tool_turn_holds_worst_case_and_records_post_send_failures(
                      lane="hunter_weekly", first=True)
     assert len(get_ledger().rows_since(0)) == before
 
+    # Successful response with no usage recorded as conservative estimate rather than zero cost
+    before = len(get_ledger().rows_since(0))
+    no_usage_client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: SimpleNamespace(content="ok", usage=None)))
+    resp, cost = cl.tool_turn(no_usage_client, model="claude-opus-5-5", system="sys",
+                              messages=[{"role": "user", "content": "hunt"}], tools=[], max_tokens=1000,
+                              lane="hunter_weekly", note="no-usage")
+    rows = get_ledger().rows_since(0)
+    assert len(rows) == before + 1
+    assert rows[-1][5] == 1000
+    assert rows[-1][7] > 0
+    assert cost > 0
+
     spent = get_ledger().spent("hunter_weekly")
     set_limits({"spend.lanes.hunter_weekly_usd": spent + 0.001})  # positive remaining, but below 1000 Opus output tokens ($0.02)
     sent = []

@@ -500,7 +500,6 @@
   "auditor.autonomy._unit_rank": 3,
   "auditor.merge_grants._AT_SKEW": 2,
   "auditor.server_merge._pinned": 1,
-  "auditor.server_merge._record": 1,
   "auditor.server_merge._with_grants": 2
  },
  "test_server_tag.py": {

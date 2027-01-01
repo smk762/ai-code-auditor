@@ -4,7 +4,7 @@ name: Web app
 # (tests/test_ui_contract.py).
 on:
   push:
-    branches: [dev, main]  # any other branch is tested by its PR, on its merge with dev
+    branches: [dev, main, "landing/**"]  # landing: the queue's batches. Any other branch is tested by its PR
   # Only a PR that touches the app: 86% of merges don't. A push to dev always runs, so dev's tip never hides a broken
   # build. If this ever becomes a required check, move the filter to a job-level `if:`: a run that a path filter
   # skipped reports nothing and would hold the PR forever.

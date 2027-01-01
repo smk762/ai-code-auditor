@@ -119,23 +119,24 @@ class TokenReport(Shape):
 
 
 class _Shown(Shape):
-    """A new token, answered once."""
-    token: str
+    """A new token, answered once: only issuing and rotating answer with this, never a list."""
+    token: str = Field(description="the token itself, in this answer only: the store keeps its sha256")
     sha256: str
     agent: str
     scope: str
     label: str
     suite_var: str
-    suite_line: str
+    suite_line: str = Field(description="holds the token: in this answer only")
     suite_file: str
     shown_once: str
 
 
 class TokenIssued(_Shown):
-    pass
+    """A new token, answered once, when it is issued. No list answers with this."""
 
 
 class TokenRotated(_Shown):
+    """A replacement token, answered once, when it is rotated. No list answers with this."""
     expires: str | None
     old_sha256: str
     old_revoked_at: str

@@ -32,6 +32,8 @@ class ScannerResult:
 
 
 SCANNER_TOOLS = ("semgrep", "gitleaks", "osv")
+# Exit codes of a finished scan where they are more than 0 (clean) and 1 (found something), as in run-scanners.sh.
+SCANNED_CODES = {"osv": (0, 1, 128)}  # 128: no lockfile or manifest to scan
 DEFAULT_TIMEOUT_S = 1800
 
 
@@ -63,7 +65,7 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
     # Outputs of an earlier run must not stand in for this one, whether it fails or the
     # script is missing.
     resolved_out = output_dir.resolve()
-    for name in (*(f"{t}.sarif" for t in SCANNER_TOOLS), "exit-codes.txt", "tool-versions.txt"):
+    for name in (*(f"{t}.sarif" for t in SCANNER_TOOLS), "exit-codes.txt", "tool-versions.txt", "run-scanners.log"):
         target = safe_join(resolved_out, name, label="scanner output")
         if target != resolved_out / name:
             raise PathRefused("scanner output: is a symlink")
@@ -128,6 +130,9 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
     for tool in SCANNER_TOOLS:
         if exit_codes.get(tool) == 127:
             errors.append(f"{tool} not installed or failed (exit 127)")
+        elif exit_codes.get(tool, 0) not in SCANNED_CODES.get(tool, (0, 1)):
+            # it may still have left a SARIF, but not one of a finished scan
+            errors.append(f"{tool} failed (exit {exit_codes[tool]})")
     if run_rc is not None and (run_rc != 0 or errors):
         exit_codes["run-scanners"] = run_rc if run_rc != 0 else 1
     if errors:

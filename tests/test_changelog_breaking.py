@@ -63,3 +63,9 @@ def test_the_plain_http_rule_is_not_promised_for_the_senders_that_lack_it() -> N
     deployment = (ROOT / "docs/deployment.md").read_text(encoding="utf-8").split("holds for `AI_AUDIT_PUBLIC_BASE_URL`", 1)[1]
     for name, text in (("CHANGELOG.md", entry), (".env.example", env[:900]), ("deployment.md", deployment[:900])):
         assert "#1148" in text, f"{name} doesn't say that some commands don't check the address yet"
+
+
+def test_an_added_entry_names_no_config_file_the_same_release_removes() -> None:
+    # pack-ai-code-auditor-46e4ad25ea: the cleanup crew's entry still sent operators to config/cleanup_crew.yaml
+    named = {kind: set(re.findall(r"`(config/[\w.-]+)`", text)) for kind, text in _unreleased().items()}
+    assert not {f for f in named["Added"] & named["Removed"] if not (ROOT / f).exists()}

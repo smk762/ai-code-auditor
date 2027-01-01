@@ -77,7 +77,7 @@ function CreditForm({ done }: { done: () => Promise<void> }) {
     setSaid(null);
     try {
       const a = await send("post", "/audit/usage/credit", undefined,
-        { provider: String(f.get("provider")), usd: Number(f.get("usd")), note: String(f.get("note") ?? "") });
+        { provider: String(f.get("provider")) as keyof typeof PROVIDERS, usd: Number(f.get("usd")), note: String(f.get("note") ?? "") });
       setSaid({ text: `Recorded: ${a.label} credit, ${left(a.credit_left, "overdrawn")}${(a.credit_left ?? 0) < 0 ? "" : " left"}.`, bad: false });
       form.reset();
       void done();
@@ -253,7 +253,7 @@ export function BudgetPage() {
           <Headline m={data.month} />
           <Grid>
             <Card title="Budget and credit left, per provider" term="cap"
-              hint="Each bar is the share used: of this month's cap (config/limits.yaml), and of the last credit reading. A reading only sees this auditor's spend, so record a fresh one now and then.">
+              hint="Each bar is the share used: of this month's cap (the host's own limits file), and of the last credit reading. A reading only sees this auditor's spend, so record a fresh one now and then.">
               <Accounts rows={data.accounts} />
               <CreditForm done={reload} />
             </Card>

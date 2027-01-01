@@ -40,7 +40,8 @@ MEANING = {
     "obsolete": "The code it was about is gone.",
 }
 
-# (from, to, who does it and how). "CLAIMABLE" expands to every status a claim may take.
+# (from, to, who does it and how). "CLAIMABLE" expands to every status a claim may take; it and "[*]" (the start) are
+# only ever a source.
 EDGES: tuple[tuple[str, str, str], ...] = (
     ("[*]", "open", "a scan reports a finding"),
     ("CLAIMABLE", "claimed", "agent claims"),
@@ -150,7 +151,16 @@ def agent_mix(cfg: RoutingConfig | None = None) -> str:
     if cfg is None:
         cfg = routing()
     finders = {job: registry.jobs[job].mix for job in ("batch_review", "weekly_hunt")}
-    found = {_shares({a.model: a.share_pct for a in mix.arms}, "<br/>") if mix else _short(registry.jobs[job].model) for job, mix in finders.items()}
+    found = set()
+    for job, mix in finders.items():
+        if not mix:
+            found.add(_short(registry.jobs[job].model))
+            continue
+        # a model listed twice in one mix keeps both shares, not just the last one listed
+        by_model: dict[str, float] = {}
+        for a in mix.arms:
+            by_model[a.model] = by_model.get(a.model, 0.0) + a.share_pct
+        found.add(_shares(by_model, "<br/>"))
     if len(found) != 1:
         raise SystemExit("the nightly review and the weekly hunt no longer share a mix: update "
                          "scripts/render_statecharts.py")
@@ -227,8 +237,8 @@ def lifecycle() -> str:
         raise SystemExit(f"MEANING must name exactly {PACK_STATUSES}: update scripts/render_statecharts.py")
     lines = ["stateDiagram-v2", "    direction LR"]
     for frm, to, how in EDGES:
-        for s in (frm, to):
-            if s not in ("[*]", "CLAIMABLE") and s not in PACK_STATUSES:
+        for s in (to,) if frm in ("[*]", "CLAIMABLE") else (frm, to):  # a pseudo-state is only ever a source
+            if s not in PACK_STATUSES:
                 raise SystemExit(f"edge names {s!r}, not a pack status: update scripts/render_statecharts.py")
         sources = [s for s in PACK_STATUSES if s in CLAIMABLE_STATUSES] if frm == "CLAIMABLE" else [frm]
         lines += [f"    {s} --> {to} : {how}" for s in sources]
@@ -257,8 +267,9 @@ def merge_decision() -> str:
     in_order("auditor/autonomy.py", "_unit_rank", ["_override(cfg", "cfg.ceiling"])
     in_order("auditor/server_merge.py", "_decide", ["autonomy.decide_pr(", "_grants_for(", "_with_grants(",
                                                       "WORKFLOWS_DIR", "if not d.may_merge"])
-    in_order("auditor/server_merge.py", "_run", ["_policy(", "_credential(", "_decide(", "_github(", "_pinned(",
-                                                   "_signal(", "hub.merge("])
+    in_order("auditor/server_merge.py", "_run", ["_policy(", "repo_credential(", "_conditions(", "landing_entries.takes(",
+                                                   "_hand_over(", "_merge_now("])
+    in_order("auditor/server_merge.py", "_conditions", ["_decide(", "check_pull(", "_pinned(", "_signal(", "check_holds("])
     return """```mermaid
 flowchart TD
     ask(["Agent asks to merge its own PR"]) --> policy{"Policy file readable?"}
@@ -287,7 +298,11 @@ flowchart TD
     forge -- no --> wait
     forge -- yes --> held{"A person holds it? needs-human, changes requested, an open review thread"}
     held -- "yes, or can't tell" --> wait
-    held -- no --> merged(["The server merges it"])
+    held -- no --> queue{"Does the landing queue take this repo's PRs by rank?"}
+    queue -- no --> merged(["The server merges it"])
+    queue -- yes --> queued["Queued: tested with other PRs on current dev, then every condition is asked again"]
+    queued -- "they hold" --> merged
+    queued -- "one doesn't, or its test fails" --> wait
 ```
 """
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import atexit
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -194,6 +195,7 @@ def _no_real_llm_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_pr_audit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Registering a PR queues no pre-merge audit (a forge read, a fetch and model calls); its own tests turn it on."""
     monkeypatch.setenv("AI_AUDIT_PR_AUDIT", "0")
+    monkeypatch.setenv("AI_AUDIT_VALIDATION_LABEL", "0")  # validate_patch would look for the PR on GitHub
 
 
 @pytest.fixture(autouse=True)
@@ -216,6 +218,10 @@ def _limits_at_code_defaults(tmp_path_factory: pytest.TempPathFactory, monkeypat
     if not empty.exists():
         empty.write_text("{}\n", encoding="utf-8")
     monkeypatch.setattr(limits, "SHARED", empty)
+    local = empty.with_name("local-limits-empty.yaml")  # nor this host's spend caps
+    if not local.exists():
+        local.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv(limits.LOCAL_ENV, str(local))
     limits._cache = None
 
 
@@ -531,3 +537,17 @@ def no_detector(monkeypatch: pytest.MonkeyPatch):
     secret_screen._patterns.cache_clear()
     yield
     secret_screen._patterns.cache_clear()
+
+
+@pytest.fixture
+def crew_since_2026_12_19(tmp_path_factory, monkeypatch) -> None:
+    """The checked-in agents.yaml with every PR bot started on 2026-12-19. Tests of the crew fix the clock on the day
+    after, and a person restarts a stopped bot by moving its real ``started``, which must not break them."""
+    from auditor import standing_agents
+
+    text = standing_agents.config_file().read_text(encoding="utf-8")
+    text, n = re.subn(r"(?m)^(  (?:conflict-resolution|red-ci|review)-bot:\n    started: ).*$", r"\g<1>2026-12-19", text)
+    assert n == 3
+    cfg = tmp_path_factory.mktemp("crew") / "agents.yaml"
+    cfg.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(standing_agents, "CONFIG_PATH", cfg)

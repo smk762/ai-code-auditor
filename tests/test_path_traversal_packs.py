@@ -54,10 +54,14 @@ def test_a_decision_unit_path_is_read_only_under_its_repo(trees) -> None:  # 42c
 
 
 def test_a_suite_rule_hit_outside_the_repo_is_dropped(trees, tmp_path: Path) -> None:  # d4813d96c1
-    root, _ = trees
+    root, outside = trees
     (root / "app.py").write_text("x = 1\n")
+    # the outside targets exist on disk, so only the containment check can drop them
+    (outside / "x.py").write_text("x = 1\n")
+    (outside / "y.py").write_text("y = 1\n")
     scan = {"rules": {"r": {"class": "secret_exposure", "kind": "guard", "severity": "LOW", "message": "m"}},
-            "hits": [{"rule": "r", "path": p, "line": 1} for p in ("app.py", "../outside/x.py", "/x/y.py")]}
+            "hits": [{"rule": "r", "path": p, "line": 1}
+                     for p in ("app.py", "../outside/x.py", str(outside / "y.py"))]}
     cdir = tmp_path / "suite-rules"
     cdir.mkdir()
     (cdir / "catalogue.toml").write_text("version = 1\n")
