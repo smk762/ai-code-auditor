@@ -88,8 +88,8 @@ class Forge:
             if not slug:
                 raise LookupError("no GitHub mirror is configured for it")
             self.prs[repo] = self._open(slug)
-        except Exception as exc:  # noqa: BLE001 — one repo's failure leaves the others: it is reported as unread
-            logger.warning("release stuck: open PRs of %s not read: %s", repo, exc)
+        except Exception as exc:  # one repo's failure leaves the others
+            logger.warning("release stuck: open PRs of %s not read: %s", repo, exc, exc_info=True)
             self.unread[repo] = f"{type(exc).__name__}: {exc}"[:200]
 
     def _open(self, slug: str) -> list[dict[str, Any]]:
