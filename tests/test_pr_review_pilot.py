@@ -190,6 +190,39 @@ def test_run_reviews_squash_merged_prs_and_skips_those_without_a_head(tmp_path, 
     assert "mirror" not in skipped[0]["reason"] and "clone" in skipped[0]["reason"]
 
 
+def test_run_gives_each_review_a_tree_without_the_last_ones_files(tmp_path, monkeypatch):
+    import argparse
+    import json
+
+    from auditor import pack_loop
+
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    _git(mirror, "init", "-q", "-b", "dev")
+    (mirror / ".gitignore").write_text("*.log\n")
+    _git(mirror, "add", ".gitignore")
+    _git(mirror, "commit", "-q", "-m", "base")
+    head = _git(mirror, "rev-parse", "HEAD")
+    out = tmp_path / "out"
+    out.mkdir()
+    pr = {"title": "t", "mergedAt": "2026-12-01T00:00:00Z", "merge": head, "head": head, "additions": 1, "oracle": []}
+    (out / "plan.json").write_text(json.dumps({"prs": [{**pr, "number": 1}, {**pr, "number": 2}]}))
+    seen = []
+
+    def review(binary, prompt, cwd, **kw):
+        seen.append(sorted(p.name for p in Path(cwd).iterdir() if p.name != ".git"))
+        (Path(cwd) / "notes.md").write_text("findings\n")
+        (Path(cwd) / "run.log").write_text("output\n")
+        return {}
+
+    monkeypatch.setattr(pack_loop, "run_session", review)
+    monkeypatch.setattr(pack_loop, "session_tokens", lambda res: 0)
+    args = argparse.Namespace(out=str(out), level="high", limit=0, model="m", billing="plan", cap=1.0,
+                              dry_run=False, mirror=str(mirror), binary="claude", timeout_s=1)
+    assert pilot.cmd_run(args) == 0
+    assert seen == [[".gitignore"], [".gitignore"]]
+
+
 def test_run_fetches_a_recorded_head_the_clone_lacks_and_records_skips(tmp_path, monkeypatch, capsys):
     """A squash-merged head is not in the mirror clone. Fetch ``refs/pull/<n>/head`` when it is that head;
     a pull ref that is missing or points elsewhere is a recorded skip, not a review of the wrong commit."""
@@ -270,6 +303,27 @@ def test_score_counts_a_recorded_skip_apart_from_errors(tmp_path, capsys):
     summary = json.loads(capsys.readouterr().out)
     assert summary["skipped"] == 1 and summary["skipped_prs"] == [1]
     assert summary["reviewed"] == 1 and summary["errors"] == 0
+
+
+def test_score_reports_a_row_for_a_pr_the_plan_lacks_instead_of_crashing(tmp_path, capsys):
+    """pack-ai-code-auditor-41fe5cd2e1: a results file left over after `select` ran again can name PRs the plan
+    does not hold. Score reads the rows first, so it must report those rows, not raise KeyError partway through."""
+    import json
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "plan.json").write_text(json.dumps({"prs": [{"number": 1, "oracle": []}]}))
+    rows = [
+        {"number": 1, "is_error": False, "findings": [], "cost_usd": 0.1},
+        {"number": 9, "is_error": False, "findings": [{"file": "a.py", "line": 3, "severity": "HIGH",
+                                                       "summary": "stale"}], "cost_usd": 0.2},
+    ]
+    (out / "results-high.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert pilot.main(["--out", str(out), "score", "--level", "high", "--min-severity", "MEDIUM"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["reviewed"] == 1
+    assert summary["not_in_plan"] == [9]
+    assert summary["findings_per_pr"] == 0.0
 
 
 def test_load_diff_packs_reads_a_pack_however_its_yaml_is_written(tmp_path: Path) -> None:
@@ -531,6 +585,31 @@ def test_sh_passes_a_subprocess_timeout(monkeypatch) -> None:
     monkeypatch.setattr(pilot.subprocess, "run", fake_run)
     assert pilot._sh("git", "rev-parse", "HEAD") == "abc\n"
     assert seen and all(t is not None and t > 0 for t in seen)
+
+
+def test_a_stalled_pull_ref_fetch_is_a_failed_fetch_not_a_crash(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-d09adfa33d: the fetch of ``refs/pull/<n>/head`` can hit its timeout. That must be
+    a failed fetch with a skip reason, not a TimeoutExpired that ends the whole run."""
+    import subprocess
+
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    _git(clone, "init", "-q", "-b", "dev")
+    (clone / "a").write_text("1\n")
+    _git(clone, "add", "a")
+    _git(clone, "commit", "-q", "-m", "base")
+    real_run = subprocess.run
+
+    def stalled_fetch(cmd, **kw):
+        if "fetch" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(pilot.subprocess, "run", stalled_fetch)
+    pr = {"number": 7, "head": "a" * 40, "merge": "b" * 40}
+    commit, reason = pilot.review_commit(pr, clone)
+    assert commit is None
+    assert "could not be fetched" in reason
 
 
 def test_added_lines_strips_trailing_tab_for_paths_with_spaces(tmp_path: Path) -> None:

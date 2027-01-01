@@ -350,6 +350,18 @@ def origin_of(entry: dict[str, Any], output_dir: str | Path, pack: dict[str, Any
     return got
 
 
+def shown_file(mirror_path: str, repo: str, repo_root: str) -> str:
+    """The item's file as the page shows it, relative to its repo. The page is public, so a host path never shows:
+    without the pack's repo path, the part after the repo's own directory name, else the file name alone."""
+    root = repo_root.rstrip("/") + "/"
+    if repo_root and mirror_path.startswith(root):  # with its slash: argus-cortex is no root of argus-cortex-tools
+        return mirror_path[len(root):].lstrip("/")
+    marker = f"/{repo}/"
+    if repo and marker in mirror_path:
+        return mirror_path.split(marker, 1)[1]
+    return Path(mirror_path).name
+
+
 # --- the page's queue ---------------------------------------------------------------------------------------------
 
 def queue(output_dir: str | Path | None = None, *, size: int = SAMPLE, mirrors: dict[str, Path] | None = None,
@@ -373,9 +385,8 @@ def queue(output_dir: str | Path | None = None, *, size: int = SAMPLE, mirrors: 
         narrative = pack.get("narrative") or {}
         o = origin_of(e, out, pack, mirrors=mirrors, merges=merges, ranges=ranges)
         lab = labels.get(str(e.get("id"))) or {}
-        mirror_path = str(e.get("file_path") or "")
-        repo_root = str((pack.get("repo") or {}).get("path") or "")
-        shown = mirror_path[len(repo_root):].lstrip("/") if repo_root and mirror_path.startswith(repo_root) else mirror_path
+        shown = shown_file(str(e.get("file_path") or ""), str(e.get("repo") or ""),
+                           str((pack.get("repo") or {}).get("path") or ""))
         items.append({
             "id": e.get("id"), "repo": e.get("repo"), "severity": str(e.get("severity") or "").upper(),
             "status": e.get("status"), "file": shown, "line": e.get("line"), "detected_at": e.get("detected_at"),

@@ -584,7 +584,7 @@ test.describe("merge grants", () => {
     const form = page.locator("#merge-line");
     await form.getByLabel("Repo").fill("forge");
     await form.getByLabel("PR").fill("12");
-    await expect(line).toHaveValue(`curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -d '{"repo":"forge","pr":12}'`);
+    await expect(line).toHaveValue(`curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -H "X-Audit-Agent: <your listed agent id>" -d '{"repo":"forge","pr":12}'`);
     await page.getByRole("button", { name: "Copy the agent's line" }).click();
     await expect(form.getByRole("status")).toHaveText("Copied");
     await fill(page);

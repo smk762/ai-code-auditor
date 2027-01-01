@@ -49,6 +49,13 @@ def test_every_tool_is_listed_with_annotations_from_its_risk(mcp) -> None:
         assert "ctx" not in tools[name]["inputSchema"].get("properties", {}), name
 
 
+def test_claude_codes_models_are_listed_before_it_cuts_the_instructions() -> None:
+    """Claude Code keeps the first 4096 characters: a model whose line falls past them reads that it isn't listed."""
+    kept = mcp_server.INSTRUCTIONS[:4096]
+    ours = [(aid, var) for _, aid, var in agent_tokens.LISTED_MODELS if aid.startswith("claude-code:")]
+    assert ours and all(f"({aid}): {var};" in kept for aid, var in ours)
+
+
 def test_a_read_tool_needs_no_token(mcp, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "tok")
     err, text = _call(mcp, "pack_brief", pack_id="pack-one")
@@ -130,6 +137,7 @@ def test_this_module_never_imports_the_api() -> None:
     ("pack_set_status", {"pack_id": "pack-one", "status": "claimed"}),
     ("validate_patch", {"repo": "argus-cortex", "patch": "diff --git a/x b/x\n", "pack_id": "pack-one"}),
     ("pack_feedback", {"pack_id": "pack-one", "category": "other", "message": "a reason long enough"}),
+    ("pack_move", {"pack_id": "pack-one", "owner_repo": "argus-mint", "reason": "the fix lives in that repo"}),
     ("merge_pr", {"repo": "argus-cortex", "pr": 7}),
     ("tag_repo", {"repo": "argus-cortex", "level": "nightly"}),
     ("pr_opened", {"repo": "argus-cortex", "pr": 7}),
@@ -330,7 +338,7 @@ def test_a_planted_title_and_path_stay_inside_the_bundles_untrusted_block(mcp, t
     write_pack(pack, tmp_path)
     rebuild_index(tmp_path)
     _, got = _bundle(mcp)
-    lines = got["titles"].split("\n")
+    lines = got["titles"].splitlines()  # a lone \r ends a line in markdown too
     assert lines[0] == f"```{untrusted.LABEL}" and lines[-1] == "```"
     assert not [ln for ln in lines[1:-1] if ln.lstrip().startswith(("```", "~~~"))]
     assert got["titles"].count(said) == 2

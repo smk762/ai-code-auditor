@@ -28,11 +28,20 @@ def test_both_loaders_read_the_same_from_every_config_file(name: str, monkeypatc
 
 def test_the_config_readers_parse_through_yamlio(monkeypatch: pytest.MonkeyPatch) -> None:
     def slow(_stream: object) -> None:
-        raise AssertionError("parsed with the pure-Python loader")
+        raise AssertionError("parsed with yaml.safe_load")
+
+    seen: list[object] = []
+    real = yamlio.safe_load
+
+    def recording(stream: object) -> object:
+        seen.append(stream)  # both readers must come through yamlio, the one place that picks the loader
+        return real(stream)
 
     monkeypatch.setattr(yaml, "safe_load", slow)
+    monkeypatch.setattr(yamlio, "safe_load", recording)
     assert load_ecosystem_config(CONFIG / "ecosystem.yaml").repos
     assert load_mirrors_config(CONFIG / "repo_mirrors.yaml")["mirrors"]
+    assert len(seen) >= 2
 
 
 @pytest.mark.parametrize("libyaml", sorted({yamlio.LIBYAML, False}))

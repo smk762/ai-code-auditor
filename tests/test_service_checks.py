@@ -486,6 +486,29 @@ def test_database_probe_returns_a_status_for_a_bad_url(monkeypatch):
     assert out and "hunter2" not in out
 
 
+def test_database_probe_does_not_echo_a_url_its_error_quotes(monkeypatch):
+    """The real dialect error does not quote the URL, so the test above could not fail on an echo. Here the error does
+    quote it, password included, and the probe must still answer without the password."""
+    import dataclasses
+
+    import sqlalchemy
+    from sqlalchemy.exc import ArgumentError
+
+    from auditor import settings
+
+    real = settings.get_settings()
+    monkeypatch.setattr(settings, "get_settings",
+                        lambda: dataclasses.replace(real, database_url="postgresql://user:hunter2@host/db"))
+
+    def quoting_error(url, **_kwargs):
+        raise ArgumentError(f"could not parse {url}")
+
+    monkeypatch.setattr(sqlalchemy, "create_engine", quoting_error)
+    probe = next(d for d in service_checks.dependencies() if d.id == "database").probe
+    out = probe()
+    assert "not usable" in out and "hunter2" not in out
+
+
 def test_database_probe_returns_a_status_when_the_driver_is_not_installed(monkeypatch):
     """create_engine imports the URL's DBAPI driver (psycopg for a postgres URL): a missing one raises
     ModuleNotFoundError, which is not a SQLAlchemyError, so the probe has to report it instead of raising."""
@@ -501,3 +524,18 @@ def test_database_probe_returns_a_status_when_the_driver_is_not_installed(monkey
     probe = next(d for d in service_checks.dependencies() if d.id == "database").probe
     out = probe()
     assert "driver" in out and "hunter2" not in out
+
+
+def test_empty_only_is_a_full_run_and_one_check_only_is_partial(tmp_path, monkeypatch) -> None:
+    import cli
+    from auditor import timers, watchdog
+
+    partial: dict[str, bool] = {}
+    monkeypatch.setattr(watchdog, "run_checks", lambda only, **_k: [])
+    monkeypatch.setattr(watchdog, "write_report", lambda checks, out, **kw: partial.update(kw))
+    monkeypatch.setattr(watchdog, "alert", lambda *_a, **_k: None)
+    monkeypatch.setattr(timers, "write", lambda *_a, **_k: None)
+    for only, expected in ((",", False), (" ", False), (watchdog.CHECKS[0], True)):
+        monkeypatch.setattr("sys.argv", ["ai-audit", "watchdog", "--only", only, "--no-container"])
+        cli.main()
+        assert partial["partial"] is expected, only

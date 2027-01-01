@@ -201,13 +201,27 @@ def _open(file, mode="r", *args, **kwargs):
 io.open = builtins.open = _open
 
 
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_call(item):
+def _traced():
     _on[0] = True
     try:
         yield
     finally:
         _on[0] = False
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item):  # fixtures read files too, session-scoped ones in the first test's setup
+    yield from _traced()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    yield from _traced()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item):
+    yield from _traced()
 
 
 def pytest_unconfigure(config):

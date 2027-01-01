@@ -407,9 +407,10 @@ def _reopens(prev: Mapping[str, Any], prs: _KnownPrs, *, dev_sha: str, mirror: s
     Only a PR that ended after the resolution speaks for it: an earlier one is an earlier try's, and this
     try's own PR may be open."""
     pid, since = str(prev.get("work_item_id") or ""), prev.get("status_updated_at")
+    # The loop never reads a PR again once a person has it, so its record can say "red" long after the merge: an earlier
+    # try's too.
+    landed_urls = {p.get("url") for p in prs.merged.get(pid, [])}
     merged = [p for p in prs.merged.get(pid, []) if _after(p.get("merged_at"), since)]
-    # The loop never reads a PR again once a person has it, so its record can say "red" long after the merge.
-    landed_urls = {p.get("url") for p in merged}
     loop = [p for p in prs.loop.get(pid, []) if p["url"] not in landed_urls]
     if live := next((p for p in loop if p.get("state") not in ("merged", "closed")), None):
         return False, f"its PR is still open: {live['url']}"
