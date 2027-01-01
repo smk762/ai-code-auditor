@@ -191,6 +191,8 @@ def parse(text: str) -> dict[str, Any] | None:
     for m in re.finditer(r"\{", text or ""):
         try:
             got, _ = json.JSONDecoder().raw_decode(text[m.start():])
+        except RecursionError:  # nested past what the decoder reads: each later brace would fail the same way
+            return None
         except ValueError:
             continue
         if isinstance(got, dict) and got.get("label") in harm_labels.COUNCIL_LABELS:
