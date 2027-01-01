@@ -493,6 +493,29 @@ def test_a_listing_that_cannot_be_whole_raises_and_keeps_the_saved_list(tmp_path
     assert tm.load_prs_cache(tmp_path) == [{"number": 7}]
 
 
+@pytest.mark.parametrize("answer, why", [
+    ({"search": {"issueCount": 120, "nodes": [{"number": n, "url": f"https://g/x/{n}"} for n in range(50)],
+                 "pageInfo": {"hasNextPage": False}}}, "matches 120 PRs and listed 50"),
+    ({"search": None}, "gave no answer"),
+])
+def test_a_short_answer_from_github_does_not_pass_for_a_whole_listing(answer, why) -> None:
+    with pytest.raises(tm.IncompleteSearch, match=why):
+        tm.fetch_agent_prs(lambda _q, _v: answer, "o", repos={"x"}, start="2026-12",
+                           now=datetime(2026, 12, 31, tzinfo=UTC))
+
+
+def test_a_pr_merged_while_the_list_is_read_is_not_a_short_answer() -> None:
+    """The count goes up between two pages and the new PR isn't on either: the next refresh lists it."""
+    github = _capped_github({"2026-12-05": 60})
+
+    def gql(query: str, v: dict) -> dict:
+        got = github(query, v)
+        got["search"]["issueCount"] += bool(v["cursor"])
+        return got
+    got = tm.fetch_agent_prs(gql, "o", repos={"x"}, start="2026-12", now=datetime(2026, 12, 31, tzinfo=UTC))
+    assert len(got) == 60
+
+
 # ── end to end ───────────────────────────────────────────────────────────────
 
 def test_refresh_writes_report_and_appends_history(tmp_path: Path, memdb, monkeypatch) -> None:
