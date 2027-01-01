@@ -279,11 +279,11 @@ def check_lanes(*, ledger_path: str | Path | None = None, now: float | None = No
         return [Check("lanes", "fail", f"spend ledger {db} unreadable: {exc}", "Check the file and its mount", unread=True)]
     stamps: dict[str, list[float]] = {}
     for lane, ts in rows:
-        stamps.setdefault(lane, []).append(ts)
+        if lane not in ignore:
+            stamps.setdefault(lane, []).append(ts)
     recent = sum(1 for ts in stamps.values() if max(ts) >= now - 7 * DAY)
     out: list[Check] = []
-    for q in _gone_quiet({k: v for k, v in stamps.items() if k not in ignore}, now, quiet_s=quiet_s,
-                         active_days=active_days, max_s=max_s):
+    for q in _gone_quiet(stamps, now, quiet_s=quiet_s, active_days=active_days, max_s=max_s):
         if q.expired:
             out.append(Check(f"lanes:{q.key}", "ok", f"quiet since {q.since}, over the watch window: no longer "
                              "watched until it spends again"))
@@ -411,7 +411,8 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
 
     margin = limits.number("watchdog.cap_margin_pct")
     caps = {"anthropic": limits.usd("spend.total_usd"), **limits.provider_caps()}
-    days_left = max(0, (reset - today).days)
+    # What today has spent is in the month already, so only the rest of today is still to burn, not a whole day.
+    days_left = max(0.0, (datetime(reset.year, reset.month, reset.day).timestamp() - now) / DAY)
     for acc, cap in caps.items():
         spent, per_day = month.get(acc, 0.0), burn.get(acc, 0.0) / provider_credit.BURN_DAYS
         key = "spend.total_usd" if acc == "anthropic" else f"spend.providers.{acc}_usd"
@@ -422,7 +423,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
             out.append(Check(f"spend:{acc}:cap", "fail",
                              f"{_usd(spent)} spent this budget month, at or over its {_usd(cap)} cap "
                              f"({key}): its calls are refused until the {reset} reset",
-                             f"Raise {key} in config/limits.yaml if the spend is meant", alert_key="over"))
+                             f"Raise {key} in {limits.spend_file()} if the spend is meant", alert_key="over"))
             continue
         hit = (f"reaching the cap ~{today + timedelta(days=math.ceil((cap - spent) / per_day))}"
                if projected >= cap else f"within {margin:g}% of the cap")
@@ -430,7 +431,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
                          f"{_usd(spent)} of its {_usd(cap)} cap ({key}) spent this budget month; at "
                          f"{_usd(per_day)}/day (its 7-day burn) it heads for {_usd(projected)} by the {reset} "
                          f"reset, {hit}",
-                         f"Find the lane that is burning (ai-audit budget), or raise {key} in config/limits.yaml if "
+                         f"Find the lane that is burning (ai-audit budget), or raise {key} in {limits.spend_file()} if "
                          "the use is meant: at the cap every call to it is refused", alert_key="near"))
 
     for acc, (at, usd, spent) in sorted(readings.items()):
@@ -608,7 +609,7 @@ def check_prices(*, ledger_path: str | Path | None = None, now: float | None = N
             out.append(Check(f"prices:change:{name}:{when}", "warn",
                              f"{name} goes from ${old[0]:.2f}/${old[1]:.2f} to ${new[0]:.2f}/${new[1]:.2f} per 1M tokens "
                              f"(input/output) on {when}, in {days} day(s)",
-                             "Check the lanes that use it still fit their caps at the new rate (config/limits.yaml), "
+                             f"Check the lanes that use it still fit their caps at the new rate ({limits.spend_file()}), "
                              "or move them to another model", alert_key=f"{when}"))
     if not out:
         out.append(Check("prices", "ok", f"{len(used)} model(s) used in the last 30 days and {len(where)} "
@@ -1116,14 +1117,14 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     for _, row in sorted(rows, key=lambda r: r[0]):
         pick = row["pick"] if isinstance(row.get("pick"), dict) else {}
         repo = str(row.get("repo") or pick.get("repo") or "")
+        tokens = row["tokens"] if isinstance(row.get("tokens"), dict) else {}
         if row.get("box_refused"):
             boxed.setdefault(repo, []).append(row)
-        elif row.get("box") and (row.get("cost_usd") or row.get("refused")):  # it started, whatever became of it
+        elif row.get("box") and (row.get("cost_usd") or row.get("refused") or any(tokens.values())):  # it started, whatever became of it
             boxed.pop(repo, None)
         model = str(row.get("model") or MODEL)
         local = provider_of(model) == LOCAL
         run = runs.setdefault(LOCAL if local else account_of(model), [])
-        tokens = row["tokens"] if isinstance(row.get("tokens"), dict) else {}
         if _ended_night(row) or row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
             run.append(row)
         elif worked_usd(row) or local and any(tokens.values()):  # it answered: that clears the provider, and of a model that failed only itself
