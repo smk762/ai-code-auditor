@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from auditor import opened_prs, pack_feedback, pack_loop, pr_lease, release_stuck, validation_progress
-from auditor.agent_pack import load_pack, pack_file_path, rebuild_index, record_validation_attempt, write_pack
+from auditor.agent_pack import AgentCodingPack, load_pack, pack_file_path, rebuild_index, record_validation_attempt, write_pack
 from tests.test_agent_pack import _mk_pack
 
 NOW = datetime.now(UTC)
@@ -168,6 +168,37 @@ def test_a_pack_nobody_holds_is_never_written(tmp_path, hub, status) -> None:
     _claim(tmp_path, status=status)
     before = pack_file_path(tmp_path, "pack-one").read_bytes()
     assert _run(tmp_path, hub)["stale"] == 0 and pack_file_path(tmp_path, "pack-one").read_bytes() == before
+
+
+@pytest.mark.parametrize("kind, governance, evidence", [
+    ("class_guard", {"class_guard": {"argus-assay": {"commit": "a" * 40, "proof_test": "tests/test_g.py"}}}, None),
+    ("class_guard", {"class_exemptions": {"argus-assay": {"reason": "no such code path here"}}}, None),
+    ("class_guard", {}, {"kind": "tests"}), ("extraction", {}, {"kind": "tests"}), ("readiness", {}, {"kind": "tests"})])
+def test_in_progress_that_records_progress_is_no_claim(tmp_path, hub, kind, governance, evidence) -> None:
+    def stored(status: str) -> None:
+        _claim(tmp_path, status=status)
+        pack = AgentCodingPack.from_dict(load_pack(tmp_path, "pack-one") or {})
+        pack.kind = kind
+        pack.governance.update(governance)
+        pack.verification["evidence"] = evidence
+        write_pack(pack, tmp_path, preserve_status=False)
+        rebuild_index(tmp_path)
+
+    stored("in_progress")
+    before = pack_file_path(tmp_path, "pack-one").read_bytes()
+    assert _run(tmp_path, hub)["stale"] == 0 and pack_file_path(tmp_path, "pack-one").read_bytes() == before
+    stored("claimed")  # an agent took the same pack, and died
+    assert len(_run(tmp_path, hub)["released"]) == 1
+
+
+@pytest.mark.parametrize("kind, evidence", [("class_guard", None), ("diff_audit", {"kind": "tests"})])
+def test_in_progress_an_agent_set_is_a_claim(tmp_path, hub, kind, evidence) -> None:
+    _claim(tmp_path, status="in_progress")
+    pack = AgentCodingPack.from_dict(load_pack(tmp_path, "pack-one") or {})
+    pack.kind, pack.verification["evidence"] = kind, evidence
+    write_pack(pack, tmp_path, preserve_status=False)
+    rebuild_index(tmp_path)
+    assert len(_run(tmp_path, hub)["released"]) == 1
 
 
 def test_a_fresh_claim_and_one_validated_since_are_live(tmp_path, hub) -> None:

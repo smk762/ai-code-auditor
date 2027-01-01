@@ -2,7 +2,7 @@
 
 An agent claims a pack, then dies, or refuses it without releasing it. The pack loop releases a stale claim only when it
 picks that pack to work, so one in a repo it doesn't reach, or one it skips for its feedback, stayed claimed for good:
-nobody is offered a claimed pack. On 2027-01-02, 68 packs were held that way, 17 of them refused, one since 2026-11-17.
+nobody is offered a claimed pack. On 2027-01-02, 61 packs were held that way, 14 of them refused, one since 2026-11-17.
 
 :func:`run` sets such a pack back to ``open``. A claim is dead when all of these hold:
 
@@ -17,6 +17,9 @@ The open PRs come from GitHub's own list, not its search, which lags and answers
 one. A repo whose list, or whose PRs' commits, can't be read keeps every claim that night, and the report says so; so
 does a pack whose other impacted repos can't be read. A release PR (``dev`` into ``main``) names every pack it ships and
 is passed over.
+
+``in_progress`` isn't always a claim. On a class, extraction or readiness pack the server sets it itself when a guard is
+recorded or a validation passes: partly covered, and nobody holds it (:func:`is_progress`). Those are left alone.
 
 The write is a compare-and-set under the pack lock, on the status and the time it was set: an agent that took or moved
 the pack meanwhile wins. Only ``claimed`` and ``in_progress`` packs are written, so a resolve is never undone. A pack
@@ -46,6 +49,9 @@ logger = logging.getLogger(__name__)
 REPORT_NAME = "release_stuck.json"
 NIGHTLY_REPORT = "nightly_repo_report.md"  # reporter.write_nightly_repo_report
 PAGE = 100
+# A validate_patch pass moves these to in_progress, never resolved: class_coverage.validated_progress, the evidence
+# step of POST /audit/validate_patch. class_packs records a guard the same way.
+PROGRESS_KINDS = frozenset({"class_guard", "extraction", "readiness"})
 NOBODY = "an agent the record doesn't name"
 _PR_URL = re.compile(r"https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/pull/(\d+)/?\Z")
 
@@ -136,11 +142,20 @@ def _is_release(pr: Mapping[str, Any], slug: str) -> bool:
             and str((head.get("repo") or {}).get("full_name") or "").lower() == slug.lower())
 
 
+def is_progress(data: Mapping[str, Any]) -> bool:
+    """Whether ``in_progress`` on the pack *data* records how far its work got, not who holds it: one of
+    :data:`PROGRESS_KINDS` with a recorded guard, exemption or validation evidence. Without any, an agent set it."""
+    if data.get("status") != "in_progress" or data.get("kind") not in PROGRESS_KINDS:
+        return False
+    gov = data.get("governance") or {}
+    return bool(gov.get("class_guard") or gov.get("class_exemptions") or (data.get("verification") or {}).get("evidence"))
+
+
 def stale_claim(output_dir: str | Path, data: Mapping[str, Any], *, now: datetime) -> Claim | None:
     """The stale claim on the pack *data*, or None: not held, or held by someone who may be alive."""
     before = now - timedelta(days=STALE_DAYS)
     # the loop leaves a pack with any PR link alone; whether that PR is still open is asked of GitHub in run()
-    if not _stale({k: data.get(k) for k in ("status", "status_updated_at")}, before):
+    if not _stale({k: data.get(k) for k in ("status", "status_updated_at")}, before) or is_progress(data):
         return None
     attempts = (data.get("verification") or {}).get("attempts") or []
     if any((at := work._ts(a.get("at"))) and at > before
