@@ -169,6 +169,17 @@ def test_an_unreadable_repo_or_file_is_never_clean(tmp_path: Path) -> None:
     assert "origin/dev" in r["demo"]["error"]
 
 
+def test_a_symlinked_file_on_dev_is_unread_not_absent(tmp_path: Path) -> None:
+    repo, cfg = _mirror(tmp_path, {**BASE, "docs/notes.txt": "x = 1\n"})
+    (repo / "pkg/alias.py").symlink_to("../docs/notes.txt")
+    (repo / "docs/latest.txt").symlink_to("notes.txt")  # no Python: nothing the scan would have read
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "links")
+    _git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    r = structure.run(tmp_path / "out", mirrors_path=cfg)["repos"]["demo"]
+    assert (r["unparsed"], r["complete"]) == (["pkg/alias.py"], False)
+
+
 def test_one_repo_keeps_the_others_results_and_a_typo_is_refused(tmp_path: Path) -> None:
     _, cfg = _mirror(tmp_path, BASE)
     structure.run(tmp_path / "out", mirrors_path=cfg)

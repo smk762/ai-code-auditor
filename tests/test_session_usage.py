@@ -613,23 +613,30 @@ def test_a_store_never_created_fails_once_transcripts_have_waited(host: Host) ->
         assert host.health()["status"] == status and "never collected" in host.health()["detail"]
 
 
-def test_the_command_collects_and_exits_1_on_an_unreadable_transcript(
+def test_the_command_exits_1_on_an_unreadable_transcript(
         host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     import cli
 
     host.write(A, said("m1", o=M))
+    bad = host.write(B, said("m2", o=M))
+    real = Path.open
+
+    def refuse(self: Path, *a: Any, **k: Any) -> Any:
+        if self == bad:
+            raise PermissionError(13, "denied")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "open", refuse)
     monkeypatch.setattr(su, "transcripts_root", lambda: host.root)
     monkeypatch.setenv("AI_AUDIT_SESSION_USAGE_DB", str(host.db))
     monkeypatch.setattr(sys, "argv", ["ai-audit", "session-usage", "collect", "--dry-run"])
-    cli.main()
-    out = capsys.readouterr().out
-    assert "Dry run" in out and "$20.00" in out and not host.db.exists()
-    rep = {**host.collect(), "ok": False}
-    monkeypatch.setattr(su, "collect", lambda *_a, **_k: rep)
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 1 and not host.db.exists()
+    assert f"UNREADABLE -home-me-demo/{B}.jsonl" in capsys.readouterr().out
     monkeypatch.setattr(sys, "argv", ["ai-audit", "session-usage", "collect"])
     with pytest.raises(SystemExit) as exc:
         cli.main()
-    assert exc.value.code == 1
+    assert exc.value.code == 1 and "1 transcript(s) unreadable" in host.health()["detail"]
 
 
 def test_messages_after_cutoff_are_not_counted(host: Host) -> None:
@@ -649,3 +656,13 @@ def test_messages_after_cutoff_are_not_counted(host: Host) -> None:
     host.collect(now=NOW)
     assert host.usage() == [(A, "2026-12-21", "main", 2, 30), (A, "2026-12-22", "main", 1, 30)]
 
+
+
+def test_an_existing_store_an_older_version_left_looser_is_tightened_to_0600(host: Host) -> None:
+    """The mode in os.open applies only on creation: a store left 0644 must be made private on the next collection."""
+    host.write(A, said("m1", o=1))
+    host.db.parent.mkdir(parents=True, exist_ok=True)
+    host.db.touch()
+    os.chmod(host.db, 0o644)
+    assert host.collect()["ok"]
+    assert os.stat(host.db).st_mode & 0o777 == 0o600

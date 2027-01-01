@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from patterns.service_role_violations import detect_competing_providers
+from patterns.service_role_violations import detect_competing_providers, detect_ui_in_worker
 
 
 def test_same_backend_defined_twice_is_not_competing(tmp_path: Path) -> None:
@@ -47,3 +47,11 @@ def test_an_unparseable_file_is_skipped_not_fatal(tmp_path: Path, monkeypatch) -
     files = {"argus-bad": sorted(bad.iterdir()), "argus-good": sorted(good.iterdir())}
     out = detect_competing_providers(files, [])
     assert len(out) == 1 and "ImageProvider" in out[0].evidence
+
+
+def test_a_single_file_scan_names_the_file_not_a_dot(tmp_path) -> None:
+    page = tmp_path / "views.py"
+    page.write_text("HTMLResponse('x')\n", encoding="utf-8")
+    roles = [{"name": "argus-x", "role": "worker"}]
+    [found] = detect_ui_in_worker({"argus-x": [page]}, roles)
+    assert found.violating_path == f"argus-x: {page}:1"

@@ -294,7 +294,7 @@ def test_a_stack_that_cant_be_read_counts_the_whole_hand_written_diff(monkeypatc
 def test_main_sizes_the_pr_from_its_files_and_open_prs(monkeypatch):
     calls = []
     routes = {"repos/o/r/pulls/9": {**_pr(additions=5000), "state": "open", "number": 9},
-              "repos/o/r/pulls/9/files?per_page=100": [{"filename": "web/package-lock.json", "additions": 4990},
+              "repos/o/r/pulls/9/files?per_page=100": [{"filename": "web/openapi.json", "additions": 4990},
                                                        {"filename": "auditor/x.py", "additions": 10}],
               "repos/o/r/issues/9/comments?per_page=100": []}
 

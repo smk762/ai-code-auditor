@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from conductor.scanners import fingerprint, sarif_to_findings
 
 
@@ -154,7 +156,8 @@ def test_the_script_records_each_scanners_real_exit_code(tmp_path: Path):
     out = tmp_path / "out"
     script = Path(sc.__file__).resolve().parents[1] / "scripts" / "security" / "run-scanners.sh"
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SECURITY_OUT": str(out)}
-    subprocess.run(["bash", str(script), str(repo)], env=env, check=True, capture_output=True)
+    r = subprocess.run(["bash", str(script), str(repo)], env=env, check=False, capture_output=True)
+    assert r.returncode == 1  # gitleaks 2 is a failed scan, though it left a SARIF
     codes = (out / "exit-codes.txt").read_text(encoding="utf-8").split()
     assert codes == ["semgrep=1", "gitleaks=2", "osv=0"]
 
@@ -206,8 +209,8 @@ def test_kill_group_waits_with_a_timeout_after_sigkill(tmp_path: Path, monkeypat
     assert len(timeouts) == 3 and all(t is not None and t > 0 for t in timeouts)
 
 
-def test_run_scanners_refuses_symlinked_output_file_outside_output_dir(tmp_path: Path) -> None:
-    import pytest
+@pytest.mark.parametrize("name", ["exit-codes.txt", "run-scanners.log"])
+def test_run_scanners_refuses_symlinked_output_file_outside_output_dir(tmp_path: Path, name: str) -> None:
     from argus_cortex.fs import PathRefused
 
     import conductor.scanners as sc
@@ -216,7 +219,7 @@ def test_run_scanners_refuses_symlinked_output_file_outside_output_dir(tmp_path:
     outside.write_text("keep", encoding="utf-8")
     out_dir = tmp_path / "out"
     out_dir.mkdir()
-    (out_dir / "exit-codes.txt").symlink_to(outside)
+    (out_dir / name).symlink_to(outside)
     with pytest.raises(PathRefused):
         sc.run_scanners(tmp_path, out_dir)
     assert outside.read_text(encoding="utf-8") == "keep"

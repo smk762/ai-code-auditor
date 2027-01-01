@@ -5,7 +5,9 @@ from typing import Literal
 
 from pydantic import Field
 
+from auditor.agent_pack import PackStatus
 from auditor.api_models import Blocked, Shape
+from auditor.api_models.runs import Severity
 
 Group = Literal["todo", "in_flight", "unverified", "resolved", "wontfix", "duplicate", "obsolete"]
 
@@ -22,9 +24,9 @@ class WorkRow(Shape):
     title: str
     kind: str
     kind_label: str
-    severity: str
+    severity: Severity
     score: float | None
-    status: str
+    status: PackStatus
     group: Group
     status_updated_at: str | None
     path: str

@@ -283,6 +283,34 @@ def test_publish_commits_as_bot_only_on_change(wiki: Path, tmp_path: Path) -> No
     assert remote_head == first["commit"]  # not pushed without --push
 
 
+def test_a_write_that_fails_partway_leaves_no_file_to_block_the_next_one(wiki: Path, tmp_path: Path, monkeypatch) -> None:
+    import errno
+    import os
+
+    from wiki import publish as pub
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    co = tmp_path / "co"
+    real_write, failed = os.write, []
+
+    def short_then_full(fd: int, data) -> int:  # the checkout's first real write comes back after one byte, then ENOSPC
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            target = ""
+        if target.startswith(str(co.resolve())) and len(data) > 1 and not failed:
+            failed.append(target)
+            real_write(fd, bytes(data[:1]))
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", short_then_full)
+    with pytest.raises(OSError, match="No space"):
+        pub.publish(wiki / "wiki_public", repo=_bare(tmp_path), checkout=co, denylist_path=deny, visibility=VIS.get)
+    assert failed and not Path(failed[0]).exists()  # the part-written file is gone, not left at its path
+
+
 def test_publish_refuses_a_symlink_before_touching_the_checkout(wiki: Path, tmp_path: Path) -> None:
     from wiki import publish as pub
 
@@ -296,6 +324,22 @@ def test_publish_refuses_a_symlink_before_touching_the_checkout(wiki: Path, tmp_
         pub.publish(wiki / "wiki_public", repo=_bare(tmp_path), checkout=co, denylist_path=deny, visibility=VIS.get)
     assert not co.exists()
     assert not (tmp_path / "co").joinpath("stolen.txt").exists()
+
+
+@pytest.mark.parametrize("entry", [".git/info/planted", "argus-good/.GIT/planted"])
+def test_publish_refuses_git_metadata_in_a_bundle_before_touching_the_checkout(
+        wiki: Path, tmp_path: Path, entry: str) -> None:
+    from wiki import publish as pub
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    planted = wiki / "wiki_public" / entry
+    planted.parent.mkdir(parents=True)
+    planted.write_text("planted\n")
+    co = tmp_path / "co"
+    with pytest.raises(RuntimeError, match="git metadata"):
+        pub.publish(wiki / "wiki_public", repo=_bare(tmp_path), checkout=co, denylist_path=deny, visibility=VIS.get)
+    assert not co.exists()
 
 
 def test_publish_publishes_validated_bytes_when_a_file_is_swapped_for_a_symlink(
@@ -497,6 +541,13 @@ def test_publish_tolerates_a_null_generated_at(wiki: Path, tmp_path: Path) -> No
     assert res["changed"] and res["commit"] and res["repos"] == ["argus-good"]
 
 
+def test_a_denylist_saved_with_a_byte_order_mark_keeps_its_first_term(tmp_path: Path) -> None:
+    path = tmp_path / "deny.txt"
+    path.write_text("secretbox\nsecond\n", encoding="utf-8-sig")
+    terms = public.load_denylist(path)
+    assert terms == ["secretbox", "second"] and public.gate("runs on secretbox", terms, []) == ("deny-listed term", "secretbox")
+
+
 @pytest.mark.parametrize("content", ["", "\n\n", "# only comments\n   # and blanks\n"])
 def test_an_empty_denylist_fails_closed(wiki: Path, content: str) -> None:
     # an empty or comment-only deny-list filters nothing, so it must stop the export like a missing one
@@ -630,9 +681,12 @@ def test_export_never_reads_a_wiki_outside_the_wiki_dir(wiki: Path, monkeypatch)
 
     monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
     vis = {"argus-/../../outside": "public"}
+    before = {p: p.read_bytes() for p in outside.rglob("*") if p.is_file()}
     rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=vis.get)
     assert "argus-/../../outside" not in rep.exported
-    assert not (wiki / "wiki_public" / "outside").exists()
+    # where the name leads from either folder: wiki/<name> and wiki_public/<name> are both wiki/outside
+    assert {p: p.read_bytes() for p in outside.rglob("*") if p.is_file()} == before
+    assert not any("Built by `make`" in f.read_text() for f in (wiki / "wiki_public").rglob("*") if f.is_file())
 
 
 @pytest.mark.parametrize("reply", [http.client.IncompleteRead(b'{"vis'), http.client.BadStatusLine("garbage"), b"[]"])

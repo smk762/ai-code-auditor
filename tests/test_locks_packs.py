@@ -18,7 +18,8 @@ class FakeRedis:
 
     def __init__(self):
         self.store: dict[str, bytes] = {}
-        self.extends = 0
+        self.ttls: list[float | None] = []  # what each SET asked for, in seconds
+        self.renewals_ms: list[int] = []
         self.fail_release = False
         self.on_get = None
         self.deleted_values: list[bytes | None] = []
@@ -26,6 +27,7 @@ class FakeRedis:
     def set(self, key, value, nx=False, ex=None):
         if nx and key in self.store:
             return None
+        self.ttls.append(ex)
         self.store[key] = value.encode() if isinstance(value, str) else value
         return True
 
@@ -47,7 +49,7 @@ class FakeRedis:
         held = self.store.get(key) == str(token).encode()
         if "pexpire" in script:
             if held:
-                self.extends += 1
+                self.renewals_ms.append(args[0])
             return 1 if held else 0
         if "del" in script:
             if held:
@@ -117,7 +119,16 @@ def test_redis_error_on_release_does_not_fail_a_successful_run(fake):
 def test_lock_ttl_is_renewed_while_the_body_runs(fake):
     with locks.pipeline_lock("nightly", ttl_s=0.15):
         time.sleep(0.4)
-    assert fake.extends >= 1
+    assert fake.renewals_ms and set(fake.renewals_ms) == {150}  # PEXPIRE counts in milliseconds
+
+
+def test_the_lock_is_taken_with_its_ttl(fake):
+    """pack-ai-code-auditor-a3c2a3956b: a key set without one outlives a killed run and refuses every later run."""
+    with locks.pipeline_lock("nightly", ttl_s=900):
+        pass
+    with locks.pipeline_lock("nightly"):
+        pass
+    assert fake.ttls == [900, 3600]
 
 
 def test_a_killed_runs_lock_is_freed_by_its_token_and_no_other_is(fake):
