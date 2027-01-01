@@ -414,3 +414,15 @@ def test_the_report_names_the_dev_commit_it_scanned(suite: dict[str, Path], tmp_
                                                 capture_output=True, text=True, check=True).stdout.strip()
         assert sh.contains(mirror, row["dev_sha"], row["dev_sha"])
         assert not sh.contains(mirror, row["dev_sha"], "0" * 40) and not sh.contains(mirror, "", "")
+
+
+def test_an_escaped_quote_does_not_close_a_triple_quoted_string(suite, tmp_path: Path) -> None:
+    suite["escaped"] = _repo(tmp_path, "escaped", {
+        "NAME": "escaped\n", ".github/workflows/ci.yml": _workflow("v1.3.0"),
+        # the bad dedent on line 3 stops the tokenizer, so the lines from there are read by the fallback
+        "app/m.py": "if x:\n        a = 1\n    b = 2\n"
+                    f's = """usage: \\""" # nosemgrep: {RULE} text, not a comment"""\n'
+                    f"c = 3  # nosemgrep: {RULE} a real reason\n"})
+    registry = {RULE: {"since": "0.21.0", "helpers": ["argus_cortex.numeric.clamp01"]}}
+    row = _rows(sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry=registry))["escaped"]
+    assert row["exempt"] == ["app/m.py:5"]

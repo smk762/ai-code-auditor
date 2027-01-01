@@ -156,7 +156,8 @@ def test_the_install_drops_every_secret_a_session_never_gets(tmp_path):
     root = home / "repo-a"
     settings = root / pa.CLAUDE_SETTINGS_RELPATH
     settings.parent.mkdir(parents=True)
-    secrets = {v: "secret-" + "s" * 20 for v in ("AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN")}
+    secrets = {v: "secret-" + "s" * 20 for v in pa.SHARED_SECRET_VARS}
+    assert {"AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN"} <= secrets.keys()
     settings.write_text(json.dumps({"env": {**secrets, "KEEP": "1"}}))
     pa.install_all(home=home, repo="repo-a", **cfg)
     assert json.loads(settings.read_text(encoding="utf-8"))["env"] == {"KEEP": "1"}

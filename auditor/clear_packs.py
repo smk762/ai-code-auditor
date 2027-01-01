@@ -317,7 +317,7 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "and the pack released or set wontfix. A crash, a timeout or giving up without feedback is not.",
         "- A claim or validate_patch answer's `attribution` carries a `warning`: your connection has no agent token, "
         "so nothing you validate counts toward merge trust. Stop and say so; don't work on under the shared token.",
-        "- A 401, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
+        "- A 401 to your own model's line, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
         "commit): open what you have as the draft that step 5 says (registering it labels it needs-evidence), set the pack back to "
         "open with blocked_by_env feedback, and stop. Don't retry.",
         "",

@@ -253,6 +253,8 @@ def listing(output_dir: str | Path, *, limit: int = LIST_LIMIT) -> dict[str, Any
 
 def handoff(base_url: str, repo: str, pr: int) -> dict[str, Any]:
     """The instruction the pull requests page copies: one line that fetches this text, and the text itself."""
+    from auditor.work import WRITE_HEADERS
+
     repo = check_repo(repo)
     if not isinstance(pr, int) or not 1 <= pr <= 100_000_000:
         raise ValueError("pr must be a pull request number")
@@ -269,7 +271,7 @@ def handoff(base_url: str, repo: str, pr: int) -> dict[str, Any]:
         "",
         (
             f"curl -s -X POST {base}/audit/prs/opened -H 'Content-Type: application/json' "
-            "-H \"X-API-Token: $AI_AUDIT_AGENT_TOKEN\" "
+            f"{WRITE_HEADERS} "
             f"-d '{{\"repo\":\"{repo}\",\"pr\":{pr}}}'"
         ),
     ])

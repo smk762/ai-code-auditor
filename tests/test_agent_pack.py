@@ -1153,7 +1153,10 @@ def test_a_wontfix_note_with_a_lone_surrogate_is_recorded(tmp_path: Path):
     write_pack(_mk_pack("pack-s1"), tmp_path)
     rebuild_index(tmp_path)
     ap.update_pack_status(tmp_path, "pack-s1", "wontfix", "not a defect: the caller checks it \ud800")
-    assert load_pack(tmp_path, "pack-s1")["status"] == "wontfix"
+    stored = load_pack(tmp_path, "pack-s1")
+    assert stored["status"] == "wontfix"
+    # the text is kept and the surrogate, which UTF-8 can't hold, reads back as replacement characters
+    assert stored["status_note"].rstrip("\ufffd") == "not a defect: the caller checks it "
 
 
 def test_architecture_issue_keeps_a_pipe_in_the_rule_apart_from_the_path():
@@ -1238,6 +1241,18 @@ def test_finding_from_violation_empty_repo_keeps_absolute_path_rejected():
     f = finding_from_violation(v)
     assert f.file_path == ""
     assert f.line == 0
+
+
+@pytest.mark.parametrize(("path", "entities"), [
+    ("../etc/x.py", []), ("..: etc/x.py:3", []), ("a → b", ["../../etc"]), ("a → b", ["/etc"]), ("/etc/x.py", []),
+])
+def test_a_violation_naming_a_repo_outside_the_mirrors_root_names_no_repo(path: str, entities: list[str]):
+    from auditor.agent_pack import finding_from_violation
+    from auditor.contracts import RuleViolation
+
+    f = finding_from_violation(RuleViolation(rule_name="r", violating_path=path, entities=entities,
+                                             evidence="app/x.py:3", severity="LOW"))
+    assert (f.repo, f.file_path, f.line) == ("unknown", "", 0)
 
 
 @pytest.mark.parametrize("repo", ["---", "/", "日本", "  "])

@@ -5,6 +5,7 @@ documented one: a copied file must not publish audit-api on every interface.
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -46,3 +47,28 @@ def test_the_suite_files_shared_keys_are_not_assigned() -> None:
     shared = {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY", "AI_AUDIT_API_TOKEN",
               "AI_AUDIT_PUBLIC_BASE_URL"}
     assert sorted(k for k, _ in _assignments() if k in shared or k.startswith("AUDIT_WORK_")) == []
+
+
+def test_a_copied_file_sets_no_placeholder_over_the_suite_files_value(tmp_path: Path, monkeypatch) -> None:
+    """The host's load order: ``.env`` beats the suite file, so a ``<PLACEHOLDER>`` copied as it is would clobber it."""
+    import os
+
+    from auditor.env_loader import load_env_file
+
+    assert [k for k, v in _assignments() if re.search(r"<[^<>]+>", v)] == []
+    names = ("DATABASE_URL", "S3_SECRET_ACCESS_KEY", "S3_BUCKET", "S3_REGION", "LORA_API_BASE_URL")
+    (tmp_path / ".env").write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    suite = tmp_path / "suite.env"
+    suite.write_text("".join(f"{n}=from-suite\n" for n in names), encoding="utf-8")
+    monkeypatch.setattr(os, "environ", {"ARGUS_ENV_FILE": str(suite), "HOME": str(tmp_path)})
+    monkeypatch.chdir(tmp_path)
+    load_env_file()
+    assert {n: os.environ[n] for n in names} == dict.fromkeys(names, "from-suite")
+
+
+def test_a_commented_placeholder_line_works_once_uncommented_and_filled_in() -> None:
+    """A note after the value would become part of it: the loader keeps the rest of the line."""
+    lines = re.findall(r"^# ?([A-Z][A-Z0-9_]*)=(.*<[^<>]+>.*)$", EXAMPLE.read_text(encoding="utf-8"), re.MULTILINE)
+    assert "DATABASE_URL" in dict(lines)
+    filled = {k: re.sub(r"<[^<>]+>", "x", v).strip() for k, v in lines}
+    assert [k for k, v in filled.items() if re.search(r"\s", v) and not re.fullmatch(r"'[^']*'|\"[^\"]*\"", v)] == []

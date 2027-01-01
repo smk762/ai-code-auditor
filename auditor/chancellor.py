@@ -907,6 +907,9 @@ def _safe_harness_action(cmd: str, *, repo: str, pr_number: Any) -> str:
     )
 
 
+_REF_WORDS = frozenset({"pr", "prs", "pull", "issue", "issues"})
+
+
 def _is_harness_pr_recorded(
     pr: PullRequestRecord,
     commands: Sequence[str],
@@ -927,7 +930,9 @@ def _is_harness_pr_recorded(
         if qualified_this_re.search(combined):
             return True
         if bare_ref_re.search(combined):
-            named_repos = {m.split("/")[-1].lower() for m in qualified_any_re.findall(combined)}
+            # "PR#12" names no repo: the word before "#" is what the number is
+            named_repos = {m.split("/")[-1].lower() for m in qualified_any_re.findall(combined)
+                           if m.lower() not in _REF_WORDS}
             if named_repos:
                 if repo_lower in named_repos:
                     return True
@@ -1165,7 +1170,7 @@ def _matching_open_packs(
                 pack_paths.append(str(extra))
         norm_pack_paths = {n for p in pack_paths if (n := p.strip().removeprefix("./").lower())}
         if norm_pack_paths & cited_norm or any(
-            cp in pp or pp in cp for cp in cited_norm for pp in norm_pack_paths
+            pp.endswith("/" + cp) for cp in cited_norm for pp in norm_pack_paths  # a pack may hold an absolute path
         ):
             hits.append({
                 "id": str(pack.get("id") or ""),
