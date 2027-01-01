@@ -110,6 +110,7 @@ HISTORY_NAME = "trust_history.jsonl"
 ERROR_CHARS = 1000  # of a failed refresh's reason: a refusal ends with the way out of it (scan_drop_way_out)
 BUILD_LOCK_NAME = ".trust_build.lock"
 PRS_CACHE_NAME = "trust_prs.json"
+LANDED_COMMITS_NAME = "landed_commits.jsonl"
 ATTRIBUTION_NAME = "trust_pr_attribution.json"
 UNKNOWN_AGENT = "unknown"  # trailers.UNKNOWN_AGENT
 VERIFIED, UNVERIFIED, BEFORE_RECORD, PENDING = "verified", "unverified", "before_record", "pending"
@@ -1224,18 +1225,66 @@ def mature_days() -> int:
         return autonomy.Config().mature_days
 
 
+def load_landed_commits(output_dir: str | Path) -> list[dict[str, Any]]:
+    """PR-free commits landed by Stage 2 of the landing queue (``reports/landed_commits.jsonl``, #2660).
+
+    Decoded strictly: a damaged record refuses the trust refresh rather than drop a commit whose revert would demote
+    its agent. Attribution and packs are still derived from the mirror's commit diff and ``validated_changes.jsonl``."""
+    path = Path(output_dir) / LANDED_COMMITS_NAME
+    try:
+        # strict-decode: a damaged landed-commit record must never hide a reverted commit or harm event
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    out: list[dict[str, Any]] = []
+    for idx, line in enumerate(raw_text.split("\n"), 1):
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if not isinstance(rec, dict):
+            raise ValueError(f"{path}:{idx}: landed commit row is not a JSON object")
+        sha = str(rec.get("commit_sha") or rec.get("merge_sha") or "").strip()
+        repo = str(rec.get("repo") or "").strip()
+        landed_at = str(rec.get("landed_at") or rec.get("merged_at") or "").strip()
+        slug = str(rec.get("slug") or "").strip()
+        url = str(rec.get("url") or (f"https://github.com/{slug}/commit/{sha}" if slug and sha else "")).strip()
+        if not (sha and repo and landed_at and url):
+            raise ValueError(f"{path}:{idx}: landed commit row missing repo, commit_sha, landed_at, or url")
+        out.append({
+            "kind": "commit",
+            "submission_id": str(rec.get("id") or rec.get("submission_id") or ""),
+            "commit_sha": sha,
+            "merge_sha": sha,
+            "commit_shas": [sha],
+            "merged_at": landed_at,
+            "url": url,
+            "repo": repo,
+            "slug": slug,
+            "number": 0,
+            "title": str(rec.get("title") or ""),
+            "pack_ids": [str(x) for x in rec.get("pack_ids") or []],
+            "claimed_agents": [str(x) for x in rec.get("claimed_agents") or []],
+            "trailers": True,
+        })
+    return out
+
+
 def classify_followups(pr: dict[str, Any], commits: list[tuple[str, str, str]], *,
                        window_days: int | None = None) -> dict[str, list[str]]:
-    """Reverts and fix-forwards of *pr* among *commits* after its merge. A revert counts whenever it lands
-    (#546): a PR reverted a month on still failed. *window_days*, when given, bounds only fix-forwards."""
+    """Reverts and fix-forwards of *pr* (a merged PR or a PR-free landed commit) among *commits* after it landed.
+    A revert counts whenever it lands (#546): a change reverted a month on still failed. *window_days*, when given,
+    bounds only fix-forwards."""
     merged = _parse_ts(pr.get("merged_at"))
     if merged is None:
         return {"reverts": [], "fixes": []}
     end = merged + timedelta(days=window_days) if window_days is not None else datetime.max.replace(tzinfo=UTC)
-    pr_shas = {s for s in [pr.get("merge_sha"), *(pr.get("commit_shas") or [])] if s}
+    pr_shas = {s for s in [pr.get("merge_sha"), pr.get("commit_sha"), *(pr.get("commit_shas") or [])] if s}
     num = int(pr.get("number") or 0)
     slug = str(pr.get("slug") or "")
     ref_re = re.compile(rf"(?<![\w/])(?:{re.escape(slug)})?#{num}\b") if num else None
+    sub_id = str(pr.get("submission_id") or "")
+    sub_re = re.compile(rf"\b{re.escape(sub_id)}\b") if sub_id else None
+    commit_sha = str(pr.get("commit_sha") or "").lower()
     title = str(pr.get("title") or "")
     reverts, fixes = [], []
     for sha, date, msg in commits:
@@ -1244,12 +1293,23 @@ def classify_followups(pr: dict[str, Any], commits: list[tuple[str, str, str]], 
             continue
         first = msg.strip().splitlines()[0] if msg.strip() else ""
         named = bool(ref_re and ref_re.search(msg))
+        commit_named = bool(
+            (sub_re and sub_re.search(msg))
+            or (
+                commit_sha
+                and any(
+                    commit_sha.startswith(tok)
+                    for tok in re.findall(r"\b[0-9a-f]{7,40}\b", msg.lower())
+                    if not sha.lower().startswith(tok)
+                )
+            )
+        )
         reverted_shas = set(re.findall(r"This reverts commit ([0-9a-f]{7,40})", msg))
         if (any(any(p.startswith(r) for p in pr_shas) for r in reverted_shas)
                 or (title and first == f'Revert "{title}"')
-                or (named and _revert_depth(first) % 2 == 1)):  # 'Revert "Revert ..."' re-lands it
+                or ((named or commit_named) and _revert_depth(first) % 2 == 1)):  # 'Revert "Revert ..."' re-lands it
             reverts.append(sha)
-        elif when <= end and named and re.match(r"(fix|hotfix|bugfix)\b", first, re.IGNORECASE):
+        elif when <= end and (named or commit_named) and re.match(r"(fix|hotfix|bugfix)\b", first, re.IGNORECASE):
             fixes.append(sha)
     return {"reverts": reverts, "fixes": fixes}
 
@@ -1265,6 +1325,10 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
     attribution = attribution or {}
     for pr in prs:
         row = {k: pr.get(k) for k in ("repo", "number", "title", "url", "merged_at")}
+        if pr.get("kind") == "commit":
+            row["kind"] = "commit"
+            row["commit_sha"] = str(pr.get("commit_sha") or pr.get("merge_sha") or "")
+            row["submission_id"] = str(pr.get("submission_id") or "")
         row["pack_ids"] = list(pr.get("pack_ids") or [])
         got = attribution.get(str(pr.get("url") or "")) or {}
         row["agent"] = str(got.get("agent") or UNKNOWN_AGENT)
@@ -1909,6 +1973,8 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
             u["by_class"][c] += 1
         u["prs"].append({
             "url": r.get("url"), "repo": r.get("repo"), "number": r.get("number"), "merged_at": r.get("merged_at"),
+            **({"kind": "commit", "commit_sha": r.get("commit_sha") or "", "submission_id": r.get("submission_id") or ""}
+               if r.get("kind") == "commit" else {}),
             "attribution": r.get("attribution"), "observed": bool(r.get("observed")), "packs": pids,
             "classes": classes, "reverts": list(r.get("reverts") or []), "fixes": list(r.get("fixes") or []),
             "came_back": [{"pack": pid, **came_back[pid]} for pid in pids if pid in came_back],
@@ -2059,11 +2125,12 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
             merge_audits: list[dict[str, Any]] | None = None,
             came_back_out: dict[str, dict[str, Any]] | None = None,
             pr_fixes: dict[str, Any] | None = None,
-            read_at: dict[str, datetime | None] | None = None) -> dict[str, Any]:
-    """The report. *attribution* is :func:`attribute`'s by PR url; without it every PR is ``unknown``.
+            read_at: dict[str, datetime | None] | None = None,
+            landed_commits: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The report. *attribution* is :func:`attribute`'s by PR/commit url; without it every change is ``unknown``.
     *merge_audits* is :func:`load_merge_audits`'s rows; without them ``introduced`` counts no merges.
     *came_back_out* gets :func:`recurrence_metric`'s *came_back*. *pr_fixes* is :func:`auditor.pr_fixes.trust`'s block.
-    *read_at* is :func:`review_read_times`'s."""
+    *read_at* is :func:`review_read_times`'s. *landed_commits* are Stage 2 PR-free commits (#2660)."""
     from auditor import outcome_causes, repro_fidelity, runtime_unchecked
 
     now = now or datetime.now(UTC)
@@ -2078,6 +2145,25 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
                                    or is_agent_pr(p.get("title") or "", " ".join(p.get("pack_ids") or []))],
                                   git_log, now=now, rows=pr_rows, attribution=attribution)
                   if prs is not None else None)
+    commit_rows: list[dict[str, Any]] = []
+    commits_metric = None
+    if landed_commits is not None:
+        raw_cm = agent_pr_metric(landed_commits, git_log, now=now, rows=commit_rows, attribution=attribution)
+        commits_metric = {
+            "landed": raw_cm["merged"],
+            "observed": raw_cm["observed"],
+            "mature": raw_cm["mature"],
+            "attribution": raw_cm["attribution"],
+            "verified_mature": raw_cm["verified_mature"],
+            "reverted": raw_cm["reverted"],
+            "fixed_forward": raw_cm["fixed_forward"],
+            "rate": raw_cm["rate"],
+            "mature_rate": raw_cm["mature_rate"],
+            "fix_forward_rate": raw_cm["fix_forward_rate"],
+            "mature_days": raw_cm["mature_days"],
+            "commits": raw_cm["prs"],
+        }
+    change_rows = [*pr_rows, *commit_rows]
     report = {
         "generated_at": now.isoformat(),
         "false_resolve": false_resolve_metric(events, now=now),
@@ -2087,9 +2173,10 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "gc": gc_metric(packs),
         "pack_commits": pack_commits,
         "agent_prs": prs_metric,
-        "by_scope": scope_metric(packs, events, outcomes, pr_rows),
+        "landed_commits": commits_metric,
+        "by_scope": scope_metric(packs, events, outcomes, change_rows),
         "by_scope_attribution": BY_SCOPE_ATTRIBUTION,
-        "by_unit": unit_metric(packs, events, came_back, pr_rows),
+        "by_unit": unit_metric(packs, events, came_back, change_rows),
         "flow": flow_metric(scans),
         "introduced": {**introduced_metric(merge_audits or [], now=now),
                        "by_agent": introduced_by_agent(merge_audits or [], pr_rows, now=now)},
@@ -2210,9 +2297,11 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
             prs = refresh_prs(out, mirrors_path=mirrors_path)
         except Exception as exc:  # keep the cached list, say why
             logger.warning("agent PR refresh failed, using cache: %s", exc, exc_info=True)
+    landed_commits = load_landed_commits(out)
+    all_attributed = [*(prs or []), *landed_commits]
     paths = mirror_paths(mirrors_path)
     try:
-        attribution = attribute_prs(out, prs, paths)
+        attribution = attribute_prs(out, all_attributed, paths)
     except Exception as exc:  # noqa: BLE001 — without it every PR is unknown: nothing is credited, nothing promoted
         logger.warning("PR attribution failed, every PR is unknown: %s", exc)
         attribution = {}
@@ -2243,7 +2332,8 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
         changes = {r: MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
                    if (p / ".git").exists()}
         read_at = review_read_times(packs, history, audits)
-        landed = dev_landings(packs, history, prs, since=since, changes=changes)
+        landings_source = ([*(prs or []), *landed_commits] if (prs is not None or landed_commits) else None)
+        landed = dev_landings(packs, history, landings_source, since=since, changes=changes)
     except Exception as exc:  # without history, recurrence dates fixes by resolution
         logger.warning("fix landing lookup failed: %s", exc, exc_info=True)
         landed = None
@@ -2260,7 +2350,8 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     report = compute(packs, scans, prs, git_log, pr_fixes=fixed, now=now, pack_commits=pc, landed=landed,
                      outcome_labels=load_labels(), outcome_items=outcome_items,
                      fidelity_labels=repro_fidelity.load_labels(), attribution=attribution,
-                     merge_audits=audits, came_back_out=came_back_out, read_at=read_at)
+                     merge_audits=audits, came_back_out=came_back_out, read_at=read_at,
+                     landed_commits=landed_commits)
     # when the PR list was fetched, apart from generated_at: a failed GitHub listing above keeps the cached list, and
     # the tag route judges harm by the older of the two (server_tag._fresh, #641)
     report["prs_fetched_at"] = prs_cache_fetched_at(out) if prs is not None else None
