@@ -49,6 +49,13 @@ def test_every_tool_is_listed_with_annotations_from_its_risk(mcp) -> None:
         assert "ctx" not in tools[name]["inputSchema"].get("properties", {}), name
 
 
+def test_claude_codes_models_are_listed_before_it_cuts_the_instructions() -> None:
+    """Claude Code keeps the first 4096 characters: a model whose line falls past them reads that it isn't listed."""
+    kept = mcp_server.INSTRUCTIONS[:4096]
+    ours = [(aid, var) for _, aid, var in agent_tokens.LISTED_MODELS if aid.startswith("claude-code:")]
+    assert ours and all(f"({aid}): {var};" in kept for aid, var in ours)
+
+
 def test_a_read_tool_needs_no_token(mcp, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "tok")
     err, text = _call(mcp, "pack_brief", pack_id="pack-one")
