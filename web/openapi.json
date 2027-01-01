@@ -11316,6 +11316,329 @@
         "title": "LabelText",
         "type": "object"
       },
+      "LandedCommitRow": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "default": "",
+            "title": "Batch Id",
+            "type": "string"
+          },
+          "claimed_agents": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Claimed Agents",
+            "type": "array"
+          },
+          "commit_sha": {
+            "title": "Commit Sha",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "landed_at": {
+            "title": "Landed At",
+            "type": "string"
+          },
+          "pack_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pack Ids",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "slug",
+          "commit_sha",
+          "url",
+          "title",
+          "landed_at",
+          "pack_ids",
+          "claimed_agents"
+        ],
+        "title": "LandedCommitRow",
+        "type": "object"
+      },
+      "LandingHoldAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "submission": {
+            "$ref": "#/components/schemas/LandingSubmissionView"
+          }
+        },
+        "required": [
+          "ok",
+          "submission"
+        ],
+        "title": "LandingHoldAnswer",
+        "type": "object"
+      },
+      "LandingHoldRequest": {
+        "properties": {
+          "hold": {
+            "default": true,
+            "title": "Hold",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "LandingHoldRequest",
+        "type": "object"
+      },
+      "LandingSubmissionView": {
+        "additionalProperties": false,
+        "properties": {
+          "added_lines": {
+            "title": "Added Lines",
+            "type": "integer"
+          },
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "base_sha": {
+            "title": "Base Sha",
+            "type": "string"
+          },
+          "batch_id": {
+            "title": "Batch Id",
+            "type": "string"
+          },
+          "classes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Classes",
+            "type": "array"
+          },
+          "commit_message": {
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "commit_sha": {
+            "title": "Commit Sha",
+            "type": "string"
+          },
+          "commit_url": {
+            "title": "Commit Url",
+            "type": "string"
+          },
+          "context_fingerprint": {
+            "title": "Context Fingerprint",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/SubmissionEvidence"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "grant": {
+            "title": "Grant",
+            "type": "string"
+          },
+          "held": {
+            "title": "Held",
+            "type": "boolean"
+          },
+          "held_at": {
+            "title": "Held At",
+            "type": "string"
+          },
+          "held_by": {
+            "title": "Held By",
+            "type": "string"
+          },
+          "hold_reason": {
+            "title": "Hold Reason",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "left_code": {
+            "title": "Left Code",
+            "type": "string"
+          },
+          "left_reason": {
+            "title": "Left Reason",
+            "type": "string"
+          },
+          "packs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Packs",
+            "type": "array"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "stages": {
+            "$ref": "#/components/schemas/SubmissionStages"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "stale_reason": {
+            "title": "Stale Reason",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "testing",
+              "held",
+              "landed",
+              "left",
+              "superseded"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "superseded_at": {
+            "default": "",
+            "title": "Superseded At",
+            "type": "string"
+          },
+          "superseded_by": {
+            "title": "Superseded By",
+            "type": "string"
+          },
+          "tested_sha": {
+            "title": "Tested Sha",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "trial_arm": {
+            "enum": [
+              "direct_land",
+              "control_pr"
+            ],
+            "title": "Trial Arm",
+            "type": "string"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "agent",
+          "unit",
+          "grant",
+          "title",
+          "commit_message",
+          "base_sha",
+          "fingerprint",
+          "context_fingerprint",
+          "packs",
+          "classes",
+          "paths",
+          "added_lines",
+          "evidence",
+          "trial_arm",
+          "state",
+          "held",
+          "hold_reason",
+          "held_by",
+          "held_at",
+          "batch_id",
+          "tested_sha",
+          "commit_sha",
+          "commit_url",
+          "left_code",
+          "left_reason",
+          "superseded_by",
+          "stages",
+          "stale",
+          "stale_reason"
+        ],
+        "title": "LandingSubmissionView",
+        "type": "object"
+      },
+      "LandingSubmissionsReport": {
+        "additionalProperties": false,
+        "properties": {
+          "landed": {
+            "items": {
+              "$ref": "#/components/schemas/LandedCommitRow"
+            },
+            "title": "Landed",
+            "type": "array"
+          },
+          "submissions": {
+            "items": {
+              "$ref": "#/components/schemas/LandingSubmissionView"
+            },
+            "title": "Submissions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "submissions",
+          "landed"
+        ],
+        "title": "LandingSubmissionsReport",
+        "type": "object"
+      },
       "LaneSpend": {
         "additionalProperties": false,
         "properties": {
@@ -24488,6 +24811,74 @@
         "title": "StoredFinding",
         "type": "object"
       },
+      "SubmissionEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "pack": {
+            "title": "Pack",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack",
+          "kind",
+          "tool",
+          "reason",
+          "at"
+        ],
+        "title": "SubmissionEvidence",
+        "type": "object"
+      },
+      "SubmissionStages": {
+        "additionalProperties": false,
+        "properties": {
+          "landed": {
+            "title": "Landed",
+            "type": "string"
+          },
+          "queued": {
+            "title": "Queued",
+            "type": "string"
+          },
+          "submitted": {
+            "title": "Submitted",
+            "type": "string"
+          },
+          "tested": {
+            "title": "Tested",
+            "type": "string"
+          },
+          "validated": {
+            "title": "Validated",
+            "type": "string"
+          }
+        },
+        "required": [
+          "submitted",
+          "validated",
+          "queued",
+          "tested",
+          "landed"
+        ],
+        "title": "SubmissionStages",
+        "type": "object"
+      },
       "Suggestion": {
         "additionalProperties": false,
         "properties": {
@@ -33866,6 +34257,208 @@
         },
         "security": [],
         "summary": "Get Labelling Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/landing/hold": {
+      "post": {
+        "description": "Hold or release an unlanded Stage 2 submission (#2660). Person-only: every agent token is refused.",
+        "operationId": "post_landing_hold_audit_landing_hold_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LandingHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LandingHoldAnswer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
+        "summary": "Post Landing Hold",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/landing/submissions": {
+      "get": {
+        "description": "List Stage 2 PR-free submissions and landed commits (#2660). Read-only.",
+        "operationId": "get_landing_submissions_audit_landing_submissions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Repo",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LandingSubmissionsReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Landing Submissions",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/landing/submissions/{submission_id}": {
+      "get": {
+        "description": "Inspect one Stage 2 PR-free submission (#2660). Read-only.",
+        "operationId": "get_landing_submission_audit_landing_submissions__submission_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "submission_id",
+            "required": true,
+            "schema": {
+              "title": "Submission Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dev_tip",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Dev Tip",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LandingSubmissionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Landing Submission",
         "tags": [
           "ui"
         ]
