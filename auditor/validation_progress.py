@@ -118,8 +118,14 @@ def end(output_dir: str | Path, run: str) -> None:
             done.result(END_WAIT_S)
     except TimeoutError:  # the thread goes on with it
         logger.info("validation label: GitHub is slow; the answer goes out before the PR is unmarked")
-    except Exception:  # the run then counts until RUN_S, and the pass unmarks its PR
+    except Exception:
         logger.warning("validation label: the end of a run wasn't noted", exc_info=True)
+        try:
+            with _state(out) as state:
+                state["runs"].pop(run, None)
+            _later(lambda: _unmark_known(out))
+        except Exception:
+            logger.warning("validation label: the ended run couldn't be removed", exc_info=True)
 
 
 def forget_runs(output_dir: str | Path) -> None:
