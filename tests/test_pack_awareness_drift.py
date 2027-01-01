@@ -663,6 +663,8 @@ def test_survey_waivers_require_human_review() -> None:
 
 def test_the_served_flow_says_to_encode_every_free_text_query_value() -> None:
     """pack-argus-safelight-5fe3801735: a question with "&" or "#" in it cut the query short."""
-    for para in pa.render_flow("argus-x").replace("\n   ", " ").split("\n\n"):
-        if re.search(r"[?&]q=<", para):
-            assert "URL-encode" in para, para[:200]
+    paras = pa.render_flow("argus-x").replace("\n   ", " ").split("\n\n")
+    templates = [para for para in paras if re.search(r"[?&]q=<", para)]
+    assert templates, "no ?q=<...> template found in the served flow: this test would check nothing"
+    for para in templates:
+        assert "URL-encode" in para, para[:200]
