@@ -211,6 +211,8 @@ def _route_rows(log: list[dict[str, Any]], grants_by_id: Mapping[str, Mapping[st
             who = ("the merge route, with the server's merge identity, on "
                    + (f"grant {r['grant']}" + (f" given by {g.get('by')}" if g else "") if r.get("grant")
                       else f"the agent's own rank ({r.get('rank')})"))
+        elif r.get("outcome") == "queued":
+            who = f"asked by {r.get('agent')}; handed to the landing queue"
         else:
             who = f"asked by {r.get('agent') or 'a caller with no agent token'}; nothing merged"
         out.setdefault(unit, []).append({

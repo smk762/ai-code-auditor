@@ -95,7 +95,7 @@
    "give_up_after": "2026-03-01",
    "due": false,
    "spend": {
-    "usd": 1.25,
+    "usd": 1.75,
     "ledger_usd": 1.25,
     "manual_usd": 0.5,
     "lanes": [
@@ -587,7 +587,7 @@
    "give_up_after": "2026-03-01",
    "due": false,
    "spend": {
-    "usd": 5.0,
+    "usd": 5.5,
     "ledger_usd": 5.0,
     "manual_usd": 0.5,
     "lanes": [
@@ -1063,7 +1063,7 @@
    "give_up_after": null,
    "due": false,
    "spend": {
-    "usd": 2.5,
+    "usd": 3.0,
     "ledger_usd": 2.5,
     "manual_usd": 0.5,
     "lanes": [
@@ -1511,7 +1511,7 @@
   }
  },
  "spend": {
-  "usd": 56.25,
+  "usd": 58.25,
   "changes_priced": 24,
   "changes_unknown": 8
  },

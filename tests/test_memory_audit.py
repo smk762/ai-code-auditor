@@ -36,6 +36,16 @@ def test_only_what_closed_after_the_note_was_written_is_reported(tmp_path: Path)
     assert _hits(folder, when.__getitem__) == [("closed", "after.md")]
 
 
+def test_a_stamp_far_ahead_of_now_does_not_move_the_note_forward(tmp_path: Path) -> None:
+    """A mistyped stamp in 2099 used to make the note look written after any close, so the hit was lost."""
+    p = tmp_path / "a.md"
+    p.write_text('---\nname: a\ndescription: "epic #1 is the priority"\nmetadata:\n  modified: 2099-01-01T00:00:00+00:00\n---\n')
+    os.utime(p, (WROTE.timestamp(),) * 2)
+    (tmp_path / ma.INDEX).write_text("- [a](a.md) — x\n")
+    closed_later = {1: datetime(2026, 12, 20, tzinfo=UTC)}
+    assert _hits(tmp_path, closed_later.get) == [("closed", "a.md")]
+
+
 def test_an_issue_named_only_in_the_index_line_counts(tmp_path: Path) -> None:
     folder = _folder(tmp_path, {"a": ("no ref", "")}, "- [a](a.md) — #1 is the priority\n")
     assert _hits(folder, lambda n: datetime(2026, 12, 9, tzinfo=UTC)) == [("closed", "a.md")]

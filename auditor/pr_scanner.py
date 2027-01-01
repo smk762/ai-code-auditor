@@ -1,7 +1,7 @@
-"""The cleanup crew's three PR bots: every hour, a session for each agent PR that is blocked.
+"""The cleanup crew's three PR bots: every 15 minutes, a session for each agent PR that is blocked.
 
 The nightly and day pack loops look at their PRs once a run, so a PR that went red at 09:00 waited for the night. Each
-bot (:data:`BOTS`) looks hourly and works one kind of block: ``conflict_resolution_bot`` a conflict with
+bot (:data:`BOTS`) looks every 15 minutes and works one kind of block: ``conflict_resolution_bot`` a conflict with
 dev, ``red_ci_bot`` red CI, ``review_bot`` a PR whose only red check is the pre-merge review. Each has its own timer, so
 a long review never holds up a conflict, and its own switch, retry wait and share per pass (``config/agents.yaml``),
 standing agent (what stops it after failures) and status file. What a PR waits on is read from the forge every pass, so
@@ -123,11 +123,19 @@ def bot(name: str, path: Path | None = None) -> Bot:
         raise ValueError(f"{legacy_name}: missing from {cfg_path.name}") from exc
     if rt is None:
         raise ValueError(f"{legacy_name}: {cfg_path.name} must define a runtime mapping")
-    if rt.retry_minutes is None or rt.max_sessions is None or not 1 <= rt.max_sessions <= 2:
+    retry, sessions = rt.retry_minutes, rt.max_sessions
+    if (
+        not isinstance(retry, int)
+        or isinstance(retry, bool)
+        or retry < 1
+        or not isinstance(sessions, int)
+        or isinstance(sessions, bool)
+        or not 1 <= sessions <= 2
+    ):
         raise ValueError(
             f"{legacy_name}: retry_minutes must be a whole number from 1, and max_sessions 1 or 2 (the unit's timeout)"
         )
-    return Bot(legacy_name, BOTS[legacy_name], rt.enabled, timedelta(minutes=rt.retry_minutes), rt.max_sessions)
+    return Bot(legacy_name, BOTS[legacy_name], rt.enabled, timedelta(minutes=retry), sessions)
 
 
 REGISTERED_WHY = "a registered PR: its author takes it at GET /audit/work/unblock"

@@ -173,7 +173,9 @@ describe("a count's axis", () => {
   const value = (s: { make: () => unknown }) => { const { scales, indexAxis } = made(s).options; return scales[indexAxis === "y" ? "x" : "y"]; };
   it("has whole ticks only, so one or two of a thing never read 0.5", () => {
     for (const s of [timeSeries({ labels: LABELS, series: TWO, format: int }), stackedBars({ labels: LABELS, series: TWO, format: int }),
-      stackedBars({ labels: LABELS, series: TWO, format: int, horizontal: true }), rankedBars({ rows: [{ label: "a", value: 1 }], format: int })]) {
+      stackedBars({ labels: LABELS, series: TWO, format: int, horizontal: true }), rankedBars({ rows: [{ label: "a", value: 1 }], format: int }),
+      divergingBars({ labels: LABELS, positive: { label: "New", values: [1, 2, 0] }, negative: { label: "Gone", values: [0, 1, 2] }, format: int }),
+      divergingBars({ labels: LABELS, positive: { label: "New", values: [1, 2, 0] }, negative: { label: "Gone", values: [0, 1, 2] }, format: int, horizontal: true })]) {
       expect(value(s).ticks.precision).toBe(0);
     }
   });

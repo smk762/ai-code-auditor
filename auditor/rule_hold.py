@@ -45,10 +45,11 @@ import json
 import logging
 import os
 import threading
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from auditor import pack_feedback
+from auditor import pack_feedback, untrusted
 from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -184,8 +185,10 @@ def _build(source: str, rule: str, fps: list[dict[str, str]], base: str) -> Any:
     repos = sorted({str(f.get("repo") or "") for f in fps} - {""})
 
     def link(p: str) -> str:
-        return f"[`{p}`]({base}/audit/packs/{p})" if base else f"`{p}` (`/audit/packs/{p}`)"
+        q = urllib.parse.quote(p, safe="")  # a pack id with ")" or "/" can't break or redirect the link
+        return f"[`{p}`]({base}/audit/packs/{q})" if base else f"`{p}` (`/audit/packs/{q}`)"
 
+    # why, repo and pack id come from pack-loop session records (LLM output), so the list is one untrusted block.
     listed = [f"- {link(str(f.get('pack_id') or ''))} in {f.get('repo') or '?'} ({f.get('why') or '?'}, "
               f"{str(f.get('at') or '')[:10]})" for f in fps[-MAX_LISTED:]]
     return AgentCodingPack(
@@ -205,7 +208,7 @@ def _build(source: str, rule: str, fps: list[dict[str, str]], base: str) -> Any:
                 "closed."),
                 "",
                 "**Judged false positive:**",
-                *listed,
+                untrusted.block("\n".join(listed)),
                 "",
                 (f"Fix the rule so it stays silent on these cases, or change {RULE_WHERE[source]}. A miss is a "
                 "finding about the rule: fix it before excluding it, and record the change with "

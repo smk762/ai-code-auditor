@@ -53,6 +53,29 @@ def test_fix_patch_takes_the_files_of_the_commits_that_touched_the_pack(tmp_path
     assert rv.fix_patch(repo / ".git", {**pr, "merge_sha": "0" * 40}, "app/calc.py") == ("", "", [])
 
 
+def test_a_file_whose_name_git_quotes_is_found_and_sent(tmp_path) -> None:
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    base = _commit(repo, {"app/caf\u00e9.py": "X = 1\n", 'app/a"b.py': "Y = 1\n"}, "init")
+    fix = _commit(repo, {"app/caf\u00e9.py": "X = 2\n", 'app/a"b.py': "Y = 2\n"}, "fix")
+    got, patch, files = rv.fix_patch(repo / ".git", {"merge_sha": fix, "commit_shas": [fix]}, "app/caf\u00e9.py")
+    assert got == base and files == ['app/a"b.py', "app/caf\u00e9.py"]
+    assert "+X = 2" in patch and "+Y = 2" in patch
+
+
+def test_a_failed_git_call_is_an_error_not_a_pr_that_changed_nothing(tmp_path) -> None:
+    repo, pr, _ = _repo(tmp_path)
+    tree = _git(repo, "rev-parse", f"{pr['merge_sha']}^{{tree}}")
+    (repo / ".git" / "objects" / tree[:2] / tree[2:]).unlink()  # a damaged cache: the commit is there, its files aren't
+    out = tmp_path / "out"
+    _pack(out, "pack-a", "resolved", "waiver")
+    (out / "trust_prs.json").write_text(json.dumps({"prs": [pr]}))
+    rep = rv.run(out, post=lambda _b: pytest.fail("nothing to send"), git_dirs={"r": repo / ".git"})
+    (got,) = rep["outcomes"]
+    assert got["result"] == "error" and "git diff failed" in got["detail"]
+
+
 def test_a_renamed_file_is_moved_not_copied(tmp_path) -> None:
     repo = tmp_path / "r"
     repo.mkdir()

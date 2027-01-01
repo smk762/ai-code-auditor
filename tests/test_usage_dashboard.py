@@ -119,6 +119,17 @@ def _status_input(spent, cap, projected, days_left=9, lanes=()):
             "lanes": [{"lane": n, "month_spent": s, "cap": c} for n, s, c in lanes]}
 
 
+def test_a_zero_cap_with_a_negative_month_spend_is_a_percent_not_a_crash() -> None:
+    """A total cap of 0 is a cap (it refuses every call), and a refund can leave the month's spend below zero. That
+    used to divide by the cap in the status line and raise ZeroDivisionError."""
+    from auditor.usage_dashboard import usage_status
+
+    refunded = usage_status(_status_input(-1.25, 0, 0, 1))
+    assert "of $0 cap (0%)" in refunded["summary"]
+    assert "(100%)" in usage_status(_status_input(0, 0, 0, 1))["summary"]  # zero spend under a zero cap: reached
+    assert "(0%)" in usage_status(_status_input(-5, 190, 0, 1))["summary"]  # a refund below a real cap: no negative %
+
+
 def test_usage_json_carries_a_status_line(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
     set_limits({"spend.total_usd": 100})
     get_ledger().record("audit", "claude-haiku-5-5", 7_000_000, 0, note="argus-mask")  # $0.70
@@ -128,6 +139,26 @@ def test_usage_json_carries_a_status_line(monkeypatch: pytest.MonkeyPatch, set_l
     assert d["spoken"].startswith("Claude API spend this month is under a dollar of a 100 dollar cap")
     assert d["severity"] == "info"
     assert "month" in d and "lanes" in d  # additive: existing fields untouched
+
+
+def _short(label: str, date: str) -> dict:
+    return {"label": label, "run_out": {"date": date, "days": 1, "warn": True}}
+
+
+@pytest.mark.parametrize("dates", [("2026-12-30",) * 3, ("2026-12-29", "2026-12-30", "2026-12-31")])
+def test_a_long_summary_still_names_every_account_whose_credit_runs_out(dates: tuple[str, ...]) -> None:
+    """pack-ai-code-auditor-ae935492cb: the credit text came after the lanes and was cut first, so a warning could
+    show without its reason (on 2026-12-30 it lost two of three accounts)."""
+    from auditor.usage_dashboard import usage_status
+
+    labels = ("Anthropic (Claude)", "Google Gemini", "xAI (Grok)")
+    data = _status_input(657.04, 800, 692.10, 2, [("audit", 27.5, 30), ("hunter_loop", 24.8, 25)])
+    data["accounts"] = [_short(label, d) for label, d in zip(labels, dates, strict=True)]
+    got = usage_status(data)
+    assert got["severity"] == "warning" and len(got["summary"]) <= 200
+    assert "credit runs out" in got["summary"] and all(label in got["summary"] for label in labels)
+    # when they all run out on one day there is room for it
+    assert ("~2026-12-30" in got["summary"]) is (len(set(dates)) == 1)
 
 
 @pytest.mark.parametrize("args, severity", [
