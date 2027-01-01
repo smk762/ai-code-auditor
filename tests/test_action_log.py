@@ -408,3 +408,11 @@ def test_rejected_feedback_does_not_note_the_category(api: TestClient) -> None:
     ok = api.post("/audit/packs/pack-a/feedback", headers={"X-API-Token": TOKEN}, json=body)
     assert ok.status_code == 200, ok.text
     assert action_log.read()[-1]["detail"]["category"] == "false_positive"
+
+
+def test_an_entry_json_cant_write_is_logged_not_raised(tmp_path: Path, monkeypatch, caplog) -> None:
+    monkeypatch.setenv("AI_AUDIT_ACTION_LOG", str(tmp_path / "log.jsonl"))
+    action_log.append({"detail": {1: "a", "b": 2}})  # keys of two types can't be sorted
+    assert "could not append" in caplog.text
+    action_log.append({"id": "next"})
+    assert json.loads((tmp_path / "log.jsonl").read_text()) == {"id": "next"}

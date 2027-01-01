@@ -255,6 +255,11 @@ def test_type_check_and_coverage_need_code_to_guard_and_a_ci_step_that_runs() ->
     zero = {"a.py": "", "pyproject.toml": "[tool.coverage.report]\nfail_under = 0\n",
             ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: pytest --cov\n"}
     assert run("coverage_threshold", zero).status == FAIL
+    for other, status in (("coverage: { thresholds: { lines: 80 }, enabled: true }", PASS),
+                          ("coverage: { thresholds: { lines: 80 } }, typecheck: { enabled: true }", FAIL)):
+        vitest = {"a.ts": "", "vitest.config.ts": f"export default {{ test: {{ {other} }} }}\n",
+                  ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: npx vitest run\n"}
+        assert run("coverage_threshold", vitest).status == status, other
     # an unreadable config or workflow with no hit is unknown
     assert run("coverage_threshold", {"a.py": "", "pyproject.toml": None,
                                       ".github/workflows/ci.yml": PY_CI}).status == UNKNOWN
