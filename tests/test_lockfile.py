@@ -242,8 +242,24 @@ def test_the_installer_skips_the_project_only_when_asked(tmp_path: Path, flag: s
                    env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)})
     calls = log.read_text(encoding="utf-8").splitlines()
     assert [c for c in calls if c.startswith("uv export --frozen ") and " --extra image " in c], calls
-    assert len([c for c in calls if "pip install" in c and "--require-hashes -r " in c]) == 1, calls
+    assert len([c for c in calls if c.startswith("uv pip install") and "--require-hashes -r " in c]) == 1, calls
     assert [c.endswith(" -e .") for c in calls if "--no-deps" in c] == [True] * installs_project, calls
+
+
+def test_the_installer_checks_uv_itself_by_hash(tmp_path: Path) -> None:
+    """uv checks every other hash: fetched by version alone, it was the one thing nothing checked."""
+    log = tmp_path / "log"
+    for tool, more in (("python", 'for last; do :; done; [ -f "$last" ] && cat "$last" >> "' + str(log) + '"; true'),
+                       ("uv", "true")):
+        stub = tmp_path / tool
+        stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n{more}\n', encoding="utf-8")
+        stub.chmod(0o755)
+    subprocess.run(["sh", str(ROOT / "scripts/install_locked.sh"), "--deps-only"], check=True, cwd=tmp_path,
+                   env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)})
+    said = log.read_text(encoding="utf-8")
+    first = said.splitlines()[0]
+    assert first.startswith("python -m pip install ") and "--require-hashes -r " in first, first
+    assert re.search(r"^uv==\S+ \\\n(?:\s+--hash=sha256:[0-9a-f]{64}(?: \\)?\n)+", said, re.MULTILINE), said
 
 
 @pytest.mark.parametrize("flags", [["--editable", "--deps-only"], ["--deps-only", "--editable"]])
