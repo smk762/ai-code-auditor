@@ -58,6 +58,7 @@ class Night:
 
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         self.tmp, self.out, self.says, self.ran = tmp_path, tmp_path / "out", {}, []
+        self.taken: dict[str, list[dict[str, str]]] = {}  # what the hand-off lists as skipped, by the pack it refuses
         import auditor.agent_pack as ap
 
         def answer(model: str, pack: str) -> dict[str, Any]:
@@ -82,10 +83,14 @@ class Night:
         if entries is not None:
             _index(self.out, [{**e, "score": 1 - i / 1000} for i, e in enumerate(entries)])
 
+        taken = self.taken
+
         class Api:
             base = "http://x"
 
             def handoff(self, _repo: str, pid: str) -> dict[str, Any]:
+                if pid in taken:
+                    return {"ids": [], "skipped": taken[pid], "prompt": ""}
                 return {"ids": [pid], "prompt": "do it"}
 
         args: dict[str, Any] = {
@@ -366,6 +371,16 @@ def test_the_runs_own_security_packs_go_before_every_handed_over_one(night):
     night.says = {}
     night.run(budget_usd=100)  # with nobody down: the queue's order, the pack only Claude may do before its shared ones
     assert [p for p, _m in night.ran] == [*high, "sec1", *own, "sec2"]
+
+
+def test_a_security_pack_that_came_up_in_its_place_gets_no_second_session(night):
+    """In an order a person gave, a HIGH security pack can follow a MEDIUM one: it was listed to go ahead of Gemini's
+    packs, came up by itself first, and was then worked again ahead of them."""
+    night.says["gemini"] = NO_CREDIT
+    (high,), (own,) = _dealt(NEON, 1, "HIGH", "h"), _dealt(SONNET, 1)
+    sec = [_e("sec1", title="Token check skipped"), _e("sec2", title="Token check skipped", severity="HIGH")]
+    night.run([*_packs([high], "HIGH"), *sec, *_packs([own])], ids=[high, "sec1", "sec2", own])
+    assert Counter(p for p, m in night.ran if m != NEON) == Counter(["sec1", "sec2", high, own])
 
 
 def test_a_security_pack_waiting_for_a_file_keeps_its_session(night):
@@ -903,6 +918,46 @@ def test_a_session_that_never_started_is_no_attempt_and_a_refused_one_did_start(
     night.says["xai"] = NO_CREDIT
     night.run(_packs(ids))
     assert {p for p, m in night.ran if m != GROK} == {ids[0], ids[2]}
+
+
+def _claimed(pid: str) -> list[dict[str, str]]:
+    return [{"id": pid, "why": "status is claimed: only open or unverified packs are handed over"}]
+
+
+def test_packs_another_session_took_end_no_providers_night(night):
+    """2026-12-30: a session beside the loop had claimed the packs it was about to work, and a few of those in a row
+    ended the provider's night as failing though it had answered every request."""
+    ids = _dealt(GROK, 6)
+    night.taken = {p: _claimed(p) for p in ids[:4]}
+    rep = night.run(_packs(ids))
+    assert night.ran == [(ids[4], GROK), (ids[5], GROK)] and not rep.ended
+    assert not any(o.ended_night for o in rep.outcomes)
+    assert [night.lines()[p]["taken"] for p in ids] == [True] * 4 + [False] * 2  # each still has its line and its why
+
+
+def test_a_taken_pack_neither_adds_to_a_run_of_misses_nor_ends_one(night):
+    ids = _dealt(GROK, 5)
+    night.taken = {ids[1]: _claimed(ids[1])}
+    night.says["xai"] = {"is_error": True, "total_cost_usd": 0.1, "num_turns": 2, "result": "went wrong"}
+    rep = night.run(_packs(ids))
+    assert night.by("xai") == [ids[0], ids[2], ids[3]]  # three real misses, the taken pack between them
+    assert "3 sessions in a row ended without a decision" in rep.ended["xai"]
+
+
+def test_a_hand_off_that_gives_no_pack_and_no_reason_is_still_a_miss(night):
+    ids = _dealt(GROK, 5)
+    night.taken = {p: [] for p in ids}
+    rep = night.run(_packs(ids))
+    assert len(rep.outcomes) == 3 and "3 sessions in a row" in rep.ended["xai"]
+
+
+def test_a_taken_pack_uses_no_place_under_the_severity_cap_or_the_limit(night):
+    ids = _dealt(GROK, 5)
+    night.taken = {p: _claimed(p) for p in ids[:2]}
+    night.run(_packs(ids), per_severity={"xai": 2})
+    assert night.by("xai") == ids[2:4]
+    night.run(_packs(ids), limit=1)
+    assert len(night.ran) == 1
 
 
 # ── the pack that met the refusal ────────────────────────────────────────────

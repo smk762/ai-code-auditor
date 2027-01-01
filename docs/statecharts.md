@@ -133,7 +133,11 @@ flowchart TD
     forge -- no --> wait
     forge -- yes --> held{"A person holds it? needs-human, changes requested, an open review thread"}
     held -- "yes, or can't tell" --> wait
-    held -- no --> merged(["The server merges it"])
+    held -- no --> queue{"Does the landing queue take this repo's PRs by rank?"}
+    queue -- no --> merged(["The server merges it"])
+    queue -- yes --> queued["Queued: tested with other PRs on current dev, then every condition is asked again"]
+    queued -- "they hold" --> merged
+    queued -- "one doesn't, or its test fails" --> wait
 ```
 
 ## Tag decision
