@@ -172,6 +172,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A pre-merge review survives a merge of `dev`:** the `pre-merge review` status stays green on the new head when only
+  clean merges of `dev` came after the reviewed commit and the PR's own change is the same, and it names that commit.
+  Anything else still needs a new review (`auditor/review_carry.py`).
 - **The cleanup crew's three PR bots run every 15 minutes, not hourly:** a blocked agent PR waits less for its fix or
   review session. The 30 minutes between two sessions on one PR, the two sessions a pass and the $10 a day are
   unchanged. On the host: `scripts/install_overnight_timers.sh --cleanup-crew`.

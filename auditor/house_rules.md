@@ -95,8 +95,13 @@ curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/reviewed" \
   -d '{"repo":"<repo>","pr":<pr>,"head":"<the commit you read>","level":"high"}'
 ```
 
-A later push needs a new marker. Agent PRs from packs are exempt from the size floor only (they carry
-`validate_patch` evidence), not from the sensitive, merge-policy or workflow gates.
+A later push needs a new marker, with one exception: the review still counts when all that came after it is merges of
+`dev` that git makes without a conflict, and your own change is what it was. The status then stays green by itself and
+names the commit that was reviewed, so don't review again and don't post a marker. Any commit of your own, a conflict
+you resolved, an edit inside the merge, a merge of another branch, a change of the PR's base, or `dev` changing the
+lines right around yours needs a new review. CI must be green on the new head either way. Agent PRs from packs are
+exempt from the size floor only (they carry `validate_patch` evidence), not from the sensitive, merge-policy or
+workflow gates.
 
 A session never ends with uncommitted changes that `dev` does not already contain, or with commits that
 aren't in a PR. If you stop before the work is done, push anyway and open a draft PR whose body says
