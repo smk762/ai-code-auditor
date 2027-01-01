@@ -3,6 +3,7 @@ on the PR's current head, refuses with the reason otherwise, and logs every call
 throughout: no network, no real merge."""
 from __future__ import annotations
 
+import ast
 import json
 import re
 import urllib.error
@@ -13,7 +14,7 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import (action_log, agent_tokens, audit_api, autonomy, merge_enforcement, merge_grants, merge_trust,
+from auditor import (action_log, agent_tokens, audit_api, autonomy, landing_entries, merge_enforcement, merge_grants, merge_trust,
                      repo_readiness, server_merge, suspension, trust_policy, watchdog)
 
 REAL_LOAD_CONFIG = autonomy.load_config  # the fixture replaces it; the policy-file tests need the real loader
@@ -107,7 +108,9 @@ class FakeHub:
         self.pinned.append(f"{base}...{sha}")
         if sha == TEST_MERGE:
             return dict(self.on_dev or {"diff": self.world["diff"], "files": None})
-        return dict(self.change or {"diff": self.world["diff"], "files": self.world.get("files")})
+        if self.change is not None:  # a pinned empty change is still the change: only None means the world's diff
+            return dict(self.change)
+        return {"diff": self.world["diff"], "files": self.world.get("files")}
 
     def tip(self, slug: str, branch: str) -> str:
         return self.dev if branch == "dev" else ""
@@ -133,6 +136,7 @@ class FakeHub:
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A PR in repo demo whose exact diff CC's token validated, CC at merge in every tier, the ceiling at merge, CI
     green, the repo's CI a merge signal and the merge identity set. Each test breaks one thing."""
+    assert not landing_entries.takes("demo")  # the route merges here itself; tests/test_landing_by_rank.py has the queue
     hub = FakeHub()
     w = {"hub": hub, "diff": FIX, "title": "Fix x", "draft": False, "head": HEAD, "out": tmp_path,
          "signal": repo_readiness.MergeSignal(True, "CI runs the tests and is green on dev")}
@@ -267,11 +271,15 @@ def test_every_delenv_in_this_module_forgives_a_variable_that_is_already_gone() 
     """The refusals above remove the merge identity before the route reads it. ``monkeypatch.delenv`` raises on a
     variable that isn't there, so a delete without ``raising=False`` errors during setup the moment the fixture
     order or the shell changes: each one here says what to do when it has already gone."""
-    src = Path(__file__).read_text(encoding="utf-8")
-    needle = "delenv" + "("
-    offenders = [f"{n}: {line.strip()}" for n, line in enumerate(src.splitlines(), 1)
-                 if needle in line and "raising=" not in line]
-    assert offenders == [], "delenv without raising=False: " + "; ".join(offenders)
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    offenders = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != "delenv":
+            continue
+        raising = next((keyword.value for keyword in node.keywords if keyword.arg == "raising"), None)
+        if not isinstance(raising, ast.Constant) or raising.value is not False:
+            offenders.append(f"{node.lineno}: delenv must use raising=False")
+    assert offenders == [], ": ".join(offenders)
 
 
 def test_a_repo_without_a_github_mirror_is_refused(world) -> None:
@@ -493,8 +501,10 @@ def test_the_ci_rollup_is_read_for_the_exact_head(world, monkeypatch) -> None:
 
 def test_every_refusal_code_is_a_listed_condition() -> None:
     src = Path(server_merge.__file__).read_text(encoding="utf-8")
-    codes = set(re.findall(r'refuse\(\s*"([a-z_]+)"', src)) | set(re.findall(r'"([a-z_]+)" if m is False else', src))
+    codes = (set(re.findall(r"""refuse\(\s*["']([a-z_]+)["']""", src))
+             | set(re.findall(r"""["']([a-z_]+)["'] if m is False else""", src)))
     codes |= {"mergeable_unknown"}
+    assert {"pr_unreadable", "not_open", "head_moved"} <= codes, "the scan found too few refusal codes to mean anything"
     assert codes <= set(server_merge.CONDITIONS), codes - set(server_merge.CONDITIONS)
 
 
@@ -1011,8 +1021,10 @@ def test_the_work_scope_gains_exactly_the_merge_route() -> None:
     assert not [r for r in agent_tokens.WORK_ROUTES if "grant" in r[1]]
     # the tag route (#608), registering an opened PR (#1022) and the unblock claim and release (#1070),
     # asking for a cleanup bot's next pass to skip its retry wait, which lifts no cap (pr_scanner.request), and
-    # recording a review one gave (#713) or an answer to a pre-merge audit (#617), which nothing that decides reads
-    assert len(agent_tokens.WORK_ROUTES) == 12
+    # recording a review one gave (#713) or an answer to a pre-merge audit (#617), which nothing that decides reads,
+    # and moving a pack to the repo that owns its fix, which resolves nothing (pack_move)
+    assert len(agent_tokens.WORK_ROUTES) == 13
+    assert ("POST", "/audit/packs/{pack_id}/move") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/prs/reviewed") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/prs/audit/answers") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/cleanup/{bot}/run") in agent_tokens.WORK_ROUTES
@@ -1036,11 +1048,13 @@ def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> N
 
 @pytest.mark.parametrize("path", ["auditor/server_merge.py", "auditor/merge_grants.py", "auditor/repo_readiness.py",
                                   "auditor/agent_tokens.py", "auditor/github_auth.py",
-                                  "config/models.yaml", "auditor/model_registry.py",
+                                  "config/models.yaml", "auditor/model_registry.py", "config/limits.yaml",
                                   "auditor/merge_app.py", "auditor/merge_enforcement.py"])
-def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str) -> None:
+def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str, tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)  # the paths are the repo's, so the check must not depend on where pytest was started
     assert autonomy.policy_reason([path])
-    assert Path(path).is_file()
+    assert (Path(__file__).resolve().parents[1] / path).is_file()
 
 
 # ── logging, and no secret anywhere ──────────────────────────────────────────
@@ -1109,9 +1123,9 @@ class ReadHub:
     def get(self, path: str) -> tuple[int, object]:
         self.requests.append(("GET", path))
         self.paths.append(path)
-        for prefix, ans in self.answers.items():
-            if path.startswith(prefix):
-                return ans
+        hits = [p for p in self.answers if path.startswith(p)]  # the longest prefix wins, whatever the order
+        if hits:
+            return self.answers[max(hits, key=len)]
         return 404, {}
 
 
@@ -1177,6 +1191,13 @@ def test_the_real_hub_keeps_github_s_error_body_so_a_ruleset_only_dev_reads_as_k
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_read_fake_answers_a_longer_path_with_its_own_answer_whatever_the_order() -> None:
+    hub = ReadHub({"/repos/o/a/branches/dev": (200, {"short": True}),
+                   "/repos/o/a/branches/dev/protection": (403, {"long": True})})  # the shorter prefix is first
+    assert hub.get("/repos/o/a/branches/dev/protection") == (403, {"long": True})
+    assert hub.get("/repos/o/a/branches/dev") == (200, {"short": True})
 
 
 def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path: Path) -> None:
@@ -1607,6 +1628,11 @@ def test_what_github_says_dev_changed_names_both_sides_of_a_rename_and_never_a_c
     assert hub.test_merge("o/d", 7) == ("", [])
 
 
+def test_a_pinned_empty_change_is_read_as_empty_not_as_the_world_diff(world) -> None:
+    world["hub"].change = {}  # GitHub pinned to the head says there is no change: it must not become the world's diff
+    _refused(world, "diff_not_head")
+
+
 @pytest.mark.parametrize("pinned", [{"diff": "", "files": None}, RuntimeError("compare failed")])
 def test_a_change_that_cant_be_pinned_to_the_head_refuses(world, pinned, monkeypatch) -> None:
     if isinstance(pinned, Exception):
@@ -1615,7 +1641,7 @@ def test_a_change_that_cant_be_pinned_to_the_head_refuses(world, pinned, monkeyp
         monkeypatch.setattr(world["hub"], "change_at", boom)
     else:
         world["hub"].change = pinned
-    _refused(world, "diff_not_head")
+    _refused(world, "diff_unreadable" if isinstance(pinned, Exception) else "diff_not_head")
 
 
 def test_a_binary_files_blob_must_be_the_heads_too() -> None:
@@ -1762,10 +1788,11 @@ def test_a_minted_token_and_the_key_appear_in_no_log_and_no_reason(app_world, mo
 
     merge_app.reset()
     _refused(app_world, "merge_credential_failed")
-    key_line = app_world["pem"].splitlines()[1]
+    key_lines = [ln for ln in app_world["pem"].splitlines()[1:-1] if ln]  # every line of the key's body, not one
     text = (json.dumps(body) + server_merge.log_path(app_world["out"]).read_text()
             + Path(action_log.log_path()).read_text() + caplog.text)
-    assert APP_TOKEN not in text and key_line not in text and "PRIVATE KEY" not in text
+    assert APP_TOKEN not in text and "PRIVATE KEY" not in text
+    assert not any(ln in text for ln in key_lines)
     assert "[redacted]" in json.dumps(body)
 
 

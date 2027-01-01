@@ -21,6 +21,7 @@ Results go to ``<output>/model_taste/<model>/<pack>.json``; :func:`report` sums 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -155,8 +156,11 @@ def _has_endpoint(model: str) -> bool:
 
 
 def result_path(output_dir: str | Path, model: str, pack_id: str) -> Path:
+    digest = hashlib.sha256(model.encode("utf-8")).hexdigest()[:8]
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", model)
-    return Path(output_dir) / DIR / safe / f"{re.sub(r'[^A-Za-z0-9._-]', '_', pack_id)}.json"
+    if not safe.strip("."):  # "", "." and ".." would name the results folder or the one above it
+        safe = "_" + safe
+    return Path(output_dir) / DIR / f"{safe}-{digest}" / f"{re.sub(r'[^A-Za-z0-9._-]', '_', pack_id)}.json"
 
 
 def brief(output_dir: str | Path, pack_id: str) -> str:
@@ -261,9 +265,11 @@ def report(output_dir: str | Path) -> list[dict[str, Any]]:
         outcomes: dict[str, int] = {}
         for r in res:
             outcomes[r["outcome"]] = outcomes.get(r["outcome"], 0) + 1
+        # a session written before the seconds figure existed has none: leave it out, don't count it as 0
+        timed = [r["seconds"] for r in res if "seconds" in r]
         rows.append({"model": res[0]["model"], "sessions": len(res), "outcomes": outcomes,
                      "mean_turns": round(sum(r["turns"] for r in res) / len(res), 1),
-                     "mean_seconds": round(sum(r.get("seconds", 0) for r in res) / len(res), 1),
+                     "mean_seconds": round(sum(timed) / len(timed), 1) if timed else None,
                      "tool_errors": sum(r["errors"] for r in res),
                      "same_files": sum(1 for r in res if r["files"]["both"]),
                      "usd": round(sum(r["usd"] for r in res), 4),

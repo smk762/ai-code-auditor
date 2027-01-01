@@ -339,6 +339,18 @@ def test_single_pr_refresh_caps_newest_numbers_first(rec: Records, monkeypatch: 
     assert "/repos/me/demo/pulls/99" not in hub.asked
 
 
+def test_a_broken_repos_pr_does_not_use_up_the_single_pr_budget(rec: Records, monkeypatch: pytest.MonkeyPatch) -> None:
+    rec.ran_loop(pr_url="https://github.com/me/shut/pull/1000")  # its listing fails, and it is the newest number
+    rec.ran_loop(pr_url="https://github.com/me/demo/pull/5")
+    monkeypatch.setattr(pr_usage, "MAX_SINGLE", 1)
+    hub = Hub({_list("me/demo"): (200, []), "/repos/me/demo/pulls/5": (200, _pr(5, state="open"))})
+
+    pr_usage.refresh_facts(rec.out, hub=hub, now=NOW, store=rec.db)
+
+    assert "/repos/me/demo/pulls/5" in hub.asked
+    assert "/repos/me/shut/pulls/1000" not in hub.asked
+
+
 def test_facts_stop_when_github_refuses(rec: Records) -> None:
     rec.write(A, said("m1", o=1), *made(1))
     rec.collect()

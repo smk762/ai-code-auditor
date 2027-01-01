@@ -576,7 +576,8 @@ def size_by_tier(work: list[Work]) -> list[dict[str, Any]]:
         rows.append({"action_type": kind, "tier": tier, "n": len(ws), "with_pr": sum(bool(w.pr_url) for w in ws),
                      "sized": len(sized), "bands": {b: sum(w.size_band == b for w in ws) for b in diff_size.BANDS},
                      "median_added": statistics.median(sized) if sized else None,
-                     "p90_added": sized[min(len(sized) - 1, int(0.9 * len(sized)))] if sized else None})
+                     # nearest rank: the 90th percentile of n sizes is the ceil(0.9n)-th, so 10 sizes give the 9th
+                     "p90_added": sized[max(0, (9 * len(sized) + 9) // 10 - 1)] if sized else None})
     return rows
 
 

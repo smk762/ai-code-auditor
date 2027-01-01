@@ -136,7 +136,7 @@ def snapshot(repo, dest: Path) -> dict:
     """fetch + export origin/<branch> without touching the working tree."""
     src = resolve_repo_path(repo)
     branch = repo.branch or "dev"
-    sh(["git", "fetch", "--quiet", "origin", branch], cwd=src)
+    sh(["git", "fetch", "--quiet", "--", "origin", branch], cwd=src)  # --: a branch is never read as an option
     ref = f"origin/{branch}"
     sha = sh(["git", "rev-parse", ref], cwd=src)
     out = dest / repo.name

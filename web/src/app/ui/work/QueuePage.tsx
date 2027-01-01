@@ -15,7 +15,7 @@ import { ago, int, plural, severityLevel, when, words } from "@/lib/format";
 import { packsUrl } from "@/lib/links";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
-import { usePref } from "@/lib/prefs";
+import { updatePref, usePref } from "@/lib/prefs";
 import { PackDetail } from "../packs/PackDetail";
 import { BlockedBadge, type Status, STATUSES } from "../packs/parts";
 import { canHandOver, handoffLimit, PackPanel, PackStatus, place, PrLink } from "./packs";
@@ -49,8 +49,9 @@ const none = (keys: readonly string[]) => Object.fromEntries(keys.map((k) => [k,
 export function QueuePage() {
   const { state: f, set } = useUrlState(FILTERS);
   const repo = f.repo;
-  const [kept, keepRepo] = usePref("work-repo"); // History and Pack loop open on the repo this list shows
-  useEffect(() => { if (repo && repo !== kept) keepRepo(repo); }, [repo, kept, keepRepo]);
+  // History and Pack loop open on the repo this list shows. Kept only when this tab's address changes, never in answer to
+  // the kept value: two tabs on different repos would each put theirs back for ever, and freeze the browser.
+  useEffect(() => { if (repo) updatePref("work-repo", () => repo); }, [repo]);
   const [keptShow, keepShow] = usePref("work-show-v2");
   const legacyShow = !f.show ? groupsOfStatus(f.status || f.cols) : "";
   const show = shownGroups(f.show || legacyShow, keptShow);

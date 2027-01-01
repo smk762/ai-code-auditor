@@ -140,7 +140,7 @@ def _model_eval_names(tree: ast.AST) -> set[str]:
             for alias in node.names:
                 if alias.name in ("model_eval", "scripts.model_eval"):
                     names.add(alias.asname or alias.name.split(".", 1)[0])
-        elif isinstance(node, ast.ImportFrom) and node.module in ("model_eval", "scripts.model_eval"):
+        elif isinstance(node, ast.ImportFrom) and node.module == "scripts":
             for alias in node.names:
                 if alias.name == "model_eval":
                     names.add(alias.asname or alias.name)
@@ -217,12 +217,14 @@ def test_a_call_through_an_aliased_model_eval_import_is_found(tmp_path: Path) ->
     (scripts / "aliased.py").write_text(
         "import model_eval as ev\n"
         "from scripts import model_eval as m\n\n"
-        "def run(client):\n"
-        "    ev.call(client, 'arm', 'prompt', 1000)\n"
+        "def first(client):\n"
+        "    ev.call(client, 'arm', 'prompt', 1000)\n\n"
+        "def second(client):\n"
         "    m.call(client, 'arm', 'prompt', 1000)\n",
         encoding="utf-8")
     (tmp_path / "cli.py").write_text("", encoding="utf-8")
-    assert call_sites(tmp_path) == {"scripts/aliased.py::run": {"model_eval.call"}}
+    assert call_sites(tmp_path) == {"scripts/aliased.py::first": {"model_eval.call"},
+                                     "scripts/aliased.py::second": {"model_eval.call"}}
 
 
 def test_plain_dotted_model_eval_import_is_found(tmp_path: Path) -> None:

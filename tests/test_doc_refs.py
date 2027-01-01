@@ -188,6 +188,20 @@ def test_a_path_into_another_repo_is_read_in_its_mirror_and_is_unknown_when_that
     assert [r["text"] for r in got["dead"]] == ["auditor/old.py"] and got["unread"] == [] and got["judged"] == 2
 
 
+def test_anchored_and_directory_only_gitignore_patterns_keep_git_semantics() -> None:
+    files = {".gitignore": "/build\nfoo/\n", "docs/guide.md": "# guide\n"}
+
+    # A root-anchored rule ignores only the root build directory, not same-named paths below it.
+    root = _assess("Read `build/output.js`.", files=files)
+    assert root["dead"] == [] and root["judged"] == 0, root
+    nested = _assess("Read `docs/build/output.js`.", files=files)
+    assert [r["text"] for r in nested["dead"]] == ["docs/build/output.js"]
+
+    # A trailing slash applies to directories and their contents, not a file with that basename.
+    file = _assess("Read [foo](docs/foo).", files=files, history=("docs/foo",))
+    assert [r["text"] for r in file["dead"]] == ["docs/foo"]
+
+
 def test_a_gitignored_path_is_skipped_from_a_nested_doc_and_by_a_nested_gitignore() -> None:
     nested = {"web/.gitignore": "dist/\n/.cache\n"}
     for doc, name in (("Copy it to `../reports/out.json`.", "web/CLAUDE.md"),

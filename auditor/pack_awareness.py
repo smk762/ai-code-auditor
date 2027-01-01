@@ -90,8 +90,8 @@ def _body(repo: str, api_base: str) -> str:
     base = _checked_api_base(api_base)
     return f"""Do not wait for a pasted brief — fetch the audit packs for `{repo}` yourself.
 
-The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (Claude Code sets it,
-beside your agent token) or else the Argus suite file `~/.config/argus/suite.env` or `/etc/argus/suite.env` (`python -m argus_cortex.settings`
+The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (Claude Code sets it)
+or else the Argus suite file `~/.config/argus/suite.env` or `/etc/argus/suite.env` (`python -m argus_cortex.settings`
 says which file is in use and what it sets, never a value). It is not kept in this repo's `.env`.
 The suite file is read only by one named line, with `sed`: here
 `sed -n 's/^AI_AUDIT_PUBLIC_BASE_URL=//p' {agent_tokens.USER_SUITE_FILE} {agent_tokens.SUITE_FILE} | head -n 1`, and your
@@ -102,16 +102,18 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
 
 1. **Bundle (one call):** `GET {base}/audit/packs/bundle?repo={repo}`
    (world model + ranked specialist packs + token-capped `briefs_markdown`;
-   optional `&token_budget=2500&q=<keyword>&limit_specialists=5`).
+   optional `&token_budget=2500&q=<keyword>&limit_specialists=5`; URL-encode the keyword).
    CLI equivalent: `ai-audit packs --bundle --repo {repo}`.
 2. **Claim** the specialist pack you pick:
    `POST {base}/audit/packs/<id>/status` `{{"status":"claimed"}}`
    (send `X-API-Token: $AI_AUDIT_AGENT_TOKEN`, your own agent token, from your environment; the shared
    people-and-CLI token is not for agents. It must be the token of the model you are running as: the answer's
-   `attribution.agent` names who is credited. If it is empty or credits another model, read only your model's
+   `attribution.agent` names who is credited. If it is empty, refused or credits another model, read only your model's
    line from the Argus suite file (your own first, then `/etc/argus/suite.env`), with `AUDIT_WORK_OPUS` replaced by
    the line the list above gives your model: `{agent_tokens.SUITE_TOKEN_COMMAND}`;
-   never print it or source the whole file. {agent_tokens.TOKEN_ASK}
+   never print it or source the whole file. {agent_tokens.SAME_COMMAND} With every write also send
+   `{agent_tokens.AGENT_HEADER}: <your listed agent id>`: the API refuses the write when the token is another agent's.
+   {agent_tokens.TOKEN_ASK}
    Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
    HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{{"pack_id":"<id>","mode":"review"}}`),
@@ -140,7 +142,10 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
 **Stuck?** If the pack is wrong, can't be reproduced, or you're blocked, say so before moving on:
 `POST {base}/audit/packs/<id>/feedback` `{{"category":"false_positive|cant_reproduce|blocked_by_env|blocked_on_repo|too_big|unclear|already_fixed|harness_problem|other","message":"<what you saw and tried>","agent":"<tool>:<model>"}}`.
 It never changes the pack's status (release your claim separately); the next agent sees it in the brief.
-For `blocked_on_repo`, add `"blocked_on":"<URL>"` of the PR or issue there that unblocks the pack, when there is one.
+For `blocked_on_repo`, add `"blocked_on":"<URL>"` of the PR or issue it waits for, or `"owner_repo":"<owner/name>"` when there is none.
+**Real, but fixed in another suite repo** (a copied or generated file, a shared library, another service's API)? Hand it over:
+`POST {base}/audit/packs/<id>/move` `{{"owner_repo":"<repo>","path":"<path:line there, if known>","reason":"<why the fix lives there>"}}`.
+It becomes a pack there and this one closes as its duplicate, so set no status yourself.
 **Copied code?** If the flagged code copies a pattern from elsewhere in the repo, fixed or not, send the same call with
 `"category":"root_example"` and `"copied_from":"<path>:<line>"` of the original, so the root gets fixed, not each copy.
 
@@ -149,10 +154,10 @@ For `blocked_on_repo`, add `"blocked_on":"<URL>"` of the PR or issue there that 
 one by one; its brief says how to record the guard.
 
 **Search** before crawling: `GET {base}/audit/search?q=<question>&repo={repo}&kind=wiki`
-(wiki sections and packs with links; CLI `ai-audit search "<question>" --repo {repo}`).
+(wiki sections and packs with links; URL-encode the question, or let curl: `-G --data-urlencode "q=<question>"`; CLI `ai-audit search "<question>" --repo {repo}`).
 
 **MCP:** if your client has the `ai-audit` MCP server (`{base}/mcp`), its tools (`packs_bundle`, `pack_set_status`,
-`validate_patch`, `pr_summary`, `search`, `pack_feedback`, `merge_decide`, `merge_pr`) do these same steps with the
+`validate_patch`, `pr_summary`, `search`, `pack_feedback`, `pack_move`, `merge_decide`, `merge_pr`) do these same steps with the
 same rules.
 
 **Decisions (ADRs):** before changing anything a recorded decision covers, read `docs/adr/` (this repo's,

@@ -1151,7 +1151,7 @@ def _matching_open_packs(
 ) -> list[dict[str, str]]:
     if not cited_paths:
         return []
-    cited_norm = {p.strip().removeprefix("./").lower() for p in cited_paths if p}
+    cited_norm = {n for p in cited_paths if (n := p.strip().removeprefix("./").lower())}
     hits: list[dict[str, str]] = []
     for pack in open_packs:
         if str(pack.get("repo") or "") != repo:
@@ -1163,7 +1163,7 @@ def _matching_open_packs(
         for extra in pack.get("paths") or []:
             if extra:
                 pack_paths.append(str(extra))
-        norm_pack_paths = {p.strip().removeprefix("./").lower() for p in pack_paths}
+        norm_pack_paths = {n for p in pack_paths if (n := p.strip().removeprefix("./").lower())}
         if norm_pack_paths & cited_norm or any(
             cp in pp or pp in cp for cp in cited_norm for pp in norm_pack_paths
         ):
@@ -1263,6 +1263,18 @@ def _collect_pending_approvals(
         aid = str(row.get("id") or "").strip()
         if not aid:
             continue
+        raw_count = row.get("count")
+        if raw_count is None:
+            count = 1
+        else:
+            try:
+                count = int(raw_count)
+            except OverflowError:  # an infinite count: the approval is still pending, so its row stays
+                logger.warning("chancellor: invalid pending approval count in row: %r", row)
+                count = 1
+            except (TypeError, ValueError):
+                logger.warning("chancellor: invalid pending approval count in row: %r", row)
+                continue
         items.append(
             RawFeedItem(
                 item_id=f"approval:{kind}:{aid}",
@@ -1274,7 +1286,7 @@ def _collect_pending_approvals(
                 fingerprint={
                     "kind": kind,
                     "status": "pending",
-                    "count": int(row.get("count") or 1),
+                    "count": count,
                 },
                 metadata=dict(row),
             )
@@ -1339,7 +1351,8 @@ def _score_item(item: RawFeedItem) -> float:
             drift = len(item.metadata.get("drift_commits") or [])
             reverts = len(item.metadata.get("reverts") or [])
             packs = len(item.metadata.get("related_open_packs") or [])
-            signal = min(drift * 10 + reverts * 25 + packs * 10, 80)
+            # Keep rethink ADRs below the 600-point eval_proposals tier.
+            signal = min(drift * 10 + reverts * 25 + packs * 10, 50)
             return round(500.0 + signal + min(age, 60) * 0.25 + resurfaced_bonus, 2)
         return round(200.0 + min(age, 365) * 0.5 + resurfaced_bonus, 2)
     if item.feed == "pending_approvals":
@@ -1812,6 +1825,9 @@ def _apply_prescreen_filter(
     except (ValueError, TypeError) as exc:
         logger.warning("chancellor prescreen returned unparseable output: %s", exc)
         return items
+    except Exception:  # a provider that fails is a filter that can't run: keep every item
+        logger.exception("chancellor prescreen failed; keeping every item")
+        return items
     keep_ids = parsed.get("keep_ids") if isinstance(parsed, Mapping) else None
     if not isinstance(keep_ids, list):
         return items
@@ -1862,7 +1878,7 @@ def _merge_llm_counsel(
                         id=opt_id,
                         label=str(ro["label"]),
                         tradeoffs=str(ro.get("tradeoffs") or ""),
-                        recommended=bool(ro.get("recommended", False)),
+                        recommended=ro.get("recommended") is True,  # bool("false") is True: only a real true counts
                         # Never accept model-supplied action strings: map known option ids to the card's deterministic actions.
                         action=allowed_actions[opt_id],
                     )
@@ -1988,8 +2004,12 @@ def build_digest(
 
     cards = [_default_card(it) for it in selected]
     if not dry_run and llm_complete is not None and active_items:
-        raw_counsel = llm_complete(counsel_model, counsel_prompt)
-        cards = _merge_llm_counsel(cards, raw_counsel)
+        try:
+            raw_counsel = llm_complete(counsel_model, counsel_prompt)
+        except Exception:  # a provider that fails leaves the deterministic cards, as a bad answer does
+            logger.exception("chancellor counsel failed; using the deterministic cards")
+        else:
+            cards = _merge_llm_counsel(cards, raw_counsel)
 
     return ChancellorDigest(
         generated_at=at.isoformat() if now is not None else utc_now_iso(),

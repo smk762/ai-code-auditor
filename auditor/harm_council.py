@@ -197,7 +197,10 @@ def parse(text: str) -> dict[str, Any] | None:
             raw = got.get("confidence")
             conf = None
             if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-                f_raw = float(raw)
+                try:
+                    f_raw = float(raw)
+                except OverflowError:  # an integer too large for a float is no confidence, as NaN is none
+                    f_raw = math.nan
                 if math.isfinite(f_raw):
                     conf = min(1.0, max(0.0, f_raw))
             return {"label": got["label"], "confidence": conf, "reason": str(got.get("reason") or "")[:REASON_LIMIT]}
@@ -337,13 +340,14 @@ def plan(output_dir: str | Path | None = None, *, only: str = "", limit: int = 0
     from auditor.spend_ledger import cost_usd
 
     answers, rows = load(output_dir), []
-    claimed = {str(p.get("url") or ""): trust_metrics.claimed_agents(p)
-               for p in trust_metrics.load_prs_cache(_out(output_dir)) or [] if isinstance(p, dict)}
+    claimed = {str(p["url"]): trust_metrics.claimed_agents(p)
+               for p in trust_metrics.load_prs_cache(_out(output_dir)) or []
+               if isinstance(p, dict) and p.get("url")}
     for c in harm_labels.candidates(output_dir):
         if only and c["id"] != only:
             continue
         ctx = harm_context.context(c, _out(output_dir), mirrors=mirrors, unread_as_none=True)
-        who = seats(c, _message(ctx), claimed=claimed.get(str(c.get("pr") or ""), ()))
+        who = seats(c, _message(ctx), claimed=claimed.get(str(c["pr"]), ()) if c.get("pr") else ())
         todo = [m for m in who["seats"] if m not in answers.get(c["id"], {})]
         if not todo:
             continue

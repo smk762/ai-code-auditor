@@ -1,17 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { PackDetail } from "./PackDetail";
+import { hashTarget, statusFormKey } from "./PackDetail";
 
 describe("pack detail hash navigation", () => {
   it("guards malformed URL hash decoding", () => {
-    const source = Function.prototype.toString.call(PackDetail);
-    expect(source).toContain("decodeURIComponent(rawHash)");
-    expect(source).toContain("catch");
+    expect(() => hashTarget("%E0%A4%A")).not.toThrow();
+    expect(hashTarget("%E0%A4%A")).toBe("%E0%A4%A");
   });
 });
 
 describe("a pack's status form", () => {
   it("is a new form when the pack changes", () => {
-    // The key is jsx's third argument. Without it a new pack reuses the previous form's note and status.
-    expect(Function.prototype.toString.call(PackDetail)).toMatch(/StatusForm,\s*\{[\s\S]*?\},\s*pack\.id/);
+    expect(statusFormKey("first-pack")).not.toBe(statusFormKey("second-pack"));
+    expect(statusFormKey("first-pack")).toBe("first-pack");
   });
 });
