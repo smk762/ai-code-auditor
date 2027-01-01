@@ -275,11 +275,7 @@ class GitHubRest:
                                 what="GitHub API response").decode("utf-8", errors="replace")
         if accept != "application/vnd.github+json":
             return raw
-        try:
-            return json.loads(raw) if raw.strip() else {}
-        # ValueError covers JSONDecodeError and UnicodeDecodeError; a deeply nested body raises RecursionError.
-        except (ValueError, RecursionError):
-            return {}
+        return json.loads(raw) if raw.strip() else {}
 
     def _repository(self, query: str, slug: str, **variables: Any) -> dict[str, Any]:
         """What GraphQL *query* answers under ``repository`` for *slug* ({} for nothing)."""
