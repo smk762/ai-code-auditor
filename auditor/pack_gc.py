@@ -95,6 +95,7 @@ packs, or of its wontfix packs, and more than ``HOLD_MIN``, is held unless ``for
 """
 from __future__ import annotations
 
+import ast
 import builtins
 import difflib
 import json
@@ -518,10 +519,22 @@ _DEF_RE = re.compile(r"^(\s*)(?:export\s+)?(?:default\s+)?(?:pub(?:\(\w+\))?\s+)
                      r"(?:def|class|function|fn|func|interface|type|struct|enum|const|let|var|impl)\s+(\w+)")
 
 
+def _python_ends(lines: list[str]) -> dict[int, int]:
+    """The last line of each ``def`` and ``class`` in *lines* by its first (1-based), or {} when they aren't Python."""
+    try:
+        tree = ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return {}
+    return {n.lineno: n.end_lineno or n.lineno for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)}
+
+
 def _name_spans(lines: list[str], names: set[str]) -> list[tuple[int, int, str]]:
     """Where each name is in *lines* (1-based, inclusive): every line it is on, and the whole body of a ``def`` /
-    ``class`` / ``function`` … it defines (to the next line indented no deeper that isn't a closing bracket)."""
+    ``class`` / ``function`` … it defines (to the next line indented no deeper that isn't a closing bracket, or
+    further where Python's parser says so: a string in the body can hold lines at the margin)."""
     spans: list[tuple[int, int, str]] = []
+    ends: dict[int, int] | None = None  # parsed only once a definition is found
     for i, ln in enumerate(lines):
         for name in names & set(re.findall(r"\w+", ln)):
             spans.append((i + 1, i + 1, name))
@@ -532,7 +545,8 @@ def _name_spans(lines: list[str], names: set[str]) -> list[tuple[int, int, str]]
                     if t.strip() and len(t) - len(t.lstrip()) <= indent and t.lstrip()[0] not in ")]}":
                         break
                     j += 1
-                spans.append((i + 1, j, name))
+                ends = _python_ends(lines) if ends is None else ends
+                spans.append((i + 1, max(j, ends.get(i + 1, 0)), name))
     return spans
 
 
