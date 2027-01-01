@@ -39,6 +39,7 @@ guard_seeds.yaml @smk762
 /auditor/merge_enforcement.py @smk762
 /auditor/check_runs.py @smk762
 /auditor/pre_merge_review.py @smk762
+/auditor/review_carry.py @smk762
 /auditor/diff_size.py @smk762
 /auditor/http_credential.py @smk762
 /auditor/http_open.py @smk762

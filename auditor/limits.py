@@ -136,6 +136,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "pack_loop.coassign_extra_pack_usd_pct": (Kind(True, 0, 200), 35),
     "pack_loop.blast_radius_hub_importers": (COUNT, 25),
     "validate.max_concurrent": (COUNT, 3),
+    # validations past that, each for a repo with none running (auditor/validate_slots.py)
+    "validate.repo_floor_slots": (COUNT0, 0),
     "validate.test_workers": (COUNT, 1),
     "validate.split_repos": (WORDS, ()),
     "validate.first_tests": (WORDS, ()),

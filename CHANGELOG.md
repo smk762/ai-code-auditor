@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   listed for the cleanup bots, which until now passed over every draft. 5 days later it says what it needs from a person. At
   most 10 a night (`nightly.stale_prs`; 0 turns it off). The bots' caps are unchanged: they take these last, and only in
   the first half of the day's budget.
+- **A validation slot for every repo:** when `validate.max_concurrent` validations run, one more still starts for a repo
+  that has none running, up to `validate.repo_floor_slots` (4 here, 0 by default). One repo's burst no longer keeps the
+  others waiting. Both limits now apply without an API restart.
 - **`validation-in-progress`:** while `validate_patch` runs on a PR that lacks evidence, the PR carries this blue label and is a
   draft. When the run ends its evidence labels are worked out again, it is made ready if it was ready before, and the label
   comes off. Its other labels stay. Off with `AI_AUDIT_VALIDATION_LABEL=0`.
@@ -174,6 +177,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A pre-merge review survives a merge of `dev`:** the `pre-merge review` status stays green on the new head when only
+  clean merges of `dev` came after the reviewed commit and the PR's own change is the same, and it names that commit.
+  Anything else still needs a new review (`auditor/review_carry.py`).
 - **The cleanup crew's three PR bots run every 15 minutes, not hourly:** a blocked agent PR waits less for its fix or
   review session. The 30 minutes between two sessions on one PR, the two sessions a pass and the $10 a day are
   unchanged. On the host: `scripts/install_overnight_timers.sh --cleanup-crew`.
@@ -226,8 +232,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   affected. At an unlisted plain-http address these stop: the merge refreshes `ai-audit merge-poll` and `merge-refresh`
   schedule and the calls of `ai-audit revalidate` (a token set), `ai-audit pack-loop` and `ai-audit compare run` (they
   refuse to start with a token set), a status webhook with a token (skipped), search and
-  repair with a `RAG_CHAT_API_KEY`, and an LLM endpoint on the LAN with an API key. This machine (`localhost`,
-  `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or, if you trust that network, list
+  repair with a `RAG_CHAT_API_KEY`, and an LLM or code embedding endpoint on the LAN with an API key. This machine
+  (`localhost`, `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or, if you trust that network, list
   its `host:port` (comma-separated) in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, in the suite file or `.env`. `merge-poll` now exits
   1 when it could send none of the merges it found for this reason; it keeps them, and the next poll after the fix
   sends them.
