@@ -232,7 +232,8 @@ def test_pack_brief_has_callers_section_in_an_untrusted_block(repo: Path) -> Non
     brief = pack.to_brief_md()
     section = brief.split("## Callers", 1)[1]
     fence = section.split("```", 2)
-    assert fence[0].strip() == "" and "untrusted" in fence[1]  # the section opens with the fence
+    assert len(fence) == 3, "the block is closed"
+    assert fence[0].strip() == "" and "untrusted" in fence[1].splitlines()[0]  # the section opens with the fence
     assert 'app.py:10: return resolve_target(" a ")' in fence[1]
     assert "tests/test_lib.py" in fence[1]
     assert "Callers of resolve_target: 1 (app.py); test files naming it: 1" in pack.to_compact_md()

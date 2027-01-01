@@ -192,6 +192,8 @@ sources. When `ARGUS_TALLY_URL` is unset or `off`, those views show `null` (neve
      `ARGUS_TALLY_TRUSTED_HOSTS`.
    - `ARGUS_TALLY_API_TOKEN=<token>` (for `POST /v1/sync` and `POST /v1/windows/readings`). It is not sent over plain
      `http://` to another host unless `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists that host.
+   - `ARGUS_PLAIN_HTTP_KEY_HOSTS=<tally host>:8410`, when the URL above is `http://` to another machine (add it to the
+     list if the variable is already set). Not needed for an `https://` URL.
 
 What the figures mean:
 
