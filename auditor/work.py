@@ -256,14 +256,22 @@ KIND_NOTES = {
 
 
 AUTH_HEADER = '-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN"'
+# Every write but the pack loop's: its sessions get their own model's token, so naming the model could only go wrong.
+WRITE_HEADERS = f'{AUTH_HEADER} -H "{agent_tokens.AGENT_HEADER}: <your listed agent id>"'
+
+NAMED = (f" {agent_tokens.AGENT_HEADER} says which model you are: the API refuses the write when the token is another "
+         "agent's, so send it with every write.")
 
 
-def api_note(base: str) -> str:
+def api_note(base: str, *, loop: bool = False) -> str:
     """Where the audit API is, whose token its writes take, and that the MCP tools do the same: the one statement every
-    hand-off (the work hand-off, ``clear_packs``) opens with."""
-    return (f"Audit API: {base}. Status changes, feedback and validate_patch need {AUTH_HEADER}: your own agent token, "
-            "AI_AUDIT_AGENT_TOKEN, from your environment (the pack loop sets it for its sessions; Claude Code sets it "
-            "from ~/.claude/settings.json). Never send AI_AUDIT_API_TOKEN: that shared token is for people and the CLI. "
+    hand-off (the work hand-off, ``clear_packs``) opens with. *loop*: for a pack-loop session, which holds its own
+    model's token already."""
+    return (f"Audit API: {base}. Status changes, feedback and validate_patch need "
+            f"{AUTH_HEADER if loop else WRITE_HEADERS}: your own agent token, AI_AUDIT_AGENT_TOKEN (the pack loop sets it "
+            "for its sessions; anywhere else load it as below, since one already set may be another model's)."
+            + ("" if loop else NAMED) +
+            " Never send AI_AUDIT_API_TOKEN: that shared token is for people and the CLI. "
             + agent_tokens.SUITE_TOKEN_STEP + " If this API is connected as the ai-audit MCP server, its "
             "tools (pack_brief, pack_set_status, validate_patch, pack_feedback, pr_summary) do the same as the curl "
             "commands below.")
@@ -292,12 +300,23 @@ GROUPING = (
     "pr-summary with all its packs.",
 )
 
+LOOP_COASSIGN_GROUPING = (
+    "Co-assigned bundle rules (these packs share a blast radius on this single worktree branch):",
+    ("- Validate all packs you fixed together in one validate_patch call with \"pack_ids\": [\"<id>\", ...], naming each "
+     "pack's repro test in \"pack_tests\"."),
+    ("- Unproven-pack quarantine: include in pr-summary (?packs=...) and commit Pack: trailers ONLY the pack ids that "
+     "validate_patch resolved with evidence on your final diff. If any co-assigned pack is wrong, blocked, or could not "
+     "be proven, revert any partial edit specific to it, record feedback if appropriate, set that pack back to \"open\" "
+     "(or \"wontfix\" if wrong), re-validate the remaining diff if changed, and open the PR carrying ONLY the resolved "
+     "packs so an unproven passenger never taints the PR's merge trust."),
+)
 
-def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
+
+def pack_steps(base: str, repo: str, *, loop: bool = False, multi: bool = False) -> list[str]:
     """The steps from claiming one pack to its PR, unnumbered: the one copy every hand-off numbers into its list (the
     work hand-off after reading the brief, ``clear_packs`` after asking for the next pack). *loop* (the pack loop, one
     pack a session) ends at the open PR and leaves out :data:`SEVERAL_PACKS`."""
-    auth = AUTH_HEADER
+    auth = AUTH_HEADER if loop else WRITE_HEADERS
     return [
         f"Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
         + ("-d '{\"status\":\"claimed\",\"take_reserved\":true}'. A 409 means another agent holds it: skip that pack. "
@@ -318,7 +337,7 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         "\"root_example\" and \"copied_from\": \"<path>:<line>\" of the original, so the root gets fixed, not each copy.",
         f"Validate: POST {base}/audit/validate_patch "
         "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. Name your test with \"pack_tests\": {\"<id>\": [\"tests/test_x.py::test_y\"]} when its "
-        "file isn't named for the cited module. " + ("" if loop else SEVERAL_PACKS) + "A pass with evidence "
+        "file isn't named for the cited module. " + ("" if (loop and not multi) else SEVERAL_PACKS) + "A pass with evidence "
         "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: sleep for "
         "its Retry-After header's seconds, then resend, never sooner. If it times out or can't run the tests, don't retry: open the PR as a draft; registering it labels it "
         "needs-evidence (house rules §2) and a nightly pass re-validates it.",
@@ -395,15 +414,17 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         f"Work {'this pack' if n == 1 else f'these {n} packs'} from the ai-code-auditor in {repo}. "
         f"{'It has' if n == 1 else 'Each has'} a brief with the code, what to change and what proves it done.",
         "",
-        api_note(base),
-        f"Work on a branch cut from origin/dev of {repo}{'' if n == 1 else ', one per PR'}.",
+        api_note(base, loop=loop),
+        f"Work on a branch cut from origin/dev of {repo}{'' if (n == 1 or loop) else ', one per PR'}.",
         "",
         "For each pack:",
         f"1. Read the brief: curl -s {base}/audit/packs/<id>/brief",
-        *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop), start=2)],
+        *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop, multi=n > 1), start=2)],
     ]
-    if n > 1 and not loop:  # the loop's session works one pack
+    if n > 1 and not loop:
         lines += ["", *GROUPING]
+    elif n > 1 and loop:
+        lines += ["", *LOOP_COASSIGN_GROUPING]
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:
         lines += ["", "By kind:", *[f"- {t}" for t in notes]]

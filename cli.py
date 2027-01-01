@@ -236,7 +236,7 @@ def _build_parser() -> argparse.ArgumentParser:
                             help="Push even where trust-gated autonomy (#61) keeps the pack's scope at `report`; "
                                  "the reason is logged")
     repair_cmd.add_argument("--agent", default=os.getenv("AI_AUDIT_AGENT", ""), metavar="TOOL[:MODEL]",
-                            help="Who is making the fix, for the autonomy gate (#61), e.g. antigravity:gemini-3.1-pro "
+                            help="Who is making the fix, for the autonomy gate (#61), e.g. antigravity:gemini-4-neon "
                                  "(default $AI_AUDIT_AGENT; none answers for the never-promoted `unknown` scope)")
     repair_cmd.add_argument("--base-branch", default="", help="Base branch for the repair branch (default: repo default)")
     repair_cmd.add_argument("--remote", default="origin", help="Remote name for push (default: origin)")
@@ -1801,6 +1801,8 @@ def _work_packs(args, out: str) -> str:
     from auditor.agent_tokens import job_token
 
     api = pack_loop.Api(base, job_token())  # the loop's own calls: the host jobs' token (#310), never a session's
+    if not args.dry_run and (why := api.refused()):  # --ci-only too: its sessions send their agent token there
+        raise SystemExit(f"pack-loop: AI_AUDIT_PUBLIC_BASE_URL: {why}")
     binary = args.claude or pack_loop.default_binary()
     if not args.dry_run:
         try:
@@ -2812,13 +2814,16 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
     base = public_base_url()
     if not base:
         sys.exit("ai-audit compare run: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
+    api = pack_loop.Api(base, agent_tokens.job_token())
+    if why := api.refused():
+        sys.exit(f"ai-audit compare run: AI_AUDIT_PUBLIC_BASE_URL: {why}")
     binary = pack_loop.default_binary()
     try:
         print(f"Claude Code: {pack_loop.preflight(binary)}")
     except RuntimeError as exc:
         sys.exit(str(exc))
     got = comparison_sample.run(out, c.name, budget_usd=args.budget_usd, deadline=deadline,
-                                api=pack_loop.Api(base, agent_tokens.job_token()), binary=binary)
+                                api=api, binary=binary)
     print(json.dumps(got, indent=2, default=str) if args.json else comparison_sample.render_plan(got))
     if got.get("sessions"):
         print(f"comparisons: {comparison_report.refresh_quietly(out)}", file=sys.stderr)

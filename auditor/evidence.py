@@ -222,12 +222,16 @@ def repro_test_sources(tree: Path, repro_ids: list[str], changed_tests: list[str
         try:
             if not p.resolve().is_relative_to(root) or not p.is_file():
                 continue
-            raw = p.read_bytes()
+            with p.open("rb") as fh:  # in pieces: the patch chose the file's size
+                head = fh.read(SOURCE_FILE_BYTES + 1)
+                digest = hashlib.sha256(head)
+                while chunk := fh.read(1 << 20):
+                    digest.update(chunk)
         except (OSError, RuntimeError, ValueError):  # RuntimeError: a symlink loop (3.12-); ValueError: a NUL byte
             continue
-        out.append({"path": f, "sha256": hashlib.sha256(raw).hexdigest(), "repro": f in repro_files,
-                    "source": raw[:SOURCE_FILE_BYTES].decode("utf-8", errors="replace"),
-                    "truncated": len(raw) > SOURCE_FILE_BYTES})
+        out.append({"path": f, "sha256": digest.hexdigest(), "repro": f in repro_files,
+                    "source": head[:SOURCE_FILE_BYTES].decode("utf-8", errors="replace"),
+                    "truncated": len(head) > SOURCE_FILE_BYTES})
     return out
 
 
@@ -412,7 +416,7 @@ def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[
                 qual = prefix + sub.name
                 if qual == owner or (owner == last and sub.name == last):
                     a = sub.args
-                    takes = a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}
+                    takes = a.kwarg is not None or name in {p.arg for p in [*a.args, *a.kwonlyargs]}
                     out[rel, qual] = out.get((rel, qual), False) or takes
                 visit(rel, sub, f"{qual}.<locals>.")
             elif isinstance(sub, ast.ClassDef):

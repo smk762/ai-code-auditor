@@ -35,6 +35,22 @@ def test_waits_split_at_the_first_build_that_carried_the_pr(tmp_path):
     assert summary["approval_to_landed"]["median"] == 30.0
 
 
+def test_first_build_orders_by_parsed_time_not_raw_string():
+    rows = [
+        # 10:15 UTC expressed with a +02:00 offset sorts lexicographically after 10:20 UTC,
+        # but chronologically comes 5 minutes earlier.
+        {"event": "built", "batch": "b1", "at": "2026-12-30T12:15:00+02:00", "prs": [1], "part": False},
+        {"event": "built", "batch": "b2", "at": "2026-12-30T10:20:00+00:00", "prs": [1], "part": False},
+        {"event": "batch_landed", "batch": "b2", "at": "2026-12-30T10:30:00+00:00", "landed": [1], "prs": [1]},
+        {"event": "landed", "pr": 1, "batch": "b2", "at": "2026-12-30T10:30:00+00:00",
+         "approved_at": "2026-12-30T10:00:00Z", "minutes": 30.0},
+    ]
+    built, _ends, landed_rows = metrics.build_index(rows)
+    _summary, per_pr = metrics.waits_summary(built, landed_rows)
+    assert per_pr[0]["approval_to_first_build"] == 15.0
+    assert per_pr[0]["first_build_to_landed"] == 15.0
+
+
 def test_waits_clamp_first_build_within_tolerance_to_approval():
     rows = [
         {"event": "built", "batch": "b1", "at": "2026-12-30T09:59:30+00:00", "prs": [1], "part": False},

@@ -41,3 +41,12 @@ def test_semgrep_errors_in_the_payload_are_logged_and_results_kept(
         found = static_tools._run_semgrep("r", ["/x"])
     assert [f.title for f in found] == ["rule"]
     assert any("1 error(s)" in r.getMessage() and "b.py" in r.getMessage() for r in caplog.records)
+
+
+def test_an_infinite_line_number_costs_that_line_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """json.loads accepts Infinity, and int() of it raises OverflowError."""
+    rows = [{"check_id": "odd", "path": "a.py", "start": {"line": float("inf")}, "extra": {}},
+            {"check_id": "rule", "path": "b.py", "start": {"line": 2}, "extra": {}}]
+    _semgrep(monkeypatch, 0, json.dumps({"results": rows}))
+    found = [f for f in static_tools.run_static_checks("r", "/x") if f.title in ("odd", "rule")]
+    assert {(f.title, f.line) for f in found} == {("odd", 0), ("rule", 2)}

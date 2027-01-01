@@ -141,6 +141,16 @@ def test_eligible_needs_public_and_opted_in(monkeypatch):
     assert model_taste.eligible(list(vis), visibility=vis.get) == ["pub"]
 
 
+def test_a_replays_files_include_names_with_spaces_and_quoted_ones(env, mirror, tmp_path):
+    # pack-ai-code-auditor-b8387952d9
+    case = model_taste.cases(["r"], env)[0]
+    router = Router([_call("write_file", path="page count.py", content="x = 1\n")],
+                    [_call("write_file", path="caf\u00e9.py", content="x = 1\n")],
+                    [_call("validate", summary="two files")])
+    res = model_taste.replay(case, MODEL, output_dir=tmp_path / "out", mirror=env, post=router)
+    assert res["files"]["model"] == ["caf\u00e9.py", "page count.py"] and res["files"]["fix"] == ["m.py"]
+
+
 def test_replay_works_the_case_and_sends_only_the_chat(env, mirror, tmp_path):
     case = model_taste.cases(["r"], env)[0]
     router = Router([_call("read_file", path="m.py")],
