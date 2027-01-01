@@ -541,3 +541,10 @@ def test_the_watchdog_reports_an_agent_working_on_the_shared_token() -> None:
     assert (c.name, c.status, c.alert_key) == ("tokens:shared", "warn", "shared:2026-12-10")
     assert "3 write request(s)" in c.detail and "claude-code, cursor:grok-4.7, mcp" in c.detail
     assert [x.status for x in watchdog.check_tokens(rows=[], actions=fine, now=now.timestamp())] == ["ok"]
+
+
+def test_a_short_lived_token_is_replaced_by_one_as_short_lived() -> None:
+    now = datetime.now(UTC)
+    old = agent_tokens.add(OPUS, "work", expires_days=2 / 24, now=now)
+    _, new = agent_tokens.rotate(agent_tokens.digest(old)[:12], now=now)
+    assert datetime.fromisoformat(new["expires"]) - now < timedelta(hours=2, minutes=1)

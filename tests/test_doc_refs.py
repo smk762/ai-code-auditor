@@ -76,6 +76,14 @@ def test_a_reference_resolves_until_what_it_names_is_gone(doc: str, loss: dict, 
     assert got["dead"][0]["doc"] == "AGENTS.md" and got["dead"][0]["line"] >= 1
 
 
+@pytest.mark.parametrize("aside", ["(see auditor/work.py.)", "(see auditor/work.py).", "(in auditor/wiki/;)",
+                                   "(from work.handoff().)"])
+def test_the_punctuation_that_closes_an_aside_is_not_part_of_the_reference(aside: str) -> None:
+    """A full stop before the bracket was kept: ``auditor/work.py.`` names no file, so a live path was called dead."""
+    got = _assess(f"```sh\n# {aside}\n```\n")
+    assert got["judged"] == 1 and got["dead"] == [], got
+
+
 NOT_JUDGED = [
     "Branch from `origin/dev`, never `main`.",
     "The repo is `smk762/argus-realms`; it answers `application/json`.",
@@ -591,3 +599,14 @@ def test_a_link_resolves_only_against_its_own_base(monkeypatch) -> None:
     got = dr.assess(DictTree({**REPO, **files, "docs/AGENTS.md": "links\n"}), "demo", Mirrors())
     assert got["unread"] == [] and got["judged"] == 3
     assert [r["text"] for r in got["dead"]] == ["/guide.md"]
+
+
+def test_punctuation_after_a_closing_quote_leaves_the_path_whole() -> None:
+    text = "```bash\ncat \"auditor/work.py\", 'auditor/evidence.py'.\n```\n"
+    assert {r.text for r in dr.extract("README.md", text)} == {"auditor/work.py", "auditor/evidence.py"}
+
+
+def test_a_word_that_is_also_an_extension_is_no_file_name() -> None:
+    """``auditor/json`` may be a branch or two choices: only a name with an extension claims to be a file."""
+    got = _assess("The branch is `auditor/json`.")
+    assert got["dead"] == [] and got["judged"] == 0, got

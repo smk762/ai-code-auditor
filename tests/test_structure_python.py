@@ -99,8 +99,9 @@ def _pinned_tarball(text: str, step: str) -> bool:
     fetched, tarball = fetches[0]
     checks = [i for i, c in enumerate(commands) if c in {
         f'echo "{digest}  {tarball}" | sha256sum -c -' for digest in (sha[1], "${SCAN_PYTHON_SHA256}")}]
-    unpacks = [i for i, c in enumerate(commands) if c.startswith("tar ") and tarball in c.split()]
-    if not (checks and unpacks and checks[0] == fetched + 1 < unpacks[0]):
+    unpacks = [i for i, c in enumerate(commands) if re.match(rf"tar -xz?f {re.escape(tarball)}( |$)", c)]
+    read = [i for i, c in enumerate(commands) if c.startswith("tar ") and tarball in c.split()]  # by any flags
+    if not (checks and unpacks and checks[0] == fetched + 1 < min(read)):
         return False
     if any(re.search(r"[&|`]|\$\(", c) for i, c in enumerate(commands) if i not in checks):
         return False
@@ -135,7 +136,10 @@ _UNPACK = "tar -xzf /tmp/scan-python.tar.gz -C /opt/scan-python --strip-componen
 
 @pytest.mark.parametrize(("old", "new"), [
     (f"&& {_CHECK}", f"&& {_UNPACK} && {_CHECK}"),  # unpacked first, checked later
+    (f"&& {_CHECK}", f"&& tar -xvzf /tmp/scan-python.tar.gz && {_CHECK}"),  # the same, by other flags
     (f"&& {_UNPACK}", "&& true"),  # nothing unpacks it
+    (f"&& {_UNPACK}", "&& tar -tzf /tmp/scan-python.tar.gz"),  # only listed
+    (f"&& {_UNPACK}", "&& tar -xzf /tmp/other.tar.gz /tmp/scan-python.tar.gz"),  # another archive is unpacked
     (f"&& {_CHECK}", f"&& {_CHECK} || true"),  # a failed check doesn't stop the step
     (f"&& {_CHECK}", f"; {_CHECK} ;"),
     (f"&& {_CHECK}", f"&& {_CHECK} && curl -o /tmp/scan-python.tar.gz https://example.invalid/x"),  # replaced

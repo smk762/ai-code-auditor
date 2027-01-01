@@ -2175,6 +2175,8 @@ def finding_from_violation(violation: RuleViolation) -> Finding:
         # Only a repo-relative path names a file in the repo: joined onto its root, "/etc/x.py" would replace
         # the root and "../x.py" leave it.
         file_path, line = "", 0
+    if repo.startswith("/") or {".", ".."} & set(repo.split("/")):  # joined onto the mirrors root in the same way
+        repo, file_path, line = "unknown", "", 0
 
     title = vp if len(vp) <= 120 else f"{violation.rule_name}: {vp[:100]}"
     return Finding(
