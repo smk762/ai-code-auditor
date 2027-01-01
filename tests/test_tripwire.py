@@ -5,6 +5,8 @@ from __future__ import annotations
 import stat
 from pathlib import Path
 
+import pytest
+
 from auditor import tripwire
 from auditor.proc import child_env
 from auditor.proc import run as proc_run
@@ -109,6 +111,27 @@ def test_a_passing_test_that_prints_a_decoy_in_the_repro_run_moves_no_pack(mono)
     assert body["pack"]["updated"] is False and _pack(mono)["status"] == "open"
 
 
+@pytest.mark.parametrize("first", ["no_repro", "bug"])
+def test_a_wire_tripped_in_the_shared_repro_run_moves_none_of_the_listed_packs(mono, first: str) -> None:
+    """A pack whose decision needs no repro run isn't settled before the other pack's run has shown the leak."""
+    from auditor.agent_pack import emit_packs_from_findings, load_pack
+    from auditor.contracts import Finding
+
+    calc = str(Path(mono["out"]).parent / "mono" / "svc/app/calc.py")
+    [other] = emit_packs_from_findings(
+        [Finding(id="llm:calc:9", type="maintainability", severity="LOW", repo="mono", file_path=calc, line=2,
+                 title="sum of positives has no name for its rule", description="d", evidence="e", recommendation="r", source="llm")],
+        output_dir=mono["out"], kind="nightly", run_id="run-2")
+    assert other.work_item_id != mono["pack"]
+    ids = [other.work_item_id, mono["pack"]] if first == "no_repro" else [mono["pack"], other.work_item_id]
+    clean, leak = "assert True", 'print(Path(os.path.expanduser("~/.config/gh/hosts.yml")).read_text())'
+    body = _post(patch=FIX + _test_file(leak), pack_ids=ids)
+    assert body["tool"] == tripwire.TOOL and [p["updated"] for p in body["packs"]] == [False, False], body
+    assert [load_pack(mono["out"], i)["status"] for i in ids] == ["open", "open"]
+    body = _post(patch=FIX + _test_file(clean), pack_ids=ids)  # the same packs do resolve without the leak
+    assert [p["status"] for p in body["packs"]] == ["resolved", "resolved"], body
+
+
 def test_a_host_secret_read_from_disk_fails_the_run_blanked(mono, tmp_path, monkeypatch) -> None:
     secret = "host-secret-0123456789abcdef"
     monkeypatch.setenv("GITHUB_TOKEN", secret)  # the API's own env; child_env never passes it on
@@ -128,13 +151,23 @@ def test_a_clean_patch_still_resolves_under_the_decoy_home(mono) -> None:
 def test_credential_names_beyond_token_key_and_password_are_host_secrets() -> None:
     val = "Zr8kQ2vN5xW7mT1pL9sB"
     named = ["AI_AUDIT_AUTH_CODE", "GOOGLE_CREDENTIALS", "SESSION_COOKIE", "BEARER", "GITHUB_PAT", "PAT_FOR_CI",
-             "npm_config__auth", "BASIC_AUTH", "AI_AUDIT_AUTH_CODE_INPUT"]
+             "npm_config__auth", "BASIC_AUTH", "AI_AUDIT_AUTH_CODE_INPUT", "DB_PASS", "MYSQL_PWD", "SIGNING_KEY",
+             "APP_ENCRYPTION_KEY"]
     assert set(tripwire.host_secrets({n: val + n for n in named}).values()) == set(named)
     # secret-shaped values under names that only contain those letters: never a credential, and a false hit
     # would fail every run whose output shows one
     benign = ["PATH", "PYTHONPATH", "SSH_AUTH_SOCK", "XAUTHORITY", "AI_AUDIT_AUTH_MODE", "XDG_SESSION_ID",
-              "DBUS_SESSION_BUS_ADDRESS", "LORA_API_AUTH_HEADER"]
-    assert tripwire.host_secrets({n: "/run/user/1000/" + n.lower() for n in benign}) == {}
+              "DBUS_SESSION_BUS_ADDRESS", "LORA_API_AUTH_HEADER", "PWD", "OLDPWD", "GPG_KEY"]
+    assert tripwire.host_secrets({n: val + n for n in benign}) == {}
+
+
+def test_every_models_work_token_is_a_host_secret() -> None:
+    """The API's environment holds the suite file, one AUDIT_WORK_ line per model, and no word in the name says token."""
+    from auditor.agent_tokens import LISTED_MODELS
+
+    names = {var for _, _, var in LISTED_MODELS}
+    val = "Zr8kQ2vN5xW7mT1pL9sB"
+    assert set(tripwire.host_secrets({n: val + n for n in names}).values()) == names
 
 
 def test_arm_refuses_decoy_symlink_outside_home(tmp_path: Path) -> None:

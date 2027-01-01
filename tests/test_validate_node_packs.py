@@ -224,9 +224,9 @@ def test_the_new_errors_header_survives_a_full_length_output(tmp_path: Path, mon
     full = "x" * validate_node._OUTPUT_LIMIT
     res = ValidationResult(passed=False, tool=validate_node.TOOL, duration_ms=1, errors=["lint"], raw_output=full)
     base = ValidationResult(passed=False, tool=validate_node.TOOL, duration_ms=1, errors=["lint"], raw_output="b")
-    monkeypatch.setattr(validate_node, "_run_on_base", lambda *a: (tmp_path, base))
+    monkeypatch.setattr(validate_node, "_run_on_base", lambda *a: (tmp_path, tmp_path, base))
     monkeypatch.setattr(validate_node, "error_ids",
-                        lambda _s, out, _r: Counter({"a.ts TS2322": 1} if out == full else {}))
+                        lambda _s, out, *_: Counter({"a.ts TS2322": 1} if out == full else {}))
     got = validate_node._against_base("lint", ["npm", "run", "lint"], tmp_path, tmp_path, lambda: tmp_path,
                                       tmp_path, 30, res, ".", [])
     assert got.raw_output.startswith("new lint errors from this patch: a.ts TS2322\n")

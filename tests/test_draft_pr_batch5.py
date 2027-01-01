@@ -35,6 +35,13 @@ def test_worker_summary_gets_the_same_redaction_as_the_finding(monkeypatch: pyte
     assert "/home/someone" not in body and "10.9.8.7" not in body
 
 
+def test_no_mention_in_the_worker_summary_notifies_anyone() -> None:
+    summary = "Reported by @someone, see @some-org/some-team"
+    body = _body({"title": "t"}, summary)
+    assert not re.search(r"@\w", body.split("### Finding")[0])
+    assert summary in body.replace("\u200b", "")  # still readable
+
+
 def test_host_paths_in_free_text_and_nested_fields_are_made_relative() -> None:
     finding = {
         "title": f"Traversal in {ROOT}/app/up.py",
@@ -108,6 +115,16 @@ def test_the_workers_other_findings_are_listed() -> None:
     section = body.split("### Other findings in this pass (no PR)\n")[1]
     assert "- [LOW] `.github/workflows/ci.yml:18` `Actions pinned to mutable tags @" in section
     assert "@everyone" not in section and "and 2 more" in section and ROOT not in body
+
+
+@pytest.mark.parametrize("said, shown", [
+    ("high", "HIGH"), (" Medium ", "MEDIUM"), ("INFO", "INFO"), (None, "?"), (3, "?"), ("a](//x.io)", "?"), ("`LOW", "?")])
+def test_another_findings_severity_is_a_known_one_or_a_question_mark(said: object, shown: str) -> None:
+    # pack-ai-code-auditor-8bc94dd0dd: it stands in the list as plain text, so only our own words may
+    from conductor.draft_pr import finding_to_pr_body
+
+    body = finding_to_pr_body({"title": "t"}, "s", repo_path=ROOT, others=[{"title": "n", "severity": said}])
+    assert body.split("### Other findings in this pass (no PR)\n")[1].startswith(f"- [{shown}] `n`\n")
 
 
 def test_titles_are_cut_at_a_word() -> None:

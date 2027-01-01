@@ -42,6 +42,7 @@ hold is a failure; one by anyone but the identity and the owner, or one whose me
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -105,10 +106,10 @@ class GitHubReadHub:
                 raw = read_response(exc, MAX_GITHUB_RESPONSE_BYTES, deadline=30,
                                     what="GitHub enforcement error").decode("utf-8", errors="replace")
                 body = json.loads(raw) if raw.strip() else {}
-            except (OSError, ValueError, urllib.error.URLError):
+            except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
                 body = {}
             return exc.code, body if isinstance(body, dict) else {}
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
             logger.info("merge enforcement: GET %s failed: %s", path, type(exc).__name__)
             return 0, {}
 
@@ -453,8 +454,10 @@ def app_bypass(row: dict[str, Any], app_id: int | None, app_slug: str) -> bool |
     if (ruleset_layer and not in_rulesets) or (classic_layer and not in_classic):
         return False
     if in_rulesets or in_classic:
-        # a restricting layer that couldn't be judged may still omit it: unknown, not a bypass
-        if (ruleset_restricts and not ruleset_layer) or (classic_restricts and not classic_layer):
+        # a restricting layer that couldn't be judged may still omit it: unknown, not a bypass. Rules that weren't
+        # read say nothing of whether a ruleset restricts dev, so they are such a layer too.
+        if (not row.get("rulesets_read") or (ruleset_restricts and not ruleset_layer)
+                or (classic_restricts and not classic_layer)):
             return None
         return True
     if not row.get("rulesets_read") or app_id is None:

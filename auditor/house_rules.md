@@ -293,8 +293,8 @@ don't show (with the REST call in §3). Never add a label that isn't listed, and
 `hold-lifted`, `human-only` or a `touches-*` label: a person controls overrides. To **lift a hold** so the server
 won't re-add `needs-human` or `touches-*` on the next sweep, a person removes those labels and adds `hold-lifted`.
 To **take a PR away from agents** (including a sensitive PR that already carries `needs-human` + `touches-*`), a
-person adds `human-only`. Agents never add or remove `hold-lifted`. The server removes the evidence labels itself
-once evidence on the head proves the fix.
+person adds `human-only`. Agents never add or remove `hold-lifted` or `approved-to-land`: both are a person's word.
+The server removes the evidence labels itself once evidence on the head proves the fix.
 
 Each primary label comes with at least one label that says why.
 
@@ -318,6 +318,7 @@ Each primary label comes with at least one label that says why.
 | `conflict-in-progress` | A session is working the PR's conflict now; it is a draft until the session ends |
 | `ci-fix-in-progress` | A session is working the PR's red CI now; it is a draft until the session ends |
 | `review-in-progress` | A session is reviewing the PR now; it is a draft until the session ends |
+| `validation-in-progress` | `validate_patch` is running on the PR's fix now; it is a draft until the run ends, then ready again if it was before |
 | `blocked-by-dev` | Red CI from outside this PR: `dev` needs the fix first, then `dev` is merged in here |
 | `waiting-for-pr` | Waits for the PR named in the description (`Waiting for #12`); comes back by itself once that one merges |
 | `needs-evidence` | No `validate_patch` evidence on this head yet: the flag gardener agents look for |

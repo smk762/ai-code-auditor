@@ -279,11 +279,11 @@ def check_lanes(*, ledger_path: str | Path | None = None, now: float | None = No
         return [Check("lanes", "fail", f"spend ledger {db} unreadable: {exc}", "Check the file and its mount", unread=True)]
     stamps: dict[str, list[float]] = {}
     for lane, ts in rows:
-        stamps.setdefault(lane, []).append(ts)
+        if lane not in ignore:
+            stamps.setdefault(lane, []).append(ts)
     recent = sum(1 for ts in stamps.values() if max(ts) >= now - 7 * DAY)
     out: list[Check] = []
-    for q in _gone_quiet({k: v for k, v in stamps.items() if k not in ignore}, now, quiet_s=quiet_s,
-                         active_days=active_days, max_s=max_s):
+    for q in _gone_quiet(stamps, now, quiet_s=quiet_s, active_days=active_days, max_s=max_s):
         if q.expired:
             out.append(Check(f"lanes:{q.key}", "ok", f"quiet since {q.since}, over the watch window: no longer "
                              "watched until it spends again"))
@@ -411,7 +411,8 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
 
     margin = limits.number("watchdog.cap_margin_pct")
     caps = {"anthropic": limits.usd("spend.total_usd"), **limits.provider_caps()}
-    days_left = max(0, (reset - today).days)
+    # What today has spent is in the month already, so only the rest of today is still to burn, not a whole day.
+    days_left = max(0.0, (datetime(reset.year, reset.month, reset.day).timestamp() - now) / DAY)
     for acc, cap in caps.items():
         spent, per_day = month.get(acc, 0.0), burn.get(acc, 0.0) / provider_credit.BURN_DAYS
         key = "spend.total_usd" if acc == "anthropic" else f"spend.providers.{acc}_usd"
