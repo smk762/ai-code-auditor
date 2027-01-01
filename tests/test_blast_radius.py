@@ -116,6 +116,65 @@ def test_blast_radius_reads_mirror_without_writing_and_dampens_hubs(tmp_path: Pa
     assert _git(mirror, "status", "--porcelain") == before_status == ""
 
 
+def _make_src_collision_mirror(tmp_path: Path) -> Path:
+    """Mirror whose ``src/`` layout claims the name ``alpha`` twice: ``src/alpha.py`` and ``src/alpha/__init__.py``."""
+    upstream = tmp_path / "upstream-src"
+    (upstream / "src" / "alpha").mkdir(parents=True)
+    _git(upstream, "init", "-q", "-b", "dev")
+    (upstream / "src" / "alpha.py").write_text(
+        "import beta\n\ndef alpha_fn() -> int:\n    return beta.BETA\n",
+        encoding="utf-8",
+    )
+    (upstream / "src" / "alpha" / "__init__.py").write_text(
+        "import gamma\n\ndef alpha_pkg() -> int:\n    return gamma.GAMMA\n",
+        encoding="utf-8",
+    )
+    (upstream / "src" / "beta.py").write_text("BETA = 1\n", encoding="utf-8")
+    (upstream / "src" / "gamma.py").write_text("GAMMA = 2\n", encoding="utf-8")
+    (upstream / "src" / "user.py").write_text(
+        "import alpha\n\ndef use() -> int:\n    return alpha.alpha_fn()\n",
+        encoding="utf-8",
+    )
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-q", "-m", "src collision")
+    mirror = tmp_path / "mirror-src"
+    subprocess.run(["git", "clone", "-q", str(upstream), str(mirror)], check=True, capture_output=True)
+    _git(mirror, "fetch", "--all", "--prune")
+    return mirror
+
+
+def test_src_fallback_module_map_does_not_depend_on_input_order(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-14c744328a: the src/ fallback registrations used setdefault while iterating
+    # py_files in frozenset order (PYTHONHASHSEED-dependent), so a name claimed by both src/alpha.py and
+    # src/alpha/__init__.py resolved to whichever git listed first and blast radius changed run to run.
+    import os
+    import sys
+
+    mirror = _make_src_collision_mirror(tmp_path)
+    out = tmp_path / "out-src"
+    out.mkdir()
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from auditor import blast_radius\n"
+        "tracker = blast_radius.BlastRadiusTracker(Path(sys.argv[1]), mirror_dirs={'demo': Path(sys.argv[2])})\n"
+        "br = tracker.for_pack('demo', 'src/alpha.py')\n"
+        "print(','.join(sorted(br.non_hub_neighbors)))\n"
+    )
+    seen: set[str] = set()
+    for seed in range(8):
+        r = subprocess.run(
+            [sys.executable, "-c", code, str(out), str(mirror)],
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env={**os.environ, "PYTHONHASHSEED": str(seed)},
+        )
+        seen.add(r.stdout.strip())
+    assert seen == {"src/beta.py,src/user.py"}, seen
+
+
 def test_open_pr_horizon_defers_overlapping_picks_and_ignores_merged_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
