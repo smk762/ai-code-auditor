@@ -200,7 +200,12 @@ from auditor.api_models.handoff import HandoffMany, HandoffPart
 from auditor.api_models.labelling import (
     SavedGoldLabel, SavedHarmLabel, SavedIntroducedLabel, SavedPackLabel, SavedPairLabel, SavedRelabel)
 from auditor.api_models.packs import StatusSaved
-from auditor.api_models.review import PrReport
+from auditor.api_models.review import (
+    LandingHoldAnswer,
+    LandingSubmissionsReport,
+    LandingSubmissionView,
+    PrReport,
+)
 from auditor.api_models.search import SearchAnswer
 from auditor.api_models.spend import Account
 from auditor.api_models.structure import CycleDecided, DecisionStatus, DecisionWithdrawn, ExtractionDecided
@@ -211,7 +216,9 @@ from auditor.agent_pack import (
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.locks import release_lock
+from auditor.merge_grants import MAX_DAYS
 from auditor.proc import release, stop
+from auditor.risk import Tier
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG, person
 from auditor.routes import agents as agents_routes
@@ -245,8 +252,12 @@ UI_ROUTERS = (runs_routes.router, labelling_routes.router, trust_routes.router, 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Queue again the pre-merge audits the last stop cut (#1871). Best effort: the API starts whatever the log holds."""
-    from auditor import pr_audit
+    from auditor import pr_audit, validation_progress
 
+    try:
+        validation_progress.forget_runs(_output_dir())
+    except Exception:
+        logger.warning("the validations the last stop cut still count as running", exc_info=True)
     try:
         if again := pr_audit.resume(_output_dir()):
             logger.info("pre-merge audits queued again after a restart: %s", ", ".join(f"{r}#{n}" for r, n in again))
@@ -533,6 +544,7 @@ PERSON_ROUTES = frozenset({
     ("POST", "/audit/autonomy/tag-grants/{grant_id}/revoke"),
     ("POST", "/audit/chancellor/defer"),
     ("POST", "/audit/chancellor/reject"),
+    ("POST", "/audit/landing/hold"),
 })
 app.router.routes.extend(governance_surfaces.build_router(person_auth=_require_person_auth).routes)
 
@@ -1838,7 +1850,8 @@ class _TokenIssue(BaseModel):
 
 
 class _TokenRevoke(BaseModel):
-    sha_prefix: str = Field(default="", max_length=64)
+    sha_prefix: str = Field(default="", max_length=64, pattern=r"^(.{8,})?$",
+                            description="8 characters or more of a token's sha256; empty: not a filter")
     agent: str = Field(default="", max_length=100)
     label: str = Field(default="", max_length=64)
 
@@ -3435,16 +3448,19 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     timeout_s = max(10, min(request.timeout_s or test_timeout_s(), test_timeout_s()))
     patch_applied = False
     patch_error = ""
-    from auditor import merge_trust, netns, readiness_shown, tripwire
+    from auditor import merge_trust, netns, readiness_shown, tripwire, validation_progress
 
     tmp_root: Path | None = None
     net_scope = None
     wire_token = None
     python_token = None
+    shown_run = ""
     try:
         tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
         # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
         net_scope = netns.set_scope(request.repo, tmp_root)
+        if not (request.revalidate or request.replay):
+            shown_run = validation_progress.begin(cfg.output_dir, repo=request.repo, packs=_request_pack_ids(request))
         # Decoy credentials in every child's HOME, and every child's output screened for them (#356).
         wire = tripwire.arm(tmp_root / "home")
         wire_token = tripwire.set_active(wire)
@@ -3788,6 +3804,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             netns.reset_scope(net_scope)
         if tmp_root is not None:
             shutil.rmtree(tmp_root, ignore_errors=True)
+        validation_progress.end(cfg.output_dir, shown_run)  # after the evidence is recorded: the PR's labels read it
 
 
 # ── Repo status + raw diff endpoints ─────────────────────────────────────────
@@ -4703,6 +4720,96 @@ def get_landing() -> JSONResponse:
     return JSONResponse(landing_queue.status(_output_dir()))
 
 
+class LandingSubmitRequest(BaseModel):
+    repo: str
+    patch: str
+    base_sha: str
+    title: str
+    message: str = ""
+
+
+class LandingHoldRequest(BaseModel):
+    id: str
+    hold: bool = True
+    reason: str = ""
+
+
+@app.post("/audit/landing/submit", dependencies=[Depends(_require_mutating_auth)])
+def post_landing_submit(body: LandingSubmitRequest) -> JSONResponse:
+    """Stage 2 PR-free submission (#2660): verify exact-diff ``validate_patch`` evidence, ``LOW`` tier, ``<= 100`` added
+    lines, non-sensitive paths, and ``merge`` rank, then split by deterministic pack hash or queue for batch testing."""
+    from auditor import landing_submissions
+
+    _refuse_if_suspended(body.repo)
+    res = landing_submissions.submit(
+        body.repo,
+        patch=body.patch,
+        base_sha=body.base_sha,
+        title=body.title,
+        message=body.message,
+        agent=action_log.agent(),
+        output_dir=_output_dir(),
+    )
+    out = {**res, "attribution": _attribution()}
+    if res.get("accepted"):
+        return JSONResponse(status_code=202, content=out)
+    return JSONResponse(status_code=409, content={"detail": {**out, "error": "not queued: " + "; ".join(res.get("reasons") or [])}})
+
+
+@app.post(
+    "/audit/landing/hold",
+    tags=["ui"],
+    responses=answers(LandingHoldAnswer),
+    dependencies=[Depends(_require_person_auth)],
+)
+def post_landing_hold(
+    body: LandingHoldRequest,
+    authorization: str | None = Header(default=None),
+) -> JSONResponse:
+    """Hold or release an unlanded Stage 2 submission (#2660). Person-only: every agent token is refused."""
+    from auditor import landing_submissions
+
+    by = "person"
+    if action_log.caller() == "jwt":
+        from auditor.auth import verify_jwt_token
+
+        by = verify_jwt_token((authorization or "").strip()[7:].strip()).subject or "person"
+    try:
+        view = landing_submissions.set_hold(
+            body.id,
+            hold=body.hold,
+            by=by,
+            reason=body.reason,
+            output_dir=_output_dir(),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc), headers=_PERSON_ONLY) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse({"ok": True, "submission": view})
+
+
+@app.get("/audit/landing/submissions", tags=["ui"], responses=answers(LandingSubmissionsReport))
+def get_landing_submissions(repo: str = "") -> JSONResponse:
+    """List Stage 2 PR-free submissions and landed commits (#2660). Read-only."""
+    from auditor import landing_submissions
+
+    return JSONResponse(landing_submissions.list_submissions(repo=repo, output_dir=_output_dir()))
+
+
+@app.get("/audit/landing/submissions/{submission_id}", tags=["ui"], responses=answers(LandingSubmissionView))
+def get_landing_submission(submission_id: str, dev_tip: str = "") -> JSONResponse:
+    """Inspect one Stage 2 PR-free submission (#2660). Read-only."""
+    from auditor import landing_submissions
+
+    got = landing_submissions.get_submission(submission_id, output_dir=_output_dir(), dev_tip=dev_tip)
+    if got is None:
+        raise HTTPException(status_code=404, detail=f"no submission {submission_id!r}")
+    return JSONResponse(got)
+
+
 def _require_person(
     _auth: None = Depends(_require_mutating_auth),
     x_api_token: str | None = Header(default=None, alias="X-API-Token"),
@@ -4730,6 +4837,11 @@ def _require_person(
     return verify_jwt_token((authorization or "").strip()[7:].strip()).subject  # verified by _require_mutating_auth
 
 
+# What the contract (auditor/ui_contract.py) reads each route's credentials from.
+app.state.write_auth = _require_mutating_auth
+app.state.person_auth = frozenset({_require_person_auth, _require_person})
+
+
 def _grantor(claimed: str, person: str) -> tuple[str, str]:
     """``(by, recorded_by)`` for a grant change. When the credential names a person (an admin JWT's subject), that
     person is the grantor and a ``by`` naming anyone else is refused (403): nobody records a grant in another's
@@ -4746,13 +4858,17 @@ def _grantor(claimed: str, person: str) -> tuple[str, str]:
     return person, f"{how}:{person}"
 
 
+_GRANT_EXPIRES = Field(..., min_length=10, max_length=40, json_schema_extra={"format": "date-time"},
+                       description=f"ISO time, at most {MAX_DAYS} days ahead: a later one is refused (422)")
+
+
 class _GrantAdd(BaseModel):
     agent: str = Field(..., min_length=1, max_length=100, description="<tool>[:<model>], or * for any agent")
     repos: list[str] = Field(..., min_length=1, max_length=50)
     reason: str = Field(..., min_length=20, max_length=1000)
     by: str = Field(..., min_length=1, max_length=80, description="the person giving the grant")
-    expires: str = Field(..., min_length=10, max_length=40, description="ISO time, at most 30 days ahead")
-    tier_ceiling: str = Field(default="", max_length=10, description="LOW, MEDIUM or HIGH; empty for any tier")
+    expires: str = _GRANT_EXPIRES
+    tier_ceiling: Literal[Tier, ""] = Field(default="", description="empty for any tier")
 
 
 class _GrantRevoke(BaseModel):
@@ -4807,7 +4923,7 @@ class _TagGrantAdd(BaseModel):
     level: Literal["nightly", "rc", "release"]
     reason: str = Field(..., min_length=20, max_length=1000)
     by: str = Field(..., min_length=1, max_length=80, description="the person giving the grant")
-    expires: str = Field(..., min_length=10, max_length=40, description="ISO time, at most 30 days ahead")
+    expires: str = _GRANT_EXPIRES
 
 
 @app.get("/audit/autonomy/tag-grants.json", tags=[UI_TAG], responses=answers(TagGrants))

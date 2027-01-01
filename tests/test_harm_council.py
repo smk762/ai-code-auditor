@@ -186,6 +186,10 @@ def test_a_reply_is_read_only_when_it_holds_a_known_label() -> None:
     assert harm_council.parse('{"label": "meh"}') is None and harm_council.parse("harmful, I think") is None
 
 
+def test_a_reply_nested_too_deep_to_decode_holds_no_answer() -> None:
+    assert harm_council.parse('{"a":' * 200_000) is None
+
+
 def test_a_run_asks_each_empty_seat_once_and_says_no_answer(out: Path) -> None:
     asked: list[tuple[str, str]] = []
 

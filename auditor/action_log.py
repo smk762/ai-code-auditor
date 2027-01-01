@@ -268,12 +268,12 @@ def log_path(output_dir: str | Path | None = None) -> Path:
 def append(entry: dict[str, Any], output_dir: str | Path | None = None) -> None:
     """Append one line. A failure is logged, never raised: the request has already been served."""
     path = log_path(output_dir)
-    line = json.dumps(entry, sort_keys=True, default=str) + "\n"
     try:
+        line = json.dumps(entry, sort_keys=True, default=str) + "\n"
         path.parent.mkdir(parents=True, exist_ok=True)
         with _write_lock, path.open("a", encoding="utf-8") as fh:
             fh.write(line)
-    except OSError:
+    except (OSError, TypeError, ValueError):  # the last two: an entry json can't write
         logger.exception("action log: could not append to %s", path)
 
 

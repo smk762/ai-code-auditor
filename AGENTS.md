@@ -186,7 +186,7 @@ ai-audit pr-summary --pack <id> --trailers --evidence repro                     
 ai-audit pr-summary --pack <id> --title                                            # the title, locally
 ```
 
-Say who made the fix with `Agent: <tool>:<model>` (`&agent=` / `--agent`, e.g. `antigravity:gemini-3.1-pro`).
+Say who made the fix with `Agent: <tool>:<model>` (`&agent=` / `--agent`, e.g. `antigravity:gemini-4-neon`).
 Claude Code and Cursor can skip it: their `Co-Authored-By:` line already names them. The trailer is shown, never
 trusted: trust and autonomy are credited to the agent whose own token ran `validate_patch` on the PR's exact diff
 (`auditor/trust_metrics.py`), so validate the diff the PR carries, all its packs together, with your own

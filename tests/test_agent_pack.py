@@ -1243,6 +1243,18 @@ def test_finding_from_violation_empty_repo_keeps_absolute_path_rejected():
     assert f.line == 0
 
 
+@pytest.mark.parametrize(("path", "entities"), [
+    ("../etc/x.py", []), ("..: etc/x.py:3", []), ("a → b", ["../../etc"]), ("a → b", ["/etc"]), ("/etc/x.py", []),
+])
+def test_a_violation_naming_a_repo_outside_the_mirrors_root_names_no_repo(path: str, entities: list[str]):
+    from auditor.agent_pack import finding_from_violation
+    from auditor.contracts import RuleViolation
+
+    f = finding_from_violation(RuleViolation(rule_name="r", violating_path=path, entities=entities,
+                                             evidence="app/x.py:3", severity="LOW"))
+    assert (f.repo, f.file_path, f.line) == ("unknown", "", 0)
+
+
 @pytest.mark.parametrize("repo", ["---", "/", "日本", "  "])
 def test_stable_pack_id_empty_slug_falls_back_to_repo(repo: str):
     # a repo name with no [a-z0-9] must not leave an empty slug ('pack--<digest>')

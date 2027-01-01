@@ -353,9 +353,9 @@ def origin_of(entry: dict[str, Any], output_dir: str | Path, pack: dict[str, Any
 def shown_file(mirror_path: str, repo: str, repo_root: str) -> str:
     """The item's file as the page shows it, relative to its repo. The page is public, so a host path never shows:
     without the pack's repo path, the part after the repo's own directory name, else the file name alone."""
-    root = repo_root.rstrip("/") + "/"
-    if repo_root and mirror_path.startswith(root):  # with its slash: argus-cortex is no root of argus-cortex-tools
-        return mirror_path[len(root):].lstrip("/")
+    base = repo_root.rstrip("/")
+    if base and mirror_path.startswith(base + "/"):  # with its slash: argus-cortex is no root of argus-cortex-tools
+        return mirror_path[len(base) + 1:].lstrip("/")
     marker = f"/{repo}/"
     if repo and marker in mirror_path:
         return mirror_path.split(marker, 1)[1]
