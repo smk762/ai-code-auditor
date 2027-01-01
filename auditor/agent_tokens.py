@@ -18,7 +18,7 @@ agent can hold its own token. The file (``AI_AUDIT_AGENT_TOKENS``, default
 
 Scopes: ``read`` writes nothing; ``work`` is the pack loop (claim and status, feedback, validate_patch, a
 cycle proposal, asking the server to merge its own PR), never ``force`` or an ``override_reason``; ``admin`` is
-every route but a person's, decisions and overrides included (``audit_api.PERSON_ROUTES`` refuse every agent token:
+every route but a person's, decisions and overrides included (``api_core.PERSON_ROUTES`` refuse every agent token:
 grants, harm labels, issuing, revoking or rotating a token, a credit reading, a circuit clear, an extraction decision). The shared token keeps working as ``admin`` until the agents have moved, then is retired by
 unsetting it. The file is re-read when it changes, so a revocation takes effect on the next request.
 
@@ -106,7 +106,7 @@ def refuse_agent_session(what: str) -> None:
                          "from a shell without it")
 SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
 SESSION_EXPIRES_DAYS = 30
-MAX_EXPIRES_DAYS = 3650  # the API's cap on expires_days (audit_api.py); beyond it timedelta can overflow
+MAX_EXPIRES_DAYS = 3650  # the API's cap on expires_days (api_tokens.py); beyond it timedelta can overflow
 SESSION_NOTE = "minted for the agent sessions this host launches (pack loop)"
 # The audit API's people-and-CLI secrets, which an agent never holds: not in a pack-loop session's env
 # (pack_loop.session_env), nor in a checkout's settings the awareness install rewrites
@@ -165,7 +165,7 @@ def suite_token_command(var: str = "AUDIT_WORK_OPUS", files: tuple[str, ...] = (
 
 SUITE_TOKEN_COMMAND = suite_token_command()
 # The agent a write says it is (its listed agent id). Optional; when sent, the API refuses the write if the token is
-# another agent's (audit_api._refuse_other_agent), instead of crediting that agent.
+# another agent's (api_core._refuse_other_agent), instead of crediting that agent.
 AGENT_HEADER = "X-Audit-Agent"
 # Without it an agent exported its token once and its next command, a fresh shell, was back on the one its settings set.
 # "Where you load": a pack-loop session already holds its own, and in the agent box has no suite file to load from.

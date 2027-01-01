@@ -8,7 +8,7 @@ A pack follows its check on the latest report, the way the extraction and cycle 
 
 - **pass**: an open, claimed, in-progress or unverified pack resolves itself (evidence ``readiness``: the
   check and the commit it passed on). A ``validate_patch`` that passes only moves one to ``in_progress``
-  (``audit_api``): the change has to land on ``dev`` and the check pass there.
+  (``api_evidence``): the change has to land on ``dev`` and the check pass there.
 - **fail**: a missing pack is written, and a ``resolved`` or ``obsolete`` one reopens, both within the caps
   below. A ``wontfix`` stays closed: a person decided the check doesn't fit the repo.
 - **unknown**, or a repo the report couldn't read or doesn't have: nothing moves. Unknown never opens, resolves

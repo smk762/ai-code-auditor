@@ -2,7 +2,7 @@
 
 The whole documents an agent or the CLI reads (``/audit/trust.json``, ``/audit/trust/policy.json``,
 ``/audit/trust/eval.json``) stay in ``audit_api``; the pages read the parts of them they show (``auditor/ui_trust.py``).
-The grants and their writes are in ``audit_api`` too, with the person-only auth.
+The grants and their writes are in ``api_merge``, with the person-only auth.
 """
 from __future__ import annotations
 

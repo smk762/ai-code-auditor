@@ -753,7 +753,7 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any],
     see :func:`_reported_again_wontfix`."""
     prev = AgentCodingPack.from_dict(existing, fallback_id=pack.work_item_id)
     # A re-report refreshes detected_at; when the finding was first made is kept (validate_patch asks whether its fix
-    # was already on dev by then: audit_api._fixed_before_report).
+    # was already on dev by then: api_evidence._fixed_before_report).
     first = [str(t) for t in ((prev.provenance or {}).get("first_detected_at"), (prev.provenance or {}).get("detected_at"))
              if t]
     if first and isinstance(pack.provenance, dict):
