@@ -1644,14 +1644,14 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
 
     The commit subject and the PR title are built from server-side facts (``trailers.pr_title``: class, file,
     pack id), never from the finding's *title*, which is scanned-repo text: the body quotes it as a code span."""
-    from auditor import autonomy, pr_labels
+    from auditor import autonomy, merge_trust, pr_labels
 
     ids_list = list(pack_ids) if pack_ids else [pack_id]
     classes_list = list(all_classes) if all_classes else [finding_class]
     titles_list = [t for t in (list(all_titles) if all_titles else [title]) if t]
     joined_ids = ",".join(ids_list)
 
-    paths = wt.changed()
+    paths, patch = wt.changed(), wt.patch()
     summary = api.pr_summary(joined_ids, state.evidence if resolved else "", agent)
     # the server's title (pr-summary, from the pack store) when it sent one of the right shape, so the PR and the
     # flow's documented title agree; else the same facts as this loop holds them
@@ -1660,10 +1660,11 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
         pack_ids=ids_list, finding_class=finding_class, kind=kind, file_path=file_path, repo=repo)
     # model prose in the commit message, which is pushed (#759 task 3)
     what = secret_screen.redact(state.summary or f"Fix for pack {', '.join(ids_list)}.", where=f"fix-loop commit {branch}")
+    kept = merge_trust.kept_tests(patch)
     try:
         # the finding's title still counts, as the pack's title: a data-deletion or security word drafts the PR
         sensitive = autonomy.sensitive_reason(autonomy.load_config(), classes_list, paths, subject,
-                                              pack_titles=titles_list or [title])
+                                              pack_titles=titles_list or [title], kept_tests=kept)
     except (OSError, ValueError) as exc:
         sensitive = f"autonomy config unreadable ({exc})"[:200]  # the safe side: a draft
     waits = [] if resolved else [state.waits or "the pack is not resolved yet"]
@@ -1683,7 +1684,7 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
         try:
             from auditor.pr_labeller import sensitive as touched
 
-            touches = list(touched(paths, subject, classes_list, titles_list or [title]))
+            touches = list(touched(paths, subject, classes_list, titles_list or [title], kept_tests=kept))
         except (OSError, ValueError):
             touches = []
         touches = touches or [pr_labels.TOUCHES_SECURITY]

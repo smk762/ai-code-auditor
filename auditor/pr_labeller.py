@@ -61,8 +61,9 @@ def _hit(path: str, globs: Iterable[str]) -> str:
 
 
 def sensitive(paths: Sequence[str], title: str, classes: Iterable[str] = (), pack_titles: Iterable[str] = (),
-              *, cfg: Any = None) -> dict[str, str]:
-    """``{touches-* label: why}`` for a change. When autonomy's ``sensitive_reason`` holds the change sensitive, the
+              *, cfg: Any = None, kept_tests: Iterable[str] = ()) -> dict[str, str]:
+    """``{touches-* label: why}`` for a change. *kept_tests* as in ``autonomy.sensitive_reason``, and by the same rule
+    (``autonomy.named_only``). When autonomy's ``sensitive_reason`` holds the change sensitive, the
     result is never empty: a rule no label names still gives ``touches-security``."""
     from auditor import autonomy, risk
 
@@ -78,21 +79,25 @@ def sensitive(paths: Sequence[str], title: str, classes: Iterable[str] = (), pac
             put(CLASS_LABEL[c], f"finding class {c}")
         elif c in risk.SECURITY_CLASSES or c in cfg.sensitive_classes:
             put(TOUCHES_SECURITY, f"finding class {c}")
+    spared = autonomy.named_only(cfg, classes, paths, pack_titles, kept_tests)
     for p in paths:
+        if p in spared:  # no other rule names it either
+            continue
         if g := _hit(p, cfg.sensitive_paths):
             put(SENSITIVE_PATH_LABEL.get(g, TOUCHES_SECURITY), f"{p} matches {g}")
         if g := _hit(p, WORKFLOW_PATHS):
             put(TOUCHES_WORKFLOWS, f"{p} matches {g}")
         if g := _hit(p, (*autonomy.POLICY_PATHS, *HARNESS_PATHS)):
             put(TOUCHES_HARNESS, f"{p} matches {g}")
-    for t in [title, *pack_titles]:
+    for t in [] if spared and spared.issuperset(paths) else [title, *pack_titles]:
         if pat := next((x for x in cfg.sensitive_titles if x.search(t or "")), None):
             put(TOUCHES_DATA_DELETION, f"title matches {pat.pattern[:60]}")
         if word := risk.security_title(t):
             label = (TOUCHES_AUTH if _AUTH_WORD.match(word) else TOUCHES_SECRETS if _SECRET_WORD.match(word)
                      else TOUCHES_SECURITY)
             put(label, f"title says {word!r}")
-    if not got and (why := autonomy.sensitive_reason(cfg, classes, paths, title, pack_titles=pack_titles)):
+    if not got and (why := autonomy.sensitive_reason(cfg, classes, paths, title, pack_titles=pack_titles,
+                                                    kept_tests=kept_tests)):
         put(TOUCHES_SECURITY, why)
     return got
 
@@ -111,16 +116,19 @@ def _once(fetch: Callable[[str, int], dict[str, Any]]) -> Callable[[str, int], d
     return one
 
 
-def held_for(diff: str) -> dict[str, str]:
-    """The ``touches-*`` labels a PR's *diff* earns: the nightly re-validation keeps a proven draft with any a draft
+def held_for(diff: str, packs: Sequence[str] = (), output_dir: str | Path | None = None) -> dict[str, str]:
+    """The ``touches-*`` labels a PR's *diff* and the *packs* it names earn, as :func:`wanted` reads them: the nightly re-validation keeps a proven draft with any a draft
     for a person (``awaiting_evidence.run``'s *held*). One whose sensitivity can't be read is held too."""
-    from auditor.merge_trust import diff_paths
+    from auditor.merge_trust import diff_paths, kept_tests
 
     try:
-        return sensitive(diff_paths(diff), "")
+        got = [PackEvidence.load(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", p) for p in packs]
+        return sensitive(diff_paths(diff), "", [p.finding_class for p in got], [p.title for p in got],
+                         kept_tests=kept_tests(diff))
     except Exception as exc:  # can't tell whether it is sensitive: the safe side is a draft
         logger.warning("pr labels: sensitivity unreadable: %s", exc, exc_info=True)
         return {TOUCHES_SECURITY: f"sensitivity unreadable ({type(exc).__name__})"}
+
 
 def wanted(repo: str, number: int, output_dir: str | Path, *,
            fetch: Callable[[str, int], dict[str, Any]] | None = None, cfg: Any = None) -> Verdict:
@@ -143,7 +151,8 @@ def wanted(repo: str, number: int, output_dir: str | Path, *,
     v.reasons, v.node_id = draft_reasons(str(pr.get("body") or "")), str(pr.get("node_id") or "")
     packs = [PackEvidence.load(output_dir, pid) for pid in pack_ids(pr)]
     classes = [*d.classes, *(p.finding_class for p in packs)]
-    for label, why in sensitive(d.paths, d.title, classes, [p.title for p in packs], cfg=cfg).items():
+    for label, why in sensitive(d.paths, d.title, classes, [p.title for p in packs], cfg=cfg,
+                                kept_tests=d.kept_tests).items():
         v.want.setdefault(NEEDS_HUMAN, why)
         v.want[label] = why
     if packs:  # a PR no pack produced carries no validate_patch evidence: its gate is the pre-merge review

@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor.diff_parser import split_lines
+from auditor.kept_tests import why_not
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +189,20 @@ def _paths(header: str, lines: list[str]) -> list[str]:
 def diff_paths(diff: str) -> list[str]:
     """Every path a diff changes, in order. Raises DiffError when a file in it can't be named."""
     return list(dict.fromkeys(p for h, lines in _sections(diff) for p in _paths(h, lines)))
+
+
+def kept_tests(diff: str) -> frozenset[str]:
+    """The test files *diff* changes that are shown to keep or strengthen their tests (:mod:`auditor.kept_tests`):
+    what ``autonomy.sensitive_reason`` takes as *kept_tests*. Every gate that holds a diff asks here, so they agree.
+    None when the diff can't be read, and never a file with two sections."""
+    try:
+        files = [(_paths(header, lines), header, lines) for header, lines in _sections(diff)]
+    except DiffError:
+        return frozenset()
+    times = Counter(p for paths, _, _ in files for p in paths)
+    return frozenset(paths[0] for paths, header, lines in files
+                     if header and len(paths) == 1 and _header_paths(header) == [paths[0]] * 2
+                     and times[paths[0]] == 1 and not why_not(paths[0], lines))
 
 
 def _change_lines(lines: list[str], *, context: bool = False) -> list[str]:
@@ -517,6 +532,7 @@ class Derived:
     validated_at: str = ""
     fingerprint: str = ""
     context_fingerprint: str = ""
+    kept_tests: frozenset[str] = frozenset()  # of ``paths``, from GitHub's diff (:func:`kept_tests`)
 
     def as_dict(self) -> dict[str, Any]:
         return {"pr": self.pr, "paths": self.paths, "title": self.title, "draft": self.draft, "head": self.head,
@@ -547,6 +563,7 @@ def derive(repo: str, number: int, output_dir: str | Path | None = None,
     if not paths:
         d.problem = "GitHub returned no diff for the PR"
         return d
+    d.kept_tests = kept_tests(diff)
     d.paths, d.title, d.draft, d.head = paths, str(pr.get("title") or ""), bool(pr.get("draft")), str(pr.get("head") or "")
     msgs = [str(m) for m in pr.get("messages") or []]
     d.claimed_packs = list(dict.fromkeys(p for m in msgs for p in trailers.pack_ids(m)))

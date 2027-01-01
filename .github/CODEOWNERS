@@ -21,6 +21,7 @@ guard_seeds.yaml @smk762
 /auditor/trailers.py @smk762
 /auditor/action_log.py @smk762
 /auditor/diff_parser.py @smk762
+/auditor/kept_tests.py @smk762
 /auditor/server_merge.py @smk762
 /auditor/merge_grants.py @smk762
 /auditor/authority_log.py @smk762

@@ -64,7 +64,9 @@ effectiveness:
 # SENSITIVE changes need a person's sign-off at every rank: they never reach `merge`. On top of these lists, every
 # security pack is sensitive whatever this file says: the classes injection, path_traversal, ssrf, info_leak,
 # fail_open, secret_exposure, and any pack whose title has a security word (auditor/risk.py). A profile's own list
-# can only add to this one. (`irreversible`, this section's name before ranks, is still read and joined to it.)
+# can only add to this one. A test file that matches only by a word in its name (the globs in autonomy.NAME_WORD_GLOBS)
+# isn't held when the diff shows the change only adds to its tests, and title words don't hold a PR of such files alone
+# (auditor/kept_tests.py). (`irreversible`, this section's name before ranks, is still read and joined to it.)
 sensitive:
   classes: [secret_exposure, fail_open]       # auth and secrets
   paths:                                      # fnmatch globs on repo-relative paths, case-insensitive

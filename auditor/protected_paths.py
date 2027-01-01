@@ -32,6 +32,7 @@ MERGE_POLICY: tuple[str, ...] = (
     # token's agent
     "auditor/trust_metrics.py", "auditor/awaiting_evidence.py", "auditor/trailers.py", "auditor/action_log.py",
     "auditor/diff_parser.py",  # split_lines: the lines merge_trust reads a diff by
+    "auditor/kept_tests.py",  # which changed test files a word in their name doesn't hold
     # the server-side merge (#546 task 5): the route's gate and the grants it honours
     "auditor/server_merge.py", "auditor/merge_grants.py", "auditor/authority_log.py",
     # the landing queue (#2660): it merges what a person labelled, and its config says whose label counts

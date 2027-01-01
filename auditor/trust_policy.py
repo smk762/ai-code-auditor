@@ -54,7 +54,8 @@ CONFIG_MEANING = {
                                "a unit at merge is demoted only when the lower bound is above T.",
     "sensitive_classes": "Finding classes a person signs off at every rank (never merge), besides the security classes.",
     "sensitive_paths": "Path globs (repo-relative, fnmatch, case-insensitive) whose change a person signs off at every "
-                       "rank.",
+                       "rank. A test file that matches only by a word in its name isn't held when its diff only adds to "
+                       "its tests (auditor/kept_tests.py).",
     "sensitive_titles": "PR or pack title patterns (data deletion) a person signs off at every rank.",
     "predecessors": "New agent id -> the agent it replaces: it starts one rank below the predecessor, provisionally.",
     "overrides": "Ranks pinned regardless of the record (agent, tier, repo), each with a reason.",

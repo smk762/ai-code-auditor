@@ -133,21 +133,28 @@ def min_added_lines() -> int:
 
 
 def why_needed(*, base: str, body: str | None, author_is_bot: bool, additions: int, paths: Sequence[str],
-               title: str, min_lines: int | None = None, stacked_on: int | None = None) -> str:
+               title: str, min_lines: int | None = None, stacked_on: int | None = None,
+               kept_tests: Iterable[str] = ()) -> str:
     """Why this PR needs a pre-merge review, or "" when it doesn't. *additions* is its own hand-written added
-    lines (:func:`auditor.diff_size.measure`); *stacked_on* the open PR they were counted from."""
+    lines (:func:`auditor.diff_size.measure`); *stacked_on* the open PR they were counted from; *kept_tests* the test
+    files the PR's diff shows only keep or strengthen their tests (``merge_trust.kept_tests``)."""
     import fnmatch
 
-    from auditor import autonomy
+    from auditor import autonomy, risk
 
     if base != BASE or author_is_bot:
         return ""
-    if sens := autonomy.sensitive_reason(autonomy.load_config(), [], paths, title):
+    cfg = autonomy.load_config()
+    # CI has no pack store: its packs' classes are the one in the title (trailers.pr_title) and the pr-summary table's
+    named = [c for c in (*risk.SECURITY_CLASSES, *cfg.sensitive_classes)
+             if f"({c})" in title or re.search(rf"\|[ \t]*{re.escape(c)}[ \t]*\|", body or "")]
+    kept = autonomy.named_only(cfg, named, paths, [], kept_tests)
+    if sens := autonomy.sensitive_reason(cfg, [], paths, title, kept_tests=kept):
         return f"sensitive: {sens}"
     # A pack PR's title is facts (class, file, pack id: trailers.pr_title, #311), so its finding's title is in its body,
     # quoted as code: a deletion word there still needs the review. CI has no pack store to read the title from.
-    if is_pack_pr(body) and (sens := autonomy.sensitive_reason(autonomy.load_config(), [], [],
-                                                                "\n".join(code_spans(body)))):
+    if is_pack_pr(body) and (sens := autonomy.sensitive_reason(cfg, [], paths, "\n".join(code_spans(body)),
+                                                               kept_tests=kept)):
         return f"sensitive: finding {sens}"
     if pol := autonomy.policy_reason(paths):
         return f"merge policy: {pol}"
@@ -259,7 +266,8 @@ def _cap_value(text: str) -> str:
 
 
 def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mapping[str, Any]], *,
-          min_lines: int | None = None, size: diff_size.Size | None = None) -> Result:
+          min_lines: int | None = None, size: diff_size.Size | None = None,
+          kept_tests: Iterable[str] = ()) -> Result:
     """The commit status for *pr* (GitHub's REST pull object), its changed *paths* and its issue *comments*.
     *size* is the PR's own size (:func:`auditor.diff_size.measure`); without one, GitHub's whole ``additions``."""
     head = str((pr.get("head") or {}).get("sha") or "")
@@ -267,7 +275,7 @@ def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mappin
                      author_is_bot=exempt_author(pr.get("user")),
                      additions=size.added if size else int(pr.get("additions") or 0), paths=paths,
                      title=str(pr.get("title") or ""), min_lines=min_lines,
-                     stacked_on=size.parent if size else None)
+                     stacked_on=size.parent if size else None, kept_tests=kept_tests)
     if not why:
         return Result("success", "not needed: not a sensitive or big feature PR into dev")
     comments = list(comments)
@@ -289,6 +297,19 @@ def _pages(path: str) -> list[dict[str, Any]]:
     for page in _gh("--paginate", "--slurp", path) or []:
         got.extend(page)
     return got
+
+
+def _kept_tests(repo: str, number: int) -> frozenset[str]:
+    """``merge_trust.kept_tests`` of the PR's diff as GitHub gives it to the merge route too; none when it can't be read."""
+    from auditor import merge_trust
+
+    try:
+        out = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.diff", f"repos/{repo}/pulls/{number}"],
+                             check=True, capture_output=True, timeout=120).stdout
+        return merge_trust.kept_tests(out.decode("utf-8"))
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        print(f"diff not read ({type(exc).__name__}): every test file counts by its name")
+        return frozenset()
 
 
 def own_size(repo: str, number: int, pr: Mapping[str, Any], files: Sequence[Mapping[str, Any]]) -> diff_size.Size:
@@ -338,7 +359,8 @@ def main(argv: list[str] | None = None) -> int:
         # trustworthy marker. Continue with an empty set so the failure status is still recorded for the head.
         print(f"comments not read ({type(exc).__name__}): treating the PR as unreviewed")
         comments = []
-    res = check(pr, paths, comments, size=own_size(a.repo, a.pr, pr, files))
+    res = check(pr, paths, comments, size=own_size(a.repo, a.pr, pr, files),
+                kept_tests=_kept_tests(a.repo, a.pr))
     print(f"{res.state}: {res.description}")
     if not res.ok and (ignored := ignored_markers(str(pr["head"]["sha"]), comments)):
         print(f"ignored a marker on this head from {', '.join(sorted(set(ignored)))}: not a trusted author "

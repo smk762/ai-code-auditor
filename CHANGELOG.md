@@ -169,6 +169,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A test file's name alone no longer holds a PR for a person:** a changed `test_*.py` that matches the sensitive list
+  only by a word in its name (`test_secret_screen.py`) isn't sensitive when the diff shows the change only adds to its
+  tests, and a PR of such files alone isn't held by a word in a title. What the diff doesn't show is held as before, and so
+  are security classes, policy paths, migrations and `.env` files. A hold already on a PR stays until a person takes it off.
 - **The cleanup crew's three PR bots run every 15 minutes, not hourly:** a blocked agent PR waits less for its fix or
   review session. The 30 minutes between two sessions on one PR, the two sessions a pass and the $10 a day are
   unchanged. On the host: `scripts/install_overnight_timers.sh --cleanup-crew`.

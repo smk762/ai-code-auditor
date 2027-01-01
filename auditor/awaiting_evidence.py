@@ -63,7 +63,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -301,13 +301,17 @@ def _http_detail(exc: urllib.error.HTTPError) -> str:
         return str(exc.reason)
 
 
-Held = Callable[[str], dict[str, str]]
+Held = Callable[[str, Sequence[str], Path | None], dict[str, str]]  # the diff, its packs, the output dir
 
 
 def labels_hold(pr: dict[str, Any]) -> Held:
     """The fallback *held* for a caller that passes none: the PR's own hold labels, without reading its diff."""
     on = sorted(set(pr.get("labels") or []) & pr_labels.HUMAN_REASONS)
-    return lambda diff: {x: f"labelled {x}" for x in on}
+
+    def hold(diff: str, packs: Sequence[str] = (), output_dir: Path | None = None) -> dict[str, str]:
+        return {x: f"labelled {x}" for x in on}
+
+    return hold
 
 
 def _pr_author_and_model(pr: Mapping[str, Any], output_dir: Path | None) -> tuple[str, str]:
@@ -390,7 +394,7 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
             logger.warning("awaiting-evidence: %s compare failed: %s", pr.get("slug"), exc, exc_info=True)
             o.result, o.detail = "error", f"compare failed: {exc}"[:300]
             return o
-        o.held = (held or labels_hold(pr))(diff)
+        o.held = (held or labels_hold(pr))(diff, o.packs, output_dir)
         if not diff.strip() or not base:
             o.result, o.detail = "no_patch", "GitHub returned no diff or no merge base for this PR"
         elif dry_run:

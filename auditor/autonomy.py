@@ -995,25 +995,54 @@ def policy_reason(paths: Sequence[str]) -> str:
     return ""
 
 
+# The sensitive globs that match a word in a file's name. The others (migrations, SQL, .env, and any glob added later)
+# name a place or a kind of file, and hold a test file like any other.
+NAME_WORD_GLOBS = frozenset({"*auth*", "*secret*", "*credential*", "*payment*", "*billing*", "*invoice*", "*stripe*",
+                             "*checkout*"})
+
+
+def named_only(cfg: Config, classes: Iterable[str], paths: Sequence[str], pack_titles: Iterable[str],
+               kept_tests: Iterable[str]) -> frozenset[str]:
+    """The *paths* whose name is the only sensitive thing about them: test files in *kept_tests*
+    (``merge_trust.kept_tests``, from the diff) that no rule but :data:`NAME_WORD_GLOBS` names. None at all with a
+    security or sensitive class, or a pack whose title can't be read. ``pr_labeller.sensitive`` asks here too."""
+    if any(c in risk.SECURITY_CLASSES or c in cfg.sensitive_classes for c in classes) or any(
+            not (t or "").strip() for t in pack_titles):
+        return frozenset()
+    held = (*POLICY_PATHS, *protected_paths.AGENT_TEXT, ".github/*",
+            *(g for g in cfg.sensitive_paths if g.lower() not in NAME_WORD_GLOBS))
+    return frozenset(p for p in set(kept_tests).intersection(paths)
+                     if not any(fnmatch.fnmatch(p.lower(), g.lower()) for g in held))
+
+
 def sensitive_reason(cfg: Config, classes: Iterable[str], paths: Sequence[str], title: str, *,
-                     pack_titles: Iterable[str] = ()) -> str:
+                     pack_titles: Iterable[str] = (), kept_tests: Iterable[str] = ()) -> str:
     """Why a change is sensitive, so a person signs it off at every rank, or "": a security class
     (``risk.SECURITY_CLASSES``) or a ``sensitive`` class, a sensitive path glob, a data-deletion *title* or pack
     title, or a pack title with a security word (``risk.SECURITY_TITLE``). A pack's PR title is built from facts,
-    not from its finding's title (#311), so the finding's own words are matched here as a pack title."""
+    not from its finding's title (#311), so the finding's own words are matched here as a pack title.
+
+    *kept_tests* are the changed test files the diff shows only keep or strengthen their tests. One is no sensitive
+    path for a word in its name, and a change of nothing else isn't held by a word in a title (:func:`named_only`). A
+    caller with only paths leaves it out and gets the strict answer."""
+    classes, pack_titles = list(classes), list(pack_titles)
     for c in classes:
         if c in risk.SECURITY_CLASSES:
             return f"security class {c}"
         if c in cfg.sensitive_classes:
             return f"class {c}"
+    spared = named_only(cfg, classes, paths, pack_titles, kept_tests)
     for p in paths:
+        if p in spared:
+            continue
         hit = next((g for g in cfg.sensitive_paths if fnmatch.fnmatch(p.lower(), g.lower())), None)
         if hit:
             return f"{p} matches {hit}"
+    if spared and spared.issuperset(paths):
+        return ""
     for pat in cfg.sensitive_titles:
         if pat.search(title or ""):
             return f"title matches {pat.pattern}"
-    pack_titles = list(pack_titles)
     for t in pack_titles:
         if pat_hit := next((pat for pat in cfg.sensitive_titles if pat.search(t or "")), None):
             return f"pack title matches {pat_hit.pattern}"
@@ -1045,7 +1074,7 @@ def _unit_rank(cfg: Config, agent: str, tier: Tier, repo: str,
 
 def decide(repo: str, finding_class: str | Sequence[str] = "", *, agent: str = "", severity: str = "",
            tier: Tier | None = None, tiers: Sequence[Tier] = (), paths: Sequence[str] = (), title: str = "",
-           pack_titles: Sequence[str] = (), output_dir: str | Path | None = None,
+           pack_titles: Sequence[str] = (), kept_tests: Iterable[str] = (), output_dir: str | Path | None = None,
            cfg: Config | None = None) -> Decision:
     """The rank *agent* may act at for this change in *repo*, and why. The change's tier is *tier*, else
     *severity*'s (``risk.tier_of``: an unknown one is HIGH); *tiers* are every other tier present in it. The rank is
@@ -1072,7 +1101,7 @@ def decide(repo: str, finding_class: str | Sequence[str] = "", *, agent: str = "
     if low != t:
         why = f"held by {low}, a tier this change also touches ({rank} there): {why}"
     shown = tuple((x, per[x][0]) for x in present)
-    sens = sensitive_reason(cfg, classes, paths, title, pack_titles=pack_titles)
+    sens = sensitive_reason(cfg, classes, paths, title, pack_titles=pack_titles, kept_tests=kept_tests)
     if sens and rank == "merge":
         return Decision("pr", f"sensitive ({sens}): a person signs it off at every rank", key, True, "merge",
                         provisional, shown)
@@ -1114,6 +1143,7 @@ def decide_pr(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: 
     """The rank the agent behind PR *pr* may act at, from server-side records only (``merge_trust.derive``), and
     what was derived. The tier is the highest of the resolved packs' (an unknown one HIGH); every class counts."""
     from auditor import merge_trust
+    from auditor.pr_labels import PackEvidence
 
     cfg = cfg or load_config()
     got = merge_trust.derive(repo, pr, output_dir, fetch=fetch)
@@ -1123,8 +1153,11 @@ def decide_pr(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: 
         return _capped(d, "pr", f"fail closed (the PR couldn't be read: {got.problem})"), got
     tiers, titles = _pack_facts(output_dir, got.packs)
     tier = risk.highest(tiers) or risk.UNKNOWN_SEVERITY_TIER
+    # a pack given its security class since the run: the labels read it from the pack, so its tests aren't spared here
+    now = [PackEvidence.load(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", p).finding_class for p in got.packs]
+    kept = named_only(cfg, now, got.paths, titles, got.kept_tests)
     d = decide(repo, got.classes, agent=got.agent, tier=tier, tiers=tiers, paths=got.paths, title=got.title,
-               pack_titles=titles, output_dir=output_dir, cfg=cfg)
+               pack_titles=titles, kept_tests=kept, output_dir=output_dir, cfg=cfg)
     if got.problem:
         d = _capped(d, "pr", f"human review ({got.problem})")
     if got.draft:
@@ -1248,6 +1281,7 @@ def decide_direct(
             codes=tuple(codes), reasons=tuple(reasons),
         )
 
+    # no kept_tests: the patch is the caller's own text, so a test file's name holds it here, and it takes a PR
     tiers, pack_titles = _pack_facts(output_dir, got.packs)
     tier = risk.highest(tiers) or risk.UNKNOWN_SEVERITY_TIER
     d = decide(repo, got.classes, agent=got.agent, tier=tier, tiers=tiers, paths=got.paths, title=title,

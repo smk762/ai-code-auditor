@@ -330,4 +330,7 @@ Each primary label comes with at least one label that says why.
 | `sweeper-unblock-failed` | The nightly sweeper tried to clear `needs-evidence` on this head and couldn't |
 
 Sensitive matching errs toward false positives: a label on a PR that didn't need it costs a person a look,
-while a sensitive PR without one can merge unread.
+while a sensitive PR without one can merge unread. One case is not held: a test file that matches only by a word in its
+name (`test_secret_screen.py`), when the diff shows the change only adds to its tests. A PR of such files alone isn't held
+by a word in a title either. A changed or removed line in a test, a security class, a policy path, a migration or a `.env`
+file holds as before (`auditor/kept_tests.py`). The server never takes a hold off a PR that already has one.
