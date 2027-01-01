@@ -184,10 +184,11 @@ def sweep(output_dir: str | Path, prs: Iterable[Mapping[str, Any]], *, hub: Any)
             continue
         packs = list(p.get("packs") or pack_ids(dict(p)))
         rec = known.get(str(p["url"])) or {}
-        on = bool(rec) or pr_labels.VALIDATING in {str(n).lower() for n in p.get("labels") or []}
+        labelled = pr_labels.VALIDATING in {str(n).lower() for n in p.get("labels") or []}
+        on = bool(rec) or labelled
         running = _validating(out, str(p.get("repo")), packs)
         if running and on:
-            todo = _draft if rec.get("ready") and not rec.get("drafted") else None
+            todo = _draft if labelled and rec.get("ready") and not rec.get("drafted") else None
         elif running:
             todo = _mark if enabled() and pr_labeller.is_agent_pr(
                 p, pr_labeller.tracked_urls(out, str(p["slug"]).split("/")[0])) else None
