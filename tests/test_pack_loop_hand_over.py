@@ -373,6 +373,16 @@ def test_the_runs_own_security_packs_go_before_every_handed_over_one(night):
     assert [p for p, _m in night.ran] == [*high, "sec1", *own, "sec2"]
 
 
+def test_a_security_pack_that_came_up_in_its_place_gets_no_second_session(night):
+    """In an order a person gave, a HIGH security pack can follow a MEDIUM one: it was listed to go ahead of Gemini's
+    packs, came up by itself first, and was then worked again ahead of them."""
+    night.says["gemini"] = NO_CREDIT
+    (high,), (own,) = _dealt(NEON, 1, "HIGH", "h"), _dealt(SONNET, 1)
+    sec = [_e("sec1", title="Token check skipped"), _e("sec2", title="Token check skipped", severity="HIGH")]
+    night.run([*_packs([high], "HIGH"), *sec, *_packs([own])], ids=[high, "sec1", "sec2", own])
+    assert Counter(p for p, m in night.ran if m != NEON) == Counter(["sec1", "sec2", high, own])
+
+
 def test_a_security_pack_waiting_for_a_file_keeps_its_session(night):
     """Grok holds its file; Claude has money for one session, and must not give it to Gemini's packs meanwhile."""
     high, grok = _dealt(NEON, 2, "HIGH", "h"), _dealt(GROK, 1)

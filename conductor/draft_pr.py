@@ -12,8 +12,9 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
+from auditor.api_models.runs import Severity
 from auditor.git_ops import (
     GitError,
     commit_repair,
@@ -479,7 +480,8 @@ def finding_to_pr_body(
             line = f":{f['line']}" if isinstance(f.get("line"), int) and f.get("line") else ""
             title = shorten(_redact(str(f.get("title") or f.get("symbol") or "finding"), repo_path), 140)
             # repo text, so code spans it can't leave (trailers.code_span, #311)
-            items.append(" ".join(x for x in (f"- [{shorten(str(f.get('severity') or '?'), 12)}]",
+            severity = str(f.get("severity") or "").strip().upper()
+            items.append(" ".join(x for x in (f"- [{severity if severity in get_args(Severity) else '?'}]",
                                               code_span(where + line, 160, table=False),
                                               code_span(title, 140, table=False)) if x))
         more = len(rest) - _MAX_OTHER_FINDINGS

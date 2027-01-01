@@ -487,6 +487,7 @@ def test_the_credential_command_mints_once_per_repo_and_never_prints_a_token(app
     assert rep["identity"] == "audit-merge[bot]" and rep["ok"] is False
     assert [(r["repo"], r["ok"], r["reason"]) for r in rep["repos"]] == [("demo", True, None),
                                                                         ("other", False, "not_installed")]
+    assert len(app["fake"].minted) == 1  # the one installed repo, once
     assert all(t not in text for t in app["fake"].minted) and "BEGIN" not in text
 
 

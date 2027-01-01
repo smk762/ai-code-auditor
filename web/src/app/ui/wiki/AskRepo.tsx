@@ -66,7 +66,7 @@ export function AskRepo({ repo }: { repo: string }) {
     setError("");
     try {
       const r = await send("post", "/audit/wiki/{repo}/ask", { path: { repo } }, { question });
-      if ("error" in r) setError(r.error);
+      if (r.status === "refused") setError(r.error);
       else {
         const dropped = r.dropped_claims.length;
         setAnswer({
