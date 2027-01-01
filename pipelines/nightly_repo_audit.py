@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 def run(review_plan: Plan | None = None) -> None:
     """The nightly repo audit. *review_plan*: the model or mix the batch review runs (``repo-run --batch``)."""
+    began = time.monotonic()
     from auditor.db import normalized_database_url
     from auditor.profile import check_db_bound
 
@@ -272,7 +273,7 @@ def run(review_plan: Plan | None = None) -> None:
     # The evidence sweeper: open PRs labelled needs-evidence are re-validated, then cleared or handed over.
     from auditor.awaiting_evidence import run_quietly as awaiting_evidence
 
-    logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir, held=held_for))
+    logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir, held=held_for, began=began))
     # Every open PR's status card, whoever opened it (auditor/pr_card.py): after the labels and the evidence
     # sweep, which its Status, Waiting on and Evidence rows read.
     from auditor.pr_card import sweep_quietly as card_prs

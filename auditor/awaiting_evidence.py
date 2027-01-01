@@ -83,6 +83,9 @@ SWEEP_FAILED = pr_labels.SWEEP_FAILED
 NOT_RERUN = frozenset({pr_labels.TEST_MISSING, pr_labels.TEST_FAILING})
 REPORT_NAME = "awaiting_evidence.json"
 MAX_ENV_FAILURES = 3
+# The nightly service is stopped 8 h after it starts (TimeoutStartSec in contrib/systemd/user/ai-audit-batch-review.service).
+# The sweep starts no PR this long into it: the last one, then the trust, autonomy and suspension steps, need the rest.
+NIGHT_LAST_START_S = 6.5 * 3600
 # 4xx a later night can clear (429: every validation slot busy). 408 is no answer in time and counts like a timeout.
 # Any other 4xx is the request itself (an unknown pack, a bad diff).
 _RETRYABLE_CLIENT_ERRORS = frozenset({409, 429})
@@ -567,8 +570,8 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
 
 
 def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None = None, owner: str = "smk762",
-        repos: set[str] | None = None, limit: int = 0, minutes: float = 0, timeout_s: int | None = None,
-        dry_run: bool = False, held: Held | None = None,
+        repos: set[str] | None = None, limit: int = 0, minutes: float = 0, stop_at: float | None = None,
+        timeout_s: int | None = None, dry_run: bool = False, held: Held | None = None,
         senior_llm_fn: pre_escalation.SeniorLlmFn | None = None,
         routing_cfg: Any = None) -> dict[str, Any]:
     from auditor.validate_client import test_timeout_s
@@ -623,6 +626,9 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
     outcomes: list[Outcome] = []
     started = time.monotonic()
     for p in prs:
+        if stop_at is not None and time.monotonic() >= stop_at:  # even the first: the steps after this come before it
+            logger.warning("awaiting-evidence: too late in the night to start another PR, after %s", len(outcomes))
+            break
         if minutes and outcomes and time.monotonic() - started >= minutes * 60:
             logger.info("awaiting-evidence: %s minutes used after %s PRs; the rest wait", minutes, len(outcomes))
             break
@@ -714,10 +720,12 @@ def enabled() -> bool:
     return os.getenv("AI_AUDIT_AWAITING_EVIDENCE", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = None) -> dict[str, Any]:
+def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = None,
+                began: float | None = None) -> dict[str, Any]:
     """Pipeline tail: at most ``nightly.awaiting_evidence_prs`` PRs a night, none started after
     ``nightly.awaiting_evidence_minutes`` (config/limits.yaml; each validation can take up to three test runs of
-    ``validate.test_timeout_s``). Never raises. Recorded as a run of the
+    ``validate.test_timeout_s``), nor :data:`NIGHT_LAST_START_S` after *began*, when the night's run started
+    (``time.monotonic()``). Never raises. Recorded as a run of the
     ``evidence-sweeper`` standing agent, failed when no search answered, or every validation it set
     out on errored or timed out."""
     out = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
@@ -727,7 +735,8 @@ def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = Non
         return {"skipped": off}
     try:
         r = run(out, limit=limits.count("nightly.awaiting_evidence_prs"),
-                minutes=limits.count("nightly.awaiting_evidence_minutes"), held=held)
+                minutes=limits.count("nightly.awaiting_evidence_minutes"), held=held,
+                stop_at=None if began is None else began + NIGHT_LAST_START_S)
         got = {"skipped": r["skipped"]} if r.get("skipped") else dict(r["counts"])
         if r.get("not_reached"):
             got["not_reached"] = r["not_reached"]

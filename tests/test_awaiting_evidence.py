@@ -645,6 +645,43 @@ def test_no_pr_is_started_once_the_time_is_used(tmp_path, monkeypatch):
     assert [o["number"] for o in rep["outcomes"]] == [5, 4] and rep["not_reached"] == 4
 
 
+def test_no_pr_is_started_too_late_in_the_night(tmp_path, monkeypatch):
+    """2026-12-31: the sweep began 5 h 52 min into a night that is stopped at 8 h, with the trust steps still to come."""
+    now, hub = [0.0], FakeHub(_queue())
+    monkeypatch.setattr(ae.time, "monotonic", lambda: now[0])
+    run = ae.run
+
+    def post(body):
+        now[0] += 14 * 60
+        return _passed(PACK)
+
+    monkeypatch.setattr(ae, "run", lambda out, **kw: run(out, hub=hub, post=post, repos={"ai-code-auditor"}, **kw))
+    now[0] = began = 1000.0
+    now[0] += (5 * 60 + 52) * 60
+    assert ae.run_quietly(tmp_path, began=began) == {"proven": 3, "not_reached": 3}
+    now[0] = began + 7 * 3600
+    assert ae.run_quietly(tmp_path, began=began) == {"not_reached": 6}
+
+
+def test_the_nightly_run_gives_the_sweep_its_start(tmp_path, monkeypatch):
+    import re
+    import time
+    from pathlib import Path
+
+    import pipelines.nightly_repo_audit as nightly
+    from tests.test_nightly_repo_audit_batch4 import _harness
+
+    _harness(tmp_path, monkeypatch, lambda *a, **k: [])
+    got = {}
+    monkeypatch.setattr(ae, "run_quietly", lambda out, **kw: got.update(kw))
+    before = time.monotonic()
+    nightly.run()
+    assert before <= got["began"] <= time.monotonic()
+    unit = Path(__file__).resolve().parents[1] / "contrib/systemd/user/ai-audit-batch-review.service"
+    hours = int(re.search(r"^TimeoutStartSec=(\d+)h$", unit.read_text(), re.M)[1])
+    assert ae.NIGHT_LAST_START_S <= (hours - 1.5) * 3600
+
+
 def test_a_verdict_nobody_saw_is_tried_again(tmp_path):
     class Hub(FakeHub):
         def comment(self, slug, number, body):

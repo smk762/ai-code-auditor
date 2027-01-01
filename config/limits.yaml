@@ -204,6 +204,7 @@ nightly:
   awaiting_evidence_prs: 15
   # Minutes after which that pass starts no further PR; the one running finishes. The nightly service is stopped at 8 h
   # (TimeoutStartSec) and the trust and autonomy steps come after this pass, so it must not take the rest of the night.
+  # It also starts none once the night's run is 6.5 h old (awaiting_evidence.NIGHT_LAST_START_S), however few it did.
   awaiting_evidence_minutes: 90
   # Refresh attempts per unaudited merge, the first included (so this minus 1 retries, an hour apart).
   merge_retry_max: 3
