@@ -15,7 +15,7 @@ The checked-in `config/` describes the author's deployment. Before running your 
 ## Environment
 
 ```bash
-cp .env.example .env      # replace every <PLACEHOLDER>
+cp .env.example .env      # uncomment the lines you need, and replace their <PLACEHOLDER>s
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"   # extras: semantic (FAISS), conductor (LiteLLM), rules (the pinned semgrep)
 alembic upgrade head
@@ -29,7 +29,8 @@ alembic upgrade head
 | `GITHUB_TOKEN` | private mirrors, PR intel, merge polling, agent PR metrics | those steps are skipped or use a cache |
 | A RAG service (`AI_AUDIT_RAG_INGEST_URL`, `RAG_CHAT_URL`) | `search`, `repair`, sending packs and wiki text | set `AI_AUDIT_PACK_RAG_INGEST=0` |
 
-`.env.example` sets `REDIS_LOCK_REQUIRED=true`.
+`.env.example` sets `REDIS_LOCK_REQUIRED=true` but leaves `REDIS_URL` commented out: set `REDIS_URL` there or in the suite
+file, or set `REDIS_LOCK_REQUIRED=false`. Otherwise every pipeline run stops at the lock.
 
 For SQLite in Docker, set `DATABASE_URL=sqlite:///./index/audit.db`: the default, `./audit.db`, is in the image's own
 folder, which the container's user can't write. `index/` is mounted there, so the containers and the host (run from the
