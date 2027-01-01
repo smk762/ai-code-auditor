@@ -305,9 +305,30 @@ def test_score_counts_a_recorded_skip_apart_from_errors(tmp_path, capsys):
     assert summary["reviewed"] == 1 and summary["errors"] == 0
 
 
+def test_score_prefers_success_over_later_error_or_skip(tmp_path, capsys):
+    import argparse
+    import json
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "plan.json").write_text(json.dumps({"prs": [{"number": 1, "oracle": []}]}))
+    rows = [
+        {"number": 1, "is_error": False, "findings": [], "cost_usd": 0.1},
+        {"number": 1, "is_error": True, "findings": None, "cost_usd": None},
+        {"number": 1, "skipped": True, "is_error": False, "findings": None, "cost_usd": None},
+    ]
+    (out / "results-high.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    args = argparse.Namespace(out=str(out), level="high", min_severity="MEDIUM")
+    assert pilot.cmd_score(args) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["reviewed"] == 1
+    assert summary["errors"] == 0
+    assert summary["skipped"] == 0
+
+
 def test_score_reports_a_row_for_a_pr_the_plan_lacks_instead_of_crashing(tmp_path, capsys):
-    """pack-ai-code-auditor-41fe5cd2e1: a results file left over after `select` ran again can name PRs the plan
-    does not hold. Score reads the rows first, so it must report those rows, not raise KeyError partway through."""
+    """pack-ai-code-auditor-41fe5cd2e1: stale results are reported, not scored."""
     import json
 
     out = tmp_path / "out"

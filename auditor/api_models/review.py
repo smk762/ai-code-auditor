@@ -477,3 +477,80 @@ class McpPage(Shape):
     connect_html: str
     loop: str
     tools: list[McpTool]
+
+
+# ── Stage 2 PR-free landing submissions (#2660) ─────────────────────────────
+
+
+class SubmissionStages(Shape):
+    submitted: str
+    validated: str
+    queued: str
+    tested: str
+    landed: str
+
+
+class SubmissionEvidence(Shape):
+    pack: str
+    kind: str
+    tool: str
+    reason: str
+    at: str
+
+
+class LandingSubmissionView(Shape):
+    id: str
+    repo: str
+    agent: str
+    unit: str
+    grant: str
+    title: str
+    commit_message: str
+    base_sha: str
+    fingerprint: str
+    context_fingerprint: str
+    packs: list[str]
+    classes: list[str]
+    paths: list[str]
+    added_lines: int
+    evidence: list[SubmissionEvidence]
+    trial_arm: Literal["direct_land", "control_pr"]
+    state: Literal["queued", "testing", "held", "landed", "left", "superseded"]
+    held: bool
+    hold_reason: str
+    held_by: str
+    held_at: str
+    batch_id: str
+    tested_sha: str
+    commit_sha: str
+    commit_url: str
+    left_code: str
+    left_reason: str
+    superseded_by: str
+    superseded_at: str = ""
+    stages: SubmissionStages
+    stale: bool
+    stale_reason: str
+
+
+class LandedCommitRow(Shape):
+    id: str
+    repo: str
+    slug: str
+    commit_sha: str
+    url: str
+    title: str
+    landed_at: str
+    pack_ids: list[str]
+    claimed_agents: list[str]
+    batch_id: str = ""
+
+
+class LandingSubmissionsReport(Shape):
+    submissions: list[LandingSubmissionView]
+    landed: list[LandedCommitRow]
+
+
+class LandingHoldAnswer(Shape):
+    ok: bool
+    submission: LandingSubmissionView

@@ -87,7 +87,7 @@ def test_a_profile_with_no_autonomy_file_keeps_the_suite_list(tmp_path: Path, mo
     assert cfg.sensitive_classes == {"secret_exposure"} and cfg.sensitive_paths == ("*auth*",)
     assert (cfg.default, cfg.ceiling) == ("report", "report")
     suite_path.unlink()
-    with pytest.raises(ValueError, match="sensitive|irreversible"):
+    with pytest.raises(ValueError, match="suite's sensitive list can't be read from .*suite.yaml"):
         au.load_config(p.dir / "autonomy.yaml")
 
 

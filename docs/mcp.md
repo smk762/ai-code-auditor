@@ -11,8 +11,12 @@ your local `.env`.
 
 ```bash
 claude mcp add --transport http --scope user ai-audit "$AI_AUDIT_PUBLIC_BASE_URL/mcp" \
-  --header "X-API-Token: $AI_AUDIT_AGENT_TOKEN"
+  --header 'X-API-Token: ${AI_AUDIT_AGENT_TOKEN}'
 ```
+
+The single quotes matter: the client stores the placeholder and reads the variable when it starts, so the token is in
+neither the command line, the shell history nor the client's config file. Start the client with `AI_AUDIT_AGENT_TOKEN`
+set in its environment.
 
 Any MCP client that speaks streamable HTTP works the same way: point it at `/mcp` and send the token header.
 

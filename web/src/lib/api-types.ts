@@ -851,6 +851,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/landing/hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Landing Hold
+         * @description Hold or release an unlanded Stage 2 submission (#2660). Person-only: every agent token is refused.
+         */
+        post: operations["post_landing_hold_audit_landing_hold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/landing/submissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Landing Submissions
+         * @description List Stage 2 PR-free submissions and landed commits (#2660). Read-only.
+         */
+        get: operations["get_landing_submissions_audit_landing_submissions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/landing/submissions/{submission_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Landing Submission
+         * @description Inspect one Stage 2 PR-free submission (#2660). Read-only.
+         */
+        get: operations["get_landing_submission_audit_landing_submissions__submission_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/mcp.json": {
         parameters: {
             query?: never;
@@ -5372,7 +5432,7 @@ export interface components {
             /** Repos */
             repos: string[];
             /** Tier Ceiling */
-            tier_ceiling: string | null;
+            tier_ceiling: ("LOW" | "MEDIUM" | "HIGH") | null;
         };
         /** GuardedPack */
         GuardedPack: {
@@ -5949,6 +6009,135 @@ export interface components {
             id: string;
             /** Text */
             text: string;
+        };
+        /** LandedCommitRow */
+        LandedCommitRow: {
+            /**
+             * Batch Id
+             * @default
+             */
+            batch_id: string;
+            /** Claimed Agents */
+            claimed_agents: string[];
+            /** Commit Sha */
+            commit_sha: string;
+            /** Id */
+            id: string;
+            /** Landed At */
+            landed_at: string;
+            /** Pack Ids */
+            pack_ids: string[];
+            /** Repo */
+            repo: string;
+            /** Slug */
+            slug: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+        };
+        /** LandingHoldAnswer */
+        LandingHoldAnswer: {
+            /** Ok */
+            ok: boolean;
+            submission: components["schemas"]["LandingSubmissionView"];
+        };
+        /** LandingHoldRequest */
+        LandingHoldRequest: {
+            /**
+             * Hold
+             * @default true
+             */
+            hold: boolean;
+            /** Id */
+            id: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+        };
+        /** LandingSubmissionView */
+        LandingSubmissionView: {
+            /** Added Lines */
+            added_lines: number;
+            /** Agent */
+            agent: string;
+            /** Base Sha */
+            base_sha: string;
+            /** Batch Id */
+            batch_id: string;
+            /** Classes */
+            classes: string[];
+            /** Commit Message */
+            commit_message: string;
+            /** Commit Sha */
+            commit_sha: string;
+            /** Commit Url */
+            commit_url: string;
+            /** Context Fingerprint */
+            context_fingerprint: string;
+            /** Evidence */
+            evidence: components["schemas"]["SubmissionEvidence"][];
+            /** Fingerprint */
+            fingerprint: string;
+            /** Grant */
+            grant: string;
+            /** Held */
+            held: boolean;
+            /** Held At */
+            held_at: string;
+            /** Held By */
+            held_by: string;
+            /** Hold Reason */
+            hold_reason: string;
+            /** Id */
+            id: string;
+            /** Left Code */
+            left_code: string;
+            /** Left Reason */
+            left_reason: string;
+            /** Packs */
+            packs: string[];
+            /** Paths */
+            paths: string[];
+            /** Repo */
+            repo: string;
+            stages: components["schemas"]["SubmissionStages"];
+            /** Stale */
+            stale: boolean;
+            /** Stale Reason */
+            stale_reason: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "queued" | "testing" | "held" | "landed" | "left" | "superseded";
+            /**
+             * Superseded At
+             * @default
+             */
+            superseded_at: string;
+            /** Superseded By */
+            superseded_by: string;
+            /** Tested Sha */
+            tested_sha: string;
+            /** Title */
+            title: string;
+            /**
+             * Trial Arm
+             * @enum {string}
+             */
+            trial_arm: "direct_land" | "control_pr";
+            /** Unit */
+            unit: string;
+        };
+        /** LandingSubmissionsReport */
+        LandingSubmissionsReport: {
+            /** Landed */
+            landed: components["schemas"]["LandedCommitRow"][];
+            /** Submissions */
+            submissions: components["schemas"]["LandingSubmissionView"][];
         };
         /** LaneSpend */
         LaneSpend: {
@@ -10007,6 +10196,32 @@ export interface components {
             /** Run Id */
             run_id: string;
         };
+        /** SubmissionEvidence */
+        SubmissionEvidence: {
+            /** At */
+            at: string;
+            /** Kind */
+            kind: string;
+            /** Pack */
+            pack: string;
+            /** Reason */
+            reason: string;
+            /** Tool */
+            tool: string;
+        };
+        /** SubmissionStages */
+        SubmissionStages: {
+            /** Landed */
+            landed: string;
+            /** Queued */
+            queued: string;
+            /** Submitted */
+            submitted: string;
+            /** Tested */
+            tested: string;
+            /** Validated */
+            validated: string;
+        };
         /** Suggestion */
         Suggestion: {
             /** Neighbours */
@@ -10368,7 +10583,10 @@ export interface components {
             /** Scope */
             scope: string[];
         };
-        /** TokenIssued */
+        /**
+         * TokenIssued
+         * @description A new token, answered once, when it is issued. No list answers with this.
+         */
         TokenIssued: {
             /** Agent */
             agent: string;
@@ -10382,11 +10600,17 @@ export interface components {
             shown_once: string;
             /** Suite File */
             suite_file: string;
-            /** Suite Line */
+            /**
+             * Suite Line
+             * @description holds the token: in this answer only
+             */
             suite_line: string;
             /** Suite Var */
             suite_var: string;
-            /** Token */
+            /**
+             * Token
+             * @description the token itself, in this answer only: the store keeps its sha256
+             */
             token: string;
         };
         /** TokenReport */
@@ -10402,7 +10626,10 @@ export interface components {
             /** Total */
             total: number;
         };
-        /** TokenRotated */
+        /**
+         * TokenRotated
+         * @description A replacement token, answered once, when it is rotated. No list answers with this.
+         */
         TokenRotated: {
             /** Agent */
             agent: string;
@@ -10422,11 +10649,17 @@ export interface components {
             shown_once: string;
             /** Suite File */
             suite_file: string;
-            /** Suite Line */
+            /**
+             * Suite Line
+             * @description holds the token: in this answer only
+             */
             suite_line: string;
             /** Suite Var */
             suite_var: string;
-            /** Token */
+            /**
+             * Token
+             * @description the token itself, in this answer only: the store keeps its sha256
+             */
             token: string;
         };
         /** Tokens */
@@ -11763,7 +11996,8 @@ export interface components {
             by: string;
             /**
              * Expires
-             * @description ISO time, at most 30 days ahead
+             * Format: date-time
+             * @description ISO time, at most 30 days ahead: a later one is refused (422)
              */
             expires: string;
             /** Reason */
@@ -11772,10 +12006,11 @@ export interface components {
             repos: string[];
             /**
              * Tier Ceiling
-             * @description LOW, MEDIUM or HIGH; empty for any tier
+             * @description empty for any tier
              * @default
+             * @enum {string}
              */
-            tier_ceiling: string;
+            tier_ceiling: "LOW" | "MEDIUM" | "HIGH" | "";
         };
         /** _GrantRevoke */
         _GrantRevoke: {
@@ -11910,7 +12145,8 @@ export interface components {
             by: string;
             /**
              * Expires
-             * @description ISO time, at most 30 days ahead
+             * Format: date-time
+             * @description ISO time, at most 30 days ahead: a later one is refused (422)
              */
             expires: string;
             /**
@@ -11976,6 +12212,7 @@ export interface components {
             label: string;
             /**
              * Sha Prefix
+             * @description 8 characters or more of a token's sha256; empty: not a filter
              * @default
              */
             sha_prefix: string;
@@ -13464,6 +13701,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Queues"];
+                };
+            };
+        };
+    };
+    post_landing_hold_audit_landing_hold_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-API-Token"?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LandingHoldRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LandingHoldAnswer"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_landing_submissions_audit_landing_submissions_get: {
+        parameters: {
+            query?: {
+                repo?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LandingSubmissionsReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_landing_submission_audit_landing_submissions__submission_id__get: {
+        parameters: {
+            query?: {
+                dev_tip?: string;
+            };
+            header?: never;
+            path: {
+                submission_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LandingSubmissionView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

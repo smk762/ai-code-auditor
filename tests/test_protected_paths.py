@@ -34,7 +34,7 @@ def test_a_judge_is_never_merged_by_the_server_and_is_labelled(path: str, tmp_pa
 
 
 @pytest.mark.parametrize("path", ["auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py",
-                                  "auditor/pr_state.py"])
+                                  "auditor/pr_state.py", "auditor/validation_progress.py"])
 def test_what_writes_a_prs_labels_and_card_is_labelled(path: str) -> None:
     assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up")
 
@@ -78,6 +78,7 @@ AUDIT_API = "auditor/audit_api.py"  # every route: only what its autonomy routes
 # on belongs in MERGE_POLICY instead.
 NOT_A_DECIDER = {
     # reads or carries data; the gate judges it
+    "auditor/blast_radius.py": "splits 1-hop neighbors across landing batches; files & p.files and server_merge.recheck still decide every merge",
     "auditor/pack_loop.py": "what the agent box's boundary test checks, not a part of the check",
     "auditor/bombadil.py": "a source name the trust metrics leave out of the scans",
     "auditor/contracts.py": "the shape of a parsed diff",
