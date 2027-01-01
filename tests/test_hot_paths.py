@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -280,9 +281,11 @@ def test_action_records_and_agent_usage_are_served_never_built_in_the_api_proces
     assert client.post("/audit/actions/refresh").status_code == 200 and calls == [str(tmp_path)]
 
 
-def test_the_refresh_builds_in_a_child_process(tmp_path: Path) -> None:
-    from auditor import usage_store
+def test_the_refresh_builds_in_a_child_process(tmp_path: Path, monkeypatch) -> None:
+    from auditor import action_record, usage_store
 
+    # patched in this process only: a spawned child imports the real one
+    monkeypatch.setattr(action_record, "records", lambda *a, **k: pytest.fail("built in the server's own process"))
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
     rebuild_index(tmp_path)
     head = usage_store.refresh_isolated(tmp_path)
@@ -441,3 +444,22 @@ def test_the_cli_lists_packs_without_reading_their_files(tmp_path: Path, monkeyp
     assert listed()[0] == every
     agent_pack.index_path(tmp_path).write_text("{torn")
     assert listed()[0] == every
+
+
+def test_a_window_after_the_stored_record_is_refused_not_empty(tmp_path: Path) -> None:
+    from auditor import usage_store
+
+    until = usage_store.refresh(tmp_path)["until"]
+    later = (datetime.fromisoformat(until) + timedelta(days=3)).isoformat()
+    with pytest.raises(ValueError, match="stored record holds"):
+        usage_store.query(tmp_path, since=later)
+    assert usage_store.query(tmp_path)["records"] == []
+
+
+def test_a_branch_name_is_encoded_in_the_compare_url(monkeypatch) -> None:
+    from auditor import awaiting_evidence as ae
+
+    hub, asked = ae.GitHubHub(token="t"), []
+    monkeypatch.setattr(hub, "_call", lambda method, path, body=None, accept="": asked.append(path) or {})
+    hub.compare("o/r", "fix/a#b", "c" * 40)
+    assert asked == [f"/repos/o/r/compare/fix/a%23b...{'c' * 40}"] * 2

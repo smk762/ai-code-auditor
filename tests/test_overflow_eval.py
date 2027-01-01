@@ -102,7 +102,7 @@ def _judge_dir(tmp_path: Path) -> Path:
             "language": "python", "start_line": 1, "end_line": 2, "raw_text": "def f(): pass"}
     out = tmp_path / "run"
     out.mkdir()
-    (out / "prompts.json").write_text(json.dumps({u: {"prompt": f"review {u}", "unit": unit} for u in ("u1", "u2")}))
+    (out / "prompts.json").write_text(json.dumps({u: {"prompt": f"review {u}", "unit": {**unit, "id": u}} for u in ("u1", "u2")}))
     (out / "raw.jsonl").write_text("")
     return out
 

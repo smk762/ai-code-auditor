@@ -15,6 +15,8 @@ import yaml
 
 from auditor import agents_config, opened_prs, pack_loop, pr_fixes, pr_lease, pr_scanner, standing_agents
 
+pytestmark = pytest.mark.usefixtures("crew_since_2026_12_19")
+
 SLUG = "acme/demo"
 HAIKU = "claude-code:claude-haiku-5.5"
 OPUS = "claude-code:claude-opus-5.5"
@@ -155,10 +157,9 @@ def test_a_pr_no_harness_runs_as_its_author_is_left_never_given_to_another_model
 def test_a_stopped_or_suspended_scanner_reads_nothing(out: Path, monkeypatch) -> None:
     _follow(out, {1: "claude-haiku-5-5"})
     forge = Forge({1: RED})
-    monkeypatch.setattr("auditor.suspension.covering", lambda *a, **k: {"id": "s1", "reason": "kill switch"})
-    assert "suspended" in _scan(out, forge, ci=_never).stopped
-    monkeypatch.undo()
-    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG)
+    with monkeypatch.context() as m:
+        m.setattr("auditor.suspension.covering", lambda *a, **k: {"id": "s1", "reason": "kill switch"})
+        assert "suspended" in _scan(out, forge, ci=_never).stopped
     for _ in range(3):
         standing_agents.record(RED_CI.agent_id, out, outcome="failed", note="boom", now=NOW)
     assert "is stopped" in _scan(out, forge, ci=_never).stopped

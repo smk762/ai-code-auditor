@@ -102,10 +102,11 @@ def ask(output_dir: str | Path, repo_name: str, question: str, *, client: Any = 
         text, stop, cost = LLMClient(lane=LANE).generate(f"{ASK_SYSTEM}\n\n{context}\n\n## Question\n{question}"), "", 0.0
     cost = round(cost, 5)
     if stop == "refusal" or not text.strip():
-        return {"repo": repo_name, "question": question, "answer_md": "", "model": cfg.model, "cost_usd": cost,
+        return {"status": "refused", "repo": repo_name, "question": question, "answer_md": "",
+                "model": cfg.model, "cost_usd": cost,
                 "error": "The model declined or returned nothing; try rephrasing the question."}
     root = resolve_scan_root(repo)
     md, dropped = citations.drop_failed_claims(text, root)
-    return {"repo": repo_name, "question": question, "answer_md": md, "dropped_claims": dropped,
-            "citations": citations.check(md, root).to_dict(), "model": cfg.model, "cost_usd": cost,
+    return {"status": "answered", "repo": repo_name, "question": question, "answer_md": md,
+            "dropped_claims": dropped, "citations": citations.check(md, root).to_dict(), "model": cfg.model, "cost_usd": cost,
             "truncated": stop == "max_tokens"}

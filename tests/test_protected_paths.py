@@ -34,7 +34,7 @@ def test_a_judge_is_never_merged_by_the_server_and_is_labelled(path: str, tmp_pa
 
 
 @pytest.mark.parametrize("path", ["auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py",
-                                  "auditor/pr_state.py"])
+                                  "auditor/pr_state.py", "auditor/validation_progress.py"])
 def test_what_writes_a_prs_labels_and_card_is_labelled(path: str) -> None:
     assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up")
 
@@ -42,6 +42,10 @@ def test_what_writes_a_prs_labels_and_card_is_labelled(path: str) -> None:
 def test_an_ordinary_file_still_merges_at_that_rank(tmp_path: Path) -> None:
     assert _rank("auditor/work.py", tmp_path) == "merge"
     assert not pr_labeller.sensitive(["auditor/work.py"], "tidy up")
+
+
+def test_the_models_shares_are_never_merged_by_the_server(tmp_path: Path) -> None:
+    assert _rank("config/comparisons.yaml", tmp_path) == "pr"
 
 
 def test_the_list_protects_itself() -> None:
@@ -74,6 +78,7 @@ AUDIT_API = "auditor/audit_api.py"  # every route: only what its autonomy routes
 # on belongs in MERGE_POLICY instead.
 NOT_A_DECIDER = {
     # reads or carries data; the gate judges it
+    "auditor/blast_radius.py": "splits 1-hop neighbors across landing batches; files & p.files and server_merge.recheck still decide every merge",
     "auditor/pack_loop.py": "what the agent box's boundary test checks, not a part of the check",
     "auditor/bombadil.py": "a source name the trust metrics leave out of the scans",
     "auditor/contracts.py": "the shape of a parsed diff",
@@ -175,7 +180,7 @@ def _autonomy_routes(tree: ast.Module) -> list[ast.stmt]:
                          else [(x.asname or x.name).split(".")[0]] if isinstance(x, ast.alias) else [])
                 for name in bound:
                     defs.setdefault(name, []).append(n)
-    defs.pop("app")  # its start-up code serves every route
+    assert defs.pop("app", None), "expected module-level 'app' binding in audit_api.py"  # its start-up code serves every route
     todo: list[ast.stmt] = [n for n in _module_level(tree.body)
                             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                             and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]

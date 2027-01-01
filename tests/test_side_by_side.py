@@ -457,7 +457,7 @@ def test_three_sessions_fetch_commit_push_and_clean_up_in_one_checkout_at_once(t
 def command(monkeypatch, set_limits, tmp_path):
     set_limits({"pack_loop.night_sessions": 3, "pack_loop.night_sessions_per_provider": 2,
                 "spend.pack_loop_night_usd.anthropic": 10, "spend.pack_loop_night_usd.openrouter": 3})
-    monkeypatch.setattr("conductor.publish.public_base_url", lambda: "http://audit.invalid")
+    monkeypatch.setattr("conductor.publish.public_base_url", lambda: "https://audit.invalid")
     monkeypatch.setattr(agent_tokens, "job_token", lambda: "t")
     monkeypatch.setattr(pack_loop, "preflight", lambda _b: "1")
     monkeypatch.setattr("auditor.night_start.mark_worked", lambda _o: None)
