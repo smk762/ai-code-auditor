@@ -34,13 +34,14 @@ def test_a_repo_that_is_not_one_plain_segment_reads_nothing(out: Path, repo: str
 def test_a_page_file_linked_out_of_the_repo_dir_is_not_read(out: Path) -> None:
     (out / "secret.md").write_text("host file", encoding="utf-8")
     d = out / "wiki" / "r"
-    real = (d / "real.md")
+    real = d / "real.md"
     _index(d, [
         {"slug": "s", "title": "S", "file": "s.md"},
         {"slug": "up", "title": "U", "file": "../x.md"},
-        {"slug": "abs", "title": "A", "file": str((d / "real.md").resolve())},
+        {"slug": "abs", "title": "A", "file": str(real.resolve())},
         {"slug": "dot", "title": "D", "file": ".hidden.md"},
         {"slug": "norm", "title": "N", "file": "sub/../real.md"},
+        {"slug": "ok", "title": "O", "file": "real.md"},
     ])
     real.write_text("# real", encoding="utf-8")
     (d / ".hidden.md").write_text("hidden", encoding="utf-8")
@@ -51,6 +52,8 @@ def test_a_page_file_linked_out_of_the_repo_dir_is_not_read(out: Path) -> None:
     assert ui_wiki.page_data(out, "r", "abs") is None
     assert ui_wiki.page_data(out, "r", "dot") is None
     assert ui_wiki.page_data(out, "r", "norm") is None
+    page = ui_wiki.page_data(out, "r", "ok")  # the same file by its plain name: only the path form is refused
+    assert page is not None and page["markdown"] == "# real"
 
 
 def test_a_url_repo_with_dotdot_or_a_traversal_suffix_is_not_opened(out: Path, monkeypatch) -> None:

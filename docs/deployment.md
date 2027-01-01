@@ -311,7 +311,9 @@ why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
      can read those, and the route refuses a key there (`key_exposed`). Any process running as your Unix user can still
      read a `0600` file under your home, so the merge guarantee depends on running interactive agent sessions as a
      separate Unix user ([A separate user for interactive agents](#a-separate-user-for-interactive-agents)) and
-     unattended sessions in the agent box (`config/agent_box.yaml`), never as the account holding this key.
+     unattended sessions in the agent box (`config/agent_box.yaml`), never as the account holding this key. The fix
+     loop (`auditor/fix_loop.py`: Grok, Gemini) is the exception: it runs on the host as that account, and what keeps
+     the key from its model is that it gets file tools confined to its worktree and no shell.
   3. Install the App on the suite repos only ("Only select repositories").
   4. In this checkout's `.env` (not the suite file, which compose doesn't interpolate), with `AI_AUDIT_MERGE_TOKEN`
      unset:

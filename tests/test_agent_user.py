@@ -128,10 +128,11 @@ def test_deployment_doc_states_merge_key_same_user_access_boundary() -> None:
     from pathlib import Path
 
     doc = (Path(__file__).resolve().parents[1] / "docs" / "deployment.md").read_text(encoding="utf-8")
-    section = doc.split("## Server-side merge", 1)[1]
-    assert "merge-app.pem" in section
-    assert "#a-separate-user-for-interactive-agents" in section
-    assert "same" in section or "Unix user" in section
+    step = doc.split("  2. Generate a private key", 1)[1].split("  3. Install the App", 1)[0]
+    text = " ".join(step.split())
+    assert "merge-app.pem" in text
+    assert "Any process running as your Unix user can still read a `0600` file under your home" in text
+    assert "(#a-separate-user-for-interactive-agents)" in text and "\n## A separate user for interactive agents\n" in doc
 
 
 def test_a_probes_keyerror_is_never_reported_as_a_missing_user(host):
