@@ -568,6 +568,7 @@ test("triage draws the tasks by repo and kind, and splits a task's packs by seve
 
 test("the pack loop draws its nights, and keeps what a run skipped and its CI fixes behind links", async ({ page }) => {
   const loop = fixture<{ days: { date: string }[]; last: { preflight: { id: string }[]; ci: unknown[] } }>("work/pack-loop.json");
+  await page.clock.setFixedTime(new Date("2026-12-16T09:00:00Z")); // the fixture's year: a date of another year shows it
   await page.goto("/ui/work/pack-loop");
   await expect(page.getByRole("img", { name: /^Pack-loop sessions per night, split into those that resolved/ })).toBeVisible();
   await expect(page.getByRole("img", { name: /^Pack-loop spend per night, stacked by model/ })).toBeVisible();
