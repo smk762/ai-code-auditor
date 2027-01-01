@@ -16,11 +16,16 @@ packs were introduced by an agent's own PR (the diff audit's ``introduced`` pack
 A pack agents refused (:func:`refused`) waits for a person instead of being offered to the next agent, who would refuse
 it again: every selection leaves it out, the triage list's ``decide`` tasks hold exactly those, and the hand-off of one
 has the agent put the options to the user. An unattended session, with nobody to ask, reports ``needs_human``. The
-person's answer is a ``decided`` entry, after which the pack is ordinary work again, the answer in its brief.
+person's answer is a ``decided`` entry, after which the pack is ordinary work again, the answer in its brief. A
+``blocked_on_repo`` report holds the pack only until its block ends (:func:`lapsed`), and asks nobody to decide.
 
 ``blocked_on`` is the pull request or issue that would unblock a ``blocked_on_repo`` pack, kept as its GitHub URL. The Work
 pages link to it. A reference that only the message's prose holds is shown as "mentioned", never as what unblocks the
 pack: agents also cite the PR that caused the problem, or the half already merged (:func:`blocked_view`).
+
+A block ends (:func:`lapsed`): when the PR or issue it names closes (read nightly, ``auditor/blocked_packs.py``), or,
+when it names none, after :data:`RECHECK_DAYS`. The pack is then handed out again, to be checked against today's code.
+A fix that belongs to another scanned repo is not a block at all: ``pack_move.move`` gives that repo the pack.
 """
 
 from __future__ import annotations
@@ -29,7 +34,7 @@ import json
 import re
 import threading
 from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -54,7 +59,8 @@ CATEGORY_HINTS = {
     "false_positive": "the finding is wrong: the code is fine as it is",
     "cant_reproduce": "no test could make the described failure happen on dev",
     "blocked_by_env": "validate_patch or the repo's tests can't run (missing deps, services, credentials)",
-    "blocked_on_repo": "the fix lives in another repo (name it): later hand-offs leave the pack out",
+    "blocked_on_repo": "the fix waits on a PR or issue, or on a repo not scanned here: hand-offs leave the pack out "
+                       "until that closes, or for two weeks when no PR or issue is named",
     "too_big": "the fix needs more than one PR or a design decision",
     "unclear": "the brief doesn't say enough to act on",
     "already_fixed": "dev already has the fix, and validate_patch can't prove it from the fixing commit",
@@ -74,6 +80,9 @@ BRIEF_LIMIT = 5
 MAX_COPIED_FROM = 300
 MAX_BLOCKED_ON = 300
 MAX_MENTIONED = 5
+RECHECK_DAYS = 14        # how long a block that names no PR or issue stands before the pack is checked again
+REFS_NAME = "pack_feedback_refs.json"  # which PRs and issues named by blocked packs have closed, and when
+_OWNER = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9-]{0,38}/)?(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}")
 ROOT_MIN = 2             # packs naming one place before it is a root worth fixing: each report is a person-sized lead
 # A repo-relative path, optionally :line or :start-end. No scheme, no leading "/", no "..": it names a file in the
 # scanned repo and is shown outside an untrusted block, so it can't carry a sentence.
@@ -123,6 +132,14 @@ def clean_blocked_on(value: str) -> str:
     return _ref(m)["url"]
 
 
+def clean_owner_repo(value: str) -> str:
+    """*value* as a repo's ``name`` or ``owner/name``, or ``ValueError``; "" stays ""."""
+    value = value.strip()
+    if value and not _OWNER.fullmatch(value):
+        raise ValueError("owner_repo must be a repo's name or owner/name")
+    return value
+
+
 def _file_of(copied_from: str) -> str:
     return copied_from.split(":", 1)[0]
 
@@ -140,7 +157,7 @@ def _one_line(entry: dict[str, Any]) -> str:
 
 
 def record(output_dir: str | Path, pack_id: str, *, category: str, message: str, agent: str = "",
-           copied_from: str = "", blocked_on: str = "") -> dict[str, Any]:
+           copied_from: str = "", blocked_on: str = "", owner_repo: str = "") -> dict[str, Any]:
     """Append one entry for *pack_id* and return it. Raises ``ValueError`` on a bad category, message,
     *copied_from* or *blocked_on*, on ``root_example`` without a *copied_from*, and on a *blocked_on* with any
     category but ``blocked_on_repo``.
@@ -155,8 +172,9 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
     if category == "root_example" and not copied_from:
         raise ValueError("root_example needs copied_from: the path (and line) of the pattern this code copies")
     blocked_on = clean_blocked_on(blocked_on)
-    if blocked_on and category != "blocked_on_repo":
-        raise ValueError("blocked_on goes with category blocked_on_repo")
+    owner_repo = clean_owner_repo(owner_repo)
+    if (blocked_on or owner_repo) and category != "blocked_on_repo":
+        raise ValueError("blocked_on and owner_repo go with category blocked_on_repo")
     entry = {
         "pack_id": pack_id,
         "category": category,
@@ -168,6 +186,8 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
         entry["copied_from"] = copied_from
     if blocked_on:
         entry["blocked_on"] = blocked_on
+    if owner_repo:
+        entry["owner_repo"] = owner_repo
     path = _path(output_dir, pack_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _LOCK, path.open("a", encoding="utf-8") as fh:
@@ -175,7 +195,7 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
     return entry
 
 
-def _read(path: Path) -> list[dict[str, Any]]:
+def read_log(path: Path) -> list[dict[str, Any]]:
     rows = []
     for line in read_text_lenient(path).split("\n"):  # not splitlines(): a message can hold a raw U+2028
         try:
@@ -190,7 +210,7 @@ def _read(path: Path) -> list[dict[str, Any]]:
 def for_pack(output_dir: str | Path, pack_id: str) -> list[dict[str, Any]]:
     """Every entry on *pack_id*, oldest first ([] when it has none)."""
     path = _path(output_dir, pack_id)
-    return _read(path) if path.exists() else []
+    return read_log(path) if path.exists() else []
 
 
 def verdicts(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -238,7 +258,7 @@ def summary(output_dir: str | Path, *, limit: int = 100) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     if root.is_dir():
         for path in sorted(root.glob("*.jsonl")):
-            rows.extend(_read(path))
+            rows.extend(read_log(path))
     by_category = {c: 0 for c in CATEGORIES}
     by_pack: dict[str, int] = {}
     for r in rows:
@@ -294,7 +314,7 @@ def patterns(output_dir: str | Path, *, now: datetime | None = None) -> dict[str
     except (OSError, ValueError, AttributeError):
         packs = []
     root = Path(output_dir) / DIR_NAME
-    rows = [r for p in (sorted(root.glob("*.jsonl")) if root.is_dir() else []) for r in _read(p)]
+    rows = [r for p in (sorted(root.glob("*.jsonl")) if root.is_dir() else []) for r in read_log(p)]
     # str() on both sides: a pack id can be written as an int in an id list yet read back as a string (or the reverse)
     wrong = {str(r.get("pack_id") or "") for r in rows if r.get("category") == "false_positive"}
     rules: dict[str, dict[str, Any]] = {}
@@ -376,38 +396,95 @@ def render_patterns(p: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def blocked_on_repo(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
-    """The pack's latest feedback when it says the fix lives in another repo, else None. The hand-off reads it
-    to stop handing the pack out again (#346); it is still never evidence, and never changes the pack."""
+def closed_refs(output_dir: str | Path) -> dict[str, datetime]:
+    """The PRs and issues named by blocked packs that have closed, and when; {} before the first nightly read."""
+    try:
+        rows = json.loads((Path(output_dir) / REFS_NAME).read_text(encoding="utf-8"))["closed"]
+        return {str(url): at for url, raw in rows.items() if (at := _when(raw))}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _when(raw: Any) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(raw or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def lapsed(entry: dict[str, Any], closed: dict[str, datetime], *, now: datetime | None = None) -> datetime | None:
+    """When the block in *entry* ended, or None while it stands. One that names a PR or issue ends when that closes
+    (a report left after that is a new reason, so it runs by age); one that names none ends after
+    :data:`RECHECK_DAYS`. A report whose time can't be read has ended: a block nothing could end is worse than one
+    more look."""
+    now = now or datetime.now(UTC)
+    at = _when(entry.get("at"))
+    if at is None:
+        return now
+    ref = str(entry.get("blocked_on") or "")
+    if ref:
+        done = closed.get(ref)
+        if done is None:
+            return None
+        if done >= at:
+            return done
+    end = at + timedelta(days=RECHECK_DAYS)
+    return end if end <= now else None
+
+
+def blocked_on_repo(output_dir: str | Path, pack_id: str, *, now: datetime | None = None,
+                    closed: dict[str, datetime] | None = None) -> dict[str, Any] | None:
+    """The pack's latest feedback when it says the fix waits on something elsewhere and that still stands
+    (:func:`lapsed`), else None. The hand-off reads it to stop handing the pack out again (#346); it is still never
+    evidence, and never changes the pack."""
     entries = verdicts(for_pack(output_dir, pack_id))
     last = entries[-1] if entries else None
-    return last if last and last.get("category") == "blocked_on_repo" else None
+    if not last or last.get("category") != "blocked_on_repo":
+        return None
+    return None if lapsed(last, closed_refs(output_dir) if closed is None else closed, now=now) else last
+
+
+def standing(output_dir: str | Path, pack_id: str, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    """:func:`for_pack` without the blocks that have ended: what may still keep an agent off the pack."""
+    entries = for_pack(output_dir, pack_id)
+    if not any(e.get("category") == "blocked_on_repo" for e in entries):
+        return entries
+    closed = closed_refs(output_dir)
+    return [e for e in entries if e.get("category") != "blocked_on_repo" or not lapsed(e, closed, now=now)]
+
+
+def since_decided(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*entries* after a person's last ``decided`` answer, which ends every stop before it."""
+    return entries[max((i for i, e in enumerate(entries) if e.get("category") == DECIDED), default=-1) + 1:]
 
 
 def refusals(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The entries that keep a pack from being offered to the next agent, oldest first ([]: offer it).
+    """The entries that keep a pack from being offered to the next agent, oldest first ([]: offer it). Takes the
+    pack's :func:`standing` entries: a block that has ended refuses nothing, alone or as one of two reports.
 
     Counted since a person last ``decided``: each :data:`BLOCKING` one, or, without any, the other stops once
     :data:`REFUSALS` sessions gave one (told apart by agent and day: one session may write twice). One such stop alone
     may be that agent's own trouble, so the pack gets another try."""
-    since = max((i for i, e in enumerate(entries) if e.get("category") == DECIDED), default=-1) + 1
-    stops = [e for e in entries[since:] if e.get("category") in STOP_CATEGORIES and e.get("agent") != PREFLIGHT_AGENT]
+    stops = [e for e in since_decided(entries) if e.get("category") in STOP_CATEGORIES and e.get("agent") != PREFLIGHT_AGENT]
     if blocking := [e for e in stops if e.get("category") in BLOCKING]:
         return blocking
     sessions = {(str(e.get("agent") or ""), str(e.get("at") or "")[:10]) for e in stops}
     return stops if len(sessions) >= REFUSALS else []
 
 
-def refused(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
+def refused(output_dir: str | Path, pack_id: str, *, now: datetime | None = None) -> dict[str, Any] | None:
     """The latest of the pack's :func:`refusals`, or None when it may be offered. The one rule every selection of
     packs for an agent reads; it is still never evidence, and never changes the pack."""
-    stops = refusals(for_pack(output_dir, pack_id))
+    stops = refusals(standing(output_dir, pack_id, now=now))
     return stops[-1] if stops else None
 
 
-def needs_decision(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
-    """:func:`refused`, but None for a pack whose fix lives in another repo: no choice here would unblock it."""
-    return None if blocked_on_repo(output_dir, pack_id) else refused(output_dir, pack_id)
+def needs_decision(output_dir: str | Path, pack_id: str, *, now: datetime | None = None) -> dict[str, Any] | None:
+    """:func:`refused`, but None while the pack waits on something elsewhere: no choice here would unblock it, and it
+    comes back by itself when the block ends (:func:`lapsed`), to the agents or, if they refused it for another reason
+    too, to the person."""
+    return None if blocked_on_repo(output_dir, pack_id, now=now) else refused(output_dir, pack_id, now=now)
 
 
 def blocked_packs(output_dir: str | Path, pack_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
@@ -417,7 +494,9 @@ def blocked_packs(output_dir: str | Path, pack_ids: Iterable[str]) -> dict[str, 
         have = {p.name for p in (Path(output_dir) / DIR_NAME).iterdir()}
     except OSError:
         return {}
-    found = ((pid, blocked_on_repo(output_dir, pid)) for pid in pack_ids if _path(output_dir, pid).name in have)
+    closed = closed_refs(output_dir)
+    found = ((pid, blocked_on_repo(output_dir, pid, closed=closed)) for pid in pack_ids
+             if _path(output_dir, pid).name in have)
     return {pid: entry for pid, entry in found if entry}
 
 
@@ -439,5 +518,8 @@ def blocked_view(entry: dict[str, Any] | None) -> dict[str, Any] | None:
         if ref["label"].lower() not in seen:
             seen.add(ref["label"].lower())
             mentioned.append(ref)
+    at = _when(entry.get("at"))
     return {"agent": str(entry.get("agent") or ""), "at": str(entry.get("at") or ""), "message": message,
+            "owner_repo": str(entry.get("owner_repo") or ""),
+            "recheck_at": (at + timedelta(days=RECHECK_DAYS)).isoformat() if at and not named else "",
             "unblocked_by": _ref(named) if named else None, "mentioned": mentioned[:MAX_MENTIONED]}

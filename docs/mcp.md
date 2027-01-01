@@ -11,8 +11,12 @@ your local `.env`.
 
 ```bash
 claude mcp add --transport http --scope user ai-audit "$AI_AUDIT_PUBLIC_BASE_URL/mcp" \
-  --header "X-API-Token: $AI_AUDIT_AGENT_TOKEN"
+  --header 'X-API-Token: ${AI_AUDIT_AGENT_TOKEN}'
 ```
+
+The single quotes matter: the client stores the placeholder and reads the variable when it starts, so the token is in
+neither the command line, the shell history nor the client's config file. Start the client with `AI_AUDIT_AGENT_TOKEN`
+set in its environment.
 
 Any MCP client that speaks streamable HTTP works the same way: point it at `/mcp` and send the token header.
 
@@ -64,7 +68,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `cleanup_status()`
 
-**Read-only.** The cleanup crew's bots on the host. Every 5 minutes: conflict_resolution_bot, red_ci_bot, review_bot and merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left.
+**Read-only.** The cleanup crew's bots on the host. Every 15 minutes: conflict_resolution_bot, red_ci_bot and review_bot. Every 20: merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left.
 
 ### `merge_decide(repo, pr)`
 
@@ -84,7 +88,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `packs_next(repo, severity, skip)`
 
-**Read-only.** The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back (a fixed comparison sample's packs, stale claims, your skip list). needs_decision counts the packs agents refused, never offered here: triage_list(repo, kind="decide") has them, to go through with the user. none says why there is nothing to take. It claims nothing: claim it with pack_set_status, and on a 409 ask again with the pack in skip.
+**Read-only.** The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list). needs_decision counts the packs agents refused, never offered here: triage_list(repo, kind="decide") has them, to go through with the user. none says why there is nothing to take. It claims nothing: claim it with pack_set_status, and on a 409 ask again with the pack in skip.
 
 ### `pr_audit(repo, pr)`
 
@@ -132,11 +136,15 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `merge_pr(repo, pr)`
 
-**Changes state (needs the token).** Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open, not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or every reason it refused; attribution says which agent your connection's token is. A refusal is the answer: don't work around it.
+**Changes state (needs the token).** Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open, not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, outcome queued (the landing queue tests it on dev and merges it: you're done, don't push to it or ask again), or every reason it refused; attribution says which agent your connection's token is. A refusal is the answer: don't work around it.
 
-### `pack_feedback(pack_id, category, message, agent, copied_from, blocked_on)`
+### `pack_feedback(pack_id, category, message, agent, copied_from, blocked_on, owner_repo)`
 
-**Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo: name it, with blocked_on the URL of the PR or issue there that unblocks this pack, when there is one; later hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. needs_human: what to do is a person's choice and you have nobody to ask; put the question, the options and what each costs in message. The pack is then offered to no agent until the user decides. decided: the user's answer to a refused pack, only after they gave it, with the option chosen and why. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately. Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy.
+**Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), the fix waits on something elsewhere (blocked_on_repo: with blocked_on the URL of the PR or issue it waits for, or owner_repo when there is none; hand-offs leave the pack out until that closes, or for two weeks; when the fix lives in another scanned repo, call pack_move instead), it needs more than one PR (too_big), dev already has the fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. needs_human: what to do is a person's choice and you have nobody to ask; put the question, the options and what each costs in message. The pack is then offered to no agent until the user decides. decided: the user's answer to a refused pack, only after they gave it, with the option chosen and why. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately. Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy.
+
+### `pack_move(pack_id, owner_repo, reason, path)`
+
+**Changes state (needs the token).** Hand a pack to the scanned repo whose code its fix changes, when that isn't the repo the pack is in: a copied or generated file, a shared library's behaviour, another service's API. The finding becomes a pack there, or joins the one that already says it, and this pack closes as its duplicate, so don't release or close it yourself. Check first that the finding is real: a wrong one is a wontfix, not a move. owner_repo is that repo's name, reason (20-1000 chars) why the fix lives there, path its path[:line] there when you know it.
 
 ### `pack_set_status(pack_id, status, note, force, take_reserved)`
 

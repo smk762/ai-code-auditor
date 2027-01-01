@@ -105,6 +105,7 @@ def test_budget_exceeded_returns_partial_preds_and_cost(tmp_path: Path) -> None:
     res = rj.judge_outside(tmp_path, model="xai/grok-4.7", labels=labels, scope=_Scope(), client=client)
     assert res["preds"] == {"a>b": "same_issue"}
     assert res["cost_usd"] == 0.002
+    assert res["scope"] == ["a>b"] and res["unattempted"] == 1
 
 
 class _TiredClient:

@@ -84,7 +84,7 @@ PROVIDERS: tuple[Provider, ...] = (
 BY_ID = {p.id: p for p in PROVIDERS}
 # Providers that make models: every one but the hosted platforms.
 MAKERS: tuple[Provider, ...] = tuple(p for p in PROVIDERS if not p.hosted)
-# Providers with a pack-loop night budget and per-severity cap (config/limits.yaml).
+# Providers with a pack-loop night budget and per-severity cap (auditor/limits.py).
 PACK_LOOP: tuple[Provider, ...] = (*MAKERS, BY_ID["openrouter"])
 _BY_HEAD = {h: p.id for p in PROVIDERS for h in (p.heads or (p.id,))}
 LOCAL = "local"

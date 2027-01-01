@@ -6,6 +6,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -336,6 +337,53 @@ def test_commits_this_session_made_on_dev_itself_block(repo: Path, tmp_path: Pat
     assert answer and "on dev itself" in answer["reason"]
 
 
+@pytest.mark.parametrize("command", [
+    "git status\ncd /srv/other\ngit commit -qm there",
+    "set -e\n  cd /srv/other\n  git commit -qm there",
+    "(cd /srv/other && git commit -qm there)",
+    "pushd /srv/other && git commit -qm there",
+    "git --git-dir=/srv/other/.git commit -qm there && echo 'git commit'",
+    "git --work-tree /srv/other add . && git commit -qm there",
+    "git -c core.quotePath=false -C ../other commit -qm there && echo 'git commit'",
+])
+def test_a_commit_after_a_later_cd_was_not_made_here(repo: Path, tmp_path: Path, command: str) -> None:
+    _commit(repo, "someone-elses.py")
+    assert st.hook(_stop(tmp_path, repo, {"command": command}), pr_lookup=no_pr) is None
+
+
+@pytest.mark.parametrize("command", [
+    "git --no-pager -C /srv/other diff README.md",
+    "git -P --no-optional-locks -C /srv/other diff README.md",
+    "git --literal-pathspecs --git-dir /srv/other/.git diff README.md",
+    "git -c 'user.name=A B' -C /srv/other diff README.md",
+    "GIT_DIR=/srv/other/.git git diff README.md",
+    "LANG=C GIT_WORK_TREE=/srv/other git diff README.md",
+    "export GIT_DIR=/srv/other/.git\ngit diff README.md",
+    "env GIT_DIR=/srv/other/.git git diff README.md",
+])
+def test_git_pointed_elsewhere_does_not_touch_the_shared_checkouts_files(repo: Path, command: str) -> None:
+    (repo / "README.md").write_text("someone else's\n")
+    [main_tree] = st.worktrees(repo)
+    assert st.attributed(main_tree, repo, [], [command], base="dev") == []
+
+
+@pytest.mark.parametrize("command", [
+    "git --no-pager diff README.md",
+    "git -c core.pager=cat log -C -- README.md",
+    "echo GIT_DIR=/srv/other && git diff README.md",
+])
+def test_git_that_stays_here_still_names_the_shared_checkouts_files(repo: Path, command: str) -> None:
+    (repo / "README.md").write_text("edited\n")
+    [main_tree] = st.worktrees(repo)
+    assert st.attributed(main_tree, repo, [], [command], base="dev") == ["README.md"]
+
+
+def test_a_commit_in_a_multi_line_command_without_a_cd_was_made_here(repo: Path, tmp_path: Path) -> None:
+    _commit(repo, "oops.py")
+    answer = st.hook(_stop(tmp_path, repo, {"command": "git add oops.py\ngit commit -qm oops"}), pr_lookup=no_pr)
+    assert answer is not None and "unpushed" in answer["reason"]
+
+
 def test_other_sessions_worktrees_never_count_however_recent(repo: Path, tmp_path: Path) -> None:
     """Another session working right now, in a sibling worktree this session only read about."""
     theirs = _wt(repo, "theirs")
@@ -586,3 +634,23 @@ def test_commits_and_branches_without_a_pr_in_the_primary_checkout_block(repo: P
     _commit(repo, "detached.py")
     det = st.hook(_stop(tmp_path, repo, {"command": "git commit -qm detached"}, session_id="det"), pr_lookup=no_pr)
     assert det and "detached HEAD were never pushed" in det["reason"]
+
+
+def test_the_hold_count_is_read_and_written_under_one_exclusive_lock(repo: Path, tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two stops at once must not both read the same count: the count is taken under an exclusive lock, and it is
+    released after the write."""
+    import fcntl
+
+    calls: list[int] = []
+    real = fcntl.flock
+
+    def spy(fh: Any, op: int) -> None:
+        calls.append(op)
+        real(fh, op)
+    monkeypatch.setattr(fcntl, "flock", spy)
+    wt = _wt(repo, "locked")
+    _commit(wt, "fix.py")
+    cursor = _stop(tmp_path, repo, {"command": f"cd {wt}"}, session_id="s", loop_count=0)
+    assert st.hook(cursor, pr_lookup=open_pr)
+    assert calls[:2] == [fcntl.LOCK_EX, fcntl.LOCK_UN]

@@ -28,6 +28,12 @@ def _interval(usd: float, n: int, bounds: list[float | None] | None) -> list[flo
     return [round(mean / hi, 4) if hi else None, round(mean / lo, 4) if lo else None]
 
 
+def test_cost_fixture_waste_causes_add_up_to_the_wasted_sessions() -> None:
+    # cost_efficiency.waste puts every wasted session under one cause ("unknown" when it has none)
+    waste = json.loads(FIXTURE.read_text(encoding="utf-8"))["waste"]
+    assert sum(row["sessions"] for row in waste["by_cause"]) == waste["wasted_sessions"]
+
+
 def test_cost_fixture_usd_per_success_is_priced_spend_only() -> None:
     body = json.loads(FIXTURE.read_text(encoding="utf-8"))
     by_cohort: dict[tuple, float | None] = {}

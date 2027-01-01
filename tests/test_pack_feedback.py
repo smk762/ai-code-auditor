@@ -39,7 +39,8 @@ def test_feedback_never_moves_the_pack_or_its_index(tmp_path: Path, monkeypatch)
     before = pack_file_path(tmp_path, "pack-one").read_bytes(), index_path(tmp_path).read_bytes()
     client = _client(tmp_path, monkeypatch)
     for cat in pack_feedback.CATEGORIES:
-        body = {"category": cat, "message": MSG, **({"copied_from": "src/a.py:3"} if cat == "root_example" else {})}
+        body = {"category": cat, "message": MSG, **({"copied_from": "src/a.py:3"} if cat == "root_example" else {}),
+                **({"owner_repo": "a/b"} if cat == "blocked_on_repo" else {})}
         assert client.post("/audit/packs/pack-one/feedback", json=body).status_code == 200
     assert (pack_file_path(tmp_path, "pack-one").read_bytes(), index_path(tmp_path).read_bytes()) == before
 

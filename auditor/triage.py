@@ -11,7 +11,7 @@ those four kinds of task, each pack in at most one:
   again until a person decides, so it is in no other task. ``reported`` has the categories it was refused with and
   ``asked`` the latest report; its hand-off has the agent put the options and their costs to the user.
 
-Left out: a pack blocked on another repo, as the hand-off leaves it out, and one a fixed comparison sample is waiting
+Left out: a pack blocked on another repo, as the hand-off leaves it out, until its block ends, and one a fixed comparison sample is waiting
 for (working it would cost that comparison a result).
 
 ``GET /audit/work/triage`` (MCP ``triage_list``) reads the pack index and claims nothing. A task is picked up through
@@ -75,7 +75,7 @@ def tasks(output_dir: str | Path, base_url: str) -> list[dict[str, Any]]:
         if pack_feedback.blocked_on_repo(out, pid):
             continue
         repo, why = str(e["repo"]), person_packs.person_only(e)
-        if refusals := pack_feedback.refusals(pack_feedback.for_pack(out, pid)):
+        if refusals := pack_feedback.refusals(pack_feedback.standing(out, pid)):
             decide.append((_task("decide", repo, [e], base_url, why, refusals), [e]))
             continue
         if str(e.get("severity") or "").upper() in work.FIRST_SEVERITIES:

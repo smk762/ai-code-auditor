@@ -7,7 +7,7 @@ export const WORK = {
   world_model: "Reference packs that compress a repo's layout and memory for agents to read first. They are context every bundle opens with, never work to hand over.",
   work_handoff: "How packs reach an agent: the page copies one line, and that line fetches the full instructions from the server. The app never writes the instructions itself.",
   // auditor/pack_feedback.py (blocked_on_repo)
-  blocked_on_repo: "An agent reported that the fix belongs in another repo. The pack stays open, but no hand-off takes it until an agent reports on it again with a different reason.",
+  blocked_on_repo: "An agent reported that the fix waits on something in another repo. Hand-offs leave the pack out until the pull request or issue it names closes, or for a while when it names none.",
   // auditor/triage.py, auditor/person_packs.py
   task_urgent: "One critical or high pack: worth a session now, before the next night.",
   task_file: "A file with many open packs, which one pull request could clear together. Packs agents refused are not counted.",

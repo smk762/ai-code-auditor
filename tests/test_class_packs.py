@@ -690,8 +690,11 @@ def test_hash_inside_a_string_is_not_a_comment_when_hits_are_matched(tmp_path: P
     # a different literal shares the name but not the line; a comment-blind strip makes both ``palette = "``
     assert cp.rule_attributed(
         cp.RuleHit(1, "S105", 'palette = "#000"'), ["palette = \"#000\""], text, cited) == set()
-    assert cp.rule_attributed(
-        cp.RuleHit(1, "S105", 'url = "https://x/#a"'), ['url = "https://x/#b"'], text, cited) == set()
+    # likewise inside a URL: the finding names the variable, so only the text after ``#`` keeps the lines apart
+    url_hit, url_text = 'api_url = "https://x/#a"', "api_url is a hardcoded secret"
+    assert cp.rule_attributed(cp.RuleHit(1, "S105", url_hit), [url_hit], url_text,
+                              '  1| api_url = "https://x/#b"') == set()
+    assert cp.rule_attributed(cp.RuleHit(1, "S105", url_hit), [url_hit], url_text, f"  1| {url_hit}") == {"api_url"}
     # the same literal still attributes, and a trailing comment does not change the key
     assert cp.rule_attributed(
         cp.RuleHit(1, "S105", 'palette = "#fff"  # noqa: S105'),
