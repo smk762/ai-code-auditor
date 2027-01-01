@@ -1,0 +1,233 @@
+"""A PR lacking evidence shows that a validate_patch run is on it, and is a draft meanwhile (auditor/validation_progress.py)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from auditor import merge_trust, pr_labels, pr_state, validation_progress
+from tests.test_pack_attempts import BREAKS, _endpoint
+from tests.test_pr_labels import PACK, REPO, _pack, _validated
+from tests.test_pr_state import STALE, URL, Forge
+
+ON = pr_labels.VALIDATING
+
+
+class Github(Forge):
+    """The forge, its draft flag too."""
+
+    refuse_ready = False
+
+    def _by(self, node_id: str) -> dict[str, Any]:
+        return next(p for p in self.prs.values() if p["node_id"] == node_id)
+
+    def mark_draft(self, node_id: str) -> None:
+        self._by(node_id)["draft"] = True
+
+    def mark_ready(self, node_id: str) -> None:
+        if self.refuse_ready:
+            raise OSError("GitHub: 502")
+        self._by(node_id)["draft"] = False
+
+    def comment(self, slug: str, number: int, body: str) -> None:
+        pass
+
+
+@pytest.fixture
+def gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Github:
+    f = Github()
+    monkeypatch.setenv("AI_AUDIT_VALIDATION_LABEL", "1")
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: f"acme/{repo}")
+    monkeypatch.setattr(merge_trust, "fetch_pr", f.fetch)
+    monkeypatch.setattr("auditor.awaiting_evidence.GitHubHub", lambda *_a: f)
+    _pack(tmp_path)
+    return f
+
+
+def _begin(out: Path, packs: tuple[str, ...] = (PACK,)) -> str:
+    run = validation_progress.begin(out, repo=REPO, packs=packs)
+    validation_progress.wait(30)
+    return run
+
+
+def _end(out: Path, run: str) -> None:
+    validation_progress.end(out, run)
+    validation_progress.wait(30)
+
+
+def _pass(out: Path, gh: Github) -> None:
+    pr_state.run(out, hub=gh, owner="acme", repos={REPO})
+
+
+def test_every_in_progress_label_is_the_same_blue() -> None:
+    blue = {n for n, lb in pr_labels.LABELS.items() if lb.color == "1D76DB"}
+    assert blue == {n for n in pr_labels.LABELS if n.endswith("-in-progress")} == pr_labels.UNDER_WAY
+
+
+def test_a_run_that_proves_the_pr_gives_it_back_ready_without_its_evidence_labels(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=["needs-human", "touches-secrets", *sorted(STALE)])
+    run = _begin(tmp_path)
+    assert ON in pr["labels"] and STALE <= set(pr["labels"]) and pr["draft"]
+    _validated(tmp_path, pr["diff"])
+    _end(tmp_path, run)
+    assert pr["labels"] == ["needs-human", "touches-secrets"] and not pr["draft"]
+
+
+def test_a_run_that_proves_nothing_leaves_the_evidence_labels(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    _end(tmp_path, _begin(tmp_path))
+    assert set(pr["labels"]) == STALE and not pr["draft"]
+
+
+@pytest.mark.parametrize("body", ["Draft: sensitive\n", "no reason given\n"])
+def test_a_draft_of_its_own_accord_is_labelled_and_stays_a_draft(tmp_path: Path, gh: Github, body: str) -> None:
+    pr = gh.add(1, labels=sorted(STALE), draft=True, body=body)
+    run = _begin(tmp_path)
+    assert ON in pr["labels"]
+    _validated(tmp_path, pr["diff"])
+    _end(tmp_path, run)
+    assert pr["labels"] == [] and pr["draft"]
+
+
+def test_a_draft_that_waited_on_evidence_alone_is_made_ready_once_proven(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE), draft=True, body="Draft: evidence\n")
+    run = _begin(tmp_path)
+    _validated(tmp_path, pr["diff"])
+    assert pr["draft"]
+    _end(tmp_path, run)
+    assert pr["labels"] == [] and not pr["draft"]
+
+
+def test_a_push_nobody_labelled_yet_is_seen(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1)  # its evidence is stale, and no label says so
+    _begin(tmp_path)
+    assert set(pr["labels"]) == {ON, *STALE} and pr["draft"]
+
+
+def test_the_last_of_two_runs_unmarks(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    first, second = _begin(tmp_path), _begin(tmp_path)
+    _end(tmp_path, first)
+    assert ON in pr["labels"] and pr["draft"]
+    _end(tmp_path, second)
+    assert ON not in pr["labels"] and not pr["draft"]
+
+
+@pytest.mark.parametrize("label", [pr_labels.HUMAN_ONLY, pr_labels.APPROVED_TO_LAND, *sorted(pr_labels.IN_PROGRESS)])
+def test_a_pr_someone_else_has_is_left_alone(tmp_path: Path, gh: Github, label: str) -> None:
+    pr = gh.add(1, labels=[label, *sorted(STALE)])
+    _end(tmp_path, _begin(tmp_path))
+    assert gh.writes() == [] and not pr["draft"]
+
+
+def test_other_prs_and_proven_ones_are_left_alone(tmp_path: Path, gh: Github) -> None:
+    other = gh.add(1, labels=sorted(STALE), messages=["x\n\nPack: pack-demo-ffffffffff\n"])
+    proven = gh.add(2)
+    _validated(tmp_path, proven["diff"])
+    _begin(tmp_path)
+    assert set(other["labels"]) == STALE and not other["draft"]
+    assert proven["labels"] == [] and not proven["draft"]
+
+
+def test_one_a_person_took_during_the_run_stays_a_draft(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    pr["labels"].append(pr_labels.HUMAN_ONLY)
+    _end(tmp_path, run)
+    assert ON not in pr["labels"] and pr_labels.HUMAN_ONLY in pr["labels"] and pr["draft"]
+
+
+def test_the_pass_marks_a_pr_opened_during_the_run_and_leaves_it_until_the_end(tmp_path: Path, gh: Github) -> None:
+    run = _begin(tmp_path)
+    pr = gh.add(1, labels=sorted(STALE))
+    _pass(tmp_path, gh)
+    assert ON in pr["labels"] and pr["draft"]
+    gh.calls.clear()
+    _pass(tmp_path, gh)
+    assert gh.writes() == []
+    _end(tmp_path, run)
+    assert set(pr["labels"]) == STALE and not pr["draft"]
+
+
+def test_a_run_the_api_restart_cut_is_unmarked_by_the_pass(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    _begin(tmp_path)
+    validation_progress.forget_runs(tmp_path)
+    _pass(tmp_path, gh)
+    assert set(pr["labels"]) == STALE and not pr["draft"]
+
+
+def test_a_run_past_its_limit_no_longer_counts(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    file = tmp_path / validation_progress.NAME
+    state = json.loads(file.read_text())
+    state["runs"][run]["until"] = "2026-01-01T00:00:00+00:00"
+    file.write_text(json.dumps(state))
+    _pass(tmp_path, gh)
+    assert ON not in pr["labels"] and not pr["draft"]
+
+
+@pytest.mark.parametrize(("body", "draft"), [("Fixes it.\n", False), ("Draft: sensitive\n", True)])
+def test_with_the_record_lost_the_body_says_whether_it_was_a_draft(tmp_path: Path, gh: Github, body: str,
+                                                                   draft: bool) -> None:
+    pr = gh.add(1, labels=[ON, *sorted(STALE)], draft=True, body=body)
+    _pass(tmp_path, gh)
+    assert ON not in pr["labels"] and pr["draft"] is draft
+
+
+def test_a_failed_write_keeps_the_label_and_the_next_pass_finishes(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    gh.refuse_ready = True
+    _end(tmp_path, run)
+    assert ON in pr["labels"] and pr["draft"]
+    gh.refuse_ready = False
+    _pass(tmp_path, gh)
+    assert ON not in pr["labels"] and not pr["draft"]
+
+
+def test_a_merged_pr_only_loses_the_label(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    pr["state"] = "closed"
+    _end(tmp_path, run)
+    assert set(pr["labels"]) == STALE and pr["draft"]
+
+
+def test_off_marks_nothing(tmp_path: Path, gh: Github, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_VALIDATION_LABEL", "0")
+    pr = gh.add(1, labels=sorted(STALE))
+    assert _begin(tmp_path) == ""
+    assert set(pr["labels"]) == STALE
+
+
+@pytest.mark.parametrize("github_down", [False, True])
+@pytest.mark.parametrize("extra", [{}, {"revalidate": True}, {"replay": True}])
+def test_the_route_marks_while_it_runs_whatever_github_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                            extra: dict[str, bool], github_down: bool) -> None:
+    client, out = _endpoint(tmp_path, monkeypatch)
+    f = Github()
+    f.down = {1} if github_down else set()
+    monkeypatch.setenv("AI_AUDIT_VALIDATION_LABEL", "1")
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: f"acme/{repo}")
+    monkeypatch.setattr(merge_trust, "fetch_pr", f.fetch)
+    monkeypatch.setattr("auditor.awaiting_evidence.GitHubHub", lambda *_a: f)
+    pr = f.add(1, repo="mono", slug="acme/mono", url=URL + "1", labels=sorted(STALE), messages=["x\n\nPack: pack-a\n"])
+    seen: list[bool] = []
+    from auditor import validator
+    real = validator.validate_patch_tree
+
+    def suite(*a: Any, **kw: Any) -> Any:
+        validation_progress.wait(30)
+        seen.append(pr["draft"] and ON in pr["labels"])
+        return real(*a, **kw)
+
+    monkeypatch.setattr(validator, "validate_patch_tree", suite)
+    r = client.post("/audit/validate_patch", json={"repo": "mono", "patch": BREAKS, "pack_id": "pack-a", **extra})
+    validation_progress.wait(30)
+    assert r.status_code == 200 and r.json()["patch_applied"]
+    assert seen == [not extra and not github_down]
+    assert not pr["draft"] and ON not in pr["labels"]

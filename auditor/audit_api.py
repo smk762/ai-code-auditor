@@ -245,8 +245,12 @@ UI_ROUTERS = (runs_routes.router, labelling_routes.router, trust_routes.router, 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Queue again the pre-merge audits the last stop cut (#1871). Best effort: the API starts whatever the log holds."""
-    from auditor import pr_audit
+    from auditor import pr_audit, validation_progress
 
+    try:
+        validation_progress.forget_runs(_output_dir())
+    except Exception:
+        logger.warning("the validations the last stop cut still count as running", exc_info=True)
     try:
         if again := pr_audit.resume(_output_dir()):
             logger.info("pre-merge audits queued again after a restart: %s", ", ".join(f"{r}#{n}" for r, n in again))
@@ -3405,11 +3409,14 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
 
     # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
     net_scope = netns.set_scope(request.repo, tmp_root)
-    from auditor import tripwire
+    from auditor import tripwire, validation_progress
 
     wire_token = None
     python_token = None
+    shown_run = ""
     try:
+        if not (request.revalidate or request.replay):
+            shown_run = validation_progress.begin(cfg.output_dir, repo=request.repo, packs=_request_pack_ids(request))
         # Decoy credentials in every child's HOME, and every child's output screened for them (#356).
         wire = tripwire.arm(tmp_root / "home")
         wire_token = tripwire.set_active(wire)
@@ -3750,6 +3757,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         if wire_token is not None:
             tripwire.reset_active(wire_token)
         netns.reset_scope(net_scope)
+        validation_progress.end(cfg.output_dir, shown_run)  # after the evidence is recorded: the PR's labels read it
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
