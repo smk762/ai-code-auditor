@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`validation-in-progress`:** while `validate_patch` runs on a PR that lacks evidence, the PR carries this blue label and is a
+  draft. When the run ends its evidence labels are worked out again, it is made ready if it was ready before, and the label
+  comes off. Its other labels stay. Off with `AI_AUDIT_VALIDATION_LABEL=0`.
 - **A write can say which agent makes it (`X-Audit-Agent`):** the API refuses it when the token is another agent's, instead
   of crediting that agent. The hand-offs send it, and tell agents to load their token in the same command as every write.
 - **PRs merged on an agent's rank go through the landing queue (#2660):** where the queue takes a repo's PRs (`by_rank` in

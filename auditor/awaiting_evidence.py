@@ -1035,6 +1035,10 @@ class GitHubHub:
         self._graphql("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
                       "{ pullRequest { isDraft } } }", {"id": node_id})
 
+    def mark_draft(self, node_id: str) -> None:
+        self._graphql("mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) "
+                      "{ pullRequest { isDraft } } }", {"id": node_id})
+
     def pr_state(self, slug: str, number: int) -> str:
         """``open``, ``closed`` or ``merged``; "" when GitHub's answer doesn't say. REST calls a merged PR closed."""
         meta = self._call("GET", f"/repos/{slug}/pulls/{int(number)}")
