@@ -2,7 +2,7 @@
 
 Budget left: this budget month's cap minus this month's spend. Anthropic's cap is ``spend.total_usd`` (the total
 counts Anthropic, manual entries and anything else not an outside provider's); each outside provider's is
-``spend.providers.<id>_usd`` (config/limits.yaml). No cap = no budget figure.
+``spend.providers.<id>_usd`` (auditor/limits.py). No cap = no budget figure.
 
 Credit left: the provider account's prepaid balance. No provider has a balance API we trust, so a person records a
 reading (``ai-audit credit set <provider> <usd>``, or ``POST /audit/usage/credit`` from the usage page), kept in the

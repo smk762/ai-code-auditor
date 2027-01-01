@@ -341,7 +341,7 @@
     "wasted_usd": 15.26,
     "wasted_share": 0.1761,
     "sessions": 134,
-    "wasted_sessions": 22,
+    "wasted_sessions": 20,
     "repeat_offenders": [
       {
         "rule": "semgrep:open-without-close",

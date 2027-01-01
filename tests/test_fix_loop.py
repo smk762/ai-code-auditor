@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import os
 import re
@@ -12,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from auditor import agent_tokens, fix_loop, model_scope, provider_errors, session_archive
+from auditor import agent_tokens, fix_loop, http_open, model_scope, pack_loop, provider_errors, session_archive
 from conductor.hunter_tools import ToolError
 
 GROK = "xai/grok-4.7"
@@ -186,6 +187,61 @@ def test_a_write_is_refused_anywhere_but_a_plain_file_inside_the_worktree(tree: 
     with pytest.raises(ToolError, match="more than"):
         wt.write_file("pkg/big.py", "x" * (fix_loop.MAX_WRITE_BYTES + 1))
     assert not (tree / "pkg" / "big.py").exists()
+
+
+def test_a_small_edit_lands_in_a_file_larger_than_one_write(tree: Path) -> None:
+    """cli.py and audit_api.py are over the write limit: a one-line fix in them was refused (about a dozen packs)."""
+    big = tree / "pkg" / "big.py"
+    filler = "# filler\n" * (fix_loop.MAX_WRITE_BYTES // 9 + 1)
+    big.write_text(filler + "LIMIT = 1\n")
+    assert big.stat().st_size > fix_loop.MAX_WRITE_BYTES
+    wt = fix_loop.Worktree(tree)
+    wt.replace_in_file("pkg/big.py", "LIMIT = 1", "LIMIT = 2")
+    assert big.read_text() == filler + "LIMIT = 2\n"
+    with pytest.raises(ToolError, match="more than"):
+        wt.replace_in_file("pkg/big.py", "LIMIT = 2", "x" * (fix_loop.MAX_WRITE_BYTES + 1))
+    with pytest.raises(ToolError, match="replace_in_file"):
+        wt.write_file("pkg/big.py", big.read_text())
+    assert big.read_text() == filler + "LIMIT = 2\n"
+
+
+def test_directory_symlinks_cannot_bypass_confinement_into_git_or_harness_files(tree: Path) -> None:
+    (tree / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (tree / ".github" / "workflows" / "ci.yml").write_text("name: ci\n")
+    orig_git_cfg = (tree / ".git" / "config").read_text()
+    orig_prompts = (tree / "config" / "prompts.yaml").read_text()
+    orig_pkg = (tree / "pkg" / "m.py").read_text()
+
+    os.symlink(".git", tree / "notgit")
+    os.symlink(".github", tree / "notgithub")
+    os.symlink("config", tree / "notcfg")
+    os.symlink("pkg", tree / "notpkg")
+    _git(tree, "add", "notgit", "notgithub", "notcfg", "notpkg", ".github/workflows/ci.yml")
+    _git(tree, "commit", "-q", "-m", "committed directory symlinks")
+
+    wt = fix_loop.Worktree(tree, harness_paths=("*config/prompts.yaml",))
+    refused = {
+        "notgit/config": ("refus", "[core]"),
+        "notgit/hooks/post-checkout": ("refus", ""),
+        "notgithub/workflows/ci.yml": ("refus", "name: ci"),
+        "notcfg/prompts.yaml": ("needs a person", "a: 1"),
+        "notpkg/m.py": ("symlink", "n // size"),
+    }
+    for path, (why, existing_snippet) in refused.items():
+        with pytest.raises(ToolError, match=why):
+            wt.write_file(path, "pwned\n")
+        if existing_snippet:
+            with pytest.raises(ToolError, match=why):
+                wt.replace_in_file(path, existing_snippet, "pwned")
+        with pytest.raises(ToolError, match=why):
+            wt.restore_file(path)
+
+    assert (tree / ".git" / "config").read_text() == orig_git_cfg
+    assert not (tree / ".git" / "hooks" / "post-checkout").exists()
+    assert (tree / ".github" / "workflows" / "ci.yml").read_text() == "name: ci\n"
+    assert (tree / "config" / "prompts.yaml").read_text() == orig_prompts
+    assert (tree / "pkg" / "m.py").read_text() == orig_pkg
+    assert wt.tidy(only=["notpkg/m.py", "notcfg/prompts.yaml"]) == []
 
 
 def test_a_write_holds_no_placeholder_the_file_does_not_hold_already(tree: Path) -> None:
@@ -789,6 +845,17 @@ def test_a_new_file_is_tidied_only_beside_python_files_the_branch_keeps_clean(tr
     assert (tree / "raw/new.py").read_text() == "def pages(n,size):\n    return -(-n//size)\n"
 
 
+def test_an_edit_in_a_file_larger_than_one_write_is_tidied_too(tree: Path) -> None:
+    clean = "# filler\n" * (fix_loop.MAX_WRITE_BYTES // 9 + 1) + "LIMIT = 1\n"
+    (tree / "pkg" / "big.py").write_text(clean)
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "a big file")
+    wt = fix_loop.Worktree(tree)
+    wt.replace_in_file("pkg/big.py", "LIMIT = 1", "LIMIT   =   2")
+    assert wt.tidy() == ["pkg/big.py"]
+    assert (tree / "pkg" / "big.py").read_text() == clean.replace("LIMIT = 1", "LIMIT = 2")
+
+
 def test_the_repos_own_ruff_config_decides_and_what_it_excludes_is_left(tree: Path) -> None:
     (tree / "pyproject.toml").write_text('[tool.ruff]\nextend-exclude = ["pkg"]\n[tool.ruff.format]\n'
                                          'quote-style = "single"\n')
@@ -1297,6 +1364,64 @@ def test_a_label_timeout_still_returns_the_pr_url(monkeypatch, tmp_path: Path) -
     assert url == "https://github.com/o/r/pull/9"
 
 
+@pytest.mark.parametrize("found", ["https://github.com/o/r/pull/9\n", "", None])
+def test_a_pr_opened_before_its_create_timed_out_is_found_again(monkeypatch, tmp_path: Path, found: str | None) -> None:
+    ran: list[list[str]] = []
+
+    def run(cmd, **_kw):
+        ran.append(cmd)
+        if cmd[:3] == ["gh", "pr", "create"] or found is None:
+            raise subprocess.TimeoutExpired(cmd, 120)
+        return subprocess.CompletedProcess(cmd, 0, found, "")
+
+    monkeypatch.setattr(fix_loop.subprocess, "run", run)
+    if found:
+        assert fix_loop.open_pr(tmp_path, "b", "t", "body", draft=False, labels=["test-timeout"]) == found.strip()
+        assert "repos/{owner}/{repo}/issues/9/labels" in ran[-1]
+    else:  # none there, or no answer: still the create's failure
+        with pytest.raises(subprocess.TimeoutExpired) as err:
+            fix_loop.open_pr(tmp_path, "b", "t", "body", draft=False)
+        assert err.value.cmd[:3] == ["gh", "pr", "create"]
+    assert ran[1][:5] == ["gh", "pr", "list", "--head", "b"]
+
+
+@pytest.mark.parametrize("screened", [True, False])
+def test_a_providers_error_that_quotes_a_key_is_stored_without_it(tree, tmp_path, keys, outside_models_allowed,
+                                                                  monkeypatch, screened: bool) -> None:
+    key = "AKIA" + "Q3EGR7ZJ4TNPW2XK"
+    real = fix_loop.secret_screen.redact
+
+    def redact(text, *, where=""):
+        if not screened and "provider error" in where:
+            raise fix_loop.secret_screen.ScreenUnavailable("no detector")
+        return real(text, where=where)
+
+    def post(url, **_kw):
+        raise ValueError(f"bad request signed with {key}")
+
+    monkeypatch.setattr(fix_loop.secret_screen, "redact", redact)
+    res, prs = _run(tree, post, Api(), tmp_path)
+    kept = "".join(p.read_text() for p in (tmp_path / "out" / "pack_loop" / fix_loop.TRACE_DIR).glob("*.json"))
+    assert res["is_error"] and prs == [] and "ValueError" in res["result"] and "ValueError" in kept
+    assert key not in json.dumps(res) + kept
+    assert ("bad request signed with" in res["result"]) is screened
+
+
+@pytest.mark.parametrize("call", [lambda a: a.brief("../../x?y"), lambda a: a.claim("../../x?y"),
+                                  lambda a: a.feedback("../../x?y", "other", "m", "a"),
+                                  lambda a: pack_loop.Api(a.base, "aat_tok").release("../../x?y", "claimed", "n")])
+def test_a_pack_id_stays_one_segment_of_the_audit_apis_path(monkeypatch, call) -> None:
+    sent: list[str] = []
+
+    def urlopen(req, timeout=60):
+        sent.append(req.full_url)
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
+    call(fix_loop.AgentApi("https://audit.example", "aat_tok", "s1"))
+    assert sent[0].rsplit("/", 1)[0] == "https://audit.example/audit/packs/..%2F..%2Fx%3Fy"
+
+
 # ── the pre-merge review ─────────────────────────────────────────────────────
 
 def _pr(tree: Path, text: str = "def pages(n, size):\n    return n // size + 1\n") -> str:
@@ -1478,6 +1603,11 @@ def test_a_reviews_findings_are_kept_against_the_commit_it_read(tree: Path, tmp_
         [_call("reviewed", summary="Round up once.", findings=[{**BUG, "status": "fixed", "lines": "2"}])]))
     assert res["result"].startswith("RESULT: reviewed 1 findings")
     fixed = _git(tree, "rev-parse", "HEAD").strip()
+    # the commit is on the PR: counts, as in the comment, and the model's words stay in the trace
+    said = _git(tree, "log", "-1", "--format=%B")
+    assert "1 findings: 1 fixed, 0 LOW left." in said and "Round up once" not in said
+    (trace,) = (tmp_path / "out" / "pack_loop" / fix_loop.TRACE_DIR).glob("*.json")
+    assert json.loads(trace.read_text())["summary"] == "Round up once."
     low = {"file": "pkg/m.py", "severity": "LOW", "status": "left", "what": "no docstring"}
     _review(tree, tmp_path, Provider([_call("read_diff", path="pkg/m.py")],
                                      [_call("reviewed", summary="", findings=[low])]))

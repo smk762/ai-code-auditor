@@ -189,6 +189,8 @@ def test_incremental_build_never_reuses_a_page_file_outside_the_wiki(ecosystem: 
                     pages={"svc": {"architecture"}})
     kept = {p["slug"]: p for p in json.loads(idx_path.read_text())["pages"]}
     assert kept.get("overview", {}).get("file") != "../../secret.md"
+    # the leak itself: the secret's text must not reach any file the build wrote, whether or not overview is kept
+    assert [p for p in (ecosystem / "wiki").rglob("*") if p.is_file() and b"LEAKED PAGE" in p.read_bytes()] == []
 
 
 def test_requested_page_without_verification_id_is_reported_failed(tmp_path: Path) -> None:

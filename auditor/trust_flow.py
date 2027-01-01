@@ -8,7 +8,7 @@
 - **What holds now**: for each of those packs, who would merge its fix today. It is worked out by the merge route's
   own parts, never by a rule of this module: the rank is :func:`autonomy.decide`'s, a sensitive pack is
   :func:`autonomy.sensitive_reason`'s or :func:`autonomy.policy_reason`'s, a grant is ``server_merge._grants_for``'s,
-  and whether the route merges in the repo at all is ``server_merge._credential`` and ``_signal``.
+  and whether the route merges in the repo at all is ``server_merge.repo_credential`` and ``_signal``.
 
 The second is a pack's answer, not a PR's: the route also looks at the files the PR changed, the other packs in it and
 its CI, so a pack shown as the server's can still wait for a person (:data:`NOTE` says so on the page).
@@ -101,7 +101,7 @@ def _merger(out: Path, cfg: Any, now: datetime,
         """Why the merge route merges nothing in *repo*, or ""."""
         if repo not in repos:
             o = server_merge.Outcome(repo=repo, pr=0)
-            if server_merge._credential(o, repo) is not None:
+            if server_merge.repo_credential(o, repo) is not None:
                 server_merge._signal(o, repo, out, now)
             repos[repo] = server_merge.CONDITIONS.get(o.codes[0], o.codes[0]) if o.codes else ""
         return repos[repo]

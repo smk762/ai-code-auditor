@@ -49,6 +49,9 @@ describe("the search box", () => {
     raw = withRecent(raw, { title: "t5", note: "", url: "/ui/runs/5" });
     expect(readRecent(raw).map((r) => r.title)).toEqual(["t5", "t9", "t8", "t7", "t6", "t4", "t3", "t2"]);
     expect(readRecent(JSON.stringify([{ title: "x", url: "//evil.example" }, { title: "y", url: "javascript:1" }]))).toEqual([]);
+    for (const url of ["/\\evil.example", "/\t/evil.example", "/\n\\evil.example"]) {
+      expect(readRecent(JSON.stringify([{ title: "x", url }])), JSON.stringify(url)).toEqual([]);
+    }
     expect(readRecent("not json")).toEqual([]);
   });
 });

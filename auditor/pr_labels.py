@@ -8,7 +8,7 @@ facts decide. :func:`wanted` reads a PR's diff, title, packs and the validate_pa
 
 Two primary labels gate work. A PR with one always gets at least one secondary label that says why:
 
-* ``needs-human``: a person must act before the PR merges, and the merge route holds it (``server_merge._holds``).
+* ``needs-human``: a person must act before the PR merges, and the merge route holds it (``server_merge.check_holds``).
   Its ``touches-*`` secondaries come from the diff. They match ``autonomy.sensitive_reason`` and more besides
   (workflows, the harness), because a missed sensitive change costs more than a false alarm. The others come from
   the loops: ``fix-attempts-exhausted`` (every try used), ``agent-cant-fix`` (one session said so),
@@ -19,7 +19,8 @@ Two primary labels gate work. A PR with one always gets at least one secondary l
   also gets ``sweeper-unblock-failed``, which stays until the PR is proven.
 
 ``conflict-in-progress``, ``ci-fix-in-progress`` and ``review-in-progress`` are on while a session works the PR, which
-is a draft meanwhile (``auditor/pr_progress.py``).
+is a draft meanwhile (``auditor/pr_progress.py``). ``validation-in-progress`` is on while a validate_patch run is on a
+PR that ``needs-evidence`` (``auditor/validation_progress.py``).
 
 ``blocked-by-dev`` is neither: the PR's CI is red for a reason outside it, so no session runs on it until dev has the
 fix (``auditor/dev_blocked.py``, which takes the label off again).
@@ -71,10 +72,15 @@ BLOCKED_BY_DEV = "blocked-by-dev"
 WAITING_FOR_PR = "waiting-for-pr"
 HUMAN_ONLY = "human-only"
 HOLD_LIFTED = "hold-lifted"
+APPROVED_TO_LAND = "approved-to-land"  # a person's, for the landing queue (auditor/landing_queue.py)
 SWEEP_FAILED = "sweeper-unblock-failed"
 # A session is working the PR right now (auditor/pr_progress.py), by the block it works.
 PROGRESS_FOR = {"conflict": "conflict-in-progress", "red": "ci-fix-in-progress", "review": "review-in-progress"}
 IN_PROGRESS = frozenset(PROGRESS_FOR.values())
+# validate_patch runs on the PR right now (auditor/validation_progress.py). Not in IN_PROGRESS: no session holds it, so
+# what ends a session's mark must not end this one.
+VALIDATING = "validation-in-progress"
+UNDER_WAY = IN_PROGRESS | {VALIDATING}
 
 TEST_MISSING = "test-missing"
 TEST_ENV_ERROR = "test-env-error"
@@ -83,6 +89,7 @@ TEST_FAILING = "test-failing"
 EVIDENCE_STALE = "evidence-stale"
 
 _RED, _AMBER, _PINK, _YELLOW = "B60205", "D93F0B", "F9D0C4", "FBCA04"
+_BLUE = "1D76DB"  # every *-in-progress label, and no other
 LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(NEEDS_HUMAN, _RED, "A person must act before this merges; a touches-* or other label says why", "human",
           primary=True),
@@ -101,6 +108,8 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(HUMAN_ONLY, _RED, "A person is handling this PR; agents must not push, fix or review it", "human"),
     Label(HOLD_LIFTED, "0E8A16", "A person lifted the hold; server will not re-add needs-human or touches-*",
           "override"),
+    Label(APPROVED_TO_LAND, "0E8A16", "A person approved this commit: the landing queue tests it on dev and merges it",
+          "override"),
     Label(BLOCKED_BY_DEV, "C5DEF5", "Red CI from outside this PR: dev needs the fix first, then dev is merged in here", "wait"),
     Label(WAITING_FOR_PR, "C5DEF5", "Waits for the PR its description names; comes back by itself once that one merges", "wait"),
     Label(NEEDS_EVIDENCE, _YELLOW, "No validate_patch evidence on this head yet; a test-*/evidence-* label says why",
@@ -113,8 +122,9 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(EVIDENCE_STALE, "FEF2C0", "No validate_patch run on this exact diff (never run, or the PR changed since)",
           "evidence"),
     Label(SWEEP_FAILED, _AMBER, "The nightly sweeper tried to clear needs-evidence on this head and couldn't", "sweep"),
-    *(Label(n, "1D76DB", "An agent session is working this PR; it is a draft until the session ends", "work")
+    *(Label(n, _BLUE, "An agent session is working this PR; it is a draft until the session ends", "work")
       for n in PROGRESS_FOR.values()),
+    Label(VALIDATING, _BLUE, "validate_patch is running on this PR's fix; it is a draft until the run ends", "work"),
 )}
 EVIDENCE_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "evidence" and not lb.primary)
 HUMAN_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "human" and not lb.primary)
@@ -155,7 +165,7 @@ def may_ready(reasons: frozenset[str] | None, labels: Iterable[str]) -> bool:
     on before the line existed (``awaiting-evidence``). Never one with a hold on: ``needs-human`` or a reason for it.
     Any other draft waits on something code can't see, so a person or its agent marks it ready."""
     have = {str(n).lower() for n in labels}
-    if NEEDS_HUMAN in have or have & HUMAN_REASONS or have & IN_PROGRESS:
+    if NEEDS_HUMAN in have or have & HUMAN_REASONS or have & UNDER_WAY:
         return False
     if reasons is None:
         return LEGACY_EVIDENCE in have
@@ -247,11 +257,12 @@ def evidence(packs: Sequence[PackEvidence], matched: Iterable[str], shown: Itera
     diff's fingerprint."""
     got: dict[str, str] = {}
     shown = set(shown)
+    resolved = {*matched, *shown}
     for p in packs:
         if not p.proven() and p.id not in shown:
             label, why = p.missing(change)
             got.setdefault(label, why)
-    if not got and (stale := [p for p in packs if p.id not in {*matched, *shown}]):
+    if not got and (stale := [p for p in packs if p.id not in resolved]):
         for p in stale:
             # Resolved on an earlier diff, and the newest run was on this one: a run that proves nothing leaves the pack
             # resolved, so only its attempt says what is wrong (the evidence sweeper's test-failing and test-missing)
@@ -288,15 +299,20 @@ class Verdict:
                 and NEEDS_EVIDENCE not in self.want and may_ready(self.reasons, [*current, *self.want]))
 
 
+def answered(have: Iterable[str]) -> bool:
+    """Whether a person answered the PR's hold: they lifted it, or approved the PR for the landing queue."""
+    return not {HOLD_LIFTED, APPROVED_TO_LAND}.isdisjoint(have)
+
+
 def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
     """``(add, remove)`` to bring labels *current* to verdict *v*. Changes nothing when the PR couldn't be read.
-    Respects ``hold-lifted`` by not re-adding ``needs-human`` or ``touches-*``. Removes only evidence labels, and
+    Respects ``hold-lifted`` and ``approved-to-land`` by not re-adding ``needs-human`` or ``touches-*``: a person answered. Removes only evidence labels, and
     only when the evidence was read whole; the old ``awaiting-evidence`` goes once its replacement is on (on a draft,
     once proven). Whether a proven draft is marked ready is ``may_ready``'s call, not this one's."""
     if not v.readable:
         return [], []
     have = {c.lower() for c in current}
-    lifted = HOLD_LIFTED in have
+    lifted = answered(have)
     add = [
         n for n in v.want
         if n.lower() not in have and not (lifted and (n == NEEDS_HUMAN or n in TOUCHES))

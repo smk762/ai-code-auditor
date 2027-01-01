@@ -8,7 +8,8 @@ webhooks send once. What a reader without login may not see (``watchdog_report.P
 caller asks for *detail*, which it does only for a person's credential.
 
 The watchdog can't report its own death, so its report's age is judged here: past ``STALE_S``, "nothing is failing" is
-not known, and that is the first alert.
+not known, and that is the first alert. A publisher clock up to ``SKEW_S`` ahead of this host is still fresh; further
+ahead is not a running watchdog.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 STALE_S = 3 * 3600.0  # it runs hourly
+SKEW_S = 60.0  # a publisher clock this far ahead is still running
 
 _RANK = {"watchdog": 0, "service": 1, "job": 2, "check": 3}
 
@@ -38,7 +40,7 @@ def _stopped(ran_at: str, now: datetime) -> dict[str, Any] | None:
         at = at.replace(tzinfo=UTC)
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
-    if at is not None and 0 <= (now - at).total_seconds() <= STALE_S:
+    if at is not None and -SKEW_S <= (now - at).total_seconds() <= STALE_S:
         return None
     return {"name": "watchdog", "kind": "watchdog", "level": "critical", "since": ran_at,
             "text": f"The hourly watchdog last ran {ran_at or 'at an unknown time'}: nothing has been checked since",

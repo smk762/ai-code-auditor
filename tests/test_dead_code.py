@@ -22,6 +22,7 @@ DECORATORS = ["@app.*", "@router.*", "@_tool", "@*.middleware", "@field_validato
 
 # Used by something vulture can't follow. Each entry says what.
 KNOWN = {
+    "demo/build.py:handle_starttag": "HTMLParser override: feed() calls it by name",
     "auditor/fixer_proxy.py:log_message": "BaseHTTPRequestHandler override",
     "auditor/fixer_proxy.py:do_POST": "BaseHTTPRequestHandler dispatches by method name",
     "auditor/harness_metrics.py:transcripts": "Logs is read by a Metric's kind (getattr in read, covers and _days)",

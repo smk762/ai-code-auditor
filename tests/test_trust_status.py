@@ -672,3 +672,18 @@ def test_the_forecast_asks_every_level_at_once_and_keeps_their_order(tmp_path: P
     doc = trust_status.tag_forecast(tmp_path, now=now)
     assert [(r["repo"], x["level"], x["reasons"]) for r in doc["repos"] for x in r["levels"]] == [
         (repo, lv, [f"{repo} {lv}"]) for repo in ("forge", "harbour") for lv in tag_grants.LEVELS]
+
+
+def test_a_grant_changed_in_place_is_read_again_not_served_from_the_forecast_cache(client, monkeypatch) -> None:
+    from auditor import tag_grants, trust_status
+
+    grants = [{"id": "g1", "repo": "demo", "level": "nightly", "expires": "2099-01-01T00:00:00+00:00"}]
+    asked = []
+    monkeypatch.setattr(tag_grants, "live", lambda out: [dict(g) for g in grants])
+    doc = {"generated_at": "2026-12-30T00:00:00+00:00", "not_checked": {}, "source": "test", "repos": []}
+    monkeypatch.setattr(trust_status, "tag_forecast", lambda out: asked.append(1) or dict(doc))
+    assert client.get("/audit/trust/tagging.json").json()["cached"] is False
+    assert client.get("/audit/trust/tagging.json").json()["cached"] is True
+    grants[0]["level"] = "medium"
+    assert client.get("/audit/trust/tagging.json").json()["cached"] is False, "a grant changed in place is read at once"
+    assert len(asked) == 2

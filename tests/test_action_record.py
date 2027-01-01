@@ -15,9 +15,9 @@ from fastapi.testclient import TestClient
 
 from auditor import action_record, audit_api, limits, pack_loop, usage_store
 from auditor.action_record import ActionRecord, build, risk_tier
-from auditor.agent_pack import rebuild_index, write_pack
+from auditor.agent_pack import load_pack, rebuild_index, write_pack
 from auditor.spend_ledger import SpendLedger
-from tests.test_agent_pack import _mk_pack
+from tests.test_agent_pack import PATCH, _mk_pack, _validate_setup
 from tests.test_api_auth_sweep import _non_get_routes
 
 NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
@@ -68,7 +68,7 @@ def _fixture(t0: datetime = NOW - timedelta(hours=3)) -> dict:
              "model": "claude-sonnet-5-5", "tier": "sonnet", "billing": "api", "cost_usd": 0.9, "duration_s": 600,
              "status_after": "open", "pr_url": "", "result_line": "RESULT: gave_up", "session_id": SID,
              "token_sha": SHA, "tokens": {"in": 10, "out": 2000, "cache_read": 400_000, "cache_write": 30_000}}]
-    for a in actions[:5]:  # the session ran on Sonnet: its requests carry Sonnet's agent id
+    for a in actions[:5]:  # the session ran on Sonnet; r-human too, so only its token keeps it out of the session
         a["caller"] = "agent:claude-code:claude-sonnet-5.5"
     ledger = [{"rowid": 7, "ts": (t0 + timedelta(minutes=10, seconds=5)).timestamp(), "lane": "pack_loop",
                "model": "claude-sonnet-5-5", "input_tokens": 10, "output_tokens": 2000, "cache_write": 30_000,
@@ -298,21 +298,32 @@ def _refresh(api: TestClient) -> None:
     assert r.status_code == 200, r.text
 
 
-def test_no_secret_body_or_query_lands_in_a_record(api: TestClient) -> None:
-    patch = "diff --git a/x.py b/x.py\n+SECRET_PATCH_BODY = 1\n"
-    api.post("/audit/validate_patch?debug=QUERY_SECRET", json={"repo": "r", "patch": patch, "pack_id": "pack-a"},
-             headers={"X-API-Token": TOKEN, "Authorization": "Bearer JWT_SECRET", "Cookie": "COOKIE_SECRET=1",
-                      "User-Agent": "curl/8 UA_TAIL_SECRET"})
-    api.post("/audit/packs/pack-a/status", headers={"X-API-Token": TOKEN},
-             json={"status": "claimed", "note": "NOTE_SECRET"})
-    api.post("/audit/packs/pack-a/feedback", headers={"X-API-Token": TOKEN},
-             json={"category": "other", "message": "MESSAGE_SECRET"})
+def test_no_secret_body_or_query_lands_in_a_record(api: TestClient, tmp_path: Path, monkeypatch) -> None:
+    out = Path(_validate_setup(tmp_path, monkeypatch, passed=True))  # a repo to validate on, so the run gets that far
+    write_pack(_mk_pack("pack-a", kind="nightly"), out)
+    rebuild_index(out)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", TOKEN)
+    patch = PATCH.replace("+two", "+SECRET_PATCH_BODY")
+    sent = [
+        api.post("/audit/validate_patch?debug=QUERY_SECRET",
+                 json={"repo": "argus-cortex", "patch": patch, "pack_id": "pack-a"},
+                 headers={"X-API-Token": TOKEN, "Authorization": "Bearer JWT_SECRET", "Cookie": "COOKIE_SECRET=1",
+                          "User-Agent": "curl/8 UA_TAIL_SECRET"}),
+        api.post("/audit/packs/pack-a/status", headers={"X-API-Token": TOKEN},
+                 json={"status": "wontfix", "note": "NOTE_SECRET"}),  # a claim takes an agent's own token
+        api.post("/audit/packs/pack-a/feedback", headers={"X-API-Token": TOKEN},
+                 json={"category": "other", "message": "MESSAGE_SECRET"})]
+    # a refused request holds no secret to leak: each must have been taken, and the pack must hold what it sent
+    assert [r.status_code for r in sent] == [200, 200, 200], [r.text for r in sent]
+    assert "NOTE_SECRET" in str(load_pack(out, "pack-a"))
     assert api.get("/audit/actions/records.json").status_code == 404  # nothing stored yet: never built here
     _refresh(api)
     r = api.get("/audit/actions/records.json")
     assert r.status_code == 200, r.text
     body = r.text
-    assert r.json()["total"] >= 3
+    assert sorted((x["action_type"], x["pack_id"]) for x in r.json()["records"]) == [
+        ("feedback", "pack-a"), ("validate", "pack-a"), ("wontfix", "pack-a")]
     for secret in (TOKEN, "SECRET_PATCH_BODY", "QUERY_SECRET", "JWT_SECRET", "COOKIE_SECRET", "UA_TAIL_SECRET",
                    "NOTE_SECRET", "MESSAGE_SECRET"):
         assert secret not in body
