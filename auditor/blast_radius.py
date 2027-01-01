@@ -320,7 +320,8 @@ class _RepoGraph:
 def _module_map(py_files: Iterable[str]) -> dict[str, str]:
     """Dotted module name -> repo-relative ``.py`` path."""
     mod_to_file: dict[str, str] = {}
-    for rel in py_files:
+    src_fallbacks: dict[str, str] = {}
+    for rel in sorted(py_files):
         no_ext = rel[:-3]
         dotted = no_ext.replace("/", ".")
         mod_to_file[dotted] = rel
@@ -328,14 +329,16 @@ def _module_map(py_files: Iterable[str]) -> dict[str, str]:
             pkg = dotted[: -len(".__init__")]
             if pkg:
                 mod_to_file[pkg] = rel
-        # Support common src/<pkg>/... layout too
+        # Support common src/<pkg>/... layout too; a real top-level module always wins
         if dotted.startswith("src."):
             stripped = dotted[4:]
-            mod_to_file.setdefault(stripped, rel)
+            src_fallbacks.setdefault(stripped, rel)
             if stripped.endswith(".__init__"):
                 pkg = stripped[: -len(".__init__")]
                 if pkg:
-                    mod_to_file.setdefault(pkg, rel)
+                    src_fallbacks.setdefault(pkg, rel)
+    for name, rel in src_fallbacks.items():
+        mod_to_file.setdefault(name, rel)
     return mod_to_file
 
 
