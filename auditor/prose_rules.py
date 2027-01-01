@@ -550,7 +550,8 @@ def _resolve_one(tok: str, idx: Index, add: Any, missing: list[str], last_file: 
             elif p in idx.scripts or p.startswith(("scripts/", "bin/", "tools/", "ci/")):
                 # the script as a whole word of the command: lint.sh is not run by run_lint.sh
                 word = re.compile(rf"(?:^|[\s/'\"]){re.escape(PurePosixPath(p).name)}(?=$|[\s;&|)'\"])")
-                ran = any(word.search(c) for c in idx.ci_commands)
+                # a directory only names where scripts are: a command that holds the word runs one of them, or none
+                ran = p in idx.files and any(word.search(c) for c in idx.ci_commands)
                 add("script", p, p + (" (run in CI)" if ran else ""))
             elif code_counts:
                 add("code", p, p)

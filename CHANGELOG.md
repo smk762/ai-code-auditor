@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`validation-in-progress`:** while `validate_patch` runs on a PR that lacks evidence, the PR carries this blue label and is a
+  draft. When the run ends its evidence labels are worked out again, it is made ready if it was ready before, and the label
+  comes off. Its other labels stay. Off with `AI_AUDIT_VALIDATION_LABEL=0`.
 - **A write can say which agent makes it (`X-Audit-Agent`):** the API refuses it when the token is another agent's, instead
   of crediting that agent. The hand-offs send it, and tell agents to load their token in the same command as every write.
 - **PRs merged on an agent's rank go through the landing queue (#2660):** where the queue takes a repo's PRs (`by_rank` in
@@ -336,8 +339,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now starts at 00:45 (was 01:30), which gives the loop 45 more minutes.
 - **merge_bot:** asks the server every 5 minutes to merge the green pack-loop PRs whose agent may merge them, by rank
   or a person's grant. Every other green PR shows the server's reason on `/ui/prs/fixes`.
-- **Cleanup crew:** the PR scanner is now three bots, each on its own 5-minute timer and switch
-  (`config/cleanup_crew.yaml`): `conflict_resolution_bot`, `red_ci_bot` and `review_bot`. They share one day cap, and
+- **Cleanup crew:** the PR scanner is now three bots, each on its own timer and switch
+  (`config/agents.yaml`): `conflict_resolution_bot`, `red_ci_bot` and `review_bot`. They share one day cap, and
   MCP `cleanup_status` and `cleanup_run` show and prompt them. The fix loop can now review its own models' PRs.
 - **PR fixes page and tracking:** `/ui/prs/fixes` (`GET /audit/prs/fixes.json`) shows each session sent to a blocked
   agent PR and whether it unblocked it. The result feeds the cost report and the trust report's history.

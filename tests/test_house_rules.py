@@ -435,13 +435,16 @@ def test_a_self_declared_agent_never_earns_auto_merge(client, tmp_path: Path, me
     assert body["may_merge"] is False and body["level"] != "auto_merge", body
 
 
-def test_caller_supplied_class_and_paths_never_earn_auto_merge(client, tmp_path: Path, merge_ceiling) -> None:
+def test_caller_supplied_class_and_paths_never_earn_auto_merge(client, tmp_path: Path, merge_ceiling,
+                                                               monkeypatch) -> None:
     # pack-ai-code-auditor-29591d0eb7: class and paths come from the PR's diff and validate_patch's record
     agent = "claude-code:claude-opus-5.5"
     _state(tmp_path, agent, "merge")
     body = client.get("/audit/autonomy/decide", params={"repo": "demo", "agent": agent, "class": "style",
                                                          "paths": "app/x.py", "title": "Tidy"}).json()
     assert body["may_merge"] is False and body["level"] != "auto_merge", body
+    # the same agent in the same state may merge a PR whose own diff it validated: what was missing is the record
+    assert _ask(client, tmp_path, monkeypatch, ("app/x.py",), title="Tidy")["may_merge"] is True
 
 
 _API_BASE_RE = re.compile(r"(?:audit API base \(`|AI_AUDIT_PUBLIC_BASE_URL=)(\S+?)[`\s]")

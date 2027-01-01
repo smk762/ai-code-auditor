@@ -242,8 +242,24 @@ def test_the_installer_skips_the_project_only_when_asked(tmp_path: Path, flag: s
                    env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)})
     calls = log.read_text(encoding="utf-8").splitlines()
     assert [c for c in calls if c.startswith("uv export --frozen ") and " --extra image " in c], calls
-    assert len([c for c in calls if "pip install" in c and "--require-hashes -r " in c]) == 1, calls
+    assert len([c for c in calls if c.startswith("uv pip install") and "--require-hashes -r " in c]) == 1, calls
     assert [c.endswith(" -e .") for c in calls if "--no-deps" in c] == [True] * installs_project, calls
+
+
+def test_the_installer_checks_uv_itself_by_hash(tmp_path: Path) -> None:
+    """uv checks every other hash: fetched by version alone, it was the one thing nothing checked."""
+    log = tmp_path / "log"
+    for tool, more in (("python", 'for last; do :; done; [ -f "$last" ] && cat "$last" >> "' + str(log) + '"; true'),
+                       ("uv", "true")):
+        stub = tmp_path / tool
+        stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n{more}\n', encoding="utf-8")
+        stub.chmod(0o755)
+    subprocess.run(["sh", str(ROOT / "scripts/install_locked.sh"), "--deps-only"], check=True, cwd=tmp_path,
+                   env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)})
+    said = log.read_text(encoding="utf-8")
+    first = said.splitlines()[0]
+    assert first.startswith("python -m pip install ") and "--require-hashes -r " in first, first
+    assert re.search(r"^uv==\S+ \\\n(?:\s+--hash=sha256:[0-9a-f]{64}(?: \\)?\n)+", said, re.MULTILINE), said
 
 
 @pytest.mark.parametrize("flags", [["--editable", "--deps-only"], ["--deps-only", "--editable"]])
@@ -282,10 +298,14 @@ def _uv_pins(text: str) -> list[str]:
     return [pin.rstrip(".") for pin in _UV_PIN.findall(text)]
 
 
-def test_the_installer_and_the_image_pin_one_uv() -> None:
-    script = _uv_pins((ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
-    image = _uv_pins((ROOT / "Dockerfile").read_text(encoding="utf-8"))
-    assert script and len(set(script + image)) == 1, (script, image)
+def test_every_install_of_uv_pins_the_same_one() -> None:
+    """pack-ai-code-auditor-7f9ee333fa: this compared the script with the Dockerfile, which has had no pin of its own
+    since the image installs through the script, so it compared nothing."""
+    files = ["scripts/install_locked.sh", "Dockerfile",
+             *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / ".github/workflows").glob("*.y*ml"))]
+    pins = {f: found for f in files if (found := _uv_pins((ROOT / f).read_text(encoding="utf-8")))}
+    assert {"scripts/install_locked.sh", ".github/workflows/lint.yml"} <= set(pins), pins
+    assert len({pin for found in pins.values() for pin in found}) == 1, pins
 
 
 def test_uv_pin_check_does_not_truncate_pep_440_suffixes() -> None:

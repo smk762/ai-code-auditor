@@ -175,6 +175,8 @@ def test_a_failed_repo_scan_keeps_that_repos_call_graph_and_role_packs(env, monk
     mod.load_ecosystem_config().repos = [SimpleNamespace(name=n, enabled=True) for n in ("r1", "r2")]
     _arch(packs, "pack-r1", "competing_providers", "r1", status="claimed")
     _arch(packs, "pack-r2", "competing_providers", "r2")
+    _arch(packs, "pack-cg1", "call_graph_violation", "r1", status="claimed")
+    _arch(packs, "pack-cg2", "call_graph_violation", "r2")
 
     def scan(repo):
         if repo.name == "r1":
@@ -191,6 +193,8 @@ def test_a_failed_repo_scan_keeps_that_repos_call_graph_and_role_packs(env, monk
     monkeypatch.setattr(sys, "argv", ["emit_agent_packs.py", "--no-rag"])
     mod.main()
     assert yaml.safe_load((packs / "pack-r1.yaml").read_text())["status"] == "claimed"  # unscanned: kept
+    assert yaml.safe_load((packs / "pack-cg1.yaml").read_text())["status"] == "claimed"
+    assert not (packs / "pack-cg2.yaml").exists()
     assert not (packs / "pack-r2.yaml").exists()  # scanned, no longer reported: goes as before
 
 

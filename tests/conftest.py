@@ -195,6 +195,7 @@ def _no_real_llm_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_pr_audit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Registering a PR queues no pre-merge audit (a forge read, a fetch and model calls); its own tests turn it on."""
     monkeypatch.setenv("AI_AUDIT_PR_AUDIT", "0")
+    monkeypatch.setenv("AI_AUDIT_VALIDATION_LABEL", "0")  # validate_patch would look for the PR on GitHub
 
 
 @pytest.fixture(autouse=True)

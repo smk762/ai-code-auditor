@@ -382,6 +382,16 @@ def test_build_steps_refuse_shell_metacharacters_after_the_npm_run_prefix() -> N
     assert reused.build_steps == ["npm ci"]
 
 
+def test_a_build_command_that_cannot_be_read_gives_no_build_step() -> None:
+    """pack-ai-code-auditor-fdf35c17e6: an expression with no default counted as a command, so the brief said to run
+    `npm ci` alone as if that were the build."""
+    wf = parse_workflow(REUSABLE.replace("npm run build:static", "${{ inputs.build }}"), "bombadil-nightly.yml")
+    assert wf is not None and wf.build_steps == []
+    wf = parse_workflow(REUSABLE.replace("npm run build:static", "${{ inputs.build || 'npm run build' }}"),
+                        "bombadil-nightly.yml")
+    assert wf is not None and wf.build_steps == ["npm ci", "npm run build"]
+
+
 def test_severity_and_one_finding_per_property() -> None:
     assert severity_for("noUncaughtExceptions", "") == "HIGH"
     assert severity_for("noUnhandledPromiseRejections", "") == "HIGH"
@@ -853,6 +863,12 @@ def test_a_reusable_nightly_reads_the_same_with_a_mirror(tmp_path: Path) -> None
     ("make || ./run.sh", "demo/bombadil", True),
     ("echo start; ./run.sh | tee walk.log", "demo/bombadil", True),
     ("bash -euo pipefail -c 'cd demo && ./bombadil/run.sh'", "", True),
+    # options that take a word, and "+" ones, come before the command or the script
+    ("bash -O extglob -c 'cd demo && ./bombadil/run.sh'", "", True),
+    ("bash +O extglob demo/bombadil/run.sh", "", True),
+    ("bash -co pipefail 'cd demo && ./bombadil/run.sh'", "", True),
+    ("bash +e demo/bombadil/run.sh", "", True),
+    ("bash +o posix demo/bombadil/run.sh", "", True),
     ("npm ci \\\n  && ./run.sh", "demo/bombadil", True),
     ("cat <(./run.sh)", "demo/bombadil", True),
     # operators written against each other, and a file descriptor against its operator

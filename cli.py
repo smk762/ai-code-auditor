@@ -236,7 +236,7 @@ def _build_parser() -> argparse.ArgumentParser:
                             help="Push even where trust-gated autonomy (#61) keeps the pack's scope at `report`; "
                                  "the reason is logged")
     repair_cmd.add_argument("--agent", default=os.getenv("AI_AUDIT_AGENT", ""), metavar="TOOL[:MODEL]",
-                            help="Who is making the fix, for the autonomy gate (#61), e.g. antigravity:gemini-3.1-pro "
+                            help="Who is making the fix, for the autonomy gate (#61), e.g. antigravity:gemini-4-neon "
                                  "(default $AI_AUDIT_AGENT; none answers for the never-promoted `unknown` scope)")
     repair_cmd.add_argument("--base-branch", default="", help="Base branch for the repair branch (default: repo default)")
     repair_cmd.add_argument("--remote", default="origin", help="Remote name for push (default: origin)")
