@@ -86,6 +86,17 @@ def test_a_blank_dotenv_line_does_not_clear_the_suite_files_key(suite_env, tmp_p
     assert os.environ["SUITEH_BOTH"] == "from-dotenv"
 
 
+def _is_blank_env_value(value: str) -> bool:
+    import re
+
+    s = value.strip()
+    if s.startswith("#"):
+        return True
+    if not (len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'"):
+        s = re.split(r"\s+#", s, maxsplit=1)[0]
+    return not s.strip().strip("\"'").strip()
+
+
 def test_the_example_file_leaves_no_credential_blank() -> None:
     """In docker compose .env is the last env_file, so a blank line copied from the example clears the suite file's
     value in the container (pack-ai-code-auditor-39bda155bb)."""
@@ -94,7 +105,7 @@ def test_the_example_file_leaves_no_credential_blank() -> None:
         name.strip()
         for name, sep, value in (line.partition("=") for line in lines if not line.lstrip().startswith("#"))
         if sep
-        and not value.strip().strip("\"'").strip()
+        and _is_blank_env_value(value)
         and name.strip().endswith(("_TOKEN", "_KEY", "_SECRET", "_CODE", "_PASSWORD"))
     ]
     assert blank == [], "comment these out"
@@ -111,7 +122,7 @@ def test_the_example_file_leaves_no_auth_setting_blank() -> None:
     blank = [
         name.strip()
         for name, sep, value in (line.partition("=") for line in lines if not line.lstrip().startswith("#"))
-        if sep and not value.strip().strip("\"'").strip() and words & set(name.strip().split("_"))
+        if sep and _is_blank_env_value(value) and words & set(name.strip().split("_"))
     ]
     assert set(blank) - meant == set(), "comment these out"
 
