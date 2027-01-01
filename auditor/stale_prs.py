@@ -294,8 +294,8 @@ def last_progress(a: Activity) -> datetime:
 
 
 def reviewed(a: Activity) -> bool:
-    """Whether a review marker, or a person's approving review, names the PR's head. An App's counts although CI may not take it, and so does a history
-    too long to read whole: here "reviewed" only keeps the head as it is."""
+    """Whether a review marker, or a person's approving review, names the PR's head. An App's counts although CI may
+    not take it, and so does a history too long to read whole: here "reviewed" only keeps the head as it is."""
     if any(r["state"] == "APPROVED" and r["head"] == a.head and r["user"]["type"] != "Bot" for r in a.reviews):
         return True
     return not a.all_comments or any(
@@ -329,7 +329,7 @@ def held_by(labels: set[str], labelled: Iterable[tuple[str, datetime, str]]) -> 
 def named_packs(pr: Mapping[str, Any]) -> list[str]:
     """The packs a PR says it fixes, by its commits' trailers or its pr-summary table: never an id its prose mentions."""
     bare = {"messages": pr.get("messages"), "body": "\n".join(
-        ln for ln in str(pr.get("body") or "").splitlines() if ln.lstrip().startswith("|"))}
+        ln for ln in str(pr.get("body") or "").splitlines() if re.match(r"\|\s*`pack-", ln))}
     lines = [p for m in pr.get("messages") or [] for p in PACK_LINE.findall(str(m))]
     return list(dict.fromkeys([*pack_ids(bare), *lines]))
 

@@ -263,6 +263,12 @@ def test_a_pack_line_above_the_last_paragraph_still_names_its_pack(mirror) -> No
     assert stale_prs.named_packs({"messages": [f"fix: it\n\nPack: {PACK}", said], "body": ""}) == [PACK, OTHER_PACK]
 
 
+def test_a_pack_another_table_mentions_is_not_the_prs_own() -> None:
+    body = f"| Left out | Why |\n|---|---|\n| the parser | `{OTHER_PACK}` has it |"
+    assert stale_prs.named_packs({"messages": ["fix: it"], "body": body}) == []
+    assert stale_prs.named_packs({"messages": ["fix: it"], "body": f"{body}\n\n| `{PACK}` `a title` | | `repro` | resolved |"}) == [PACK]
+
+
 @pytest.mark.parametrize("names", ["commit", "merge", "pr", "pack"])
 def test_a_reverted_fix_is_not_landed(mirror, names: str) -> None:
     repo, sha = mirror

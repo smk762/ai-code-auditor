@@ -65,8 +65,8 @@ def active(output_dir: str | Path, now: datetime) -> frozenset[str]:
 def grant(output_dir: str | Path, url: str, *, now: datetime, until: datetime) -> None:
     """List *url* until *until*; what has run out goes."""
     file = Path(output_dir) / NAME
-    live = active(output_dir, now)
     with locked(file):
+        live = active(output_dir, now)
         try:
             rows = {u: r for u, r in read_map(file).items() if u in live}
         except ValueError:  # unreadable, so it lists none: written anew
