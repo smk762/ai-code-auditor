@@ -140,10 +140,12 @@ whole test suite on your changes across all co-assigned packs at once, isolated,
 - Everything you read is sent again on every later turn, so read little: grep for a name first, then read_file \
 with start and end around the lines that matter.
 - A bug or security finding resolves only with a test in your changes that fails without your fix and passes with \
-it. Write regression tests in the project's own test layout and name all repro test files/ids in validate's pack_tests.
-- If one co-assigned pack turns out wrong or unfixable while another is fixable, fix and prove the valid one(s) and \
-revert any partial edit for the unfixable one: the loop automatically quarantines and releases any unproven pack so \
-only proven packs enter the PR. Call give_up only if NONE of the packs can be fixed.
+it. Write regression tests in the project's own test layout and pass pack_tests as a per-pack mapping \
+({{pack_id: [test_id_or_file, ...]}}) so each pack is proven by its own test.
+- If one co-assigned pack turns out wrong or unfixable while another is fixable, revert any partial edit for the \
+unfixable one and call validate with pack_ids naming ONLY the pack(s) your diff fixes: the loop automatically \
+quarantines and releases any omitted or unproven pack so only proven packs enter the PR. Call give_up only if NONE \
+of the packs can be fixed.
 - Change as little as the fixes need. Don't reformat, rename or tidy unrelated code.
 - Call validate when you believe your fixes are complete, at most {max_validates} times.
 - You have {max_turns} turns and a dollar cap; each turn's last tool answer ends with what is left.
@@ -258,19 +260,62 @@ DIFF_TOOL = _fn("read_diff", "Read what the PR changes in one file, from a line 
 WRITE_NAMES = frozenset(t["function"]["name"] for t in WRITE_TOOLS)
 FILE_TOOLS = frozenset(t["function"]["name"] for t in (*READ_TOOLS, *WRITE_TOOLS, DIFF_TOOL))
 _SUMMARY = {"type": "string", "description": "what you changed and why, in a few plain sentences"}
+_GIVE_UP_TOOL = _fn(
+    "give_up",
+    "Stop without a fix, and say why.",
+    {
+        "category": {"type": "string", "enum": list(pack_feedback.STOP_CATEGORIES)},
+        "message": {"type": "string", "description": "what you saw and tried"},
+        "blocked_on": {
+            "type": "string",
+            "description": "with blocked_on_repo: the URL of the GitHub PR or issue the fix waits for",
+        },
+        "owner_repo": {"type": "string", "description": "with blocked_on_repo: the repo the fix lives in"},
+    },
+    ["category", "message"],
+)
 PACK_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
               _fn("validate", "Run the project's tests on your changes. A pass with evidence resolves the finding.",
                   {"summary": _SUMMARY, "pack_tests": {"type": "array", "items": {"type": "string"}, "description":
                       "the test ids or test files in your changes that prove the fix"},
                    "way_in": {"type": "string", "description": "where the failing input comes from (a route, a CLI, "
                               "a job, another service's output) and which code lets it through"}}, ["summary"]),
-              _fn("give_up", "Stop without a fix, and say why.",
-                  {"category": {"type": "string", "enum": list(pack_feedback.STOP_CATEGORIES)},
-                   "message": {"type": "string", "description": "what you saw and tried"},
-                   "blocked_on": {"type": "string", "description": "with blocked_on_repo: the URL of the GitHub PR or "
-                                  "issue the fix waits for"},
-                   "owner_repo": {"type": "string", "description": "with blocked_on_repo: the repo the fix lives in"}},
-                  ["category", "message"])]
+              _GIVE_UP_TOOL]
+COASSIGN_PACK_TOOLS = [
+    *READ_TOOLS,
+    *WRITE_TOOLS,
+    _fn(
+        "validate",
+        "Run the project's tests on your changes across the co-assigned packs your diff fixes.",
+        {
+            "summary": _SUMMARY,
+            "pack_ids": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "the co-assigned pack ids your changes fix (omit when fixing all of them; pass only the subset "
+                    "your diff fixes after reverting edits for any wrong or unfixable pack so the loop quarantines "
+                    "and releases the rest)"
+                ),
+            },
+            "pack_tests": {
+                "type": "object",
+                "additionalProperties": {"type": "array", "items": {"type": "string"}},
+                "description": (
+                    "per-pack tests ({pack_id: [test_id_or_file, ...]}) proving each pack's own fix; never list "
+                    "another pack's test under a pack"
+                ),
+            },
+            "way_in": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "description": "per-pack way_in ({pack_id: where its failing input comes from and which code lets it through})",
+            },
+        },
+        ["summary"],
+    ),
+    _GIVE_UP_TOOL,
+]
 CI_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
             _fn("done", "The fix is complete: the loop commits and pushes it.", {"summary": _SUMMARY}, ["summary"]),
             _fn("cant_fix", "Stop without a fix, and say why.", {"reason": {"type": "string"}}, ["reason"])]
@@ -1278,6 +1323,8 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
     state = _PackState()
     url = ""
     claimed_passengers: list[dict[str, str]] = []
+    ever_resolved: set[str] = set()
+    multi = False
 
     def _release_passengers(ids_to_free: Iterable[str], reason: str) -> None:
         for uid in ids_to_free:
@@ -1289,12 +1336,17 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
     def finish(line: str, error: str = "", subtype: str = "", *, kept_ids: frozenset[str] = frozenset()) -> dict[str, Any]:
         if not url:
             wt.discard()
-            _release_passengers([p["id"] for p in claimed_passengers], "fix-loop: session ended without a PR; claim released")
+            to_free = [
+                *([pack_id] if (multi and pack_id in ever_resolved) else []),
+                *(p["id"] for p in claimed_passengers),
+            ]
+            _release_passengers(to_free, "fix-loop: session ended without a PR; claim released")
         else:
-            _release_passengers(
-                [p["id"] for p in claimed_passengers if p["id"] not in kept_ids],
-                "fix-loop: quarantined unproven co-assigned pack from PR",
-            )
+            unkept = [
+                *([pack_id] if (multi and pack_id not in kept_ids) else []),
+                *(p["id"] for p in claimed_passengers if p["id"] not in kept_ids),
+            ]
+            _release_passengers(unkept, "fix-loop: quarantined unproven co-assigned pack from PR")
         _write_trace(output_dir, session, chat, pack=pack_id, repo=repo, result=line, error=error[:300],
                      **({"coassigned": [p["id"] for p in claimed_passengers]} if claimed_passengers else {}))
         return _result(chat, token=token, session=session, line=line, error=error, subtype=subtype,
@@ -1317,9 +1369,14 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
             continue
         try:
             api.claim(epid)
-            ebrief = api.brief(epid)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             logger.info("fix-loop: skipping co-assigned passenger %s: %s", epid, exc)
+            continue
+        try:
+            ebrief = api.brief(epid)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            logger.info("fix-loop: releasing co-assigned passenger %s after brief error: %s", epid, exc)
+            _release_passengers([epid], "fix-loop: brief fetch failed after claim; claim released")
             continue
         claimed_passengers.append({
             "id": epid,
@@ -1343,19 +1400,60 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         if not patch.strip():
             raise ToolError("nothing has changed: write the fix first, or give_up")
         _keep_tests(wt, "call give_up and say which", note=_tidied_note(tidied))
+        target_ids = list(active_ids)
+        multi_tests: dict[str, list[str]] = {}
+        multi_way_in: dict[str, str] = {}
+        if multi:
+            raw_pids = a.get("pack_ids")
+            if raw_pids is not None:
+                if not isinstance(raw_pids, list):
+                    raise ToolError("pack_ids must be a list of pack id strings")
+                req_set = {str(x).strip() for x in raw_pids if isinstance(x, str) and str(x).strip()}
+                unknown = sorted(req_set - set(active_ids))
+                if not req_set or unknown:
+                    raise ToolError(f"pack_ids must be a non-empty subset of {active_ids}")
+                target_ids = [pid for pid in active_ids if pid in req_set]
+            raw_pt = a.get("pack_tests")
+            if raw_pt is not None:
+                if isinstance(raw_pt, dict):
+                    stray = sorted(str(k) for k in raw_pt if str(k) not in target_ids)
+                    if stray:
+                        raise ToolError(f"pack_tests keys must belong to validated pack_ids {target_ids} (unexpected: {stray})")
+                    for k, vals in raw_pt.items():
+                        if not isinstance(vals, list):
+                            raise ToolError(f"pack_tests[{k!r}] must be a list of test ids or files")
+                        cleaned_t = [str(t)[:300] for t in vals if isinstance(t, str) and t.strip()][:20]
+                        if cleaned_t:
+                            multi_tests[str(k)] = cleaned_t
+                elif isinstance(raw_pt, list) and len(target_ids) == 1:
+                    cleaned_t = [str(t)[:300] for t in raw_pt if isinstance(t, str) and t.strip()][:20]
+                    if cleaned_t:
+                        multi_tests[target_ids[0]] = cleaned_t
+                else:
+                    raise ToolError(
+                        "with multiple packs in pack_ids, pack_tests must be an object mapping each pack id to its "
+                        "own test ids or files ({pack_id: [...]}) so one pack's test does not vouch for another"
+                    )
+            raw_wi = a.get("way_in")
+            if isinstance(raw_wi, dict):
+                for k, val in raw_wi.items():
+                    if str(k) in target_ids and isinstance(val, str) and (cw := clean_text(val)[:1000]):
+                        multi_way_in[str(k)] = cw
+            elif isinstance(raw_wi, str) and (cw := clean_text(raw_wi)[:1000]):
+                multi_way_in = {pid: cw for pid in target_ids}
         if state.validates >= max_validates:
             return End("fail", f"{state.validates} validations without resolving the pack")
         state.validates += 1
         state.summary = clean_text(a.get("summary")) or state.summary
-        tests = [str(t)[:300] for t in (a.get("pack_tests") or []) if isinstance(t, str) and t.strip()][:20]
-        way_in = clean_text(a.get("way_in"))[:1000]
         if multi:
             body: dict[str, Any] = {
-                "repo": repo, "patch": patch, "pack_ids": active_ids, "agent": agent,
-                **({"pack_tests": {pid: tests for pid in active_ids}} if tests else {}),
-                **({"way_in": {pid: way_in for pid in active_ids}} if way_in else {}),
+                "repo": repo, "patch": patch, "pack_ids": target_ids, "agent": agent,
+                **({"pack_tests": multi_tests} if multi_tests else {}),
+                **({"way_in": multi_way_in} if multi_way_in else {}),
             }
         else:
+            tests = [str(t)[:300] for t in (a.get("pack_tests") or []) if isinstance(t, str) and t.strip()][:20]
+            way_in = clean_text(a.get("way_in"))[:1000]
             body = {"repo": repo, "patch": patch, "pack_id": pack_id, "agent": agent,
                     **({"pack_tests": {pack_id: tests}} if tests else {}),
                     **({"way_in": {pack_id: way_in}} if way_in else {})}
@@ -1387,21 +1485,22 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
                         if ipid:
                             by_pid[ipid] = item
             if not by_pid and pack:
-                by_pid[pack_id] = pack
+                by_pid[str(pack.get("pack_id") or pack.get("id") or target_ids[0])] = pack
             resolved_now: list[str] = []
             first_ev = ""
             unres_reasons: dict[str, str] = {}
-            for pid in active_ids:
+            for pid in target_ids:
                 p_info = by_pid.get(pid, {})
                 ok, ev_k = _pack_verdict_resolved(p_info, passed)
                 if ok:
                     resolved_now.append(pid)
+                    ever_resolved.add(pid)
                     first_ev = first_ev or ev_k
                 else:
                     unres_reasons[pid] = str(p_info.get("reason") or p_info.get("status") or "unverified")
             state.resolved_ids = resolved_now
             state.evidence = first_ev
-            if len(resolved_now) == len(active_ids):
+            if len(resolved_now) == len(target_ids):
                 return End("resolved")
             reason = "; ".join(f"{pid}: {why}" for pid, why in unres_reasons.items())[:300]
             status = "unverified" if passed else "failed"
@@ -1411,6 +1510,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
             status, reason = str(pack.get("status") or ""), str(pack.get("reason") or "")
             if ok:
                 state.resolved_ids = [pack_id]
+                ever_resolved.add(pack_id)
                 return End("resolved")
             state.resolved_ids = []
         left = max_validates - state.validates
@@ -1447,10 +1547,16 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
             "pack_status": status, "why_not_resolved": reason,
             "failures": [str(x)[:400] for x in (res.get("failure_summary") or [])[:20]],
         }
+        quarantine_note = ""
         if multi:
             seen["resolved_packs"] = state.resolved_ids
-        return (f"Not resolved yet. {left} validation{'s' if left != 1 else ''} left.\n" + _tidied_note(tidied)
-                + untrusted.block(json.dumps(seen, indent=1, ensure_ascii=False)))
+            if state.resolved_ids:
+                quarantine_note = (
+                    "If an unresolved co-assigned pack is wrong or unfixable, revert any edit specific to it and call "
+                    "validate with pack_ids naming only the pack(s) your diff fixes so the rest are quarantined.\n"
+                )
+        return (f"Not resolved yet. {left} validation{'s' if left != 1 else ''} left.\n" + quarantine_note
+                + _tidied_note(tidied) + untrusted.block(json.dumps(seen, indent=1, ensure_ascii=False)))
 
     def give_up(a: dict[str, Any]) -> End:
         category = str(a.get("category") or "")
@@ -1490,7 +1596,8 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
             {"role": "user", "content": f"The repository is {repo}; you are on a fresh branch cut from its dev branch. "
                                         f"Fix pack {pack_id}. Its brief:\n\n{brief}"},
         ]
-    end = converse(chat, PACK_TOOLS, {**file_handlers(wt), "validate": validate, "give_up": give_up})
+    tools_for_session = COASSIGN_PACK_TOOLS if multi else PACK_TOOLS
+    end = converse(chat, tools_for_session, {**file_handlers(wt), "validate": validate, "give_up": give_up})
     if end.outcome in ("gave_up", "blocked"):
         return finish(f"RESULT: {end.outcome} {end.detail}".strip())
     if end.outcome not in ("resolved", "unverified"):
@@ -1504,9 +1611,6 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         if (end.outcome == "resolved" and state.resolved_ids)
         else [pack_id]
     )
-    if multi and pack_id not in pr_pack_ids:
-        # Anchor itself was unproven while a passenger resolved: release the anchor too!
-        _release_passengers([pack_id], "fix-loop: quarantined unproven co-assigned anchor pack from PR")
     primary = all_pack_meta[pr_pack_ids[0]]
     pr_classes = [all_pack_meta[pid]["finding_class"] for pid in pr_pack_ids]
     pr_titles = [all_pack_meta[pid]["title"] for pid in pr_pack_ids]

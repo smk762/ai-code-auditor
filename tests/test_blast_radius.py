@@ -401,7 +401,7 @@ def test_fix_loop_coassign_quarantines_unproven_passenger_and_keeps_resolved_pr_
         def brief(self, pid: str) -> str:
             return f"Brief for {pid}"
 
-        def validate(self, body: dict[str, Any]) -> dict[str, Any]:
+        def validate(self, body: dict[str, Any], *, sleep: Any = None) -> dict[str, Any]:
             validated_bodies.append(body)
             return {
                 "passed": True,
@@ -441,7 +441,7 @@ def test_fix_loop_coassign_quarantines_unproven_passenger_and_keeps_resolved_pr_
                 "type": "function",
                 "function": {
                     "name": "validate",
-                    "arguments": '{"summary": "Fixed calc off-by-one", "pack_tests": ["tests/test_app.py::test_calc"]}',
+                    "arguments": '{"summary": "Fixed calc off-by-one", "pack_tests": {"pack-demo-a1": ["tests/test_app.py::test_calc"]}}',
                 },
             }
 
@@ -493,6 +493,8 @@ def test_fix_loop_coassign_quarantines_unproven_passenger_and_keeps_resolved_pr_
     assert "RESULT: resolved https://github.com/org/demo/pull/42" in res["result"]
     assert claimed == ["pack-demo-a1", "pack-demo-b2"]
     assert validated_bodies[0]["pack_ids"] == ["pack-demo-a1", "pack-demo-b2"]
+    # Per-pack pack_tests scoping: pack-demo-a1's test is NEVER broadcast onto pack-demo-b2!
+    assert validated_bodies[0]["pack_tests"] == {"pack-demo-a1": ["tests/test_app.py::test_calc"]}
     # Unproven passenger pack-demo-b2 was released and quarantined out of pr-summary, commit trailers, and PR draft status!
     assert [pid for pid, _ in released] == ["pack-demo-b2"]
     assert summary_packs == ["pack-demo-a1"]
@@ -500,6 +502,181 @@ def test_fix_loop_coassign_quarantines_unproven_passenger_and_keeps_resolved_pr_
     commit_msg = _git(wt_dir, "log", "-1", "--format=%B")
     assert "Pack: pack-demo-a1" in commit_msg
     assert "pack-demo-b2" not in commit_msg
+
+
+def test_fix_loop_coassign_refuses_flat_pack_tests_and_finishes_early_on_subset_pack_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for k, v in (
+        ("GIT_AUTHOR_NAME", "t"),
+        ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
+        ("GIT_COMMITTER_NAME", "t"),
+        ("GIT_COMMITTER_EMAIL", "t@example.invalid"),
+    ):
+        monkeypatch.setenv(k, v)
+    wt_dir = tmp_path / "wt-sub"
+    wt_dir.mkdir()
+    _git(wt_dir, "init", "-q", "-b", "fix/coassign-sub")
+    _git(wt_dir, "config", "user.name", "t")
+    _git(wt_dir, "config", "user.email", "t@example.invalid")
+    (wt_dir / "app.py").write_text("def calc(x: int) -> int:\n    return x\n", encoding="utf-8")
+    _git(wt_dir, "add", "app.py")
+    _git(wt_dir, "commit", "-q", "-m", "base")
+
+    monkeypatch.setattr(model_scope, "check", lambda *_a, **_k: None)
+    monkeypatch.setattr(agent_tokens, "session_token", lambda _a: "tok-test-123456")
+    monkeypatch.setenv("XAI_API_KEY", "xai-fake-key")
+
+    released: list[str] = []
+    validated_bodies: list[dict[str, Any]] = []
+    summary_packs: list[str] = []
+
+    class FakeApi(fix_loop.AgentApi):
+        def __init__(self) -> None:
+            super().__init__("https://audit.example", "tok-test-123456", "sess-2")
+
+        def claim(self, pid: str) -> None:
+            return None
+
+        def release(self, pid: str, note: str) -> None:
+            released.append(pid)
+
+        def brief(self, pid: str) -> str:
+            return f"Brief for {pid}"
+
+        def validate(self, body: dict[str, Any], *, sleep: Any = None) -> dict[str, Any]:
+            validated_bodies.append(body)
+            # Simulate real single-result response shape when pack_ids has length 1 (no "packs" array)
+            return {
+                "passed": True,
+                "patch_applied": True,
+                "pack": {"id": "pack-demo-b2", "status": "resolved", "evidence": "repro"},
+            }
+
+        def pr_summary(self, pack_ids_csv: str, evidence: str, agent: str) -> dict[str, Any]:
+            summary_packs.append(pack_ids_csv)
+            return {
+                "title": f"fix(demo): app.py ({pack_ids_csv})",
+                "trailers": f"Pack: {pack_ids_csv}\nEvidence: {evidence}\nAgent: {agent}",
+                "markdown": f"| {pack_ids_csv} | repro |",
+            }
+
+    turns = 0
+
+    def fake_post(_url: str, *, json: dict[str, Any], **_kw: Any) -> Any:
+        nonlocal turns
+        turns += 1
+        if turns == 1:
+            tc = {
+                "id": "c1",
+                "type": "function",
+                "function": {
+                    "name": "write_file",
+                    "arguments": '{"path": "app.py", "content": "def calc(x: int) -> int:\\n    return x + 1\\n"}',
+                },
+            }
+        elif turns == 2:
+            # Flat list across multiple packs must be rejected with ToolError without burning a validation slot
+            tc = {
+                "id": "c2",
+                "type": "function",
+                "function": {
+                    "name": "validate",
+                    "arguments": '{"summary": "Try flat list", "pack_tests": ["tests/test_app.py::test_calc"]}',
+                },
+            }
+        else:
+            # Anchor pack-demo-a1 was unfixable; model validates only passenger pack-demo-b2 and finishes on val #1 of 3!
+            tc = {
+                "id": "c3",
+                "type": "function",
+                "function": {
+                    "name": "validate",
+                    "arguments": '{"summary": "Fix Bug B only", "pack_ids": ["pack-demo-b2"], "pack_tests": {"pack-demo-b2": ["tests/test_app.py::test_b"]}}',
+                },
+            }
+
+        class Resp:
+            status_code = 200
+            text = ""
+
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self) -> dict[str, Any]:
+                return {
+                    "model": "grok-4.7",
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 30},
+                    "choices": [{"finish_reason": "tool_calls", "message": {"content": "", "tool_calls": [tc]}}],
+                }
+
+        return Resp()
+
+    res = fix_loop.run_pack(
+        repo="demo",
+        pack_id="pack-demo-a1",
+        title="Bug A",
+        finding_class="logic_bug",
+        file_path="app.py",
+        kind="finding",
+        worktree=wt_dir,
+        branch="fix/coassign-sub",
+        model="xai/grok-4.7",
+        agent="fix-loop:grok-4.7",
+        lane="pack_loop",
+        budget_usd=3.0,
+        api_base="https://audit.example",
+        max_validates=3,
+        output_dir=tmp_path / "out",
+        post=fake_post,
+        api=FakeApi(),
+        pr=lambda *_a, **_k: "https://github.com/org/demo/pull/43",
+        push=False,
+        coassigned=[{"id": "pack-demo-b2", "title": "Bug B", "finding_class": "logic_bug", "file_path": "app.py", "kind": "finding"}],
+    )
+    assert res["is_error"] is False
+    assert "RESULT: resolved https://github.com/org/demo/pull/43" in res["result"]
+    assert len(validated_bodies) == 1  # turn 2's flat pack_tests raised ToolError without calling api.validate!
+    assert validated_bodies[0]["pack_ids"] == ["pack-demo-b2"]
+    assert validated_bodies[0]["pack_tests"] == {"pack-demo-b2": ["tests/test_app.py::test_b"]}
+    # Anchor pack-demo-a1 was quarantined and released while passenger pack-demo-b2 landed cleanly!
+    assert released == ["pack-demo-a1"]
+    assert summary_packs == ["pack-demo-b2"]
+
+
+def test_pr_intel_head_field_detected_and_cross_repo_fork_ignored(tmp_path: Path) -> None:
+    mirror = _make_mirror(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    # PrIntel.to_dict() writes "head" (and "cross_repo"), not "head_ref" or "branch"
+    (out / "pr_intel.json").write_text(
+        json.dumps({
+            "prs": [
+                {
+                    "repo": "demo",
+                    "url": "https://github.com/org/demo/pull/77",
+                    "base": "dev",
+                    "head": "fix/open-orders-pr",
+                    "state": "ready",
+                    "cross_repo": False,
+                },
+                {
+                    "repo": "demo",
+                    "url": "https://github.com/org/demo/pull/78",
+                    "base": "dev",
+                    "head": "fix/open-orders-pr",
+                    "state": "ready",
+                    "cross_repo": True,
+                },
+            ]
+        }),
+        encoding="utf-8",
+    )
+    tracker = blast_radius.BlastRadiusTracker(out, mirror_dirs={"demo": mirror}, hub_importers=3)
+    entries = tracker.open_prs_for_repo("demo")
+    assert [e.key for e in entries] == ["https://github.com/org/demo/pull/77"]
+    br_ship = tracker.for_pack("demo", "shipments.py", line=5)
+    assert "pull/77" in tracker.open_pr_overlap("demo", "p-ship", br_ship)
 
 
 def test_work_handoff_loop_multi_includes_quarantine_and_single_stays_unchanged(tmp_path: Path) -> None:
