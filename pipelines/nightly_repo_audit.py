@@ -236,10 +236,12 @@ def run(review_plan: Plan | None = None) -> None:
     # Which PRs and issues blocked packs wait for have closed: GC's expiry and tonight's loop both read it.
     from auditor.blocked_packs import run_quietly as blocked_packs
     from auditor.pack_gc import run_quietly as pack_gc
+    from auditor.release_stuck import run_quietly as release_stuck
     from auditor.trust_metrics import refresh_quietly as refresh_trust
 
     logger.info("blocked packs: %s", blocked_packs(cfg.output_dir))
     logger.info("pack gc: %s", pack_gc(cfg.output_dir))
+    logger.info("stuck claims: %s", release_stuck(cfg.output_dir))  # before the loop starts, which may work them tonight
     # The repos' own nightly Bombadil runs, as findings on the run just recorded and packs for tonight's loop
     # (auditor/bombadil_nightly.py). Bounded in time; no model call.
     from auditor.bombadil_nightly import run_quietly as ingest_bombadil

@@ -513,6 +513,11 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")
     ae.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    rs = sub.add_parser("release-stuck", help="Set packs held by a dead claim back to open: stale, no open PR, nobody on "
+                        "them; the nightly run does it")
+    rs.add_argument("--dry-run", action="store_true", help="Say what would be released; write nothing")
+    rs.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
     pl = sub.add_parser("pr-labels", help="Label open agent PRs from the facts (#1456): needs-human, needs-evidence "
                         "and why (house rules §8); the nightly run does every one")
     pl.add_argument("--repo", default="", help="Only this repo's PR (with --pr)")
@@ -2311,6 +2316,23 @@ def _run_replay(args: argparse.Namespace) -> None:
               f"unlanded {c['unlanded']}, blind later scans skipped {c.get('blind_scans_skipped', 0)}")
     for what, why in rep["not_replayed"].items():
         print(f"{what}: {why}")
+
+
+def _run_release_stuck(args: argparse.Namespace) -> None:
+    from auditor import release_stuck
+    from auditor.config import load_ecosystem_config
+    from conductor.publish import public_base_url
+
+    rep = release_stuck.run(load_ecosystem_config().output_dir, dry_run=args.dry_run, public_base_url=public_base_url())
+    if args.json or "skipped" in rep:
+        print(json.dumps(rep, indent=2))
+        return
+    for c in rep["released"]:
+        print(f"{c['pack_id']}  {c['repo']}  {c['status']} by {c['holder'] or 'unknown'} since {c['since'][:16]}"
+              + (f"  refused: {c['refused']}" if c["refused"] else "") + (f"  PR {c['pr_was']}" if c["pr_was"] else ""))
+    for k in rep["kept"]:
+        print(f"kept {k['pack_id']}  {k['repo']}: {k['why']}")
+    print(release_stuck.summary(rep))
 
 
 def _run_awaiting_evidence(args: argparse.Namespace) -> None:
@@ -4756,6 +4778,8 @@ def main() -> None:
         _run_revalidate(args)
     elif args.command == "awaiting-evidence":
         _run_awaiting_evidence(args)
+    elif args.command == "release-stuck":
+        _run_release_stuck(args)
     elif args.command == "pr-labels":
         _run_pr_labels(args)
     elif args.command == "pr-card":

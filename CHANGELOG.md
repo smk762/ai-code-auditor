@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Packs held by a dead claim are released every night** (`ai-audit release-stuck`, `--dry-run` to look): a pack claimed
+  or in progress for 7 days with no status change, no open PR that names it and nobody on it goes back to `open`. Before,
+  only the pack loop did that, and only for a pack it was about to work. Feedback stays, so a refused pack is still refused.
 - **`validation-in-progress`:** while `validate_patch` runs on a PR that lacks evidence, the PR carries this blue label and is a
   draft. When the run ends its evidence labels are worked out again, it is made ready if it was ready before, and the label
   comes off. Its other labels stay. Off with `AI_AUDIT_VALIDATION_LABEL=0`.
