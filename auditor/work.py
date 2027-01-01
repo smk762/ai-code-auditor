@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from auditor import agent_tokens, pack_feedback, trailers, untrusted
+from auditor import agent_tokens, pack_feedback, stigmergy, trailers, untrusted
 from auditor.fsutil import atomic_write_text
 from auditor.person_packs import person_only
 from auditor.textio import read_text_lenient
@@ -446,6 +446,8 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                     f"{str(e.get('severity') or '').upper() or 'n/a'}{loc} — {_one_line(e.get('title'))}")
     # paths and titles are the scanned repo's text, so the list is one untrusted block (#272)
     lines += ["", untrusted.NOTE, "", "Packs, most severe first:", untrusted.block("\n".join(rows))]
+    if output_dir is not None and packs:
+        lines += stigmergy.handoff_lines(output_dir, repo, packs)
     if not packs:
         lines = [f"Nothing to hand over in {repo}: none of the selected packs is open or unverified."]
     # quoted: the URL goes inside a double-quoted curl the agent runs
