@@ -408,19 +408,16 @@ def _shell_target(argv: list[str]) -> tuple[str, str]:
         arg = argv[i]
         if arg == "--":
             return ("file", argv[i + 1]) if i + 1 < len(argv) else ("", "")
-        if not arg.startswith("-") or arg == "-":
+        if not arg.startswith(("-", "+")) or arg == "-":
             return ("file", arg) if arg != "-" else ("", "")
-        if arg in ("-o", "+o", "--rcfile", "--init-file"):
+        if arg in ("--rcfile", "--init-file"):
             i += 2
             continue
         if not arg.startswith("--"):
             flags = arg[1:]
-            if "c" in flags:
-                offset = 2 if "o" in flags and flags.index("o") < flags.index("c") else 1
-                return ("cmd", argv[i + offset]) if i + offset < len(argv) else ("", "")
-            if "o" in flags:
-                i += 2
-                continue
+            i += flags.count("o") + flags.count("O")  # each takes the next word: an option's or a shopt's name
+            if "c" in flags and arg[0] == "-":
+                return ("cmd", argv[i + 1]) if i + 1 < len(argv) else ("", "")
         i += 1
     return "", ""
 

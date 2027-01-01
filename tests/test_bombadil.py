@@ -853,6 +853,12 @@ def test_a_reusable_nightly_reads_the_same_with_a_mirror(tmp_path: Path) -> None
     ("make || ./run.sh", "demo/bombadil", True),
     ("echo start; ./run.sh | tee walk.log", "demo/bombadil", True),
     ("bash -euo pipefail -c 'cd demo && ./bombadil/run.sh'", "", True),
+    # options that take a word, and "+" ones, come before the command or the script
+    ("bash -O extglob -c 'cd demo && ./bombadil/run.sh'", "", True),
+    ("bash +O extglob demo/bombadil/run.sh", "", True),
+    ("bash -co pipefail 'cd demo && ./bombadil/run.sh'", "", True),
+    ("bash +e demo/bombadil/run.sh", "", True),
+    ("bash +o posix demo/bombadil/run.sh", "", True),
     ("npm ci \\\n  && ./run.sh", "demo/bombadil", True),
     ("cat <(./run.sh)", "demo/bombadil", True),
     # operators written against each other, and a file descriptor against its operator
