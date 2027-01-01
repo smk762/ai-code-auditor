@@ -44,7 +44,7 @@ MAX_BLOB_BYTES = 512_000
 MAX_GREP_SYMBOLS = 6
 MAX_SYMBOL_CALL_FILES = 25
 _PLAIN_BRANCH = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
-_HUNK_NEW_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_HUNK_OLD_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+")
 _SKIP_DIRS = frozenset({
     ".git", ".venv", "venv", "node_modules", "__pycache__", "fixtures",
     "testdata", "build", "dist", "vendor", "third_party", "site-packages",
@@ -64,6 +64,8 @@ def _clean_rel(repo: str, path: str) -> str:
 
 
 def _in_py_scope(path: str) -> bool:
+    if "\n" in path or "\r" in path:
+        return False
     p = PurePosixPath(path)
     return (
         p.suffix == ".py"
@@ -402,7 +404,7 @@ def _load_blobs_batch(mirror: Path, sha: str, paths: Sequence[str]) -> dict[str,
             break
         header = buf[pos:nl].decode("utf-8", "replace").split()
         pos = nl + 1
-        if len(header) < 3 or header[1] != "blob":
+        if len(header) < 3 or header[-1] == "missing":
             continue
         try:
             size = int(header[2])
@@ -410,7 +412,7 @@ def _load_blobs_batch(mirror: Path, sha: str, paths: Sequence[str]) -> dict[str,
             break
         body = buf[pos : pos + size]
         pos += size + 1  # trailing LF after blob payload
-        if size <= MAX_BLOB_BYTES:
+        if header[1] == "blob" and size <= MAX_BLOB_BYTES:
             out[p] = body.decode("utf-8", "replace")
     return out
 
@@ -666,9 +668,12 @@ class BlastRadiusTracker:
                 rec = by_repo.setdefault(repo, {}).setdefault(
                     url, {"key": url, "branch": "", "pack_ids": set(), "files": set(), "lines": {}}
                 )
-                branch = str(item.get("head_ref") or item.get("headRefName") or item.get("branch") or "").strip()
-                if branch and _PLAIN_BRANCH.match(branch) and ".." not in branch and not rec["branch"]:
-                    rec["branch"] = branch
+                if not item.get("cross_repo"):
+                    branch = str(
+                        item.get("head") or item.get("head_ref") or item.get("headRefName") or item.get("branch") or ""
+                    ).strip()
+                    if branch and _PLAIN_BRANCH.match(branch) and ".." not in branch and not rec["branch"]:
+                        rec["branch"] = branch
                 for f in item.get("files") or []:
                     if fp := _clean_rel(repo, str(f)):
                         rec["files"].add(fp)
@@ -704,9 +709,18 @@ class BlastRadiusTracker:
                 cur_file = parts[1].strip().strip('"') if len(parts) == 2 else ""
                 if cur_file:
                     file_lines.setdefault(cur_file, [])
+            elif line.startswith("rename from "):
+                old_file = line[len("rename from ") :].strip().strip('"')
+                if old_file:
+                    file_lines.setdefault(old_file, [])
+            elif line.startswith("--- a/"):
+                old_file = line[len("--- a/") :].split("\t", 1)[0].strip().strip('"')
+                if old_file:
+                    file_lines.setdefault(old_file, [])
+                    cur_file = old_file
             elif cur_file and line.startswith("@@ "):
                 # Extract old-side line number on dev so enclosing_symbol resolves against dev's AST
-                m_old = re.match(r"^@@ -(\d+)(?:,(\d+))? \+", line)
+                m_old = _HUNK_OLD_RE.match(line)
                 if m_old:
                     ln = int(m_old.group(1))
                     if ln > 0 and len(file_lines[cur_file]) < 12:
