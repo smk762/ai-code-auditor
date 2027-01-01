@@ -48,3 +48,5 @@
 .work-page .signatures { margin-top: 14px; }
 .work-page th { white-space: nowrap; }
 .work-page .filters.show .n { margin-left: 5px; }
+.work-page .blocked-note { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); overflow-wrap: anywhere; }
+.work-page .blocked-note p { margin: 4px 0; }

@@ -156,7 +156,8 @@ def test_the_install_drops_every_secret_a_session_never_gets(tmp_path):
     root = home / "repo-a"
     settings = root / pa.CLAUDE_SETTINGS_RELPATH
     settings.parent.mkdir(parents=True)
-    secrets = {v: "secret-" + "s" * 20 for v in ("AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN")}
+    secrets = {v: "secret-" + "s" * 20 for v in pa.SHARED_SECRET_VARS}
+    assert {"AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN"} <= secrets.keys()
     settings.write_text(json.dumps({"env": {**secrets, "KEEP": "1"}}))
     pa.install_all(home=home, repo="repo-a", **cfg)
     assert json.loads(settings.read_text(encoding="utf-8"))["env"] == {"KEEP": "1"}
@@ -225,8 +226,30 @@ def test_the_block_only_reads_the_agents_own_token_line_from_the_suite_env_file(
     assert "don't open .env or settings files to find it" in text
     assert "never work under another model's token" in text
     assert "never print it or source the whole file" in text
-    for reach in ("cat /etc/argus", ". /etc/argus", "source /etc/argus", "set -a"):
-        assert reach not in text, reach
+    _assert_suite_path_access_is_authorized(text)
+
+
+@pytest.mark.parametrize("access", [
+    "sudo cat /etc/argus/suite.env",
+    "cat < /etc/argus/suite.env",
+    "echo $(cat /etc/argus/suite.env)",
+    "printf '%s\\n' /etc/argus/suite.env | xargs cat",
+    "env $(cat /etc/argus/suite.env)",
+])
+def test_suite_path_guard_rejects_non_sed_shell_access(access):
+    """Every shell form that touches the host suite file must be rejected by the guard."""
+    text = pa.render_flow("argus-x", pa.DEFAULT_API_BASE)
+    with pytest.raises(AssertionError):
+        _assert_suite_path_access_is_authorized(text + f"\n{access}")
+
+
+def _assert_suite_path_access_is_authorized(text):
+    """Every line naming the host suite file is a known lookup or approved command."""
+    path = "/etc/argus/suite.env"
+    lines = {line for line in text.splitlines() if path in line}
+    expected = {line for line in pa.render_flow("argus-x", pa.DEFAULT_API_BASE).splitlines() if path in line}
+    assert lines <= expected, f"Found unauthorized shell access to {path}: {sorted(lines - expected)}"
+
 
 
 def test_the_block_never_points_agents_at_a_credentials_file():
@@ -412,6 +435,15 @@ def test_ignore_rules_follow_gitignore_anchoring_and_negation(tmp_path, lines, r
     assert pa._ignored(tmp_path, rel) is want
 
 
+def test_an_ignored_settings_file_is_installed_even_without_a_git_directory(tmp_path):
+    """The documented contract: a repo with no ``.git`` directory skips the guard hook only for a settings
+    file that is *not* ignored; an ignored one still gets it (no local exclude is needed then)."""
+    (tmp_path / ".gitignore").write_text(".claude/settings.local.json\n")
+    result = pa.install_into_repo("argus-x", tmp_path, hook_only=True)
+    assert not any("no .git directory" in a for a in result.actions)
+    assert (tmp_path / ".claude/settings.local.json").exists()
+
+
 def test_a_rule_in_the_claude_gitignore_is_relative_to_claude(tmp_path):
     (tmp_path / ".git").mkdir()
     (tmp_path / ".claude").mkdir()
@@ -537,3 +569,10 @@ def test_a_plain_http_remote_api_base_is_refused() -> None:
     assert "https://audit.example.org/audit/packs/bundle" in pa.render_flow("argus-x", "https://audit.example.org")
     assert "http://127.0.0.1:8765/audit/packs/bundle" in pa.render_flow("argus-x", "http://127.0.0.1:8765")
     assert "$AI_AUDIT_PUBLIC_BASE_URL/audit/packs/bundle" in pa.render_flow("argus-x")
+
+
+def test_this_repos_own_rule_shows_an_https_api_base() -> None:
+    """Agents send their token to the base this rule shows (pack-ai-code-auditor-be8704c1e7)."""
+    rule = Path(__file__).resolve().parents[1] / ".cursor" / "rules" / "agent-coding-packs.mdc"
+    base = next(line for line in rule.read_text(encoding="utf-8").splitlines() if line.startswith("API base:"))
+    assert "https://<AUDIT_HOST>" in base and "http://" not in base

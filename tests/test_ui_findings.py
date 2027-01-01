@@ -154,6 +154,21 @@ def test_the_wontfix_table_lists_every_repo_the_trend_counts(client: TestClient,
     assert [(r["repo"], r["title"]) for r in d["findings"]] == [("forge", "Two workers claim one job")]
 
 
+def test_the_trends_pack_work_covers_every_repo_its_last_point_counts(client: TestClient, runs: Path, memdb) -> None:
+    """After a run of one repo the others count with their latest audit, so their resolved packs still come off."""
+    _pack(runs, "pack-claim", "Two workers claim one job", status="resolved")
+    rebuild_index(runs)
+    with memdb() as s:
+        _run(s, "run-4", 0, ("harbour",))
+        _finding(s, 90, "run-4", "Only harbour was scanned", repo="harbour")
+        s.commit()
+    d = _get(client, "/audit/findings/trends.json")
+    last = d["history"][-1]["by_repo"]
+    assert {r: c["by_status"] for r, c in d["pack_matrix"].items()} == {"forge": {"resolved": 1}, "harbour": {"none": 1}}
+    assert {r: sum(c["by_status"].values()) for r, c in d["pack_matrix"].items()} == {r: sum(c.values()) for r, c in last.items()}
+    assert d["pack_matrix"]["forge"]["resolved_by_severity"] == {"CRITICAL": 1}
+
+
 @pytest.mark.parametrize("note", ["see feedback", "False positive on dev; evidence in the feedback.",
                                   "see the pack's feedback"])
 def test_a_note_that_points_at_the_feedback_comes_with_it(client: TestClient, runs: Path, note: str) -> None:
@@ -219,6 +234,16 @@ def test_a_finding_knows_its_wording_in_the_run_before_and_that_it_is_gone(clien
     assert _get(client, "/audit/findings/6/detail.json")["newest"] is None  # already in the newest run
     assert _get(client, "/audit/findings/1/detail.json")["previous"] is None
     assert _get(client, "/audit/findings/7/detail.json")["previous"] is None  # run-2 didn't scan harbour
+
+
+def test_runs_that_skipped_the_repo_never_hide_the_ones_that_scanned_it(client: TestClient, runs: Path, memdb) -> None:
+    skipped = ui_runs.BASELINE_LOOKBACK + 1
+    with memdb() as s:
+        for n in range(skipped):
+            _run(s, f"between-{n}", 47 - n / 100, ("harbour",))
+            _run(s, f"after-{n}", 23 - n / 100, ("harbour",))
+    assert _get(client, "/audit/findings/6/detail.json")["previous"]["run_id"] == "run-2"
+    assert _get(client, "/audit/findings/3/detail.json")["newest"]["run_id"] == "run-3"
 
 
 def test_a_run_that_didnt_review_the_file_says_so(client: TestClient, runs: Path, memdb) -> None:

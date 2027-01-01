@@ -25,6 +25,8 @@ from auditor import (
     untrusted,
 )
 
+pytestmark = pytest.mark.usefixtures("crew_since_2026_12_19")
+
 NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
 SLUG = "acme/demo"
 
@@ -301,6 +303,18 @@ def test_route_env_flag_delegates_to_task_routing(tmp_path: Path, monkeypatch: p
     assert r.model.startswith("claude-")
 
 
+def test_string_tripped_flag_does_not_trip_persisted_circuit(tmp_path: Path) -> None:
+    (tmp_path / task_routing.CIRCUIT_STATE_NAME).write_text(
+        json.dumps({"bug_security:MEDIUM:fix-loop:grok-4.7": {"tripped": "false"}}), encoding="utf-8"
+    )
+
+    state = task_routing.get_circuit_state(
+        tmp_path, task_type="bug_security", tier="MEDIUM", agent="fix-loop:grok-4.7"
+    )
+    assert state.tripped is False
+    assert state.status == "closed"
+
+
 def test_route_with_task_policy_respects_tripped_circuit_breaker(tmp_path: Path) -> None:
     cfg = _routing_cfg()
     day = date(2026, 12, 20)
@@ -382,18 +396,29 @@ def test_record_routing_outcome_ignores_non_standby_and_non_attempts(tmp_path: P
 
 def test_record_routing_outcome_trips_on_consecutive_failures_and_is_downward_only(tmp_path: Path) -> None:
     cfg = _routing_cfg()
+    base = datetime.now(UTC) - timedelta(hours=2)
     s1 = pack_loop.record_routing_outcome(
-        tmp_path, _standby_outcome("p1", started_at="2026-12-20T01:00:00+00:00", is_error=True), routing_cfg=cfg
+        tmp_path,
+        _standby_outcome("p1", started_at=base.isoformat(timespec="seconds"), is_error=True),
+        routing_cfg=cfg,
     )
     assert s1 is not None and not s1.tripped
 
     s2 = pack_loop.record_routing_outcome(
-        tmp_path, _standby_outcome("p2", started_at="2026-12-20T01:05:00+00:00", status_after="open"), routing_cfg=cfg
+        tmp_path,
+        _standby_outcome(
+            "p2", started_at=(base + timedelta(minutes=5)).isoformat(timespec="seconds"), status_after="open"
+        ),
+        routing_cfg=cfg,
     )
     assert s2 is not None and not s2.tripped
 
     s3 = pack_loop.record_routing_outcome(
-        tmp_path, _standby_outcome("p3", started_at="2026-12-20T01:10:00+00:00", is_error=True), routing_cfg=cfg
+        tmp_path,
+        _standby_outcome(
+            "p3", started_at=(base + timedelta(minutes=10)).isoformat(timespec="seconds"), is_error=True
+        ),
+        routing_cfg=cfg,
     )
     assert s3 is not None and s3.tripped
     assert "consecutive_failures=3" in s3.reason
@@ -405,7 +430,11 @@ def test_record_routing_outcome_trips_on_consecutive_failures_and_is_downward_on
     for i in range(5):
         s_ok = pack_loop.record_routing_outcome(
             tmp_path,
-            _standby_outcome(f"p-ok-{i}", started_at=f"2026-12-20T02:0{i}:00+00:00", status_after="resolved"),
+            _standby_outcome(
+                f"p-ok-{i}",
+                started_at=(base + timedelta(hours=1, minutes=i)).isoformat(timespec="seconds"),
+                status_after="resolved",
+            ),
             routing_cfg=cfg,
         )
         assert s_ok is not None and s_ok.tripped
@@ -426,6 +455,8 @@ def test_record_routing_outcome_trips_on_consecutive_failures_and_is_downward_on
     )
     assert after_reset is not None and not after_reset.tripped
     assert after_reset.metrics["consecutive_failures"] == 1
+    # the resolved rows above would hold the streak at 1 by themselves: only the count shows the reset drops them
+    assert after_reset.metrics["n_completed"] == 1
 
 
 def test_record_routing_outcome_trips_on_low_resolve_rate_from_daily_log(tmp_path: Path) -> None:
@@ -955,8 +986,10 @@ def test_outside_model_test_missing_skips_tidy_shortcircuit_and_uses_dedicated_p
     user_text = first_msgs[1]["content"]
     before_fence = user_text.split("```untrusted-repo-data", 1)[0]
     assert "labelled test-missing" in before_fence
-    assert "```untrusted-repo-data" in user_text
-    assert "Waiting for regression test." in user_text
+    # the changed-files block comes first: take the fence that follows the context heading
+    fenced = user_text.split("PR and pack context:", 1)[1].split("```untrusted-repo-data", 1)[1].split("\n```", 1)[0]
+    assert "Waiting for regression test." in fenced
+    assert user_text.count("Waiting for regression test.") == 1
     assert "read_diff" in {t["function"]["name"] for t in seen_payloads[0]["tools"]}
     # Commit subject uses regression-test prefix, not "fix CI".
     subject = subprocess.run(
@@ -988,7 +1021,12 @@ def test_record_routing_outcome_chronological_sorting_and_undated_pre_reset_filt
     report_dir = tmp_path / pack_loop.REPORT_DIR
     report_dir.mkdir(parents=True)
 
-    # Write a daily log containing a LATER resolved session (01:20) and an undated legacy failure.
+    base = datetime.now(UTC) - timedelta(hours=2)
+    newer_ok_start = (base + timedelta(minutes=20)).isoformat(timespec="seconds")
+    newer_ok_end = (base + timedelta(minutes=20, seconds=30)).isoformat(timespec="seconds")
+    log_day = base.strftime("%Y-%m-%d")
+
+    # Write a daily log containing a LATER resolved session (+20m) and an undated legacy failure.
     rows = [
         {
             "pick": {"id": "p-undated", "repo": "demo", "severity": "MEDIUM", "kind": "nightly"},
@@ -1004,8 +1042,8 @@ def test_record_routing_outcome_chronological_sorting_and_undated_pre_reset_filt
         },
         {
             "pick": {"id": "p-newer-ok", "repo": "demo", "severity": "MEDIUM", "kind": "nightly"},
-            "started_at": "2026-12-20T01:20:00+00:00",
-            "ended_at": "2026-12-20T01:20:30+00:00",
+            "started_at": newer_ok_start,
+            "ended_at": newer_ok_end,
             "model": "xai/grok-4.7",
             "agent": "fix-loop:grok-4.7",
             "deal": {"pool": "standby", "task_type": "bug_security", "tier": "MEDIUM", "agent": "fix-loop:grok-4.7"},
@@ -1015,11 +1053,12 @@ def test_record_routing_outcome_chronological_sorting_and_undated_pre_reset_filt
             "is_error": False,
         },
     ]
-    (report_dir / "2026-12-20.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    (report_dir / f"{log_day}.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
-    # Out-of-order older failures (01:05, 01:10, 01:15) arrive after 01:20 is already in the daily log:
-    # chronologically the latest observation is STILL 01:20 (resolved), so consecutive_failures must be 0!
-    for idx, ts in enumerate(("2026-12-20T01:05:00+00:00", "2026-12-20T01:10:00+00:00", "2026-12-20T01:15:00+00:00")):
+    # Out-of-order older failures (+5m, +10m, +15m) arrive after +20m is already in the daily log:
+    # chronologically the latest observation is STILL +20m (resolved), so consecutive_failures must be 0!
+    for idx, mins in enumerate((5, 10, 15)):
+        ts = (base + timedelta(minutes=mins)).isoformat(timespec="seconds")
         st = pack_loop.record_routing_outcome(
             tmp_path, _standby_outcome(f"p-early-{idx}", started_at=ts, is_error=True), routing_cfg=cfg
         )
@@ -1037,7 +1076,7 @@ def test_record_routing_outcome_chronological_sorting_and_undated_pre_reset_filt
     assert persisted[-1]["pack_id"] == "p-now"
     assert persisted[-1]["ts"]  # populated with valid UTC ISO timestamp
 
-    # After human_reset_breaker, the undated legacy failure in 2026-12-20.jsonl MUST NOT survive filtering!
+    # After human_reset_breaker, the undated legacy failure in the daily log MUST NOT survive filtering!
     task_routing.human_reset_breaker(
         tmp_path,
         task_type="bug_security",
@@ -1052,6 +1091,24 @@ def test_record_routing_outcome_chronological_sorting_and_undated_pre_reset_filt
     assert st_after is not None and not st_after.tripped
     assert st_after.metrics["n_completed"] == 1
     assert st_after.metrics["consecutive_failures"] == 1
+
+
+def test_a_reset_while_an_outcome_is_recorded_is_not_undone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _routing_cfg()
+    failures = [_standby_outcome(f"p-{i}", started_at=f"2026-12-20T01:0{i}:00+00:00", is_error=True) for i in range(4)]
+    before = [pack_loop.record_routing_outcome(tmp_path, o, routing_cfg=cfg) for o in failures[:3]][-1]
+    assert before is not None and before.tripped
+    real = task_routing.get_circuit_state
+
+    def read_then_reset(out: Path, **unit: str) -> task_routing.CircuitState:
+        state = real(out, **unit)
+        task_routing.human_reset_breaker(out, **unit, actor_reason="the provider's outage is over")
+        return state
+
+    with monkeypatch.context() as m:
+        m.setattr(task_routing, "get_circuit_state", read_then_reset)
+        after = pack_loop.record_routing_outcome(tmp_path, failures[3], routing_cfg=cfg)
+    assert after is not None and not after.tripped and len(after.reset_history) == 1
 
 
 def test_exclusive_first_and_outage_hand_over_honor_task_routing_and_circuit_breakers(
@@ -1206,3 +1263,151 @@ def test_task_routing_gives_a_low_pack_one_outside_model_failed_to_another_but_n
     for kw in ({"outside_agents": ("fix-loop:gemini-4-neon", "fix-loop:grok-4.7")}, {}):
         assert all(m.startswith("claude-") for m in models("LOW", outside_failed=2, **kw))
     assert all(m.startswith("claude-") for m in models("MEDIUM", outside_failed=1, outside_agents=("fix-loop:grok-4.7",)))
+
+
+def test_pack_escalation_never_lowers_a_higher_severity_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor import pre_escalation
+
+    cfg = _routing_cfg()
+    # Record a MEDIUM floor escalation (e.g. from an earlier LOW session on haiku) for a pack that is now HIGH.
+    pre_escalation.record_pack_escalation(
+        tmp_path,
+        pre_escalation.PackEscalation(
+            pack_id="pack-promoted-high",
+            escalated_from_agent="claude-code:claude-haiku-5.5",
+            escalated_from_model="claude-haiku-5-5",
+            closed_pr_url=_url(99),
+            reason="exhausted CI fix retries at LOW",
+            min_severity="MEDIUM",
+            escalated_at="2026-12-20T00:00:00+00:00",
+        ),
+    )
+
+    p_high = _pick("pack-promoted-high", severity="HIGH", kind="nightly", finding_class="null_deref")
+    r_tr = pack_loop.route_with_task_policy(
+        p_high,
+        routing_cfg=cfg,
+        output_dir=tmp_path,
+        public_repo=True,
+        allow_outside_models=True,
+        today=date(2026, 12, 20),
+    )
+    assert r_tr.deal["tier"] == "HIGH"
+    assert r_tr.model in {"claude-opus-5-6", "gemini/gemini-4-carbon", "claude-opus-5-5"}
+
+    # Comparisons route() must also preserve HIGH instead of downgrading to MEDIUM (SONNET).
+    monkeypatch.delenv(pack_loop.USE_TASK_ROUTING_ENV, raising=False)
+    monkeypatch.delenv(pack_loop.ROUTING_MODE_ENV, raising=False)
+    r_comp = pack_loop.route(p_high, output_dir=tmp_path)
+    assert r_comp.deal["tier"] == "HIGH"
+    assert r_comp.model != pack_loop.SONNET
+
+
+def test_fallback_cell_models_apply_scope_breaker_and_hold_filters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _routing_cfg()
+    monkeypatch.setattr("auditor.model_scope.public", lambda _repo: False)
+    monkeypatch.setattr("auditor.model_scope.opted_in", lambda _repo: False)
+
+    # module_cycle only defines MEDIUM in _routing_cfg(), so LOW hits the missing-cell fallback,
+    # and an unknown severity hits the unmapped-tier fallback.
+    p_missing_cell = _pick("pack-mc-low", severity="LOW", kind="module_cycle", finding_class="module_cycle")
+    r_low = pack_loop.Route(
+        pack_loop.MODEL, "regular_share", "LOW", deal={"tier": "LOW", "routing_mode": "task_routing"}
+    )
+    p_unmapped = _pick("pack-unmapped", severity="UNMAPPED_SEV", kind="nightly", finding_class="null_deref")
+    r_unmapped = pack_loop.Route(
+        pack_loop.MODEL, "regular_share", "HIGH", deal={"tier": "HIGH", "routing_mode": "task_routing"}
+    )
+
+    # When MODEL is eligible, fallback keeps MODEL (1 provider -> exclusive == True).
+    assert pack_loop.exclusive(p_missing_cell, r_low, routing_cfg=cfg, output_dir=tmp_path)
+    assert pack_loop.exclusive(p_unmapped, r_unmapped, routing_cfg=cfg, output_dir=tmp_path)
+
+    # Hold callback, outside opt-in, public-only scope, and tripped circuit breakers must all filter the fallback.
+    assert not pack_loop.exclusive(
+        p_missing_cell,
+        r_low,
+        hold=lambda m, _p: ("held", "blocked") if m == pack_loop.MODEL else ("", ""),
+        routing_cfg=cfg,
+        output_dir=tmp_path,
+    )
+
+    task_routing.evaluate_and_trip(
+        tmp_path,
+        task_type="module_cycle",
+        tier="LOW",
+        agent=pack_loop.AGENT,
+        consecutive_failures=3,
+        n_completed=3,
+        n_resolved=0,
+    )
+    assert not pack_loop.exclusive(p_missing_cell, r_low, routing_cfg=cfg, output_dir=tmp_path)
+
+    # Outside / public-only MODEL on a private, non-opted-in repo must also be filtered out on both fallback paths.
+    monkeypatch.setattr(pack_loop, "MODEL", "openrouter/openai/gpt-5.6-luna")
+    assert not pack_loop.exclusive(p_unmapped, r_unmapped, routing_cfg=cfg, output_dir=tmp_path)
+
+
+def test_record_routing_outcome_upserts_over_stale_daily_log_row(tmp_path: Path) -> None:
+    cfg = _routing_cfg()
+    report_dir = tmp_path / pack_loop.REPORT_DIR
+    report_dir.mkdir(parents=True)
+
+    # Seed 2 earlier failures plus a 3rd row in the daily log recorded in a stale pre-failure state
+    # (status_after="resolved", is_error=False) sharing the same (started_at, pack_id, agent) dedupe key.
+    daily_rows = [
+        {
+            "pick": {"id": "p-fail-1", "repo": "demo", "severity": "MEDIUM", "kind": "nightly"},
+            "started_at": "2026-12-20T01:00:00+00:00",
+            "ended_at": "2026-12-20T01:00:30+00:00",
+            "model": "xai/grok-4.7",
+            "agent": "fix-loop:grok-4.7",
+            "deal": {"pool": "standby", "task_type": "bug_security", "tier": "MEDIUM", "agent": "fix-loop:grok-4.7"},
+            "started": True,
+            "cost_usd": 0.2,
+            "status_after": "open",
+            "is_error": True,
+        },
+        {
+            "pick": {"id": "p-fail-2", "repo": "demo", "severity": "MEDIUM", "kind": "nightly"},
+            "started_at": "2026-12-20T01:05:00+00:00",
+            "ended_at": "2026-12-20T01:05:30+00:00",
+            "model": "xai/grok-4.7",
+            "agent": "fix-loop:grok-4.7",
+            "deal": {"pool": "standby", "task_type": "bug_security", "tier": "MEDIUM", "agent": "fix-loop:grok-4.7"},
+            "started": True,
+            "cost_usd": 0.2,
+            "status_after": "open",
+            "is_error": True,
+        },
+        {
+            "pick": {"id": "p-same-attempt", "repo": "demo", "severity": "MEDIUM", "kind": "nightly"},
+            "started_at": "2026-12-20T01:10:00+00:00",
+            "ended_at": "2026-12-20T01:10:05+00:00",
+            "model": "xai/grok-4.7",
+            "agent": "fix-loop:grok-4.7",
+            "deal": {"pool": "standby", "task_type": "bug_security", "tier": "MEDIUM", "agent": "fix-loop:grok-4.7"},
+            "started": True,
+            "cost_usd": 0.2,
+            "status_after": "resolved",
+            "is_error": False,
+            "pr_url": _url(11),
+        },
+    ]
+    (report_dir / "2026-12-20.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in daily_rows) + "\n", encoding="utf-8"
+    )
+
+    # Now pass the authoritative failed finish for p-same-attempt (same started_at + pack_id + agent):
+    # it must override the stale daily-log row and trip consecutive_failures == 3!
+    st = pack_loop.record_routing_outcome(
+        tmp_path,
+        _standby_outcome("p-same-attempt", started_at="2026-12-20T01:10:00+00:00", status_after="open", is_error=True),
+        routing_cfg=cfg,
+    )
+    assert st is not None and st.tripped
+    assert st.metrics["consecutive_failures"] == 3
+    assert st.metrics["n_completed"] == 3
+    assert st.metrics["n_resolved"] == 0

@@ -67,7 +67,7 @@ def test_earlier_pages_drops_a_record_whose_names_leave_the_run(we, tmp_path: Pa
     (run / "pages" / "svc" / "opus" / "overview.md").write_text("# ok\n")
     (tmp_path / "planted.md").write_text("# outside\n")
     recs = [{"repo": "svc", "arm": "opus", "page": "overview"},
-            {"repo": "svc", "arm": "opus", "page": "../../../planted"},
+            {"repo": "svc", "arm": "opus", "page": "../../../../planted"},
             {"repo": "..", "arm": "..", "page": "planted"},
             {"repo": "svc", "arm": "opus", "page": str(tmp_path / "planted")}]
     (run / "pages.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))

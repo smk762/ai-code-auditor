@@ -35,9 +35,10 @@ function Lookup() {
         {a && (
           <>
             <a className="mono" href={packUrl(a.pack_id)}>{a.pack_id}</a> ({a.repo}, {a.severity}, {a.status}), tier <Code>{a.tier}</Code>:{" "}
-            {a.excluded ? <>never split: {a.excluded}.</> : <><Code>{a.agent}</Code>{a.comparison ? <> by <Code>{a.comparison}</Code></> : ", the tier's model"}.</>}
+            {a.task_routing ? <>{a.agent ? <Code>{a.agent}</Code> : "no model"} ({a.loop_route.why}).{a.excluded && <> Never split: {a.excluded}.</>}</>
+              : a.excluded ? <>never split: {a.excluded}.</> : <><Code>{a.agent}</Code>{a.comparison ? <> by <Code>{a.comparison}</Code></> : ", the tier's model"}.</>}
             <ul>{a.steps.map((s, i) => <li key={i}>{s.comparison || "-"}: {s.outcome}{s.why && ` (${s.why})`}</li>)}</ul>
-            <p>The pack loop now: <Code>{a.loop_route.agent}</Code> ({a.loop_route.why}). {a.deterministic}.</p>
+            <p>{!a.task_routing && <>The pack loop now: <Code>{a.loop_route.agent}</Code> ({a.loop_route.why}). </>}{a.deterministic}.</p>
           </>
         )}
       </div>
@@ -176,8 +177,15 @@ function CostPerResolved({ arms }: { arms: readonly Arm[] }) {
 
 function Comparison({ of: c }: { of: Report }) {
   const measured = c.arms.filter((a) => a.attempted);
+  // Pair rates carry the denominator used to compute the comparison. It can differ from
+  // the arm's outcome count when packs are excluded from the outcome breakdown (for
+  // example, a priced or fixed sample). Keep the chart's "of N" tied to that rate.
+  const rateSample = (agent: string, fallback: number) => {
+    const pair = c.pairs.find((p) => p.a === agent || p.b === agent);
+    return pair ? (pair.a === agent ? pair.n_a : pair.n_b) : fallback;
+  };
   return (
-    <Card title={<>{c.name} <Tag>{c.tier}</Tag>{!c.started && <>{" "}<Tag>starts {c.start}</Tag></>}</>} term="comparison"
+    <Card title={<>{c.name} <Tag>{c.tier}</Tag>{c.in_use === false ? <>{" "}<Tag>not in use since task routing</Tag></> : !c.started && <>{" "}<Tag>starts {c.start}</Tag></>}</>} term="comparison"
       hint={<>{c.rule}{c.start && `, from ${c.start}`}. {int(c.eligible_in_tier)} eligible {c.tier} packs in all. <Source>{c.source}</Source></>}>
       {c.note && <p className="hint">{c.note}</p>}
       {c.no_sessions_why && <p className="hint">{c.no_sessions_why}</p>}
@@ -185,8 +193,8 @@ function Comparison({ of: c }: { of: Report }) {
         <div className="split even">
           <div>
             <h3>Resolve rate per arm<InfoTip term="resolve_rate" /></h3>
-            <Chart label={`Resolve rate per arm with its interval: ${c.arms.map((a) => `${a.agent} ${pct(a.resolve_rate)} of ${int(a.attempted)}`).join(", ")}. Every figure is in the table behind “View data”.`}
-              spec={dotInterval({ max: 1, format: pct, rows: c.arms.map((a) => ({ label: a.agent, rate: a.resolve_rate ?? null, lower: a.resolve_interval?.[0] ?? null, upper: a.resolve_interval?.[1] ?? null, n: a.attempted })) })} />
+            <Chart label={`Resolve rate per arm with its interval: ${c.arms.map((a) => `${a.agent} ${pct(a.resolve_rate)} of ${int(rateSample(a.agent, a.attempted))}`).join(", ")}. Every figure is in the table behind “View data”.`}
+              spec={dotInterval({ max: 1, format: pct, rows: c.arms.map((a) => ({ label: a.agent, rate: a.resolve_rate ?? null, lower: a.resolve_interval?.[0] ?? null, upper: a.resolve_interval?.[1] ?? null, n: rateSample(a.agent, a.attempted) })) })} />
           </div>
           <div>
             <h3>How the attempted packs ended</h3>
@@ -220,6 +228,12 @@ export function ComparisonsPage() {
       <PageHead title="Comparisons" sub={d && (
         <>Built {ago(d.generated_at)} from <Code>{d.config}</Code> · <a href="/audit/trust/comparisons.json">JSON</a> · eligible now: {Object.entries(d.eligible).map(([t, n]) => `${t} ${int(n)}`).join(", ") || "none"} · epic <Issue n={546}>#546</Issue></>
       )} />
+      {d?.task_routing && (
+        <p className="hint">
+          Task routing is on: the pack loop deals from <Code>config/routing.yaml</Code>, and only the fixed samples here still run. The
+          other comparisons deal no pack now; they show what their sessions came to while they did.
+        </p>
+      )}
       <p className="hint">
         The pack loop deals each pack of a split tier to one agent by a hash of its id<InfoTip term="deal" />, so agents get comparable work. Per arm<InfoTip term="arm" />: the
         share of its packs resolved under its own token, with its interval. Per pair: the gap, and the smallest gap the sample could
@@ -231,7 +245,7 @@ export function ComparisonsPage() {
           <>
             {error && <div className="span-12"><StaleNote error={error} /></div>}
             {d.comparisons.map((c) => <Comparison key={c.name} of={c} />)}
-            {!d.comparisons.length && <Card><p className="muted">No comparison is declared: every LOW and MEDIUM pack goes to its tier&apos;s model.</p></Card>}
+            {!d.comparisons.length && <Card><p className="muted">No comparison is declared{d.task_routing ? "" : <>: every LOW and MEDIUM pack goes to its tier&apos;s model</>}.</p></Card>}
           </>
         )}
         <Lookup />

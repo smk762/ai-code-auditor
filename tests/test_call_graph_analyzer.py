@@ -239,6 +239,9 @@ def test_retina_detector_urls_map_to_retina_in_the_shipped_rules(tmp_path: Path)
                                          'import os, httpx\nhttpx.post(os.environ["ARGUS_CURATOR_ERAX_URL"])\n'))
     edges = analyze_call_graph(files, rules["call_graph_rules"], service_roles=rules.get("service_roles"))
     assert {(e.from_repo, e.to_service) for e in edges} == {(r, "argus-retina") for r in cases}
+    curator_retina = next(e for e in edges if (e.from_repo, e.to_service) == ("argus-curator", "argus-retina"))
+    assert any("e.py:" in evidence for evidence in curator_retina.evidence)
+    assert curator_retina.allowed is True
     assert all(e.allowed for e in edges)
 
 

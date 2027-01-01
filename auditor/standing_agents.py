@@ -3,7 +3,7 @@
 A scheduled prompt written by hand leaves things out, and the gaps are the same each time: what the agent must ask
 about first, what shows a run went well, when the job ends. And a job told to stay quiet when all is well looks the
 same as one that stopped running (a Claude Code cron job fires only while a session is open). So
-``config/standing_agents.yaml`` holds each job and this module:
+``config/agents.yaml`` holds each job and this module:
 
 - **loads** it (:func:`load`), refusing a job with a part missing or empty: responsibility, operations, cadence, key
   result, engagement and term;
@@ -11,7 +11,8 @@ same as one that stopped running (a Claude Code cron job fires only while a sess
   prompt <id>``, and the copy button on ``/ui/timers``. The schedule holds only the line that fetches it;
 - **records** its runs (:func:`record`) in ``<output_dir>/standing_agents/<id>.jsonl``, quiet ones too;
 - says where it **stands** (:func:`state`): a run missed, its term over with no verdict, or stopped (failed runs in
-  a row, or spend over its cap). The watchdog sends those once each; a stopped or ended job's prompt says not to run.
+  a row, or spend over its cap). The watchdog sends those once each; a stopped or ended job's prompt says not to run. A job
+  nothing stops (:data:`RECORD_ONLY`) is ``failing`` instead, and its later runs are still recorded.
 
 Nothing here starts an agent, calls a model or enforces ``ask_first``: that line is an instruction, and what a
 session can do is set by its permissions. The spend is what the agent recorded, not the ledger's.
@@ -19,24 +20,30 @@ session can do is set by its permissions. The spend is what the agent recorded, 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from auditor import profile, yamlio
+from auditor import limits, profile, yamlio
 from auditor.fsutil import append_line
 from auditor.textio import read_text_lenient
+
+logger = logging.getLogger(__name__)
 
 CONFIG_PATH: Path | None = None  # tests point it elsewhere
 RUNS_DIR = "standing_agents"
 GRACE_HOURS = 6.0  # past its cadence before a run counts as missed, unless the job sets grace_hours
 OUTCOMES = ("quiet", "messaged", "failed", "done")
 NOTE_MAX = 500
+# Jobs that only record their runs, each with the systemd unit it runs in: nothing reads their state before a run, so
+# no failure, spend or term stops them, and they are never ``stopped``: ``failing`` until a run goes well.
+RECORD_ONLY = {"pack-loop": "ai-audit-pack-loop.service", "evidence-sweeper": "ai-audit-batch-review.service"}
 # A date is its midnight (UTC), so one that covers the runs that stopped a job leaves it stopped; and the API serves
 # the config baked into its image.
 RESTART = ("move `started` in config/agents.yaml to a time after its last run, then rebuild the API "
@@ -83,7 +90,7 @@ class Agent:
 
 @dataclass(frozen=True, slots=True)
 class State:
-    status: str  # waiting | ok | overdue | expired | stopped | ended
+    status: str  # waiting | ok | overdue | failing (RECORD_ONLY) | expired | stopped | ended
     why: str
     last_run: str = ""
     spent_usd: float = 0.0
@@ -154,20 +161,18 @@ def _agent(aid: Any, raw: Any) -> Agent:
 
 
 def config_file() -> Path:
-    """This checkout's ``config/agents.yaml`` (falling back to ``config/standing_agents.yaml``), or the profile's own."""
+    """This checkout's ``config/agents.yaml``, or the profile's own."""
     if CONFIG_PATH is not None:
         return CONFIG_PATH
-    agents_path = profile.config_path("agents.yaml", profile.REPO_ROOT / "config" / "agents.yaml")
-    if agents_path.exists():
-        return agents_path
-    return profile.config_path("standing_agents.yaml", profile.REPO_ROOT / "config/standing_agents.yaml")
+    return profile.config_path("agents.yaml", profile.REPO_ROOT / "config" / "agents.yaml")
 
 
 def load(path: str | Path | None = None) -> dict[str, Agent]:
-    """Every job by id. ``ValueError`` names the job and what is wrong. A profile has only its own file's jobs."""
+    """Every job by id, with this host's own spend cap where it sets one (:func:`limits.agent_spend_caps`).
+    ``ValueError`` names the job and what is wrong. A profile has only its own file's jobs."""
     cfg = Path(path) if path is not None else config_file()
     try:
-        raw = yamlio.safe_load(cfg.read_text(encoding="utf-8"))
+        raw = yamlio.safe_load_unique(cfg.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except (yaml.YAMLError, UnicodeDecodeError) as exc:
@@ -183,7 +188,8 @@ def load(path: str | Path | None = None) -> dict[str, Agent]:
             out[aid] = _agent(aid, job)
         except ValueError as exc:
             raise ValueError(f"{cfg.name}: {aid}: {exc}") from exc
-    return out
+    caps = limits.agent_spend_caps({aid: a.spend_cap_usd for aid, a in out.items()})  # a LimitsError is a ValueError
+    return {aid: replace(a, spend_cap_usd=caps[aid]) for aid, a in out.items()}
 
 
 def get(aid: str, path: str | Path | None = None) -> Agent:
@@ -222,9 +228,13 @@ def state(agent: Agent, output_dir: str | Path, *, now: datetime | None = None) 
     if verdict := next((r for r in rows if r["outcome"] == "done"), None):
         return at("ended", f"ended with a verdict: {verdict['note']}")
     tail = rows[-agent.stop_after_failures:] if agent.stop_after_failures > 0 else []
+    failing = ""
     if tail and len(tail) == agent.stop_after_failures and all(r["outcome"] == "failed" for r in tail):
-        return at("stopped", f"{len(tail)} failed run(s) in a row, the last: {tail[-1]['note']}")
-    if spent > agent.spend_cap_usd:
+        failing = f"{len(tail)} failed run(s) in a row, the last: {tail[-1]['note']}"
+    stops = agent.id not in RECORD_ONLY
+    if failing and stops:
+        return at("stopped", failing)
+    if stops and spent > agent.spend_cap_usd:
         return at("stopped", f"spent ${spent:.2f}, over its ${agent.spend_cap_usd:.2f} cap")
     if now >= agent.ends:
         return at("expired", f"its term ended on {agent.until} with no verdict recorded")
@@ -233,6 +243,8 @@ def state(agent: Agent, output_dir: str | Path, *, now: datetime | None = None) 
     if now - (last or agent.started) > timedelta(hours=agent.every_hours + agent.grace_hours):
         return at("overdue", f"no run recorded since {last.isoformat(timespec='minutes')}" if last
                   else f"no run recorded since it started on {agent.started.date()}")
+    if failing:  # after overdue: one that went missing no longer runs
+        return at("failing", f"{failing}. It still runs")
     return at("ok", "")
 
 
@@ -255,6 +267,20 @@ def record(aid: str, output_dir: str | Path, *, outcome: str, note: str = "", co
     log.parent.mkdir(parents=True, exist_ok=True)
     append_line(log, json.dumps({"at": now.isoformat(), "outcome": outcome, "note": note, "cost_usd": cost}))
     return state(agent, output_dir, now=now)
+
+
+def record_quietly(aid: str, output_dir: str | Path, *, failed: str = "", note: str = "") -> None:
+    """:func:`record` for a job whose work must not stop for its recording: never raises. *failed* is what kind of
+    failure it was in a word or a count, else the run is ``quiet``. The page that shows notes needs no login, so an
+    error's own text stays in the log, which the note names."""
+    try:
+        if failed:
+            note = f"{failed}: see journalctl --user -u {RECORD_ONLY[aid]}"
+        record(aid, output_dir, outcome="failed" if failed else "quiet", note=note)
+    except (KeyError, ValueError) as exc:  # not this profile's job, or not started yet
+        logger.info("%s: run not recorded: %s", aid, exc)
+    except Exception:
+        logger.exception("%s: run not recorded", aid)
 
 
 # ── the hand-off ─────────────────────────────────────────────────────────────

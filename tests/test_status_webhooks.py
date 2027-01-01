@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import copy
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import requests
 
 from conductor import webhook
+from conductor.schemas import FindingsSummary, RestWindowInfo
+from conductor.wrapup import build_status, wrap_up
 
 STATUS = {
     "schema_version": 1,
@@ -85,6 +89,56 @@ def test_payload_carries_the_argus_summary_and_link():
     assert payload["link"] == STATUS["latest_md_url"]
     assert payload["source"] == "ai-code-auditor" and payload["event_id"] == "auditor-rest-r1"
     assert "summary" not in STATUS  # the published status is not mutated
+
+
+def _expiry(payload) -> timedelta:
+    return datetime.fromisoformat(payload["expires_at"]) - datetime.now(UTC)
+
+
+@pytest.mark.parametrize(
+    ("status", "after"),
+    [
+        (STATUS, timedelta(hours=48)),
+        ({"type": "watchdog", "summary_one_liner": "Watchdog: 1 failing"}, timedelta(hours=48)),
+        ({**STATUS, "expires_at": None}, timedelta(hours=48)),
+        ({"type": "pack_loop_error_signature", "requires_ack": False}, timedelta(days=7)),
+        (None, timedelta(hours=48)),
+    ],
+)
+def test_an_event_nobody_must_acknowledge_expires(status, after):
+    before = copy.deepcopy(status)
+    assert abs(_expiry(webhook.build_payload(status)) - after) < timedelta(minutes=1)
+    assert status == before  # the caller's status, whichever case it is, is not mutated
+    assert "expires_at" not in STATUS
+
+
+@pytest.mark.parametrize("status", [{**STATUS, "requires_ack": True}, {"type": "autonomy_suspended"}])
+def test_an_event_that_stands_until_someone_acts_never_expires(status):
+    assert "expires_at" not in webhook.build_payload(status)
+
+
+def test_an_expiry_the_event_already_has_is_kept():
+    at = "2026-01-02T03:04:05+00:00"
+    assert webhook.build_payload({**STATUS, "expires_at": at})["expires_at"] == at
+
+
+@pytest.mark.parametrize("ended_reason", ["completed", "escalation"])
+def test_the_rest_run_is_published_and_pushed_with_the_same_expiry(posts, monkeypatch, tmp_path, ended_reason):
+    calls, _ = posts
+    monkeypatch.setenv(webhook.MITHRANDIR_WEBHOOK_ENV, "http://m:8400/api/companion/events")
+    _targets(monkeypatch, [{"name": "scout", "url": "http://s/x"}])
+    status = build_status(
+        run_id="r1", ended_reason=ended_reason, window=RestWindowInfo("a", "b"), repos=[], scanner_counts={},
+        findings=FindingsSummary(), draft_prs=[], decisions_needed=[], worker_stats={},
+    )
+    wrap_up(status, output_dir=tmp_path, ingest_rag=False)
+    latest = json.loads((tmp_path / "mithrandir" / "LATEST.json").read_text())
+    assert len(calls) == 2
+    assert {c["json"].get("expires_at") for c in calls} == {latest.get("expires_at")}
+    if ended_reason == "escalation":  # needs an acknowledgement
+        assert "expires_at" not in latest
+    else:
+        assert abs(_expiry(latest) - timedelta(hours=48)) < timedelta(minutes=1)
 
 
 def test_fallback_payload_includes_summary_and_link(monkeypatch):

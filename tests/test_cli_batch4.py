@@ -132,6 +132,7 @@ def test_read_only_repair_without_jwt_is_refused_when_auth_is_on(monkeypatch) ->
     ["packs", "--set-status", "resolved", "--id", "p1"],
     ["packs", "--gc"],
     ["packs", "--dedupe"],
+    ["packs", "--reindex"],
 ])
 def test_mutating_packs_ops_without_jwt_are_refused_when_auth_is_on(monkeypatch, tmp_path, argv) -> None:
     from auditor import agent_pack, pack_gc
@@ -142,6 +143,7 @@ def test_mutating_packs_ops_without_jwt_are_refused_when_auth_is_on(monkeypatch,
         auth_mode=True, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
     monkeypatch.setattr(agent_pack, "update_pack_status", lambda *a, **k: wrote.append(a))
     monkeypatch.setattr(agent_pack, "dedupe_packs", lambda *a, **k: wrote.append(a))
+    monkeypatch.setattr(agent_pack, "rebuild_index", lambda *a, **k: wrote.append(a))
     monkeypatch.setattr(pack_gc, "run", lambda *a, **k: wrote.append(a))
     with pytest.raises(PermissionError, match="admin JWT"):
         cli.main()

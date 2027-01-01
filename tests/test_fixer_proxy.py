@@ -117,7 +117,46 @@ def test_the_status_line_is_read_whole_when_the_response_arrives_in_pieces():
         with socket.create_connection(listener.getsockname(), timeout=5) as s:
             s.sendall(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
             got = _read_to_close(s)
-    assert got.split(b"\r\n", 1)[0].split()[1:2] == [b"502"], got
+    assert got == b"HTTP/1.0 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n", got  # every piece, not the first line
+
+
+@pytest.mark.parametrize("lost", ["ReadTimeout", "ReadError", "RemoteProtocolError"])
+def test_a_request_upstream_never_answered_stays_charged(meter, lost):
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    import httpx
+
+    class _Silent:
+        def stream(self, *a, **kw):
+            raise getattr(httpx, lost)("the request went out, no status came back")
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, MODEL, "k", _Silent(), "access-key"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        got = httpx.post(f"http://127.0.0.1:{srv.server_address[1]}/run/r1/v1/messages", timeout=5,
+                         headers={"x-api-key": "access-key"},
+                         json={"model": MODEL, "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert got.status_code == 502
+    rows = list(meter.ledger.rows_since(0))
+    assert len(rows) == 1 and rows[0][-1] > 0, rows  # its whole reservation, as the usage is unknown
+
+
+@pytest.mark.parametrize("usage", [None, {"input_tokens": 1000, "output_tokens": 10}])
+def test_a_failed_ledger_write_keeps_the_reservation(meter, monkeypatch, usage):
+    def full(*_a, **_kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(meter.ledger, "record_usage", full)
+    monkeypatch.setattr(meter.ledger, "record_manual", full)
+    token = meter.reserve("a", 0.5)
+    with pytest.raises(OSError, match="disk full"):
+        meter.settle(token, MODEL, usage)
+    with pytest.raises(fp.Refused, match="run budget"):  # spent and not recorded: it still counts
+        meter.reserve("a", 0.2)
 
 
 @pytest.mark.parametrize("never_sent", ["ConnectError", "ConnectTimeout", "PoolTimeout"])
@@ -146,6 +185,38 @@ def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter,
         srv.server_close()
     assert got.split(b"\r\n", 1)[0].split()[1:2] == [b"502"], got
     meter.reserve("r1", 0.6)  # the refused request's reservation was released, not charged
+
+
+@pytest.mark.parametrize("failure", [OSError("transport failed before a connection is made"),
+                                    RuntimeError("transport layer failed")], ids=["oserror", "non-httpx"])
+def test_an_error_before_the_upstream_status_costs_nothing(meter, failure):
+    # pack-ai-code-auditor-ad10cf98bb: 'sent' started at True, so an exception raised before a response
+    # settled the reservation as if the request had reached the upstream.
+    import socket
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    attempted: list[str] = []
+
+    class _Broken:
+        def stream(self, *a, **kw):
+            attempted.append("stream")
+            raise failure
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, MODEL, "k", _Broken(), "access-key"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    body = json.dumps({"model": MODEL, "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    try:
+        with socket.create_connection(srv.server_address, timeout=5) as s:
+            s.sendall(f"POST /run/r1/v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: access-key\r\n"
+                      f"Content-Length: {len(body)}\r\n\r\n{body}".encode())
+            _read_to_close(s)  # the handler settles, and so records, before the connection closes
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert attempted, "the request never reached the upstream client"
+    assert meter._open == {}, "the request's reservation was never settled"
+    assert list(meter.ledger.rows_since(0)) == [], "a request that never reached the upstream was billed"
 
 
 def _served_on(monkeypatch, tmp_path, **env) -> tuple:

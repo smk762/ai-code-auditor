@@ -1738,12 +1738,18 @@
             ],
             "title": "Source Sha"
           },
+          "status": {
+            "const": "answered",
+            "title": "Status",
+            "type": "string"
+          },
           "truncated": {
             "title": "Truncated",
             "type": "boolean"
           }
         },
         "required": [
+          "status",
           "repo",
           "question",
           "answer_md",
@@ -1760,6 +1766,7 @@
       },
       "AskRefused": {
         "additionalProperties": false,
+        "description": "No answer: ``error`` says why.",
         "properties": {
           "answer_html": {
             "title": "Answer Html",
@@ -1799,9 +1806,15 @@
               }
             ],
             "title": "Source Sha"
+          },
+          "status": {
+            "const": "refused",
+            "title": "Status",
+            "type": "string"
           }
         },
         "required": [
+          "status",
           "repo",
           "question",
           "answer_md",
@@ -2204,6 +2217,60 @@
           "net"
         ],
         "title": "BilledService",
+        "type": "object"
+      },
+      "Blocked": {
+        "additionalProperties": false,
+        "description": "Why a pack is left out of hand-offs: an agent reported that its fix waits on something elsewhere. ``recheck_at``\nis when a block that names no PR or issue ends, \"\" for one that ends when that closes.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "mentioned": {
+            "items": {
+              "$ref": "#/components/schemas/ForgeRef"
+            },
+            "title": "Mentioned",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "owner_repo": {
+            "title": "Owner Repo",
+            "type": "string"
+          },
+          "recheck_at": {
+            "title": "Recheck At",
+            "type": "string"
+          },
+          "unblocked_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgeRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "agent",
+          "at",
+          "message",
+          "owner_repo",
+          "recheck_at",
+          "unblocked_by",
+          "mentioned"
+        ],
+        "title": "Blocked",
         "type": "object"
       },
       "BlockedStretches": {
@@ -3891,6 +3958,11 @@
             "title": "Eligible In Tier",
             "type": "integer"
           },
+          "in_use": {
+            "default": true,
+            "title": "In Use",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -4039,6 +4111,11 @@
           "rule": {
             "title": "Rule",
             "type": "string"
+          },
+          "task_routing": {
+            "default": false,
+            "title": "Task Routing",
+            "type": "boolean"
           },
           "tier_model": {
             "additionalProperties": {
@@ -6772,6 +6849,10 @@
             "title": "At",
             "type": "string"
           },
+          "blocked_on": {
+            "title": "Blocked On",
+            "type": "string"
+          },
           "category": {
             "title": "Category",
             "type": "string"
@@ -6790,7 +6871,8 @@
           "message",
           "agent",
           "at",
-          "copied_from"
+          "copied_from",
+          "blocked_on"
         ],
         "title": "Feedback",
         "type": "object"
@@ -7588,6 +7670,15 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -7633,6 +7724,13 @@
             "type": "string"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
@@ -7709,6 +7807,13 @@
             "type": "string"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
@@ -8804,6 +8909,36 @@
         "title": "ForecastStage",
         "type": "object"
       },
+      "ForgeRef": {
+        "additionalProperties": false,
+        "description": "A pull request or an issue on GitHub. ``kind`` is \"\" when the reference didn't say which.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "PR",
+              "issue",
+              ""
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "label",
+          "kind"
+        ],
+        "title": "ForgeRef",
+        "type": "object"
+      },
       "GateRow": {
         "additionalProperties": false,
         "properties": {
@@ -9305,6 +9440,11 @@
           "tier_ceiling": {
             "anyOf": [
               {
+                "enum": [
+                  "LOW",
+                  "MEDIUM",
+                  "HIGH"
+                ],
                 "type": "string"
               },
               {
@@ -11176,6 +11316,329 @@
         "title": "LabelText",
         "type": "object"
       },
+      "LandedCommitRow": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "default": "",
+            "title": "Batch Id",
+            "type": "string"
+          },
+          "claimed_agents": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Claimed Agents",
+            "type": "array"
+          },
+          "commit_sha": {
+            "title": "Commit Sha",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "landed_at": {
+            "title": "Landed At",
+            "type": "string"
+          },
+          "pack_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pack Ids",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "slug",
+          "commit_sha",
+          "url",
+          "title",
+          "landed_at",
+          "pack_ids",
+          "claimed_agents"
+        ],
+        "title": "LandedCommitRow",
+        "type": "object"
+      },
+      "LandingHoldAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "submission": {
+            "$ref": "#/components/schemas/LandingSubmissionView"
+          }
+        },
+        "required": [
+          "ok",
+          "submission"
+        ],
+        "title": "LandingHoldAnswer",
+        "type": "object"
+      },
+      "LandingHoldRequest": {
+        "properties": {
+          "hold": {
+            "default": true,
+            "title": "Hold",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "LandingHoldRequest",
+        "type": "object"
+      },
+      "LandingSubmissionView": {
+        "additionalProperties": false,
+        "properties": {
+          "added_lines": {
+            "title": "Added Lines",
+            "type": "integer"
+          },
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "base_sha": {
+            "title": "Base Sha",
+            "type": "string"
+          },
+          "batch_id": {
+            "title": "Batch Id",
+            "type": "string"
+          },
+          "classes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Classes",
+            "type": "array"
+          },
+          "commit_message": {
+            "title": "Commit Message",
+            "type": "string"
+          },
+          "commit_sha": {
+            "title": "Commit Sha",
+            "type": "string"
+          },
+          "commit_url": {
+            "title": "Commit Url",
+            "type": "string"
+          },
+          "context_fingerprint": {
+            "title": "Context Fingerprint",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/SubmissionEvidence"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "grant": {
+            "title": "Grant",
+            "type": "string"
+          },
+          "held": {
+            "title": "Held",
+            "type": "boolean"
+          },
+          "held_at": {
+            "title": "Held At",
+            "type": "string"
+          },
+          "held_by": {
+            "title": "Held By",
+            "type": "string"
+          },
+          "hold_reason": {
+            "title": "Hold Reason",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "left_code": {
+            "title": "Left Code",
+            "type": "string"
+          },
+          "left_reason": {
+            "title": "Left Reason",
+            "type": "string"
+          },
+          "packs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Packs",
+            "type": "array"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "stages": {
+            "$ref": "#/components/schemas/SubmissionStages"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "stale_reason": {
+            "title": "Stale Reason",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "testing",
+              "held",
+              "landed",
+              "left",
+              "superseded"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "superseded_at": {
+            "default": "",
+            "title": "Superseded At",
+            "type": "string"
+          },
+          "superseded_by": {
+            "title": "Superseded By",
+            "type": "string"
+          },
+          "tested_sha": {
+            "title": "Tested Sha",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "trial_arm": {
+            "enum": [
+              "direct_land",
+              "control_pr"
+            ],
+            "title": "Trial Arm",
+            "type": "string"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "agent",
+          "unit",
+          "grant",
+          "title",
+          "commit_message",
+          "base_sha",
+          "fingerprint",
+          "context_fingerprint",
+          "packs",
+          "classes",
+          "paths",
+          "added_lines",
+          "evidence",
+          "trial_arm",
+          "state",
+          "held",
+          "hold_reason",
+          "held_by",
+          "held_at",
+          "batch_id",
+          "tested_sha",
+          "commit_sha",
+          "commit_url",
+          "left_code",
+          "left_reason",
+          "superseded_by",
+          "stages",
+          "stale",
+          "stale_reason"
+        ],
+        "title": "LandingSubmissionView",
+        "type": "object"
+      },
+      "LandingSubmissionsReport": {
+        "additionalProperties": false,
+        "properties": {
+          "landed": {
+            "items": {
+              "$ref": "#/components/schemas/LandedCommitRow"
+            },
+            "title": "Landed",
+            "type": "array"
+          },
+          "submissions": {
+            "items": {
+              "$ref": "#/components/schemas/LandingSubmissionView"
+            },
+            "title": "Submissions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "submissions",
+          "landed"
+        ],
+        "title": "LandingSubmissionsReport",
+        "type": "object"
+      },
       "LaneSpend": {
         "additionalProperties": false,
         "properties": {
@@ -12366,8 +12829,15 @@
         "additionalProperties": false,
         "properties": {
           "agent": {
-            "title": "Agent",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent"
           },
           "comparison": {
             "anyOf": [
@@ -12381,8 +12851,15 @@
             "title": "Comparison"
           },
           "model": {
-            "title": "Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "tier": {
             "title": "Tier",
@@ -13377,10 +13854,15 @@
           "security_title_pattern": {
             "title": "Security Title Pattern",
             "type": "string"
+          },
+          "task_routing": {
+            "title": "Task Routing",
+            "type": "boolean"
           }
         },
         "required": [
           "rules",
+          "task_routing",
           "comparisons",
           "comparisons_source",
           "comparisons_page",
@@ -15187,6 +15669,10 @@
             "title": "Steps",
             "type": "array"
           },
+          "task_routing": {
+            "title": "Task Routing",
+            "type": "boolean"
+          },
           "tier": {
             "title": "Tier",
             "type": "string"
@@ -15203,6 +15689,7 @@
           "agent",
           "model",
           "steps",
+          "task_routing",
           "deterministic",
           "loop_route"
         ],
@@ -15246,6 +15733,16 @@
       "PackDetail": {
         "additionalProperties": false,
         "properties": {
+          "blocked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Blocked"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "brief_html": {
             "title": "Brief Html",
             "type": "string"
@@ -15366,10 +15863,26 @@
             "type": "number"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -15406,6 +15919,7 @@
           "history",
           "evidence",
           "feedback",
+          "blocked",
           "finding_class",
           "class_unverified",
           "class_parent",
@@ -24070,6 +24584,7 @@
               "waiting",
               "ok",
               "overdue",
+              "failing",
               "expired",
               "stopped",
               "ended"
@@ -24142,6 +24657,7 @@
               "waiting",
               "ok",
               "overdue",
+              "failing",
               "expired",
               "stopped",
               "ended"
@@ -24293,6 +24809,74 @@
           "run_id"
         ],
         "title": "StoredFinding",
+        "type": "object"
+      },
+      "SubmissionEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "pack": {
+            "title": "Pack",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack",
+          "kind",
+          "tool",
+          "reason",
+          "at"
+        ],
+        "title": "SubmissionEvidence",
+        "type": "object"
+      },
+      "SubmissionStages": {
+        "additionalProperties": false,
+        "properties": {
+          "landed": {
+            "title": "Landed",
+            "type": "string"
+          },
+          "queued": {
+            "title": "Queued",
+            "type": "string"
+          },
+          "submitted": {
+            "title": "Submitted",
+            "type": "string"
+          },
+          "tested": {
+            "title": "Tested",
+            "type": "string"
+          },
+          "validated": {
+            "title": "Validated",
+            "type": "string"
+          }
+        },
+        "required": [
+          "submitted",
+          "validated",
+          "queued",
+          "tested",
+          "landed"
+        ],
+        "title": "SubmissionStages",
         "type": "object"
       },
       "Suggestion": {
@@ -25401,6 +25985,7 @@
       },
       "TokenIssued": {
         "additionalProperties": false,
+        "description": "A new token, answered once, when it is issued. No list answers with this.",
         "properties": {
           "agent": {
             "title": "Agent",
@@ -25427,6 +26012,7 @@
             "type": "string"
           },
           "suite_line": {
+            "description": "holds the token: in this answer only",
             "title": "Suite Line",
             "type": "string"
           },
@@ -25435,6 +26021,7 @@
             "type": "string"
           },
           "token": {
+            "description": "the token itself, in this answer only: the store keeps its sha256",
             "title": "Token",
             "type": "string"
           }
@@ -25495,6 +26082,7 @@
       },
       "TokenRotated": {
         "additionalProperties": false,
+        "description": "A replacement token, answered once, when it is rotated. No list answers with this.",
         "properties": {
           "agent": {
             "title": "Agent",
@@ -25540,6 +26128,7 @@
             "type": "string"
           },
           "suite_line": {
+            "description": "holds the token: in this answer only",
             "title": "Suite Line",
             "type": "string"
           },
@@ -25548,6 +26137,7 @@
             "type": "string"
           },
           "token": {
+            "description": "the token itself, in this answer only: the store keeps its sha256",
             "title": "Token",
             "type": "string"
           }
@@ -29138,6 +29728,10 @@
       "WorkQueue": {
         "additionalProperties": false,
         "properties": {
+          "blocked": {
+            "title": "Blocked",
+            "type": "integer"
+          },
           "classes": {
             "items": {
               "type": "string"
@@ -29234,6 +29828,7 @@
           "kinds",
           "classes",
           "open",
+          "blocked",
           "next_up",
           "next_up_repos",
           "handoff_max"
@@ -29268,6 +29863,16 @@
       "WorkRow": {
         "additionalProperties": false,
         "properties": {
+          "blocked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Blocked"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "class_exception": {
             "title": "Class Exception",
             "type": "boolean"
@@ -29344,10 +29949,26 @@
             "title": "Score"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -29384,7 +30005,8 @@
           "class_parent",
           "class_exception",
           "repo",
-          "detected_at"
+          "detected_at",
+          "blocked"
         ],
         "title": "WorkRow",
         "type": "object"
@@ -29486,6 +30108,17 @@
             "type": "string"
           },
           "provider": {
+            "description": "a provider's account id; any other is refused (422)",
+            "enum": [
+              "anthropic",
+              "gemini",
+              "xai",
+              "openai",
+              "vertex",
+              "bedrock",
+              "azure",
+              "openrouter"
+            ],
             "maxLength": 40,
             "minLength": 1,
             "title": "Provider",
@@ -29512,6 +30145,10 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "approved",
+              "dismissed"
+            ],
             "title": "Status",
             "type": "string"
           }
@@ -29530,6 +30167,10 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "approved",
+              "dismissed"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -29539,7 +30180,8 @@
             "type": "string"
           },
           "target_repo": {
-            "default": "argus-cortex",
+            "default": "",
+            "description": "where the shared code goes; required to approve",
             "title": "Target Repo",
             "type": "string"
           },
@@ -29602,7 +30244,8 @@
             "type": "string"
           },
           "expires": {
-            "description": "ISO time, at most 30 days ahead",
+            "description": "ISO time, at most 30 days ahead: a later one is refused (422)",
+            "format": "date-time",
             "maxLength": 40,
             "minLength": 10,
             "title": "Expires",
@@ -29625,8 +30268,13 @@
           },
           "tier_ceiling": {
             "default": "",
-            "description": "LOW, MEDIUM or HIGH; empty for any tier",
-            "maxLength": 10,
+            "description": "empty for any tier",
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH",
+              ""
+            ],
             "title": "Tier Ceiling",
             "type": "string"
           }
@@ -29788,6 +30436,11 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "take_reserved": {
+            "default": false,
+            "title": "Take Reserved",
+            "type": "boolean"
           }
         },
         "required": [
@@ -29880,7 +30533,8 @@
             "type": "string"
           },
           "expires": {
-            "description": "ISO time, at most 30 days ahead",
+            "description": "ISO time, at most 30 days ahead: a later one is refused (422)",
+            "format": "date-time",
             "maxLength": 40,
             "minLength": 10,
             "title": "Expires",
@@ -29994,7 +30648,9 @@
           },
           "sha_prefix": {
             "default": "",
+            "description": "8 characters or more of a token's sha256; empty: not a filter",
             "maxLength": 64,
+            "pattern": "^(.{8,})?$",
             "title": "Sha Prefix",
             "type": "string"
           }
@@ -30110,6 +30766,15 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           }
@@ -30454,6 +31119,10 @@
             "title": "Deal",
             "type": "string"
           },
+          "in_use": {
+            "title": "In Use",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -30527,10 +31196,37 @@
           "note",
           "sample",
           "sample_per_arm",
+          "in_use",
           "arms"
         ],
         "title": "Split",
         "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "AdminJwt": {
+        "bearerFormat": "JWT",
+        "description": "A person's admin login.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "AgentToken": {
+        "description": "An agent's own token, with the scope listed. Absent where only a person may call.",
+        "in": "header",
+        "name": "X-API-Token",
+        "type": "apiKey"
+      },
+      "AuthCode": {
+        "description": "A person's auth code, where the server has one set.",
+        "in": "header",
+        "name": "X-Auth-Code",
+        "type": "apiKey"
+      },
+      "SharedToken": {
+        "description": "The shared API token: people and the CLI.",
+        "in": "header",
+        "name": "X-API-Token",
+        "type": "apiKey"
       }
     }
   },
@@ -30578,6 +31274,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Actions Json",
         "tags": [
           "ui"
@@ -30670,6 +31367,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Agent Token",
         "tags": [
           "ui"
@@ -30792,6 +31500,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Get Agent Tokens Json",
         "tags": [
           "ui"
@@ -30884,6 +31608,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Agent Token Revoke",
         "tags": [
           "ui"
@@ -30992,6 +31727,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Agent Token Rotate",
         "tags": [
           "ui"
@@ -31014,6 +31760,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Agent Usage Json",
         "tags": [
           "ui"
@@ -31036,6 +31783,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Alerts",
         "tags": [
           "ui"
@@ -31058,6 +31806,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Patterns Json",
         "tags": [
           "ui"
@@ -31135,6 +31884,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Violations Json",
         "tags": [
           "ui"
@@ -31227,6 +31977,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Merge Grant",
         "tags": [
           "ui"
@@ -31249,6 +32010,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Merge Grants",
         "tags": [
           "ui"
@@ -31350,6 +32112,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Merge Grant Revoke",
         "tags": [
           "ui"
@@ -31442,6 +32215,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Tag Grant",
         "tags": [
           "ui"
@@ -31464,6 +32248,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Tag Grants",
         "tags": [
           "ui"
@@ -31565,6 +32350,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Tag Grant Revoke",
         "tags": [
           "ui"
@@ -31657,6 +32453,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Class Gold",
         "tags": [
           "ui"
@@ -31711,6 +32523,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Class Gold Json",
         "tags": [
           "ui"
@@ -31803,6 +32616,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Class Gold Recheck",
         "tags": [
           "ui"
@@ -31895,6 +32724,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Class Gold Settle",
         "tags": [
           "ui"
@@ -31987,6 +32832,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Class Relabel",
         "tags": [
           "ui"
@@ -32009,6 +32870,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Class Relabel Json",
         "tags": [
           "ui"
@@ -32031,6 +32893,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Class Review Json",
         "tags": [
           "ui"
@@ -32053,6 +32916,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Cleanup",
         "tags": [
           "ui"
@@ -32119,6 +32983,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Cost Efficiency Json",
         "tags": [
           "ui"
@@ -32165,6 +33030,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Cost Prs Json",
         "tags": [
           "ui"
@@ -32221,6 +33087,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Cycles Json",
         "tags": [
           "ui"
@@ -32312,6 +33179,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Delete Cycle Decision",
         "tags": [
           "ui"
@@ -32411,6 +33294,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Cycle Decision",
         "tags": [
           "ui"
@@ -32454,6 +33353,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Cycle Proposal",
         "tags": [
           "ui"
@@ -32476,6 +33376,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Dropped Findings Json",
         "tags": [
           "ui"
@@ -32563,6 +33464,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Extraction Json",
         "tags": [
           "ui"
@@ -32606,6 +33508,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Extraction Candidate",
         "tags": [
           "ui"
@@ -32697,6 +33600,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Delete Extraction Decision",
         "tags": [
           "ui"
@@ -32796,6 +33710,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Extraction Decision",
         "tags": [
           "ui"
@@ -32946,6 +33871,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Findings List Json",
         "tags": [
           "ui"
@@ -32992,6 +33918,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Findings Trends Json",
         "tags": [
           "ui"
@@ -33038,6 +33965,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Findings Wontfix Json",
         "tags": [
           "ui"
@@ -33083,6 +34011,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Finding Json",
         "tags": [
           "ui"
@@ -33175,6 +34104,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Introduced Label",
         "tags": [
           "ui"
@@ -33244,6 +34184,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Introduced Labels Json",
         "tags": [
           "ui"
@@ -33291,6 +34232,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Jump Json",
         "tags": [
           "ui"
@@ -33313,7 +34255,210 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Labelling Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/landing/hold": {
+      "post": {
+        "description": "Hold or release an unlanded Stage 2 submission (#2660). Person-only: every agent token is refused.",
+        "operationId": "post_landing_hold_audit_landing_hold_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LandingHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LandingHoldAnswer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
+        "summary": "Post Landing Hold",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/landing/submissions": {
+      "get": {
+        "description": "List Stage 2 PR-free submissions and landed commits (#2660). Read-only.",
+        "operationId": "get_landing_submissions_audit_landing_submissions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Repo",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LandingSubmissionsReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Landing Submissions",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/landing/submissions/{submission_id}": {
+      "get": {
+        "description": "Inspect one Stage 2 PR-free submission (#2660). Read-only.",
+        "operationId": "get_landing_submission_audit_landing_submissions__submission_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "submission_id",
+            "required": true,
+            "schema": {
+              "title": "Submission Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dev_tip",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Dev Tip",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LandingSubmissionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Landing Submission",
         "tags": [
           "ui"
         ]
@@ -33335,6 +34480,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Mcp Json",
         "tags": [
           "ui"
@@ -33381,6 +34527,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Night Json",
         "tags": [
           "ui"
@@ -33403,6 +34550,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Night Class Coverage",
         "tags": [
           "ui"
@@ -33425,6 +34573,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Night Provider Errors",
         "tags": [
           "ui"
@@ -33517,6 +34666,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Outcome Label",
         "tags": [
           "ui"
@@ -33574,6 +34739,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Outcome Labels Json",
         "tags": [
           "ui"
@@ -33596,6 +34762,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Pack Loop",
         "tags": [
           "ui"
@@ -33648,6 +34815,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Pack Savings Json",
         "tags": [
           "ui"
@@ -33691,6 +34859,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Pack Detail Json",
         "tags": [
           "ui"
@@ -33808,6 +34977,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Similar Packs",
         "tags": [
           "ui"
@@ -33909,6 +35079,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "work"
+            ]
+          }
+        ],
         "summary": "Set Agent Pack Status",
         "tags": [
           "ui"
@@ -33931,6 +35117,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Pr Intel Json",
         "tags": [
           "ui"
@@ -33953,6 +35140,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Pr Audit Trial",
         "tags": [
           "ui"
@@ -34023,6 +35211,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Pr Audit Handoff",
         "tags": [
           "ui"
@@ -34132,6 +35321,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Pr Fixes",
         "tags": [
           "ui"
@@ -34154,6 +35344,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Opened Prs",
         "tags": [
           "ui"
@@ -34224,6 +35415,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Opened Handoff",
         "tags": [
           "ui"
@@ -34306,6 +35498,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Pr Intel Refresh",
         "tags": [
           "ui"
@@ -34376,6 +35584,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Reviewed Handoff",
         "tags": [
           "ui"
@@ -34449,6 +35658,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Review Records",
         "tags": [
           "ui"
@@ -34541,6 +35751,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Recurrence Label",
         "tags": [
           "ui"
@@ -34609,6 +35835,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Recurrence Labels Json",
         "tags": [
           "ui"
@@ -34652,6 +35879,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Report View Json",
         "tags": [
           "ui"
@@ -34674,6 +35902,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Repos Summary Json",
         "tags": [
           "ui"
@@ -34717,6 +35946,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Repo Page Json",
         "tags": [
           "ui"
@@ -34809,6 +36039,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Repro Label",
         "tags": [
           "ui"
@@ -34866,6 +36112,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Repro Labels Json",
         "tags": [
           "ui"
@@ -34947,6 +36194,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Runs Json",
         "tags": [
           "ui"
@@ -34990,6 +36238,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Run Summary Json",
         "tags": [
           "ui"
@@ -35079,6 +36328,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Audit Search",
         "tags": [
           "ui"
@@ -35101,6 +36351,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Standing Agents",
         "tags": [
           "ui"
@@ -35158,6 +36409,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Standing Agent Handoff",
         "tags": [
           "ui"
@@ -35180,6 +36432,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Summary Json",
         "tags": [
           "ui"
@@ -35202,6 +36455,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Timers",
         "tags": [
           "ui"
@@ -35224,6 +36478,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Topology Map Json",
         "tags": [
           "ui"
@@ -35246,6 +36501,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Activity Json",
         "tags": [
           "ui"
@@ -35268,6 +36524,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Comparisons Json",
         "tags": [
           "ui"
@@ -35313,6 +36570,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Trust Comparison Assign",
         "tags": [
           "ui"
@@ -35335,6 +36593,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Earned Json",
         "tags": [
           "ui"
@@ -35357,6 +36616,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Evidence Json",
         "tags": [
           "ui"
@@ -35379,6 +36639,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Finders Json",
         "tags": [
           "ui"
@@ -35437,6 +36698,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Trust Flow Json",
         "tags": [
           "ui"
@@ -35459,6 +36721,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Gates Json",
         "tags": [
           "ui"
@@ -35526,6 +36789,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Harm Candidates Json",
         "tags": [
           "ui"
@@ -35548,6 +36812,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Harm Council Json",
         "tags": [
           "ui"
@@ -35640,6 +36905,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Harm Label",
         "tags": [
           "ui"
@@ -35717,6 +36993,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Harness Changes Json",
         "tags": [
           "ui"
@@ -35739,6 +37016,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Headline Json",
         "tags": [
           "ui"
@@ -35761,6 +37039,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust History Json",
         "tags": [
           "ui"
@@ -35783,6 +37062,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Policy Merge Json",
         "tags": [
           "ui"
@@ -35805,6 +37085,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Policy Rules Json",
         "tags": [
           "ui"
@@ -35827,6 +37108,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Policy Tag Json",
         "tags": [
           "ui"
@@ -35881,6 +37163,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Trust Ranks Json",
         "tags": [
           "ui"
@@ -35903,6 +37186,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Tagging Json",
         "tags": [
           "ui"
@@ -35925,6 +37209,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Tagging State Json",
         "tags": [
           "ui"
@@ -35947,6 +37232,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Trust Units Json",
         "tags": [
           "ui"
@@ -35969,6 +37255,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Usage Budget",
         "tags": [
           "ui"
@@ -35991,6 +37278,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Usage Burn",
         "tags": [
           "ui"
@@ -36083,6 +37371,17 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
         "summary": "Post Usage Credit",
         "tags": [
           "ui"
@@ -36105,6 +37404,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Usage Forecast",
         "tags": [
           "ui"
@@ -36127,6 +37427,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Usage Google",
         "tags": [
           "ui"
@@ -36178,6 +37479,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Usage Lanes",
         "tags": [
           "ui"
@@ -36229,6 +37531,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Usage Models",
         "tags": [
           "ui"
@@ -36251,6 +37554,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Usage Windows",
         "tags": [
           "ui"
@@ -36273,6 +37577,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Get Wiki Json",
         "tags": [
           "ui"
@@ -36340,6 +37645,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Wiki Search Json",
         "tags": [
           "ui"
@@ -36449,6 +37755,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Wiki Ask",
         "tags": [
           "ui"
@@ -36492,6 +37814,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Wiki Repo Refresh Json",
         "tags": [
           "ui"
@@ -36593,6 +37916,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Wiki Regenerate",
         "tags": [
           "ui"
@@ -36694,6 +38033,22 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          },
+          {
+            "AgentToken": [
+              "admin"
+            ]
+          }
+        ],
         "summary": "Post Wiki Report",
         "tags": [
           "ui"
@@ -36746,6 +38101,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Wiki Page View Json",
         "tags": [
           "ui"
@@ -36833,6 +38189,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Clear Packs",
         "tags": [
           "ui"
@@ -36927,6 +38284,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Handoff",
         "tags": [
           "ui"
@@ -36972,6 +38330,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work History Json",
         "tags": [
           "ui"
@@ -37017,6 +38376,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Pack Json",
         "tags": [
           "ui"
@@ -37180,6 +38540,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Queue Json",
         "tags": [
           "ui"
@@ -37268,6 +38629,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Triage",
         "tags": [
           "ui"
@@ -37332,6 +38694,7 @@
             "description": "Validation Error"
           }
         },
+        "security": [],
         "summary": "Get Work Unblock",
         "tags": [
           "ui"

@@ -14,7 +14,7 @@ Trailers survive squash merges, show in ``git log``, and parse with ``git interp
 * ``Evidence``: the kind ``validate_patch`` reported (repro, tests, test_only, non_code, waiver).
 * ``Class``: the packs' finding class (#53), when they have one.
 * ``Waiver``: the reason, when the fix went through on an ``evidence_waiver``.
-* ``Agent``: who says they made the fix, as ``<tool>:<model>`` (``antigravity:gemini-3.1-pro``) or just
+* ``Agent``: who says they made the fix, as ``<tool>:<model>`` (``antigravity:gemini-4-neon``) or just
   ``<tool>``. A commit without one is read from a ``Co-Authored-By:`` line a known agent writes
   (:data:`CO_AUTHOR_AGENTS`). Display only: trust is credited to the agent whose own token validated the
   PR's diff (``merge_trust``, ``trust_metrics.attribute``), never to what a commit says (#546).
@@ -84,8 +84,8 @@ EVIDENCE_NEEDS = {
     "test_only": "The patch changes only tests, and they ran and passed. Not for a bug or security pack that cites "
                  "code.",
     "non_code": "The patch changes only docs or config.",
-    "structure": "Structural packs (module cycles, private imports): the violation is on dev and gone with the patch, "
-                 "and the tests ran.",
+    "structure": "Structural packs (module cycles, private imports) and shared-helper copies: the violation is on dev "
+                 "and gone with the patch, and the tests ran.",
     "waiver": "A reason of 20+ characters why it can't be proven here (hardware, a live service). Recorded and "
               "counted: it never earns a promotion.",
 }
@@ -254,13 +254,14 @@ def render(output_dir: str | Path, ids: list[str], *, evidence: str = "", waiver
         raise ValueError(f"evidence must be one of {', '.join(EVIDENCE_KINDS)}")
     lines += [f"Evidence: {k}" for k in kinds]
     lines += [f"Class: {c}" for c in dict.fromkeys(f["class"] for f in facts if f["class"])]
+    waiver = " ".join(waiver.split())  # a blank one is no waiver: the pack's recorded reason stands instead
     reason = waiver or next((f["waiver"] for f in facts if f["waiver"]), "")
     if reason:
         lines.append(f"Waiver: {' '.join(reason.split())}")
     if agent.strip():
         aid = parse_agent(agent)
         if not aid:
-            raise ValueError(f"not an agent id: {agent[:60]!r} (want <tool>[:<model>], e.g. antigravity:gemini-3.1-pro)")
+            raise ValueError(f"not an agent id: {agent[:60]!r} (want <tool>[:<model>], e.g. antigravity:gemini-4-neon)")
         lines.append(f"Agent: {aid}")
     return "\n".join(lines)
 

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from typing import Literal
 
-from auditor.api_models import Shape
+from auditor.agent_pack import PackStatus
+from auditor.api_models import Blocked, Shape
 from auditor.api_models.findings import MergedPr, WikiPage
+from auditor.api_models.runs import Severity
 
 
 class HistoryEntry(Shape):
@@ -39,6 +41,7 @@ class Feedback(Shape):
     agent: str
     at: str
     copied_from: str
+    blocked_on: str
 
 
 class RepoGuard(Shape):
@@ -75,10 +78,10 @@ class StoredFinding(Shape):
 class PackDetail(Shape):
     id: str
     title: str
-    status: str
+    status: PackStatus
     kind: str
     layer: str
-    severity: str
+    severity: Severity
     score: float
     repo: str
     path: str
@@ -93,6 +96,7 @@ class PackDetail(Shape):
     history: list[HistoryEntry]
     evidence: Evidence | None
     feedback: list[Feedback]
+    blocked: Blocked | None
     finding_class: str
     class_unverified: bool
     class_parent: str

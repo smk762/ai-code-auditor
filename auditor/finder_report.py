@@ -54,6 +54,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from auditor.contracts import Finding
+
 from auditor import binomial, cost_efficiency
 from auditor.comparison_report import MIN_PER_ARM, detectable_gap
 
@@ -111,7 +113,7 @@ class Unit:
     nights: list[tuple[float, str, str]] = field(default_factory=list)  # (at, state, why), oldest first
     reply: str | None = None
     reviewed_at: float | None = None
-    findings: list[str] = field(default_factory=list)  # their severities
+    findings: list[Finding] = field(default_factory=list)
     keys: set[str] = field(default_factory=set)  # every key whose charges are this unit's
     again: set[str] = field(default_factory=set)  # keys of later reviews of it, which don't count
     usd: float | None = None
@@ -203,11 +205,15 @@ def _one(them: list[Unit]) -> Unit:
 
 
 def _parse_replies(units: Iterable[Unit]) -> None:
-    from auditor.batch_review import _placeholder_unit
+    from auditor.contracts import CodeUnit
     from auditor.llm_client import _parse_findings_json
 
     for u in units:
-        u.findings = [str(f.severity).upper() for f in _parse_findings_json(u.reply or "[]", _placeholder_unit()) or []]
+        # The cache records this unit's id and repo, not its file, symbol or source. Parse against those, not a
+        # shared placeholder, so a finding can be traced to the unit that produced the reply.
+        u.findings = _parse_findings_json(u.reply or "[]", CodeUnit(
+            id=u.unit, repo=u.repo, file_path="", symbol="", kind="", language="", start_line=0, end_line=0,
+        )) or []
 
 
 def _ts(v: Any) -> float | None:
@@ -293,7 +299,11 @@ def _exact(k: int, n: int, conf: float) -> tuple[float, float]:
 
 def standardised(items: Sequence[Item], weights: dict[tuple[Any, ...], float], conf: float) -> Estimate:
     """The share of *items* that count, each group weighted by *weights* (which must name only groups *items* has).
-    With one group this is the exact binomial interval."""
+
+    With one group this is the exact binomial interval. With several, each bound is the weighted sum of that
+    group's exact endpoint, not a root-sum-square of the deviations from the share. The standardised share lies
+    in the combined interval whenever every group's true share lies in its own, so the level of those intervals
+    is kept without assuming the groups' errors are symmetric or cancel."""
     n, k = Counter(g for g, _ in items), Counter(g for g, hit in items if hit)
     missing = [g for g in weights if g not in n]
     if missing:
@@ -305,8 +315,10 @@ def standardised(items: Sequence[Item], weights: dict[tuple[Any, ...], float], c
     for g, w in weights.items():
         share, (a, b) = k[g] / n[g], _exact(k[g], n[g], conf)
         w /= total
-        p, lo, hi = p + w * share, lo + (w * (share - a)) ** 2, hi + (w * (b - share)) ** 2
-    return p, max(0.0, p - math.sqrt(lo)), min(1.0, p + math.sqrt(hi))
+        p += w * share
+        lo += w * a
+        hi += w * b
+    return p, max(0.0, lo), min(1.0, hi)
 
 
 def ratio_bounds(a: Estimate, b: Estimate) -> tuple[float, float] | None:
@@ -420,7 +432,7 @@ def arm(model: str, share_pct: float, units: Sequence[Unit], packs: Sequence[Pac
     done = [u for u in open_ if u.reviewed_at is not None]
     waited = [n for u in open_ for n in u.nights if n[1] == "deferred"]
     n = len(done)
-    severities = Counter(s for u in done for s in u.findings)
+    severities = Counter(f.severity.upper() for u in done for f in u.findings)
     confirmed = Counter(p.unit for p in packs if p.outcome == "confirmed")
     found_rate, confirmed_rate = per_unit([len(u.findings) for u in done]), per_unit([confirmed[u.key] for u in done])
     outcomes = Counter(p.outcome for p in packs)

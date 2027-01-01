@@ -252,9 +252,11 @@ def test_an_automatic_suspension_with_no_gate_names_no_night_and_no_plural(tmp_p
     got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
 
     assert got["rank"] == "report" and _codes(got) == ["lifted"]
-    assert got["next"]["needs"][0]["text"] == (
+    text = got["next"]["needs"][0]["text"]
+    assert "the night" not in text
+    assert text == (
         "suspension sus-nogates: automatic hold that names no gate. "
-        "It lifts by itself once its gates pass on a fresh run, or a person lifts it")
+        "It lifts by itself once the gates pass on a fresh run, or a person lifts it")
 
 
 def test_a_pinned_unit_shows_the_pin(tmp_path: Path) -> None:
@@ -526,8 +528,12 @@ def _rank_comparisons(src: str) -> list[str]:
     found = []
     for node in ast.walk(ast.parse(src)):
         if isinstance(node, ast.Compare) and any(isinstance(op, _ORDERING) for op in node.ops):
-            names = {x.id for side in (node.left, *node.comparators) for x in ast.walk(side)
-                     if isinstance(x, ast.Name)}
+            names = {
+                x.id if isinstance(x, ast.Name) else x.attr
+                for side in (node.left, *node.comparators)
+                for x in ast.walk(side)
+                if isinstance(x, (ast.Name, ast.Attribute))
+            }
             if names & _RANK_NAMES:
                 found.append(ast.unparse(node))
     return found
@@ -545,13 +551,15 @@ def test_the_trust_status_module_reads_no_rank_rule_of_its_own() -> None:
 
 
 @pytest.mark.parametrize("body", ["return run >= n", "return run>=n", "return run >=n", "return (run\n            >= n)",
-                                  "return cfg.earn[tier] <= run", "if upper<tol:\n        return 1",
+                                  "return cfg.earn[tier] <= run", "return cfg.earn[tier] <= x",
+                                  "return self.n <= x", "return cfg.tolerance < x",
+                                  "if upper<tol:\n        return 1",
                                   "if lower>tol:\n        return 1", "if tol>=0.05:\n        return 1",
                                   "return [x for x in (1, 2) if run>x][0]"])
 def test_the_rank_guard_reads_the_ast_and_sees_a_comparison_however_it_is_written(body: str) -> None:
     """pack-ai-code-auditor-40c2be273e: the guard was a plain substring list, so ``run>=n`` or a bound on the left
     walked through it. A comparison is an ``ast.Compare`` whatever the spacing, so the guard reads the AST."""
-    assert _rank_comparisons(f"def f(cfg, tier, run, n, tol, upper, lower):\n    {body}\n") != []
+    assert _rank_comparisons(f"def f(self, cfg, tier, x, run, n, tol, upper, lower):\n    {body}\n") != []
 
 
 @pytest.mark.parametrize("body", ["return run / n if n else 1.0", "n = int(u.get('n') or cfg.earn[tier])",
@@ -664,3 +672,18 @@ def test_the_forecast_asks_every_level_at_once_and_keeps_their_order(tmp_path: P
     doc = trust_status.tag_forecast(tmp_path, now=now)
     assert [(r["repo"], x["level"], x["reasons"]) for r in doc["repos"] for x in r["levels"]] == [
         (repo, lv, [f"{repo} {lv}"]) for repo in ("forge", "harbour") for lv in tag_grants.LEVELS]
+
+
+def test_a_grant_changed_in_place_is_read_again_not_served_from_the_forecast_cache(client, monkeypatch) -> None:
+    from auditor import tag_grants, trust_status
+
+    grants = [{"id": "g1", "repo": "demo", "level": "nightly", "expires": "2099-01-01T00:00:00+00:00"}]
+    asked = []
+    monkeypatch.setattr(tag_grants, "live", lambda out: [dict(g) for g in grants])
+    doc = {"generated_at": "2026-12-30T00:00:00+00:00", "not_checked": {}, "source": "test", "repos": []}
+    monkeypatch.setattr(trust_status, "tag_forecast", lambda out: asked.append(1) or dict(doc))
+    assert client.get("/audit/trust/tagging.json").json()["cached"] is False
+    assert client.get("/audit/trust/tagging.json").json()["cached"] is True
+    grants[0]["level"] = "medium"
+    assert client.get("/audit/trust/tagging.json").json()["cached"] is False, "a grant changed in place is read at once"
+    assert len(asked) == 2

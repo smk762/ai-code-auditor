@@ -187,6 +187,8 @@ def test_issue_form_is_valid_and_its_answers_parse() -> None:
     form = yaml.safe_load(pa.render_issue_form())
     ids = [b["id"] for b in form["body"]]
     assert ids == ["pack", "location", "class", "evidence", "what"]
+    # GitHub renders a description as Markdown and drops what reads as an unknown tag, so the shape is a code span
+    assert "`pack-<repo>-<hash>`" in form["body"][0]["attributes"]["description"]
     assert "ssrf" in next(b for b in form["body"] if b["id"] == "class")["attributes"]["options"]
     body = "### Pack id\n\npack-l-1\n\n### Location\n\na.py:3\n\n### Finding class\n\nssrf\n\n" \
            "### Evidence\n\n_No response_\n\n### What is wrong\n\nIt fetches\nany URL."
@@ -217,6 +219,19 @@ def test_cursor_rule_without_marker_no_longer_skips_the_rest(tmp_path: Path) -> 
     res = pa.install_into_repo("argus-lens", tmp_path)
     assert (tmp_path / pa.PR_TEMPLATE_RELPATH).exists() and rule.read_text() == "my own rule\n"
     assert any("skipped" in a for a in res.actions)
+
+
+def test_a_blank_waiver_leaves_the_packs_recorded_reason_standing(client, tmp_path: Path) -> None:
+    """A caller sending only spaces (the route's `waiver` query, the CLI's `--waiver`) must not lose the reason
+    the pack itself records, nor write a bare `Waiver:` line with nothing after it."""
+    pack(tmp_path, "pack-l-1", cls="ssrf", ev={"kind": "repro", "repro": {"repro": ["t::a"]}})
+    pack(tmp_path, "pack-l-2", cls="path_traversal", ev={"kind": "waiver", "waiver": "GPU only\npath"})
+    assert tr.render(tmp_path, ["pack-l-2"], waiver="   ") == \
+        "Pack: pack-l-2\nEvidence: waiver\nClass: path_traversal\nWaiver: GPU only path"
+    assert tr.render(tmp_path, ["pack-l-2"], waiver="\t\n ").splitlines()[-1] == "Waiver: GPU only path"
+    assert "Waiver:" not in tr.render(tmp_path, ["pack-l-1"], waiver="   \n ")   # nothing recorded, no empty line
+    got = client.get("/audit/pr-summary", params={"packs": "pack-l-2", "waiver": "   "}).json()["trailers"]
+    assert "Waiver: GPU only path" in got and not got.endswith("Waiver:")
 
 
 def test_api_pr_summary(client, tmp_path: Path) -> None:

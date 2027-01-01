@@ -16,6 +16,7 @@ from auditor import (
     agents_config,
     autonomy,
     issues_audit,
+    limits,
     pack_loop,
     pr_labeller,
     pr_labels,
@@ -68,6 +69,46 @@ def _minimal_agent(archetype: str = "meta_agent") -> dict:
     }
 
 
+def test_a_checked_in_spend_cap_is_the_default_or_zero() -> None:
+    """The repo is public: what a host lets an agent spend goes in its own file outside git."""
+    own = {a: e.spend_cap_usd for a, e in load_agents_config().agents.items()
+           if e.spend_cap_usd not in (0.0, limits.AGENT_CAP_DEFAULT)}
+    assert own == {}, f"set these in {limits.LOCAL_DEFAULT.replace('limits.yaml', limits.AGENT_CAPS_FILE)} instead"
+
+
+def _host_caps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    monkeypatch.setenv(limits.LOCAL_ENV, str(tmp_path / "limits.yaml"))
+    (tmp_path / limits.AGENT_CAPS_FILE).write_text(text, encoding="utf-8")
+
+
+def test_a_hosts_own_cap_reaches_both_loaders_and_no_line_keeps_the_default(tmp_path, monkeypatch, caplog) -> None:
+    _host_caps(tmp_path, monkeypatch, "red-ci-bot: 77\nno-such-bot: 5\nmerge-bot: 0\n")
+    for agents in (load_agents_config().agents, standing_agents.load()):
+        assert agents["red-ci-bot"].spend_cap_usd == 77.0
+        assert agents["review-bot"].spend_cap_usd == limits.AGENT_CAP_DEFAULT  # never uncapped
+        assert agents["merge-bot"].spend_cap_usd == 0.0
+    assert caplog.text.count("no standing agent 'no-such-bot'") == 1
+
+
+@pytest.mark.parametrize("text, says", [
+    ("merge-bot: 5\n", "may make no paid call"), ("red-ci-bot: .inf\n", "0 or more"), ("red-ci-bot: -1\n", "0 or more"),
+    ("red-ci-bot: true\n", "0 or more"), ("red-ci-bot:\n", "0 or more"), ("- 5\n", "must be a mapping"),
+    ("red-ci-bot: 5\nred-ci-bot: 500\n", "can't read"), ("red-ci-bot: [\n", "can't read"),
+])
+def test_a_bad_cap_file_is_refused_by_both_loaders(tmp_path, monkeypatch, text: str, says: str) -> None:
+    _host_caps(tmp_path, monkeypatch, text)
+    for load, error in ((load_agents_config, AgentsConfigError), (standing_agents.load, ValueError)):
+        with pytest.raises(error, match=says):
+            load()
+
+
+def test_a_cap_file_that_is_a_broken_link_is_refused(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv(limits.LOCAL_ENV, str(tmp_path / "limits.yaml"))
+    (tmp_path / limits.AGENT_CAPS_FILE).symlink_to(tmp_path / "gone.yaml")
+    with pytest.raises(AgentsConfigError, match="links to a file"):
+        load_agents_config()
+
+
 def test_checked_in_agents_yaml_loads_and_resolves_aliases() -> None:
     cfg = load_agents_config()
     assert agents_config.agents_config_file() == profile.REPO_ROOT / "config" / "agents.yaml"
@@ -85,6 +126,7 @@ def test_checked_in_agents_yaml_loads_and_resolves_aliases() -> None:
         "pack-loop": "pack_worker",
         "eval-bot": "meta_agent",
         "chancellor": "meta_agent",
+        "dragonhound-seo": "meta_agent",
     }
     assert set(expected_archetypes) <= set(cfg.agents)
     for aid, want_archetype in expected_archetypes.items():
@@ -93,9 +135,6 @@ def test_checked_in_agents_yaml_loads_and_resolves_aliases() -> None:
         assert entry.ends > entry.started
         assert _names_a_zone(entry.when), f"{aid}.cadence.when lacks a timezone: {entry.when!r}"
 
-    # Verify spend caps on newly formalized meta-agents and zero caps on sweepers.
-    assert cfg.agents["eval-bot"].spend_cap_usd == 10.0
-    assert cfg.agents["chancellor"].spend_cap_usd == 25.0
     for sweeper_id in ("merge-bot", "evidence-sweeper", "dependency-sweeper"):
         assert cfg.agents[sweeper_id].spend_cap_usd == 0.0
 
@@ -108,7 +147,7 @@ def test_checked_in_agents_yaml_loads_and_resolves_aliases() -> None:
     assert cfg.agents["review-bot"].runtime is not None
     assert cfg.agents["review-bot"].runtime.oversight == "external_allowed"
 
-    # Verify issues-audit-bot runtime fields migrated from cleanup_crew.yaml.
+    # Verify issues-audit-bot runtime fields.
     ia_rt = cfg.agents["issues-audit-bot"].runtime
     assert ia_rt is not None
     assert (ia_rt.model, ia_rt.comment, ia_rt.min_merged_prs, ia_rt.recheck_days) == (
@@ -364,14 +403,14 @@ def test_routing_config_rejects_invalid_entries(tmp_path: Path) -> None:
 def test_profile_isolation_and_pr_scanner_agents_yaml_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert "agents.yaml" in profile.REPO_SET_FILES
 
-    # A profile with neither agents.yaml nor standing_agents.yaml gets zero jobs and never leaks suite config/agents.yaml.
+    # A profile without agents.yaml gets zero jobs and never leaks suite config/agents.yaml.
     prof_dir = tmp_path / "profile-empty"
     prof_dir.mkdir()
     monkeypatch.setattr(profile, "active", lambda: SimpleNamespace(dir=prof_dir))
     assert agents_config.agents_config_file() == prof_dir / "agents.yaml"
     with pytest.raises(AgentsConfigError, match="file not found"):
         load_agents_config()
-    assert standing_agents.config_file() == prof_dir / "standing_agents.yaml"
+    assert standing_agents.config_file() == prof_dir / "agents.yaml"
     assert standing_agents.load() == {}
 
     # A profile with its own agents.yaml reads only its own jobs.
@@ -413,9 +452,7 @@ def test_profile_isolation_and_pr_scanner_agents_yaml_path(tmp_path: Path, monke
     assert datetime(2026, 12, 26, tzinfo=UTC) < load_agents_config().agents["red-ci-bot"].ends
 
 
-def test_issues_audit_settings_reads_agents_yaml_and_falls_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_issues_audit_settings_reads_agents_yaml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Default call reads config/agents.yaml.
     shipped = issues_audit.settings()
     assert (shipped.model, shipped.comment, shipped.min_merged_prs, shipped.recheck) == (
@@ -425,7 +462,7 @@ def test_issues_audit_settings_reads_agents_yaml_and_falls_back(
         timedelta(days=7),
     )
 
-    # Custom agents.yaml overrides issues_audit.settings() without touching cleanup_crew.yaml.
+    # Custom agents.yaml overrides issues_audit.settings().
     custom_agents = tmp_path / "agents.yaml"
     ia_entry = {
         **_minimal_agent("meta_agent"),
@@ -451,35 +488,44 @@ def test_issues_audit_settings_reads_agents_yaml_and_falls_back(
     monkeypatch.setattr(agents_config, "AGENTS_CONFIG_PATH", custom_agents)
     assert issues_audit.settings() == from_path
 
-    # Absent agents.yaml falls back to cleanup_crew.yaml; explicit legacy path also works.
+    # Without the file there are no settings: nothing else is read in its place.
     monkeypatch.setattr(agents_config, "AGENTS_CONFIG_PATH", tmp_path / "missing-agents.yaml")
-    fallback = issues_audit.settings()
-    assert (fallback.model, fallback.comment, fallback.min_merged_prs, fallback.recheck) == (
-        "claude-sonnet-5-5",
-        False,
-        10,
-        timedelta(days=7),
-    )
-    legacy = tmp_path / "legacy-crew.yaml"
-    legacy.write_text(
-        yaml.safe_dump(
-            {
-                "bots": {
-                    "issues_audit_bot": {
-                        "model": "claude-haiku-5-5",
-                        "comment": True,
-                        "min_merged_prs": 2,
-                        "recheck_days": 5,
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    from_legacy = issues_audit.settings(legacy)
-    assert (from_legacy.model, from_legacy.comment, from_legacy.min_merged_prs, from_legacy.recheck) == (
-        "claude-haiku-5-5",
-        True,
-        2,
-        timedelta(days=5),
-    )
+    with pytest.raises(ValueError, match="file not found"):
+        issues_audit.settings()
+    with pytest.raises(ValueError, match="file not found"):
+        pr_scanner.bot("red_ci_bot")
+
+
+@pytest.mark.parametrize("bad_retry", [None, 0, -5, 1.5, "5", True])
+def test_pr_scanner_bot_rejects_invalid_retry_minutes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_retry: object
+) -> None:
+    custom_agents = tmp_path / "custom-agents.yaml"
+    red_entry = {
+        **_minimal_agent("pr_lifecycle_worker"),
+        "aliases": ["red_ci_bot"],
+        "runtime": {"enabled": True, "retry_minutes": 10, "max_sessions": 1, "commit_policy": "in_family"},
+    }
+    custom_agents.write_text(yaml.safe_dump({"agents": {"red-ci-bot": red_entry}}), encoding="utf-8")
+    bad_entry = SimpleNamespace(runtime=SimpleNamespace(enabled=True, retry_minutes=bad_retry, max_sessions=1))
+
+    class _FakeCfg:
+        def resolve(self, _name: str) -> object:
+            return bad_entry
+
+    monkeypatch.setattr(agents_config, "load_agents_config", lambda _path: _FakeCfg())
+    with pytest.raises(ValueError, match="retry_minutes must be a whole number from 1"):
+        pr_scanner.bot("red_ci_bot", custom_agents)
+
+
+def test_nothing_names_the_two_files_agents_yaml_replaced() -> None:
+    """``enabled: false`` in either did nothing once ``config/agents.yaml`` existed, while messages still sent people
+    there. CHANGELOG.md keeps its history."""
+    root, old = profile.REPO_ROOT, re.compile(r"cleanup_crew\.yaml|standing_agents\.yaml")
+    assert not [p.name for p in (root / "config").iterdir() if old.fullmatch(p.name)]
+    files = [root / "cli.py", root / "INVARIANTS.md", root / "README.md"]
+    for top in ("auditor", "conductor", "pipelines", "config", "docs", "contrib", "scripts", "web/src"):
+        files += [p for p in (root / top).rglob("*") if p.suffix in {".py", ".md", ".yaml", ".sh", ".service", ".timer",
+                                                                      ".ts", ".tsx"}]
+    assert len(files) > 100
+    assert [str(p.relative_to(root)) for p in files if old.search(p.read_text(encoding="utf-8"))] == []

@@ -201,6 +201,22 @@ def test_a_session_token_is_work_scoped_kept_0600_reused_and_replaced_once_dead(
         agent_tokens.resolve(fresh)
 
 
+def test_a_session_token_that_cannot_be_stored_is_revoked(monkeypatch) -> None:
+    """pack-ai-code-auditor-63a318b104: each failed write left one more live token that no store named."""
+    write = agent_tokens.atomic_write_text
+
+    def full_disk(path, *a, **kw):
+        if path == agent_tokens.session_store_path():
+            raise OSError("no space left on device")
+        write(path, *a, **kw)
+
+    monkeypatch.setattr(agent_tokens, "atomic_write_text", full_disk)
+    with pytest.raises(OSError, match="no space left"):
+        agent_tokens.session_token("claude-code:claude-haiku-5.5")
+    (row,) = agent_tokens.listing()
+    assert row.get("revoked")
+
+
 def test_agent_tokens_alone_turn_auth_on(tmp_path: Path, monkeypatch) -> None:
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
@@ -337,3 +353,43 @@ def test_a_non_finite_or_huge_expiry_is_refused_as_value_error(days: float) -> N
     with pytest.raises(ValueError, match="expires_days"):
         agent_tokens.add("claude-code:claude-opus-5.5", "work", expires_days=days)
     assert not agent_tokens.path().exists() or agent_tokens.listing() == []
+
+
+def test_resolve_normalises_a_naive_caller_datetime() -> None:
+    """A caller-supplied naive now used to raise TypeError against the aware expiry, so auth 500'd instead of
+    granting or refusing cleanly. A zone-less clock is UTC, the same as the stamps the file stores."""
+    issued = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    tok = agent_tokens.add("cursor", "work", expires_days=2, now=issued)
+    assert agent_tokens.resolve(tok, now=datetime(2026, 6, 2, 12)) == agent_tokens.Grant("cursor", "work")
+    with pytest.raises(agent_tokens.TokenRefused, match="expired"):
+        agent_tokens.resolve(tok, now=datetime(2026, 6, 4, 12))
+
+
+def test_a_write_that_names_another_agent_than_its_token_is_refused(api: TestClient, tmp_path: Path) -> None:
+    """One settings file serves every model a person runs, so an Opus 5.6 session claimed packs as Opus 5.5."""
+    tok = agent_tokens.add("claude-code:claude-opus-5.5", "work")
+
+    def claim(token: str, *said: str):
+        return api.post("/audit/packs/pack-a/status", json={"status": "claimed"},
+                        headers=_h(token) | {agent_tokens.AGENT_HEADER: s for s in said})
+
+    for said in ("claude-code:claude-opus-5.6", "<your listed agent id>", ""):  # another's, not filled in, blank
+        r = claim(tok, said)
+        assert r.status_code == 403 and "claude-code:claude-opus-5.5's" in r.json()["detail"], said
+        assert tok not in r.text
+        assert load_pack(tmp_path, "pack-a")["status"] == "open", said
+        # with the right token and no name filled in, the advice is to fill it in, not to change the token
+        assert ("doesn't name an agent" in r.json()["detail"]) is (said != "claude-code:claude-opus-5.6"), said
+    r = claim(tok, "claude-code:claude-opus-5-5")  # the model id's dashed form is the same agent
+    assert r.status_code == 200 and r.json()["attribution"]["agent"] == "claude-code:claude-opus-5.5"
+
+
+def test_the_agent_header_is_optional_and_never_grants_or_credits(api: TestClient) -> None:
+    tok = agent_tokens.add("claude-code:claude-opus-5.5", "work")
+    said = {agent_tokens.AGENT_HEADER: "claude-code:claude-opus-5.5"}
+    url, body = "/audit/packs/pack-a/status", {"status": "claimed"}
+    assert api.post(url, headers=said, json=body).status_code == 401  # a name is no credential
+    r = api.post(url, headers=_h(SHARED) | said, json={"status": "wontfix", "note": "a person's call"})
+    assert r.status_code == 200 and r.json()["attribution"]["agent"] == ""  # nor credit for the shared token
+    api.post(url, headers=_h(SHARED), json={"status": "open"})
+    assert api.post(url, headers=_h(tok), json=body).status_code == 200  # an older client sends none

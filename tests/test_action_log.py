@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, audit_api
+from auditor import action_log, agent_tokens, audit_api, validate_client
 from auditor.agent_pack import (
     load_pack,
     rebuild_index,
@@ -48,14 +48,14 @@ def test_every_non_get_route_writes_one_line_refused_ones_included(api: TestClie
         row = rows[-1]
         assert (row["method"], row["route"], row["status"]) == (method, path, r.status_code)
         assert row["id"] and r.headers.get("X-Request-Id") == row["id"]
-        if path != "/mcp":  # the MCP endpoint and the GitHub hook authenticate their own way
+        if path != "/mcp":  # the MCP endpoint authenticates each tool call itself
             assert r.status_code in (401, 422) and row["caller"] == "none", (method, path, r.status_code)
         if 400 <= r.status_code < 500:
             assert action_log.label(row["detail"]["refusal"]), (method, path)
 
 
 def test_reads_are_not_logged(api: TestClient) -> None:
-    api.get("/audit/packs/pack-a")
+    assert api.get("/audit/packs/pack-a").status_code == 200
     assert action_log.read() == []
 
 
@@ -134,6 +134,26 @@ def test_a_note_keeps_labels_and_numbers_never_free_text() -> None:
         pass
 
 
+def test_repeated_fast_steps_add_up_instead_of_rounding_to_zero(monkeypatch) -> None:
+    """A 0.4 ms step run 100 times is about 40 ms; rounding the running total to whole ms recorded 0."""
+    clock = [0.0]
+
+    def tick() -> float:  # every reading is 0.4 ms after the last, so each step takes 0.4 ms
+        clock[0] += 0.0004
+        return clock[0]
+
+    monkeypatch.setattr(action_log.time, "perf_counter", tick)
+    _, token = action_log.new_request()
+    try:
+        for _ in range(100):
+            with action_log.phase("loop"):
+                pass
+        detail = dict((action_log.current() or {})["detail"])
+    finally:
+        action_log.end_request(token)
+    assert detail["ms_loop"] == pytest.approx(40.0, abs=0.01)
+
+
 def test_a_note_never_grows_past_its_cap() -> None:
     rid, token = action_log.new_request()
     try:
@@ -149,12 +169,18 @@ def test_a_note_never_grows_past_its_cap() -> None:
 def test_this_repos_clients_name_their_origin() -> None:
     """Each job that calls the API says which it is, with a label the log keeps."""
     root = Path(action_log.__file__).resolve().parents[1]
-    for rel, origin in (("auditor/pack_loop.py", "pack-loop"), ("auditor/revalidate.py", "revalidate"),
-                        ("auditor/awaiting_evidence.py", "awaiting-evidence"), ("cli.py", "cli"),
-                        ("auditor/mcp_server.py", "mcp")):
+    for rel, origin, call in (
+            ("auditor/pack_loop.py", "pack-loop", r'origin_headers\("pack-loop"'),
+            ("auditor/revalidate.py", "revalidate", r"api_poster\("),  # its own name is the default, checked below
+            ("auditor/awaiting_evidence.py", "awaiting-evidence", r'api_poster\([^\n]*origin="awaiting-evidence"'),
+            ("cli.py", "cli", r'origin_headers\("cli"'),
+            ("auditor/mcp_server.py", "mcp", r'setdefault\("x-audit-origin", "mcp"\)')):
         assert origin in action_log.ORIGINS and action_log.label(origin) == origin
         src = (root / rel).read_text(encoding="utf-8")
-        assert f'origin_headers("{origin}"' in src or f"origin_headers('{origin}'" in src or f'origin="{origin}"' in src or f"origin='{origin}'" in src or f'api_poster(' in src or 'x-audit-origin' in src.lower(), f"{rel} does not call origin_headers, api_poster, specify origin, or set x-audit-origin for {origin}"
+        assert re.search(call, src), f"{rel} does not name {origin} as its origin"
+        others = {o for o in re.findall(r'(?:api_poster\([^\n]*origin=|origin_headers\()"([^"]+)"', src)} - {origin}
+        assert not others, f"{rel} also calls the API as {others}"
+    assert inspect.signature(validate_client.api_poster).parameters["origin"].default == "revalidate"
     assert action_log.origin_headers("cli", "run 1") == {"X-Audit-Origin": "cli"}
     assert action_log.origin_headers("cli", "run-1") == {"X-Audit-Origin": "cli", "X-Audit-Session": "run-1"}
 
@@ -225,6 +251,18 @@ def test_summary_counts_refusals_per_route_per_day(tmp_path: Path) -> None:
                             {"day": "2026-12-02", "route": "POST /audit/packs/{pack_id}/status", "count": 1}]
 
 
+def test_summary_buckets_aware_rows_by_their_utc_day(tmp_path: Path) -> None:
+    log = action_log.log_path(tmp_path)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text('{"at": "2026-12-04T01:00:00+10:00", "method": "POST", "route": "/x", '
+                   '"status": 401, "caller": "none"}\n', encoding="utf-8")
+
+    s = action_log.summary(tmp_path, now=datetime(2026, 12, 3, 16, tzinfo=UTC))
+
+    assert s["requests"] == 1
+    assert s["refused"] == [{"day": "2026-12-03", "route": "POST /x", "count": 1}]
+
+
 def test_summary_counts_a_row_without_a_utc_offset_and_takes_a_naive_now(tmp_path: Path) -> None:
     # pack-ai-code-auditor-b40d953c57: a naive `at` (legacy or hand-written row) used to raise TypeError
     # comparing against the aware window start, failing the whole /ui/trust summary.
@@ -270,9 +308,12 @@ def test_a_refusal_says_why_by_label_never_its_text(api: TestClient) -> None:
                     json={"status": "claimed"}).status_code == 200
     r = api.post("/audit/packs/pack-a/status", headers={"X-API-Token": tok}, json={"status": "claimed"})
     assert r.status_code == 409 and "packs_bundle lists only packs a claim can take" in r.json()["detail"]["error"]
+    refusal_text = r.json()["detail"]["error"]
     row = action_log.read()[-1]
     assert row["detail"]["refusal"] == "pack_held"
-    assert "already" not in action_log.log_path().read_text()
+    assert refusal_text not in action_log.log_path().read_text()
+    new_line = action_log.log_path().read_text().splitlines()[-1]
+    assert "packs_bundle" not in new_line and "pick another pack" not in new_line
 
 
 def test_a_rejected_body_names_its_fields_and_never_their_values(api: TestClient) -> None:
@@ -367,3 +408,11 @@ def test_rejected_feedback_does_not_note_the_category(api: TestClient) -> None:
     ok = api.post("/audit/packs/pack-a/feedback", headers={"X-API-Token": TOKEN}, json=body)
     assert ok.status_code == 200, ok.text
     assert action_log.read()[-1]["detail"]["category"] == "false_positive"
+
+
+def test_an_entry_json_cant_write_is_logged_not_raised(tmp_path: Path, monkeypatch, caplog) -> None:
+    monkeypatch.setenv("AI_AUDIT_ACTION_LOG", str(tmp_path / "log.jsonl"))
+    action_log.append({"detail": {1: "a", "b": 2}})  # keys of two types can't be sorted
+    assert "could not append" in caplog.text
+    action_log.append({"id": "next"})
+    assert json.loads((tmp_path / "log.jsonl").read_text()) == {"id": "next"}

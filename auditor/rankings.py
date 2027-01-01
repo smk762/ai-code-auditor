@@ -314,7 +314,7 @@ def _records_from_lifecycle_report(
     for item in items:
         to_dict = getattr(item, "to_dict", None)
         row = to_dict() if callable(to_dict) else item
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or row.get("attempted") is False:  # charged, but its provider never answered
             continue
         rec = _normalize_lifecycle_item(row, index)
         if rec is None:
@@ -355,10 +355,10 @@ def _load_via_lifecycle_cost(
 
     joiner = getattr(lifecycle_cost, "join_lifecycle_records", None)
     if callable(joiner):
-        loop_rows, ci_rows = _load_pack_loop_logs(output_dir)
-        sample_loader = getattr(lifecycle_cost, "load_sample_comparisons", None)
-        sample_comps = sample_loader() if callable(sample_loader) else ()
         try:
+            loop_rows, ci_rows = _load_pack_loop_logs(output_dir)
+            sample_loader = getattr(lifecycle_cost, "load_sample_comparisons", None)
+            sample_comps = sample_loader() if callable(sample_loader) else ()
             raw_joined = joiner(loop_rows, ci_rows, index=index, sample_comparisons=sample_comps, since=since, until=until)
         except (OSError, ValueError, TypeError) as exc:
             logger.warning("rankings: lifecycle_cost.join_lifecycle_records failed, using fallback: %s", exc)
@@ -406,7 +406,7 @@ def _own_resolves(records: list[LifecycleRecord], output_dir: Path) -> list[Life
 def _is_untried(row: dict[str, Any]) -> bool:
     return bool(
         (row.get("refused") or row.get("limited") or row.get("box_refused"))
-        and _safe_float(row.get("cost_usd")) == 0.0
+        and (row.get("unanswered") or _safe_float(row.get("cost_usd")) == 0.0)
     )
 
 
@@ -422,15 +422,17 @@ def _load_fallback_lifecycles(
     Joins initial fix sessions with follow-up sessions and CI cleanup sessions on the same
     ``pack_id`` or ``pr_url`` so models pay full lifecycle cost (initial + cleanup).
     """
+    from auditor.pack_loop import turned_away
+
     raw_loop, raw_ci = _load_pack_loop_logs(output_dir)
     if not raw_loop and not raw_ci:
         return []
-    initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r)]
-    ci_rows = [r for r in raw_ci if not _is_untried(r)]
+    initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r) and not turned_away(r)]
+    ci_rows = [r for r in raw_ci if not _is_untried(r) and not turned_away(r)]
 
     # Group initial + follow-up sessions per (pack_id, agent, model), preserving chronological order.
     lifecycles: dict[tuple[str, str, str], dict[str, Any]] = {}
-    by_pack_latest: dict[str, tuple[str, str, str]] = {}
+    by_pack_keys: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
     by_pr_owner: dict[str, tuple[str, str, str]] = {}
 
     def _row_sort_key(row: dict[str, Any]) -> str:
@@ -439,8 +441,6 @@ def _load_fallback_lifecycles(
     initial_rows.sort(key=_row_sort_key)
     for seq, row in enumerate(initial_rows):
         started_at = str(row.get("started_at") or row.get("at") or "")
-        if started_at and not _within_window(started_at, since=since, until=until):
-            continue
         raw_pick = row.get("pick")
         pick: dict[str, Any] = raw_pick if isinstance(raw_pick, dict) else {}
         pack_id = str(pick.get("id") or row.get("pack_id") or "").strip()
@@ -453,6 +453,12 @@ def _load_fallback_lifecycles(
 
         key_pack = pack_id or str(row.get("session_id") or f"anon-{seq}")
         lc_key = (key_pack, agent, model)
+        # Track all known lifecycles per pack (even outside the date window) so filtered views
+        # never mistake a multi-model pack for a single-model pack on pack_id-only CI rows.
+        if pack_id:
+            by_pack_keys[pack_id].add(lc_key)
+        if started_at and not _within_window(started_at, since=since, until=until):
+            continue
         idx = index.get(pack_id) or {}
         cost = _safe_float(row.get("cost_usd"))
         is_plan = str(row.get("billing") or "api").strip().lower() == "plan"
@@ -518,12 +524,12 @@ def _load_fallback_lifecycles(
             if pr_url and not entry["pr_url"]:
                 entry["pr_url"] = pr_url
 
-        if pack_id:
-            by_pack_latest[pack_id] = lc_key
         if pr_url:
             by_pr_owner[pr_url] = lc_key
 
-    # Join CI / follow-up cleanup sessions onto the owning initial lifecycle by pr_url or pack_id.
+    # Join CI / follow-up cleanup sessions onto the owning initial lifecycle by pr_url, or by
+    # pack_id only when exactly one lifecycle exists for that pack (never guess across models)
+    # and the PR URLs do not conflict.
     ci_rows.sort(key=_row_sort_key)
     for row in ci_rows:
         started_at = str(row.get("started_at") or row.get("at") or "")
@@ -533,7 +539,27 @@ def _load_fallback_lifecycles(
         pack_id = str(row.get("pack_id") or "").strip()
         owner = by_pr_owner.get(pr_url) if pr_url else None
         if owner is None and pack_id:
-            owner = by_pack_latest.get(pack_id)
+            candidates = by_pack_keys.get(pack_id)
+            if candidates and len(candidates) == 1:
+                candidate = next(iter(candidates))
+                if candidate in lifecycles:
+                    owner_pr = lifecycles[candidate]["pr_url"]
+                    if not pr_url or not owner_pr or owner_pr == pr_url:
+                        owner = candidate
+                    else:
+                        logger.debug(
+                            "rankings: skipping conflicting pr_url CI cleanup attribution for %s (%r != %r)",
+                            pack_id,
+                            pr_url,
+                            owner_pr,
+                        )
+            elif candidates:
+                logger.debug(
+                    "rankings: skipping ambiguous pack_id CI cleanup attribution for %s (%d lifecycles, pr_url=%r)",
+                    pack_id,
+                    len(candidates),
+                    pr_url,
+                )
         if owner is not None:
             ci_cost = _safe_float(row.get("cost_usd"))
             if str(row.get("billing") or "api").strip().lower() == "plan":
@@ -587,7 +613,9 @@ def _extract_harm_count(unit: dict[str, Any]) -> int:
         val = unit.get(key)
         if isinstance(val, int) and not isinstance(val, bool):
             return max(0, val)
-        if isinstance(val, list):
+        # An empty list is an absent source, not a zero count. Returning
+        # len([]) here would hide harms/harm_count/harm_prs on the same unit.
+        if isinstance(val, list) and val:
             return len(val)
     harm_prs = unit.get("harm_prs")
     if isinstance(harm_prs, list):
@@ -688,7 +716,7 @@ def load_routing_circuit(output_dir: str | Path) -> list[dict[str, Any]]:
             continue
         model = str(entry.get("model") or "").strip()
         agent = str(entry.get("agent") or "").strip()
-        task_type = str(entry.get("task_type") or "").strip()
+        task_type = str(entry.get("task_type") or "").strip().lower()
         severity = str(entry.get("severity") or "").strip().upper()
         if not model and not agent and key:
             parts = key.split("|")
@@ -739,9 +767,9 @@ def _match_circuit_trip(
         }
         if not (entry_ids & targets):
             continue
-        if entry["task_type"] and task_type and entry["task_type"] != task_type:
+        if entry["task_type"] and entry["task_type"] != task_type:
             continue
-        if entry["severity"] and severity and entry["severity"] != severity:
+        if entry["severity"] and entry["severity"] != severity:
             continue
         return True, entry["reason"]
     return False, ""
@@ -912,8 +940,8 @@ def compute_rankings(
                 tripped_entries,
                 agent=agent,
                 model=model,
-                task_type=g_task,
-                severity=g_sev,
+                task_type=g_task or want_task or None,
+                severity=g_sev or want_sev or None,
             )
             if circuit_tripped:
                 tripped_models.add(model)

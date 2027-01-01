@@ -4,8 +4,9 @@ unlocks, what overrides it, and the reliability gates. ``GET /audit/trust/policy
 Built at request time from what the code loads, never from copied text: the autonomy config and ranks
 (``auditor/autonomy.py``), the risk tiers and security classes (``auditor/risk.py``), the merge-policy paths, the active suspensions (``auditor/suspension.py``), the token
 scopes and work routes (``auditor/agent_tokens.py``) with ``tokens.max_scope_by_model`` (``config/limits.yaml``),
-the pack-loop model tiers (``auditor/pack_loop.py``) and the hash-split comparisons they deal by
-(``config/comparisons.yaml``, ``auditor/comparisons.py``), the merge route's conditions and the live merge grants
+the pack-loop model tiers (``auditor/pack_loop.py``) and what deals their packs: the hash-split comparisons
+(``config/comparisons.yaml``, ``auditor/comparisons.py``) or, with task routing on, ``config/routing.yaml``
+(``auditor/task_routing.py``), the merge route's conditions and the live merge grants
 (``auditor/server_merge.py``, ``auditor/merge_grants.py``), the evidence kinds (``auditor/trailers.py``), the gates
 (``auditor/trust_eval.py`` and the latest ``trust_eval.json``).
 Every item carries its ``source``: where to change it.
@@ -23,6 +24,7 @@ import dataclasses
 import json
 import math
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -32,7 +34,7 @@ RANK_PERMITS = {
     "report": "Findings only: no PR. The conductor opens nothing, and decide answers report.",
     "pr": "Opens PRs; a person reviews and merges them. Opened ready for review, a draft only for a sensitive change "
           "or work that waits on something (house rules).",
-    "merge": "The server merges its PR when CI is green (POST /audit/autonomy/merge), where /audit/autonomy/decide "
+    "merge": "The server merges its PR when CI is green (POST /audit/autonomy/merge), at once or through the landing queue, where /audit/autonomy/decide "
              "says may_merge.",
 }
 
@@ -84,12 +86,18 @@ def _jsonable(v: Any) -> Any:
     return v
 
 
+def _shown(path: Path) -> str:
+    """*path* as the page names it: relative to the checkout, or only the file's name when it is outside (a profile's
+    own file). The page needs no login, so it never shows where on the host a file is."""
+    real, root = path.resolve(), Path(__file__).resolve().parents[1]
+    return str(real.relative_to(root)) if real.is_relative_to(root) else path.name
+
+
 def _autonomy_config_path() -> str:
-    """The file ``autonomy.load_config`` reads, relative to the checkout when inside it (the page needs no login)."""
+    """The file ``autonomy.load_config`` reads, as the page names it."""
     from auditor import autonomy
 
-    path, root = autonomy.config_file(), Path(autonomy.__file__).resolve().parents[1]
-    return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+    return _shown(autonomy.config_file())
 
 
 def _ranks(cfg: Any) -> list[dict[str, Any]]:
@@ -262,28 +270,78 @@ def _tokens() -> dict[str, Any]:
     from auditor import agent_tokens, limits
 
     return {
-        "scopes": [{"scope": s, "permits": agent_tokens.SCOPE_PERMITS.get(s, ""),
+        "scopes": [{"scope": s, "permits": agent_tokens.SCOPE_PERMITS[s],
                     "source": "auditor/agent_tokens.py: SCOPES, SCOPE_PERMITS"} for s in agent_tokens.SCOPES],
         "work_routes": [{"method": m, "route": r, "source": "auditor/agent_tokens.py: WORK_ROUTES"}
                         for m, r in sorted(agent_tokens.WORK_ROUTES, key=lambda x: x[1])],
         "max_scope_by_model": [{"model": m, "max_scope": s,
                                 "source": f"{_limits_files()}: tokens.max_scope_by_model"}
                                for m, s in sorted(limits.max_scope_by_model().items())],
-        "unlisted_model": f"A model not listed may hold any scope (up to {agent_tokens.SCOPES[-1]}).",
+        "unlisted_model": f"A model not listed, or an agent's tool with no model, may hold at most "
+                          f"{agent_tokens.UNLISTED_MODEL_SCOPE}.",
     }
 
 
 def _limits_files() -> str:
-    """The limits files read, relative to the working directory where they are under it."""
+    """The limits files that can set a token scope (the host's spend file can't), as the page names them."""
     from auditor import limits
 
-    def rel(p: Path) -> str:
-        try:
-            return str(p.resolve().relative_to(Path.cwd().resolve()))
-        except ValueError:
-            return str(p)
+    return " + ".join(_shown(p) for p in limits.paths() if p != limits.local_path())
 
-    return " + ".join(rel(p) for p in limits.paths())
+
+def _routed_rules(row: Callable[[str, tuple[str, ...], str, str], dict[str, Any]]) -> list[dict[str, Any]]:
+    """What ``config/routing.yaml`` deals, in ``task_routing.route_task``'s order: the running trials, then per tier the
+    standby slice and the regular shares (task types with the same shares in one row), then the last resort."""
+    from auditor import pack_loop
+
+    cfg, today = pack_loop.routing_config(), datetime.now(UTC).date()
+
+    def rule(when: str, arms: list[Any], tier: str, key: str, comparison: str | None = None) -> dict[str, Any]:
+        r = row(when, tuple(a.model for a in arms), tier, "")
+        return {**r, "source": f"{cfg.source}: {key}; auditor/task_routing.py: route_task", "comparison": comparison}
+
+    def tier_text(tier: str) -> str:
+        return f"{tier} (severity {' or '.join(risk_severities(tier))}), not a security pack"
+
+    def shares(arms: list[Any], weights: list[float]) -> str:
+        total = sum(weights)
+        return ", ".join(f"{a.model} {100 * w / total if total else 100 / len(arms):.4g}%"
+                         for a, w in zip(arms, weights, strict=True))
+
+    out: list[dict[str, Any]] = []
+    trials: dict[str, Any] = {}
+    for t in cfg.trials:
+        trials.setdefault(t.name.split("@", 1)[0], t)  # one trial over every task type is loaded once per type
+    for name, t in trials.items():
+        arms = [a for a in t.arms if not a.stopped(today)]
+        if arms and not (t.stop and today >= t.stop):
+            out.append(rule(f"{tier_text(t.tier)}, in the fixed sample {t.sample}: trial {name}, sha256({t.salt}:<pack id>) "
+                            f"mod {len(t.arms)} indexes its arms" + (f", from {t.start}" if t.start else "")
+                            + ". A pack whose arm is stopped, or may not take it, goes on to the shares",
+                            arms, "trial", f"trials[{name}]", name))
+    cells: dict[tuple[Any, ...], list[str]] = {}
+    for tier in pack_loop.TIER_MODEL:
+        for task, by_tier in cfg.tasks.items():
+            if (c := by_tier.get(tier)) is not None:
+                cells.setdefault((tier, c.standby_pct, tuple(a for a in c.regular_share if not a.stopped(today)),
+                                  tuple(a for a in c.standby if not a.stopped(today))), []).append(task)
+    for (tier, standby_pct, regular, standby), tasks in cells.items():
+        which = "any task type" if len(tasks) == len(cfg.tasks) else f"task type {', '.join(tasks)}"
+        key = f"tasks.{'*' if len(tasks) == len(cfg.tasks) else ','.join(tasks)}.{tier}"
+        slice_pct = standby_pct if standby else 0.0
+        if slice_pct:
+            out.append(rule(f"{tier_text(tier)}, {which}: the standby slice, {slice_pct:g}% of the packs by "
+                            f"sha256(<salt>:<pack id>): {shares(list(standby), [a.weight for a in standby])}",
+                            list(standby), "standby", f"{key}.standby"))
+        if regular:
+            out.append(rule(f"{tier_text(tier)}, {which}: the {'other ' if slice_pct else ''}{100 - slice_pct:g}% of the "
+                            f"packs, in shares: {shares(list(regular), [a.share_pct for a in regular])}",
+                            list(regular), "regular_share", f"{key}.regular_share"))
+    last = [a for a in cfg.last_resort if not a.stopped(today)]
+    if last:
+        out.append(rule("A pack a lower model failed (raised to HIGH), once no other model of its HIGH shares may have it: "
+                        "the first of these that may", last, "last_resort", "last_resort"))
+    return out
 
 
 def _model_tiers() -> dict[str, Any]:
@@ -295,11 +353,14 @@ def _model_tiers() -> dict[str, Any]:
                 "max_token_scope": [agent_tokens.max_scope(a) for a in agents],
                 "source": f"auditor/pack_loop.py: route, {source}"}
 
+    routed = pack_loop.use_task_routing()
     budgets = limits.pack_loop_night_usd()
+    declared = comparisons.load()
+    running = {c.name for c in pack_loop.running_comparisons(declared)}
     split: list[dict[str, Any]] = []
     shown: list[dict[str, Any]] = []
-    for c in comparisons.load():
-        d = c.as_dict()
+    for c in declared:
+        d = {**c.as_dict(), "in_use": c.name in running}
         for arm in d["arms"]:
             provider = pack_loop.provider_of(arm["model"])
             arm["night_budget_usd"] = budgets.get(provider)
@@ -322,18 +383,23 @@ def _model_tiers() -> dict[str, Any]:
             row("A security pack: a security class (" + ", ".join(sorted(pack_loop.SECURITY_CLASSES))
                 + "), an autonomy sensitive area, or a security word in the title", (pack_loop.MODEL,), "opus",
                 "security_reason, SECURITY_CLASSES, SECURITY_TITLE"),
-            *split,
+            *(_routed_rules(row) if routed else split),
             *(row(f"{t} (severity {' or '.join(risk_severities(t))}) that no comparison deals", (m,),
                   pack_loop.tier_label(t), "TIER_MODEL")
-              for t, m in pack_loop.TIER_MODEL.items()),
+              for t, m in pack_loop.TIER_MODEL.items() if not routed),
             row("Any other or unknown severity", (pack_loop.MODEL,), "opus", "MODEL"),
         ],
+        "task_routing": routed,
         "comparisons": shown,
         "comparisons_source": str(comparisons.config_file()),
         "comparisons_page": "/ui/trust/comparisons",
         "security_title_pattern": pack_loop.SECURITY_TITLE.pattern,
-        "note": "First match wins; within a tier, the first comparison that deals a pack an arm it may go to. Each "
-                "session signs as its own model's agent, so autonomy measures each model separately, and gets a "
+        "note": ("First match wins. config/routing.yaml deals the packs (task routing is on). A model that is stopped, or "
+                 "may not take a pack (an outside model in a repo that hasn't set allow_outside_models, a public-only "
+                 "one in a private repo, a tripped circuit breaker, no key or night budget), passes it to the others "
+                 "by their shares, and a slice nobody may take goes to the regular shares. Each " if routed else
+                 "First match wins; within a tier, the first comparison that deals a pack an arm it may go to. Each ")
+                + "session signs as its own model's agent, so autonomy measures each model separately, and gets a "
                 "work-scoped token of its own (agent_tokens.session_token); a PR's CI fixes run on the model that "
                 "opened it; --model overrides. max_token_scope is the cap tokens.max_scope_by_model allows the "
                 "model, not the scope its sessions get. An outside model works in the fix loop "
@@ -439,7 +505,9 @@ def _merge_route() -> dict[str, Any]:
             "credential": _merge_credential(),
             "method": server_merge.MERGE_METHOD, "base": server_merge.BASE_BRANCH,
             "rule": "The server merges an agent's PR itself, with its own GitHub identity, only when every condition "
-                    "holds at call time on the PR's current head; the merge is pinned to that head. Every call is "
+                    "holds at call time on the PR's current head; the merge is pinned to that head. In a repo the landing "
+                    "queue takes by rank (config/landing_queue.yaml) it hands the PR to the queue, which asks the same "
+                    "conditions again before it lands. Every call is "
                     "logged, merged or refused. GET /audit/autonomy/decide answers ahead of time in its route block "
                     "(would_merge, the grant that applies, the refusal codes), by the same steps without merging; "
                     "the conditions read on GitHub with the merge identity are listed there as not checked.",

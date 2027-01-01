@@ -331,7 +331,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     files = _pages(f"repos/{a.repo}/pulls/{a.pr}/files?per_page=100")
     paths = [f["filename"] for f in files]
-    comments = _pages(f"repos/{a.repo}/issues/{a.pr}/comments?per_page=100")
+    try:
+        comments = _pages(f"repos/{a.repo}/issues/{a.pr}/comments?per_page=100")
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        # A comments read failure must not make the check silently pass: without the comments there is no
+        # trustworthy marker. Continue with an empty set so the failure status is still recorded for the head.
+        print(f"comments not read ({type(exc).__name__}): treating the PR as unreviewed")
+        comments = []
     res = check(pr, paths, comments, size=own_size(a.repo, a.pr, pr, files))
     print(f"{res.state}: {res.description}")
     if not res.ok and (ignored := ignored_markers(str(pr["head"]["sha"]), comments)):

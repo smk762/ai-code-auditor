@@ -174,8 +174,6 @@ def _script(monkeypatch):
 
 def test_dry_run_prints_the_price_and_calls_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
     """Without --yes (or with --dry-run) the run stops after the price and no client is made."""
-    import anthropic
-
     from auditor.contracts import CodeUnit
 
     mod = _script(monkeypatch)
@@ -193,7 +191,9 @@ def test_dry_run_prints_the_price_and_calls_nothing(tmp_path: Path, monkeypatch,
     def no_client(*a, **k):
         raise AssertionError("a model client was made")
 
-    monkeypatch.setattr(anthropic, "Anthropic", no_client)
+    # Patch the exact factory name used by the script, rather than the SDK package: this
+    # remains a real guard if the factory later binds Anthropic at import time.
+    monkeypatch.setattr(mod, "anthropic_sdk_client", no_client)
     monkeypatch.setattr(mod, "load_ecosystem_config",
                         lambda: type("E", (), {"repos": [type("R", (), {"name": "r", "enabled": True})()]})())
     monkeypatch.delenv("AI_AUDIT_EVAL_SYNC", raising=False)
@@ -363,6 +363,13 @@ CHECKLIST = """# Label these
 def test_a_persons_checklist_is_read_and_blank_or_unknown_labels_are_left_out() -> None:
     labels = judge_eval.labels_from_checklist(CHECKLIST)
     assert labels == {"pack-r-a": {"label": "latent", "repro": "no"}, "pack-r-b": {"label": "real", "repro": "yes"}}
+
+
+def test_a_blank_answer_does_not_take_the_next_lines_first_word() -> None:
+    blank_label = "## 1. real\n\n`pack-r-a`\n\n-> label:\nreal callers never reach it, I think\n"
+    blank_repro = "## 2. real\n\n`pack-r-b`\n\n-> label: latent\n-> repro tests the finding? (yes/no):\nno idea yet\n"
+    assert judge_eval.labels_from_checklist(blank_label + "\n" + blank_repro) == {
+        "pack-r-b": {"label": "latent", "repro": ""}}
 
 
 def test_a_label_outside_verdicts_is_left_out_of_the_score() -> None:

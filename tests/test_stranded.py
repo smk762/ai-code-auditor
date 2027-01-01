@@ -6,6 +6,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -156,6 +157,23 @@ def test_an_untracked_directory_is_counted_by_the_files_in_it(repo: Path, tmp_pa
     assert st.hook(cursor, pr_lookup=open_pr) and st.hook(cursor, pr_lookup=open_pr) is None
     (wt / "pkg" / "sub" / "c.py").write_text("1\n")
     assert st.hook(cursor, pr_lookup=open_pr) and st.hook(cursor, pr_lookup=open_pr) is None
+
+
+def test_a_directory_containing_only_a_linked_worktree_is_not_stranded(repo: Path, tmp_path: Path, monkeypatch) -> None:
+    _git(repo, "checkout", "-q", "-b", "feat/other")
+    inner = repo / ".sessions" / "one"
+    _git(repo, "worktree", "add", "-q", "-b", "fix/one", str(inner), "origin/dev")
+    trees = st.worktrees(repo)
+    calls = 0
+
+    def worktrees(path: Path):
+        nonlocal calls
+        calls += 1
+        return trees if calls == 1 else trees[:1]
+
+    monkeypatch.setattr(st, "worktrees", worktrees)
+    cursor = _stop(tmp_path, repo, {"command": "ls .sessions"}, session_id="s", loop_count=0)
+    assert st.hook(cursor, pr_lookup=no_pr) is None
 
 
 def test_a_linked_worktree_beside_a_leftover_does_not_make_it_new(repo: Path, tmp_path: Path) -> None:
@@ -317,6 +335,53 @@ def test_commits_this_session_made_on_dev_itself_block(repo: Path, tmp_path: Pat
     _commit(repo, "oops.py")
     answer = st.hook(_stop(tmp_path, repo, {"command": "git commit -qm oops"}), pr_lookup=no_pr)
     assert answer and "on dev itself" in answer["reason"]
+
+
+@pytest.mark.parametrize("command", [
+    "git status\ncd /srv/other\ngit commit -qm there",
+    "set -e\n  cd /srv/other\n  git commit -qm there",
+    "(cd /srv/other && git commit -qm there)",
+    "pushd /srv/other && git commit -qm there",
+    "git --git-dir=/srv/other/.git commit -qm there && echo 'git commit'",
+    "git --work-tree /srv/other add . && git commit -qm there",
+    "git -c core.quotePath=false -C ../other commit -qm there && echo 'git commit'",
+])
+def test_a_commit_after_a_later_cd_was_not_made_here(repo: Path, tmp_path: Path, command: str) -> None:
+    _commit(repo, "someone-elses.py")
+    assert st.hook(_stop(tmp_path, repo, {"command": command}), pr_lookup=no_pr) is None
+
+
+@pytest.mark.parametrize("command", [
+    "git --no-pager -C /srv/other diff README.md",
+    "git -P --no-optional-locks -C /srv/other diff README.md",
+    "git --literal-pathspecs --git-dir /srv/other/.git diff README.md",
+    "git -c 'user.name=A B' -C /srv/other diff README.md",
+    "GIT_DIR=/srv/other/.git git diff README.md",
+    "LANG=C GIT_WORK_TREE=/srv/other git diff README.md",
+    "export GIT_DIR=/srv/other/.git\ngit diff README.md",
+    "env GIT_DIR=/srv/other/.git git diff README.md",
+])
+def test_git_pointed_elsewhere_does_not_touch_the_shared_checkouts_files(repo: Path, command: str) -> None:
+    (repo / "README.md").write_text("someone else's\n")
+    [main_tree] = st.worktrees(repo)
+    assert st.attributed(main_tree, repo, [], [command], base="dev") == []
+
+
+@pytest.mark.parametrize("command", [
+    "git --no-pager diff README.md",
+    "git -c core.pager=cat log -C -- README.md",
+    "echo GIT_DIR=/srv/other && git diff README.md",
+])
+def test_git_that_stays_here_still_names_the_shared_checkouts_files(repo: Path, command: str) -> None:
+    (repo / "README.md").write_text("edited\n")
+    [main_tree] = st.worktrees(repo)
+    assert st.attributed(main_tree, repo, [], [command], base="dev") == ["README.md"]
+
+
+def test_a_commit_in_a_multi_line_command_without_a_cd_was_made_here(repo: Path, tmp_path: Path) -> None:
+    _commit(repo, "oops.py")
+    answer = st.hook(_stop(tmp_path, repo, {"command": "git add oops.py\ngit commit -qm oops"}), pr_lookup=no_pr)
+    assert answer is not None and "unpushed" in answer["reason"]
 
 
 def test_other_sessions_worktrees_never_count_however_recent(repo: Path, tmp_path: Path) -> None:
@@ -569,3 +634,23 @@ def test_commits_and_branches_without_a_pr_in_the_primary_checkout_block(repo: P
     _commit(repo, "detached.py")
     det = st.hook(_stop(tmp_path, repo, {"command": "git commit -qm detached"}, session_id="det"), pr_lookup=no_pr)
     assert det and "detached HEAD were never pushed" in det["reason"]
+
+
+def test_the_hold_count_is_read_and_written_under_one_exclusive_lock(repo: Path, tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two stops at once must not both read the same count: the count is taken under an exclusive lock, and it is
+    released after the write."""
+    import fcntl
+
+    calls: list[int] = []
+    real = fcntl.flock
+
+    def spy(fh: Any, op: int) -> None:
+        calls.append(op)
+        real(fh, op)
+    monkeypatch.setattr(fcntl, "flock", spy)
+    wt = _wt(repo, "locked")
+    _commit(wt, "fix.py")
+    cursor = _stop(tmp_path, repo, {"command": f"cd {wt}"}, session_id="s", loop_count=0)
+    assert st.hook(cursor, pr_lookup=open_pr)
+    assert calls[:2] == [fcntl.LOCK_EX, fcntl.LOCK_UN]

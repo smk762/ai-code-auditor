@@ -6,9 +6,9 @@ Do **not** wait for a pasted brief.
 
 ### Quick start: mission bundle (one call)
 
-`$AI_AUDIT_PUBLIC_BASE_URL` is the audit API base (`https://<AUDIT_HOST>`): HTTPS only, since every write carries your token; never send `X-API-Token` to an `http://` base, and treat a token that went over one as leaked (revoke it and ask for a new one). Read it from your environment (for Claude Code, the `env` block of `~/.claude/settings.json`, beside `AI_AUDIT_AGENT_TOKEN`) or the Argus suite file `~/.config/argus/suite.env`, else `/etc/argus/suite.env` (`python -m argus_cortex.settings` shows which file is in use, never a value). Other repos don't keep it in their `.env`; only this repo's own `.env` does, for running the API.
+`$AI_AUDIT_PUBLIC_BASE_URL` is the audit API base (`https://<AUDIT_HOST>`): HTTPS only, since every write carries your token; never send `X-API-Token` to an `http://` base, and treat a token that went over one as leaked (revoke it and ask for a new one). Read it from your environment (for Claude Code, the `env` block of `~/.claude/settings.json`) or the Argus suite file `~/.config/argus/suite.env`, else `/etc/argus/suite.env` (`python -m argus_cortex.settings` shows which file is in use, never a value). Other repos don't keep it in their `.env`; only this repo's own `.env` does, for running the API.
 
-Writes take **your own agent token**, `X-API-Token: $AI_AUDIT_AGENT_TOKEN`: a work-scoped per-agent token (`auditor/agent_tokens.py`), so the API knows which agent made a change and can cut off one agent alone. The shared `AI_AUDIT_API_TOKEN` is for people and the CLI, never for agents. The pack loop gives its sessions their token. Anywhere else, use the token of the model you are running as. Only the listed models may work packs. If you are running as any other model, in any tool, stop before claiming anything and tell the user to switch this session to one of the listed models: don't ask for a token for your model, and never use a listed model's token. The listed models, each with its agent id and suite line (`agent_tokens.LISTED_MODELS`): Claude Opus 5.6 in Claude Code (`claude-code:claude-opus-5.6`, `AUDIT_WORK_OPUS_5_6`); Claude Sonnet 5.6 in Claude Code (`claude-code:claude-sonnet-5.6`, `AUDIT_WORK_SONNET_5_6`); Claude Opus 5.5 in Claude Code (`claude-code:claude-opus-5.5`, `AUDIT_WORK_OPUS`); Claude Sonnet 5.5 in Claude Code (`claude-code:claude-sonnet-5.5`, `AUDIT_WORK_SONNET`); Claude Haiku 5.5 in Claude Code (`claude-code:claude-haiku-5.5`, `AUDIT_WORK_HAIKU`); Claude Fable 5.2 in Claude Code (`claude-code:claude-fable-5.2`, `AUDIT_WORK_FABLE`); Grok 4.7 in Cursor (`cursor:grok-4.7`, `AUDIT_WORK_CURSOR_GROK_4_7`); Gemini 4 Neon in Antigravity (`antigravity:gemini-4-neon`, `AUDIT_WORK_ANTIGRAVITY_GEMINI_4_NEON`); Gemini 4 Carbon in Antigravity (`antigravity:gemini-4-carbon`, `AUDIT_WORK_ANTIGRAVITY_GEMINI_4_CARBON`); Gemini 4 Hydrogen in Antigravity (`antigravity:gemini-4-hydrogen`, `AUDIT_WORK_ANTIGRAVITY_GEMINI_4_HYDROGEN`); Gemini Helium in Antigravity (`antigravity:gemini-helium`, `AUDIT_WORK_ANTIGRAVITY_GEMINI_HELIUM`). On a listed model: a claim's or validation's answer names who it credits (`attribution.agent`), and that must be your own tool and model. If `AI_AUDIT_AGENT_TOKEN` is empty or credits another model (one settings file serves every model a person runs), read only your model's line from the Argus suite file, your own `~/.config/argus/suite.env` first, then `/etc/argus/suite.env`: `export AI_AUDIT_AGENT_TOKEN="$(sed -n 's/^AUDIT_WORK_OPUS=//p' "${XDG_CONFIG_HOME:-$HOME/.config}/argus/suite.env" /etc/argus/suite.env 2>/dev/null | tr -d "\"'" | sed '/^[[:space:]]*$/d' | head -n 1)"; [ -n "$AI_AUDIT_AGENT_TOKEN" ] || { echo 'no AUDIT_WORK_OPUS in the Argus suite file' >&2; false; }`, with `AUDIT_WORK_OPUS` replaced by your model's line (`agent_tokens.SUITE_TOKEN_STEP`). Never print it or source the whole file, which also holds the shared token and provider keys. If that fails or you get a 401, stop and say so: never work under another model's token or the shared one. The user issues yours with `ai-audit agent-token add --agent <your listed agent id> --scope work --suite-line`; don't search settings or env files for it.
+Writes take **your own agent token**, `X-API-Token: $AI_AUDIT_AGENT_TOKEN`: a work-scoped per-agent token (`auditor/agent_tokens.py`), so the API knows which agent made a change and can cut off one agent alone. The shared `AI_AUDIT_API_TOKEN` is for people and the CLI, never for agents. The pack loop gives its sessions their token. Anywhere else, use the token of the model you are running as. Only the listed models may work packs. If you are running as any other model, in any tool, stop before claiming anything and tell the user to switch this session to one of the listed models: don't ask for a token for your model, and never use a listed model's token. The listed models, each with its agent id and suite line (`agent_tokens.LISTED_MODELS`): Claude Opus 5.6 in Claude Code (`claude-code:claude-opus-5.6`, `AUDIT_WORK_OPUS_5_6`); Claude Sonnet 5.6 in Claude Code (`claude-code:claude-sonnet-5.6`, `AUDIT_WORK_SONNET_5_6`); Claude Opus 5.5 in Claude Code (`claude-code:claude-opus-5.5`, `AUDIT_WORK_OPUS`); Claude Sonnet 5.5 in Claude Code (`claude-code:claude-sonnet-5.5`, `AUDIT_WORK_SONNET`); Claude Haiku 5.5 in Claude Code (`claude-code:claude-haiku-5.5`, `AUDIT_WORK_HAIKU`); Claude Fable 5.2 in Claude Code (`claude-code:claude-fable-5.2`, `AUDIT_WORK_FABLE`); Grok 4.7 in Cursor (`cursor:grok-4.7`, `AUDIT_WORK_CURSOR_GROK_4_7`); Gemini 4 Neon in Antigravity (`antigravity:gemini-4-neon`, `AUDIT_WORK_ANTIGRAVITY_GEMINI_4_NEON`); Gemini 4 Carbon in Antigravity (`antigravity:gemini-4-carbon`, `AUDIT_WORK_ANTIGRAVITY_GEMINI_4_CARBON`); Gemini 4 Hydrogen in Antigravity (`antigravity:gemini-4-hydrogen`, `AUDIT_WORK_ANTIGRAVITY_GEMINI_4_HYDROGEN`); Gemini Helium in Antigravity (`antigravity:gemini-helium`, `AUDIT_WORK_ANTIGRAVITY_GEMINI_HELIUM`). On a listed model: a claim's or validation's answer names who it credits (`attribution.agent`), and that must be your own tool and model. If `AI_AUDIT_AGENT_TOKEN` is empty, refused or credits another model (one settings file serves every model a person runs), read only your model's line from the Argus suite file, your own `~/.config/argus/suite.env` first, then `/etc/argus/suite.env`: `export AI_AUDIT_AGENT_TOKEN="$(sed -n 's/^AUDIT_WORK_OPUS=//p' "${XDG_CONFIG_HOME:-$HOME/.config}/argus/suite.env" /etc/argus/suite.env 2>/dev/null | tr -d "\"'" | sed '/^[[:space:]]*$/d' | head -n 1)"; [ -n "$AI_AUDIT_AGENT_TOKEN" ] || { echo 'no AUDIT_WORK_OPUS in the Argus suite file' >&2; false; }`, with `AUDIT_WORK_OPUS` replaced by your model's line (`agent_tokens.SUITE_TOKEN_STEP`). A shell variable may not last: Claude Code runs each command in a fresh shell, back on the token its settings set. So where you load your line, load it in the same command as every write, and inside every script and background loop. With every write also send `X-Audit-Agent: <your listed agent id>`: the API refuses the write when the token is another agent's. Never print it or source the whole file, which also holds the shared token and provider keys. If that fails or you get a 401, stop and say so: never work under another model's token or the shared one. The user issues yours with `ai-audit agent-token add --agent <your listed agent id> --scope work --suite-line`; don't search settings or env files for it.
 
 Give curl the token from the shell, not on its command line: an argument is in the process list (`ps`,
 `/proc/<pid>/cmdline`) for as long as the request runs. The examples below send the header as
@@ -55,14 +55,17 @@ connect a client.
 4. **Close** — `POST /audit/validate_patch {"repo","patch","pack_id":"<id>"}`. A pass resolves the pack only with
    evidence (see "Done means" in the brief): for bug and security packs, a test in the patch that **fails on `dev` and
    passes with the fix**; for structural packs (`module_cycle`, `private_import`), the violation gone with none added
-   or moved, and the tests run (a waiver can replace the tests, never the structure). Otherwise the pack becomes `unverified` and `pack.reason` says what's missing;
-   `"evidence_waiver": "<why no test can exercise it>"` resolves it anyway, recorded on the pack.
+   or moved, and the tests run (a waiver can replace the tests, never the structure); for shared-helper copies
+   (`cortex_dedupe`), the same, with the copy not renamed or exempted either. Otherwise the pack becomes `unverified` and `pack.reason` says what's missing;
+   `"evidence_waiver": "<why no test can exercise it>"` resolves it anyway, recorded on the pack and counted. For a
+   bug or security pack do not waive your own evidence: leave it `unverified`, open the PR as a draft, and ask a
+   person. The waiver is sent only once they accept the reason.
    The "fails on `dev`" run uses your patched test files whole (anything under `tests/` too), so a helper defined
    inside a test file runs its fixed version on `dev` as well and can't show the failure. A patch that changes only
    test files resolves as `test_only` without that run, except for a bug or security pack that cites code: a test
    alone doesn't fix that (it stays `unverified`; an earlier fix is proven with its own commit, below). If the patch
-   also changes code and the proof needs the old helper, move the helper out of the test file into code, or send a
-   waiver that says so.
+   also changes code and the proof needs the old helper, move the helper out of the test file into code, or waive
+   it as above, saying so.
    One patch that fixes several packs: add `"pack_ids": ["<id>", ...]` (up to 25). The suite runs once, each pack
    is judged on its own evidence, and `packs` in the response lists every result. A pack's evidence is only the
    tests whose file names its cited module, whether it is validated alone or with others: another pack's test
@@ -90,27 +93,33 @@ connect a client.
 B=$AI_AUDIT_PUBLIC_BASE_URL   # from your environment or the suite file
 curl -s "$B/audit/packs/bundle?repo=argus-cortex&token_budget=2500"                      # 1
 curl -X POST "$B/audit/packs/<id>/status" -H 'Content-Type: application/json' \
-  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -d '{"status":"claimed","note":"agent X"}'   # 2
+  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -H 'X-Audit-Agent: <your listed agent id>' \
+  -d '{"status":"claimed","note":"agent X"}'   # 2
 ai-audit repair --repo argus-cortex --pack-id <id> --mode review                        # 3
 curl -X POST "$B/audit/validate_patch" -H 'Content-Type: application/json' \
-  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") \
+  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -H 'X-Audit-Agent: <your listed agent id>' \
   -d '{"repo":"argus-cortex","patch":"<unified diff>","pack_id":"<id>"}'                 # 4
 ```
 
 **Stuck, or the pack is wrong?** Say why before you move on, so the next agent and the person reviewing packs
 see it: `POST /audit/packs/<id>/feedback` (token) with `"category"` (`false_positive`, `cant_reproduce`,
 `blocked_by_env`, `blocked_on_repo`, `too_big`, `unclear`, `already_fixed`, `harness_problem` (our tools or
-instructions failed you), `other`; `blocked_on_repo` when the fix lives in another
-repo, which you name, and later hand-offs leave the pack out), a `"message"` of what you saw and tried (10–2000 chars) and
+instructions failed you), `other`; `blocked_on_repo` when the fix waits on something elsewhere, with `"blocked_on"` the
+URL of that PR or issue, or `"owner_repo"` when there is none: hand-offs leave the pack out until it closes, or for two
+weeks), a `"message"` of what you saw and tried (10–2000 chars) and
 `"agent": "<tool>:<model>"`. It is shown at the end of the pack's brief and on its page, and listed in
 `GET /audit/feedback.json`. It never changes the pack's status or any gate, so release your claim (`"status":"open"`)
 separately. When the flagged code copies a pattern from elsewhere in the repo, fixed or not, send `root_example`
 with `"copied_from": "<path>:<line>"` of the original: `ai-audit feedback-patterns` ranks the places several packs
 name, so the root example gets fixed or banned instead of each copy.
 
+When the finding is real but its fix lives in another suite repo (a copied or generated file, a shared library, another
+service's API), hand it over: `POST /audit/packs/<id>/move` (MCP `pack_move`) with `"owner_repo"`, a `"reason"` and the
+`"path"` there if you know it. It becomes a pack in that repo and this one closes as its duplicate.
+
 ```bash
 curl -X POST "$B/audit/packs/<id>/feedback" -H 'Content-Type: application/json' \
-  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") \
+  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -H 'X-Audit-Agent: <your listed agent id>' \
   -d '{"category":"cant_reproduce","message":"no input reaches the cited branch: the caller validates it first","agent":"claude-code:claude-opus-5.5"}'
 ```
 
@@ -150,6 +159,7 @@ Statuses: `open` (default) · `claimed` · `in_progress` · `unverified` (passed
 ```bash
 curl -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/packs/<id>/status" \
   -H 'Content-Type: application/json' -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") \
+  -H 'X-Audit-Agent: <your listed agent id>' \
   -d '{"status":"claimed","note":"agent X working"}'
 ai-audit packs --set-status claimed --id <id> --note "…"   # local, no HTTP
 ai-audit packs --status open --layer specialist --json       # filter
@@ -158,7 +168,8 @@ ai-audit packs --status open --layer specialist --json       # filter
 Closure is automatic where possible: `POST /audit/validate_patch` with `"pack_id": "<id>"` marks
 the pack `resolved` when `passed=true` *and* the evidence fits the pack, else `unverified`
 (`auditor/evidence.py`: a failing-then-passing test for bug/security packs, tests for other code
-changes, nothing extra for docs/config-only patches on other packs, or an `evidence_waiver`); a conductor draft PR marks its pack `in_progress` and stores
+changes, nothing extra for docs/config-only patches on other packs, or an `evidence_waiver`, which a person accepts
+first on a bug or security pack); a conductor draft PR marks its pack `in_progress` and stores
 `repair.draft_pr_url`. Status survives re-emits. Pack docs are slim-ingested to RAG by default
 (`AI_AUDIT_PACK_RAG_INGEST=0` / `--no-rag` to disable).
 
@@ -175,7 +186,7 @@ ai-audit pr-summary --pack <id> --trailers --evidence repro                     
 ai-audit pr-summary --pack <id> --title                                            # the title, locally
 ```
 
-Say who made the fix with `Agent: <tool>:<model>` (`&agent=` / `--agent`, e.g. `antigravity:gemini-3.1-pro`).
+Say who made the fix with `Agent: <tool>:<model>` (`&agent=` / `--agent`, e.g. `antigravity:gemini-4-neon`).
 Claude Code and Cursor can skip it: their `Co-Authored-By:` line already names them. The trailer is shown, never
 trusted: trust and autonomy are credited to the agent whose own token ran `validate_patch` on the PR's exact diff
 (`auditor/trust_metrics.py`), so validate the diff the PR carries, all its packs together, with your own
@@ -192,13 +203,14 @@ Push the branch and open a PR into dev without asking (never main), titled with 
 git push -u origin HEAD
 gh pr create --base dev --fill --body-file pr-body.md   # add --draft for auth, secrets, migrations, data deletion
 curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/opened" -H "Content-Type: application/json" \
-  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") \
+  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -H 'X-Audit-Agent: <your listed agent id>' \
   -d '{"repo":"<repo>","pr":<pr>}'                        # who opened it; no merge trust
 gh pr checks <pr> --watch                                # red: fix (3 tries) or label needs-human with why
 curl -sG "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide" --data-urlencode "repo=<repo>" \
   --data-urlencode "pr=<pr>"   # route.would_merge; the server reads the PR and what validate_patch resolved on its diff
 curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H "Content-Type: application/json" \
-  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -d '{"repo": "<repo>", "pr": <pr>}'   # only on would_merge; else say why it waits
+  -H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN") -H 'X-Audit-Agent: <your listed agent id>' \
+  -d '{"repo": "<repo>", "pr": <pr>}'   # only on would_merge; else say why it waits
 ```
 
 Tags come only from the server's tag route (MCP tag_repo, POST /audit/autonomy/tag) under a person's tag grant; never make one yourself. The route takes your work token, but who asks decides nothing: it tags only where a person's live grant covers the repo at that level and every condition holds. Ask it only when a person or your task asks for a tag, after tag_decide answers would_tag; a refusal is the answer. You never need to ask after a merge: the nightly step asks every night for every granted repo.

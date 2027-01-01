@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
-from auditor import github_schema
+from auditor import agents_config, github_schema
 from auditor import issues_audit as ia
 from auditor import pr_scanner, proc, standing_agents, suspension
 
@@ -329,7 +331,8 @@ def test_a_run_where_every_answer_fails_is_a_failed_run_and_three_stop_it(out: P
 
 def test_off_it_reads_nothing(out: Path, root: Path) -> None:
     hub = Hub([_issue(1)], [])
-    assert "is off" in _run(out, hub, root, _never, who=pr_scanner.Bot(ia.NAME, "issues", enabled=False)).stopped
+    off = pr_scanner.Bot(ia.NAME, "issues", enabled=False)
+    assert "is off (runtime.enabled in config/agents.yaml)" in _run(out, hub, root, _never, who=off).stopped
 
 
 def test_what_it_posts_holds_no_link_mention_or_security_detail() -> None:
@@ -342,24 +345,32 @@ def test_what_it_posts_holds_no_link_mention_or_security_detail() -> None:
 
 def test_the_shipped_settings_are_whole_and_bad_ones_are_refused(tmp_path: Path) -> None:
     assert ia.settings().min_merged_prs == 10 and pr_scanner.bot(ia.NAME).retry > timedelta(hours=12)
-    bad = tmp_path / "crew.yaml"
+    live = _live_agent()
+    bad = tmp_path / "agents.yaml"
     for entry in ({"model": "nobody-1"}, {"comment": "yes"}, {"min_merged_prs": -1}, {"recheck_days": 0}):
-        good = {"model": "claude-sonnet-5-5", "comment": True, "min_merged_prs": 10, "recheck_days": 7}
-        bad.write_text(json.dumps({"bots": {ia.NAME: {**good, **entry}}}))
-        with pytest.raises(ValueError, match=ia.NAME):
+        runtime = {**live["runtime"], **entry}
+        bad.write_text(yaml.safe_dump({"agents": {"issues-audit-bot": {**live, "runtime": runtime}}}))
+        with pytest.raises(ValueError, match="model must be|comment must be|min_merged_prs|recheck_days"):
             ia.settings(bad)
 
 
-def test_a_crew_config_that_is_not_this_bots_mapping_is_a_value_error(tmp_path: Path) -> None:
-    """settings() documents ValueError for a bad crew file. A missing bots section, a missing bot, or a level that
-    is not a mapping used to raise KeyError, TypeError or AttributeError instead."""
-    bad = tmp_path / "crew.yaml"
-    for text in ("", "[]", "42", "just a string", "other: 1", "bots: {}", "bots: []", "bots: null",
-                 "bots: {other: {model: x}}", f"bots:\n  {ia.NAME}:\n", f"bots:\n  {ia.NAME}: []\n",
-                 f"bots:\n  {ia.NAME}: just-text\n"):
+def _live_agent() -> dict:
+    return yaml.safe_load(agents_config.agents_config_file().read_text(encoding="utf-8"))["agents"]["issues-audit-bot"]
+
+
+def test_an_agents_file_without_this_bots_settings_is_a_value_error(tmp_path: Path) -> None:
+    """settings() documents ValueError for a bad file: no agents section, no such bot, or no runtime mapping."""
+    live = _live_agent()
+    bad = tmp_path / "agents.yaml"
+    for text in ("", "[]", "42", "just a string", "other: 1", "agents: {}", "agents: []", "agents: null",
+                 yaml.safe_dump({"agents": {"issues-audit-bot": {k: v for k, v in live.items() if k != "runtime"}}}),
+                 yaml.safe_dump({"agents": {"issues-audit-bot": {**live, "runtime": "just-text"}}}),
+                 yaml.safe_dump({"agents": {"other": {k: v for k, v in live.items() if k != "aliases"}}})):
         bad.write_text(text)
-        with pytest.raises(ValueError, match=ia.NAME):
+        with pytest.raises(ValueError):
             ia.settings(bad)
+    with pytest.raises(ValueError):
+        ia.settings(tmp_path / "missing.yaml")
 
 
 def test_a_gone_file_is_one_that_was_there(root: Path) -> None:
@@ -696,6 +707,23 @@ def test_structured_epic_detected_via_schema_and_child_refs_ignore_code_fences()
     assert not ia.is_epic_issue(_schema_issue(10, itype="bug", title="Fix widget"))
 
 
+def test_a_task_after_a_commented_out_fence_still_counts() -> None:
+    epic = _issue(7, title="Epic: Fleet", body="- [x] first\n<!--\n```\n-->\n- [ ] #12 second")
+    assert ia.child_issue_numbers(epic) == (12,)
+    assert "still open: #12" in ia.unfinished(epic)
+
+
+def test_a_pr_that_two_pages_repeat_counts_once() -> None:
+    first = [_pr(n, "x") for n in range(1, 101)]
+    pages = {1: first, 2: [first[-1], _pr(101, "x")]}
+
+    def call(method: str, path: str, body: Any = None) -> Any:
+        return pages[int(path.rpartition("page=")[2])]
+
+    got = ia.merged_prs(call, "o/r", datetime(2000, 1, 1, tzinfo=UTC))
+    assert sorted(p["number"] for p in got) == list(range(1, 102))
+
+
 def test_epic_with_open_child_sub_issues_is_never_closable_and_reports_progress(out: Path, root: Path) -> None:
     epic = _schema_issue(
         2259,
@@ -821,6 +849,19 @@ def test_gh_issue_state_lookup_caches_and_handles_offline_errors(monkeypatch: py
     assert "still open: #2326; unverified: #2327" in prog.summary
 
 
+def test_settings_rejects_invalid_stale_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = agents_config.load_agents_config()
+    entry = cfg.resolve(ia.NAME)
+    assert entry.runtime is not None
+    invalid_runtime = replace(entry.runtime, stale_days=0)
+    invalid_entry = replace(entry, runtime=invalid_runtime)
+    invalid_cfg = replace(cfg, agents={**cfg.agents, entry.id: invalid_entry})
+    monkeypatch.setattr(ia.agents_config, "load_agents_config", lambda _: invalid_cfg)
+
+    with pytest.raises(ValueError, match="stale_days"):
+        ia.settings(Path("agents.yaml"))
+
+
 def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
     out: Path, root: Path, tmp_path: Path
 ) -> None:
@@ -828,12 +869,17 @@ def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
     assert set(ia.CLOSURE_CATEGORIES) == {"complete", "deprecated", "partly_done", "stale", "active"}
     assert set(ia.CLOSABLE_CATEGORIES) == {"complete", "deprecated"}
 
-    custom_cfg = tmp_path / "crew.yaml"
-    base_entry = {"model": "claude-sonnet-5-5", "comment": False, "min_merged_prs": 0, "recheck_days": 7}
-    custom_cfg.write_text(json.dumps({"bots": {ia.NAME: {**base_entry, "stale_days": 14}}}), encoding="utf-8")
+    custom_cfg, live = tmp_path / "agents.yaml", _live_agent()
+
+    def write(stale_days: object) -> None:
+        runtime = {**live["runtime"], "stale_days": stale_days}
+        custom_cfg.write_text(yaml.safe_dump({"agents": {"issues-audit-bot": {**live, "runtime": runtime}}}),
+                              encoding="utf-8")
+
+    write(14)
     assert ia.settings(custom_cfg).stale_days == 14
     for bad_days in (0, -5, "30", True):
-        custom_cfg.write_text(json.dumps({"bots": {ia.NAME: {**base_entry, "stale_days": bad_days}}}), encoding="utf-8")
+        write(bad_days)
         with pytest.raises(ValueError, match="stale_days"):
             ia.settings(custom_cfg)
 
@@ -843,7 +889,7 @@ def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
         _issue(1, created_at=old_ts, updated_at=old_ts),  # fixed -> complete
         _issue(2, "Drop `pkg/old.py`.", created_at=old_ts, updated_at=old_ts),  # stale verdict -> deprecated
         _issue(3, created_at=old_ts, updated_at=old_ts),  # open & inactive >= 30d -> stale
-        _issue(4, created_at=old_ts, updated_at=recent_ts),  # open & updated 10d ago -> active
+        _issue(4, created_at=recent_ts, updated_at=recent_ts),  # open & created 10d ago -> active
         _issue(5, created_at=old_ts, updated_at=old_ts),  # open & PR merged 10d ago -> active
         _issue(6, "- [x] a", labels=("epic",), created_at=old_ts, updated_at=old_ts),  # epic -> never stale
         _issue(7, created_at=old_ts, updated_at=old_ts),  # partly -> partly_done
@@ -886,6 +932,16 @@ def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
         "99": _pr(99, "Fixes #999", "2026-12-19T00:00:00Z"),
     }
     assert ia.last_activity_at(issues[4], prs=pr_map) == datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+
+    # Issue updated_at (bumped by bot comments, labels, edits) must not mask staleness.
+    bot_bumped = {
+        "number": 99,
+        "created_at": "2026-10-01T00:00:00Z",
+        "updated_at": "2026-12-19T00:00:00Z",
+    }
+    bot_comments = [{"user": {"login": "github-actions[bot]", "type": "Bot"}, "created_at": "2026-12-19T00:00:00Z"}]
+    assert ia.last_activity_at(bot_bumped, comments=bot_comments) == datetime(2026, 10, 1, 0, 0, tzinfo=UTC)
+    assert ia.is_stale_activity(bot_bumped, now=NOW, stale_days=30, comments=bot_comments) is True
 
     # comment: false writes zero GitHub mutations; suggestions stay advisory in issues_audit.json.
     assert hub.wrote == []
@@ -967,3 +1023,111 @@ def test_deprecated_alias_and_explicit_run_overrides_for_lookup_and_labels(out: 
     assert len(rep.rows) == 1
     assert rep.rows[0]["suggested_labels"] == ["closable", "type:bug"]
     assert hub.wrote == []
+
+
+def test_budget_deferred_issues_do_not_advance_last_run_at_skip_merge_gate_and_keep_retry(
+    out: Path, root: Path,
+) -> None:
+    hub = Hub([_issue(1)], [])
+    state_file = out / "pack_loop" / ia.STATE
+
+    # First run with zero room (pure budget miss): later is non-empty, rows is empty, last_run_at stays "".
+    zero_cfg = ia.Settings(CFG.model, True, 10, CFG.recheck, 0.0)
+    miss = _run(out, hub, root, _never, cfg=zero_cfg, now=NOW)
+    assert miss.rows == [] and miss.later == [1]
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == "" and saved["deferred"] == [1]
+
+    # Retry interval still holds so a budget miss cannot hot-loop.
+    soon = _run(out, hub, root, _never, cfg=CFG, now=NOW + timedelta(hours=1))
+    assert "less than" in soon.stopped
+
+    # After retry interval, issue #1 finishes and stamps last_run_at.
+    day1 = NOW + timedelta(days=1)
+    done1 = _run(out, hub, root, Model(), cfg=CFG, now=day1)
+    assert [r["number"] for r in done1.rows] == [1] and done1.later == []
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day1.isoformat(timespec="seconds") and saved["deferred"] == []
+
+    # Two new due issues arrive; a requested pass with tight run_usd reads #2 and defers #3, #4 (with < 10 merged PRs).
+    hub.issues[2] = _issue(2)
+    hub.issues[3] = _issue(3)
+    hub.issues[4] = _issue(4)
+    one = ia.price(CFG.model, ia.build(_issue(2), [], [], ia.Dev(root)).prompt)
+    tight_cfg = ia.Settings(CFG.model, True, 10, CFG.recheck, one * 1.5)
+    model = Model()
+    model.usd = one
+    day2 = NOW + timedelta(days=2)
+    pr_scanner.request(out, ia.NAME, "smk")
+    partial = _run(out, hub, root, model, cfg=tight_cfg, now=day2)
+    assert [r["number"] for r in partial.rows] == [2] and partial.later == [3, 4]
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day1.isoformat(timespec="seconds")
+    assert saved["deferred"] == [3, 4]
+
+    # Within WHO.retry it still throttles; past WHO.retry it skips min_merged_prs (0 < 10) because deferred is non-empty.
+    assert "less than" in _run(out, hub, root, _never, cfg=CFG, now=day2 + timedelta(hours=2)).stopped
+
+    # Mid-queue BudgetExceeded break also keeps last_run_at unadvanced and retains remaining deferred IDs.
+    day3 = NOW + timedelta(days=3)
+
+    def exceed_on_4(prompt: str) -> tuple[dict[str, Any], float]:
+        if "## Issue #4," in prompt:
+            raise ia.spend_ledger.BudgetExceeded("lane cap reached")
+        return model(prompt)
+
+    broke_rep = _run(out, hub, root, exceed_on_4, cfg=CFG, now=day3)
+    assert [r["number"] for r in broke_rep.rows] == [3] and broke_rep.later == [4]
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day1.isoformat(timespec="seconds")
+    assert saved["deferred"] == [4]
+
+    # Next pass after WHO.retry finishes #4, clears deferred, advances last_run_at, and re-enables min_merged_prs.
+    day4 = NOW + timedelta(days=4)
+    finish = _run(out, hub, root, model, cfg=CFG, now=day4)
+    assert [r["number"] for r in finish.rows] == [4] and finish.later == []
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day4.isoformat(timespec="seconds") and saved["deferred"] == []
+    assert "0 PR(s) merged" in _run(out, hub, root, _never, cfg=CFG, now=NOW + timedelta(days=5)).stopped
+
+
+def test_publish_failure_break_does_not_stamp_cycle_finished_and_retries_past_merge_gate(
+    out: Path, root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hub = Hub([_issue(n) for n in range(1, 7)], [_pr(50, " ".join(f"#{n}" for n in range(2, 7)), "2026-12-10T00:00:00Z")])
+    hub.repo_labels = ["closable"]
+    state_file = out / "pack_loop" / ia.STATE
+
+    # Establish an initial last_run_at with 0 merged PRs since NOW.
+    _run(out, hub, root, Model(), cfg=CFG, now=NOW)
+    for n in range(1, 7):
+        hub.issues[n]["body"] += " Updated."
+
+    real = hub.call
+
+    def read_only(method: str, path: str, body: Any = None) -> Any:
+        if method != "GET":
+            raise OSError("503")
+        return real(method, path, body)
+
+    monkeypatch.setattr(hub, "call", read_only)
+    day1 = NOW + timedelta(days=1)
+    pr_scanner.request(out, ia.NAME, "smk")
+    model = Model(**{f"n{n}": ("fixed", ["#50"]) for n in range(2, 7)})  # #1 is open (produces row), #2..#4 fail post & break
+    failed = _run(out, hub, root, model, cfg=CFG, now=day1)
+    assert "nothing could be posted" in failed.failed and len(failed.rows) == 4
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == NOW.isoformat(timespec="seconds")
+    assert saved["deferred"] == [2, 3, 4]
+
+    # Retry interval still holds; once past WHO.retry and GitHub writes succeed, it skips min_merged_prs and finishes #2..#6.
+    monkeypatch.setattr(hub, "call", real)
+    assert "less than" in _run(out, hub, root, _never, cfg=CFG, now=day1 + timedelta(hours=1)).stopped
+    day2 = NOW + timedelta(days=2)
+    recovered = _run(out, hub, root, Model(**{f"n{n}": ("fixed", ["#50"]) for n in range(2, 7)}), cfg=CFG, now=day2)
+    assert recovered.failed == "" and {r["number"] for r in recovered.rows} == {2, 3, 4, 5, 6}
+    for n in range(2, 7):
+        assert hub.labels(n) == {"closable"}
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day2.isoformat(timespec="seconds") and saved["deferred"] == []
+

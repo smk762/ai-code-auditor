@@ -157,11 +157,13 @@ def test_a_path_scope_reads_the_path_inside_the_repo_and_never_drops_what_it_can
     custom = tmp_path / "exclude.yaml"
     custom.write_text(yaml.safe_dump({"rules": [], "rule_paths": [
         {"id": "a.b.c", "globs": ["tests/*", "*.test.*"], "reason": "its hits in tests are the test's own data"},
+        {"id": "two.reasons", "globs": ["docs/*"], "reason": "its hits in docs are examples"},
+        {"id": "two.reasons", "globs": ["demo/*", "docs/*"], "reason": "its hits in the demo are recorded output"},
         {"id": "no.globs.rule", "globs": [], "reason": "an entry without a glob scopes nothing"},
         {"id": "null.glob.rule", "globs": [None, " "], "reason": "a null or blank glob scopes nothing"}]}),
         encoding="utf-8")
     monkeypatch.setattr(static_tools, "SEMGREP_EXCLUDE_FILE", custom)
-    assert static_tools.semgrep_rule_paths() == {"a.b.c": ("tests/*", "*.test.*")}
+    assert static_tools.semgrep_rule_paths() == {"a.b.c": ("tests/*", "*.test.*"), "two.reasons": ("docs/*", "demo/*")}
     # a checkout that sits under a `tests` directory, or whose name looks like a test file, scopes nothing
     root = tmp_path / "tests" / "checkout.test.d" / "demo"
     (root / "src").mkdir(parents=True)
@@ -186,7 +188,7 @@ def test_a_path_scope_reads_the_path_inside_the_repo_and_never_drops_what_it_can
     monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "none")
     assert static_tools.semgrep_rule_paths() == {} and len(scan(True)) == len(hits)
     monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "p.q.r")
-    assert static_tools.semgrep_rule_paths() == {"a.b.c": ("tests/*", "*.test.*")}
+    assert static_tools.semgrep_rule_paths() == {"a.b.c": ("tests/*", "*.test.*"), "two.reasons": ("docs/*", "demo/*")}
     assert static_tools.semgrep_rule_paths(tmp_path / "gone.yaml") == {}
 
 
@@ -244,8 +246,8 @@ def test_a_bare_string_entry_is_the_rule_or_glob_it_names(monkeypatch: pytest.Mo
     assert static_tools.semgrep_excludes() == (["a.b.c", "d.e.f"], ["suite-rules/fixtures"])
     cmd = static_tools.semgrep_command("semgrep", ["/repo"])
     assert "--exclude-rule=a.b.c" in cmd and "--exclude-rule=d.e.f" in cmd and "--exclude=suite-rules/fixtures" in cmd
-    assert static_tools.semgrep_exclude_reasons() == {"a.b.c": "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES",
-                                                     "d.e.f": "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES"}
+    assert static_tools.semgrep_exclude_reasons() == {"a.b.c": "excluded by semgrep exclude config (no reason given)",
+                                                     "d.e.f": "excluded by semgrep exclude config (no reason given)"}
     monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "x.y.z")
     assert static_tools.semgrep_excludes() == (["x.y.z"], ["suite-rules/fixtures"])
 
@@ -270,6 +272,21 @@ def test_an_entry_that_names_no_id_or_glob_is_dropped_with_a_warning(monkeypatch
 def test_a_missing_exclude_file_excludes_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
     assert static_tools.semgrep_excludes(tmp_path / "gone.yaml") == ([], [])
+
+
+def test_unreadable_exclude_config_has_a_distinct_reason(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    config = tmp_path / "exclude.yaml"
+    config.write_text("rules: [a.b.c,", encoding="utf-8")
+    # semgrep_exclude_reasons calls semgrep_excludes first. Feed that call a readable
+    # config, then let the function under test parse the malformed file itself.
+    reads = iter(("rules:\n  - a.b.c\n", "rules: [a.b.c,"))
+    original_read_text = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda path, **kwargs: next(reads) if path == config
+                        else original_read_text(path, **kwargs))
+    assert static_tools.semgrep_exclude_reasons(config) == {
+        "a.b.c": "excluded by semgrep exclude config (config unreadable)"
+    }
 
 
 def test_a_test_reaching_the_registry_fails_fast_instead_of_stalling(tmp_path: Path, monkeypatch) -> None:

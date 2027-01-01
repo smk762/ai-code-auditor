@@ -76,6 +76,7 @@ from auditor.chunker import extract_code_units
 from auditor.config import ModelProviderConfig, load_ecosystem_config
 from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
+from auditor.fsutil import atomic_write_text
 from auditor.llm_client import PROMPTS, LLMClient, _parse_findings_json
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 from auditor.repo_scanner import scan_repo
@@ -202,20 +203,23 @@ Judge on the code and context alone. Do not reward length or confident wording."
 
 
 def match_prompt(context: str, known: prompt_retention.Known, labelled: list[dict]) -> str:
-    lines = [
+    """The matcher's prompt. The code, and the issue and findings written about it, are fenced as data, as in
+    :func:`judge_prompt`."""
+    from auditor import untrusted
+
+    findings = "\n".join(f"[{f['id']}] severity={f['severity']} line={f['line']}\n"
+                         f"title: {f['title']}\ndescription: {f['description']}\n" for f in labelled)
+    return "\n".join([
         MATCH_INSTRUCTIONS,
+        "",
+        untrusted.NOTE,
         "\n=== CONTEXT AND CODE THE REVIEWERS SAW ===\n",
-        context,
+        untrusted.block(context),
         "\n=== KNOWN ISSUE ===\n",
-        f"title: {known.title}\ndescription: {known.description}\n",
-        "=== FINDINGS (anonymised, shuffled) ===\n",
-    ]
-    if not labelled:
-        lines.append("(no reviewer reported any finding)")
-    for f in labelled:
-        lines.append(f"[{f['id']}] severity={f['severity']} line={f['line']}\n"
-                     f"title: {f['title']}\ndescription: {f['description']}\n")
-    return "\n".join(lines)
+        untrusted.block(f"title: {known.title}\ndescription: {known.description}"),
+        "\n=== FINDINGS (anonymised, shuffled) ===\n",
+        untrusted.block(findings or "(no reviewer reported any finding)"),
+    ])
 
 
 LEDGER_LANE = "eval"
@@ -297,11 +301,14 @@ def open_run(runs_dir: Path, prefix: str, resume: str, run_args: dict[str, Any])
 
 def write_sample(path: Path, text: str) -> None:
     """Write a run's sample file. Resuming, a sample that differs from the first run's is refused: its prompts
-    would be new requests, paid for again."""
-    if RESUMING and path.exists() and path.read_text(encoding="utf-8") != text:
-        raise ResumeRefused(f"{path.name} differs from the first run's (the code or the packs changed since): "
-                            "resuming would pay for the eval again; start a new run instead")
-    path.write_text(text, encoding="utf-8")
+    would be new requests, paid for again. One that is the same is left alone: a rewrite cut short (a full disk)
+    would refuse every later resume of a run that is already paid for."""
+    if RESUMING and path.exists():
+        if path.read_text(encoding="utf-8") != text:
+            raise ResumeRefused(f"{path.name} differs from the first run's (the code or the packs changed since): "
+                                "resuming would pay for the eval again; start a new run instead")
+        return
+    atomic_write_text(path, text)
 
 
 def eval_mode(sync: bool = False) -> str:
@@ -427,19 +434,27 @@ def call(client: anthropic.Anthropic, arm: Arm, content: str, max_tokens: int, s
     recorded in the spend ledger's ``eval`` lane, so evals count toward the total cap and show up beside the other
     spend."""
     from auditor.spend_ledger import BudgetExceeded, get_ledger
+    from wiki.batch import estimate_usd
 
     ledger = get_ledger()
     try:
         ledger.check(LEDGER_LANE, arm.model)
     except BudgetExceeded as exc:
         return {"error": f"BudgetExceeded: {exc}", "latency_s": 0.0, "cost": 0.0}
+    params = request_params(arm, content, max_tokens, schema)
     t0 = time.time()
     try:
-        msg = client.messages.create(**request_params(arm, content, max_tokens, schema))
-    except anthropic.APIError as exc:
-        return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
-    text = "".join(b.text for b in msg.content if b.type == "text")
-    cost = ledger.record_usage(LEDGER_LANE, arm.model, msg.usage, note=f"{RUN_NOTE} {arm.name}")
+        # reserved under the ledger lock before the request goes out, so calls in flight together can't each pass
+        # the same headroom; the hold is released once the real cost is recorded (or the call failed)
+        with ledger.hold(LEDGER_LANE, estimate_usd(params, max_tokens, batch=False), model=arm.model):
+            try:
+                msg = client.messages.create(**params)
+            except anthropic.APIError as exc:
+                return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
+            text = "".join(b.text for b in msg.content if b.type == "text")
+            cost = ledger.record_usage(LEDGER_LANE, arm.model, msg.usage, note=f"{RUN_NOTE} {arm.name}")
+    except BudgetExceeded as exc:
+        return {"error": f"BudgetExceeded: {exc}", "latency_s": 0.0, "cost": 0.0}
     return {
         "text": text,
         "stop_reason": msg.stop_reason,
@@ -587,6 +602,7 @@ def call_with_mirror(client: anthropic.Anthropic, arm: Arm, content: str, reader
     :func:`call` is; the last turn offers no tools, so the answer comes within *max_turns*."""
     from auditor.spend_ledger import BudgetExceeded, get_ledger
     from conductor.hunter_tools import ToolError
+    from wiki.batch import estimate_usd
 
     ledger = get_ledger()
     tools = judge_tools(getattr(reader, "sibling_names", ()))
@@ -599,17 +615,26 @@ def call_with_mirror(client: anthropic.Anthropic, arm: Arm, content: str, reader
             ledger.check(LEDGER_LANE, arm.model)
         except BudgetExceeded as exc:
             return {**total, "error": f"BudgetExceeded: {exc}", "latency_s": round(time.time() - t0, 2)}
+        params = {
+            "model": arm.model, "max_tokens": max_tokens, "tools": tools,
+            "messages": secret_screen.screen_request(messages, where=RUN_NOTE),  # the repo text it read, screened
+            "tool_choice": {"type": "auto" if turn < max_turns else "none"},
+            "output_config": {"effort": arm.effort, "format": {"type": "json_schema", "schema": schema}},
+            "cache_control": {"type": "ephemeral"},
+        }
         try:
-            msg = client.messages.create(
-                model=arm.model, max_tokens=max_tokens, tools=tools,
-                messages=secret_screen.screen_request(messages, where=RUN_NOTE),  # the repo text it read, screened
-                tool_choice={"type": "auto" if turn < max_turns else "none"},
-                output_config={"effort": arm.effort, "format": {"type": "json_schema", "schema": schema}},
-                cache_control={"type": "ephemeral"},
-            )
-        except anthropic.APIError as exc:
-            return {**total, "error": f"{type(exc).__name__}: {exc}", "latency_s": round(time.time() - t0, 2)}
-        total["cost"] += ledger.record_usage(LEDGER_LANE, arm.model, msg.usage, note=f"{RUN_NOTE} {arm.name}")
+            # the turn is reserved under the ledger lock before it is sent (as ``call`` does), so judges in flight
+            # together can't each pass the same headroom; the hold is released once the real cost is recorded
+            with ledger.hold(LEDGER_LANE, estimate_usd(params, max_tokens, batch=False), model=arm.model):
+                try:
+                    msg = client.messages.create(**params)
+                except anthropic.APIError as exc:
+                    return {**total, "error": f"{type(exc).__name__}: {exc}",
+                            "latency_s": round(time.time() - t0, 2)}
+                total["cost"] += ledger.record_usage(LEDGER_LANE, arm.model, msg.usage,
+                                                     note=f"{RUN_NOTE} {arm.name}")
+        except BudgetExceeded as exc:
+            return {**total, "error": f"BudgetExceeded: {exc}", "latency_s": round(time.time() - t0, 2)}
         total["input_tokens"] += msg.usage.input_tokens + (getattr(msg.usage, "cache_read_input_tokens", 0) or 0)
         total["output_tokens"] += msg.usage.output_tokens
         total["turns"] = turn
@@ -886,41 +911,51 @@ def sample_retention(n: int, seed: int, packs_dir: Path) -> list[tuple[prompt_re
     return out
 
 
+RetKey = tuple[str, str, str]  # (pack, base_sha, unit.id)
+
+
+def retention_key(known: prompt_retention.Known, unit: CodeUnit) -> RetKey:
+    return (known.pack, known.base_sha, unit.id)
+
+
 def run_retention(client: Any, compare: tuple[str, str], by_name: dict[str, Arm],
-                  items: list[tuple[prompt_retention.Known, CodeUnit]], arm_prompts: dict[tuple[str, str], str],
-                  context: dict[str, str], out: Path, concurrency: int) -> tuple[list[dict[str, Any]], float, int]:
+                  items: list[tuple[prompt_retention.Known, CodeUnit]], arm_prompts: dict[tuple[str, RetKey], str],
+                  context: dict[RetKey, str], out: Path, concurrency: int) -> tuple[list[dict[str, Any]], float, int]:
     """Both compared arms review each retention unit, one match call per unit says which findings describe its
     known issue, and the units where exactly one arm found it are reviewed and matched once more. Returns the
     rows, the spend and the number of units rerun."""
-    units = {u.id: u for _, u in items}
-    known = {u.id: k for k, u in items}
-    reviews: dict[tuple[int, str, str], dict] = {}  # (run, arm, unit)
-    matches: dict[tuple[int, str], dict] = {}  # (run, unit)
+    units = {retention_key(k, u): u for k, u in items}
+    known = {retention_key(k, u): k for k, u in items}
+    reviews: dict[tuple[int, str, RetKey], dict] = {}  # (run, arm, key)
+    matches: dict[tuple[int, RetKey], dict] = {}  # (run, key)
 
-    def review(run: int, todo: list[str]) -> None:
-        pairs = [(n, uid) for n in compare for uid in todo]
-        got = call_many(client, f"ret{run}-review", [Job(f"{n}::{uid}", by_name[n],
-                                                         arm_prompts[(by_name[n].prompt, uid)], 8192)
-                                                     for n, uid in pairs], concurrency)
-        for n, uid in pairs:
-            r = got[f"{n}::{uid}"]
-            parsed = _parse_findings_json(r.get("text", ""), units[uid]) if "text" in r else None
+    def job_id(rkey: RetKey) -> str:
+        return "::".join(rkey)
+
+    def review(run: int, todo: list[RetKey]) -> None:
+        pairs = [(n, rkey) for n in compare for rkey in todo]
+        got = call_many(client, f"ret{run}-review", [Job(f"{n}::{job_id(rkey)}", by_name[n],
+                                                         arm_prompts[(by_name[n].prompt, rkey)], 8192)
+                                                     for n, rkey in pairs], concurrency)
+        for n, rkey in pairs:
+            r = got[f"{n}::{job_id(rkey)}"]
+            parsed = _parse_findings_json(r.get("text", ""), units[rkey]) if "text" in r else None
             r["parse_ok"] = parsed is not None
             r["findings"] = [asdict(f) for f in (parsed or [])]
-            reviews[(run, n, uid)] = r
+            reviews[(run, n, rkey)] = r
 
-    def match(run: int, todo: list[str]) -> None:
-        shown: dict[str, list[dict]] = {}
+    def match(run: int, todo: list[RetKey]) -> None:
+        shown: dict[RetKey, list[dict]] = {}
         jobs = []
-        for uid in todo:
-            pooled = [{**f, "arm": n} for n in compare for f in reviews[(run, n, uid)].get("findings", [])]
-            random.Random(f"{uid}:{run}").shuffle(pooled)
-            shown[uid] = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
-            jobs.append(Job(uid, MATCHER, match_prompt(context[uid], known[uid], shown[uid]), 4000,
+        for rkey in todo:
+            pooled = [{**f, "arm": n} for n in compare for f in reviews[(run, n, rkey)].get("findings", [])]
+            random.Random(f"{job_id(rkey)}:{run}").shuffle(pooled)
+            shown[rkey] = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
+            jobs.append(Job(job_id(rkey), MATCHER, match_prompt(context[rkey], known[rkey], shown[rkey]), 4000,
                             schema=MATCH_SCHEMA, out_tokens=MATCH_OUT_TOKENS))
         got = call_many(client, f"ret{run}-match", jobs, concurrency)
-        for uid in todo:
-            r, labelled = got[uid], shown[uid]
+        for rkey in todo:
+            r, labelled = got[job_id(rkey)], shown[rkey]
             try:
                 r["judgement"] = json.loads(r.get("text", ""))
             except json.JSONDecodeError:
@@ -928,40 +963,41 @@ def run_retention(client: Any, compare: tuple[str, str], by_name: dict[str, Arm]
             r["labels"] = {f["id"]: f["arm"] for f in labelled}
             r["shown"] = [{k: f.get(k) for k in ("id", "arm", "severity", "line", "type", "title", "description")}
                           for f in labelled]
-            matches[(run, uid)] = r
+            matches[(run, rkey)] = r
 
     def rows() -> list[dict[str, Any]]:
-        def scored(uid: str) -> list[tuple[dict[str, Any] | None, dict[str, str]]]:
+        def scored(rkey: RetKey) -> list[tuple[dict[str, Any] | None, dict[str, str]]]:
             out = []
             for run in (1, 2):
-                if (run, uid) not in matches:
+                if (run, rkey) not in matches:
                     continue
                 # a failed or unparseable review is not "the arm missed the known issue"
-                if any(not reviews[(run, n, uid)].get("parse_ok") for n in compare):
+                if any(not reviews[(run, n, rkey)].get("parse_ok") for n in compare):
                     continue
-                out.append((matches[(run, uid)].get("judgement"), matches[(run, uid)]["labels"]))
+                out.append((matches[(run, rkey)].get("judgement"), matches[(run, rkey)]["labels"]))
             return out
 
         return [prompt_gate.retention_row(
-            uid, {"pack": known[uid].pack, "repo": known[uid].repo, "severity": known[uid].severity},
-            scored(uid), list(compare)) for uid in sorted(units)]
+            units[rkey].id, {"pack": known[rkey].pack, "repo": known[rkey].repo, "severity": known[rkey].severity},
+            scored(rkey), list(compare)) for rkey in sorted(units)]
 
-    redo: list[str] = []
+    redo: list[RetKey] = []
     for run in (1, 2):
         todo = sorted(units) if run == 1 else redo
         review(run, todo)
         match(run, todo)
         if run == 1:
-            redo = prompt_gate.disagreements(rows(), *compare)
+            redo = [rkey for rkey, row in zip(sorted(units), rows(), strict=True)
+                    if prompt_gate.disagreements([row], *compare)]
     with (out / "raw_retention.jsonl").open("w") as fh:
-        for (run, name, uid), r in sorted(reviews.items()):
+        for (run, name, rkey), r in sorted(reviews.items()):
             # the identifying fields come last: a payload key of the same name must not replace them
             fh.write(json.dumps({**{k: v for k, v in r.items() if k != "text"},
-                                 "run": run, "arm": name, "unit": uid, "pack": known[uid].pack}) + "\n")
+                                 "run": run, "arm": name, "unit": units[rkey].id, "pack": known[rkey].pack}) + "\n")
     with (out / "matches_retention.jsonl").open("w") as fh:
-        for (run, uid), r in sorted(matches.items()):
+        for (run, rkey), r in sorted(matches.items()):
             fh.write(json.dumps({**{k: v for k, v in r.items() if k != "text"},
-                                 "run": run, "unit": uid, "pack": known[uid].pack}) + "\n")
+                                 "run": run, "unit": units[rkey].id, "pack": known[rkey].pack}) + "\n")
     cost = sum(r.get("cost", 0.0) for r in reviews.values()) + sum(r.get("cost", 0.0) for r in matches.values())
     return rows(), cost, len(redo)
 
@@ -1131,15 +1167,16 @@ def _main() -> int:
         prompts[unit.id] = (llm.build_prompt(unit, repo_path=root, instructions="") if neutral
                             else arm_prompts[(versions[0], unit.id)])
     # the retention set's prompts apart: its unit is cut at an older commit, and may share an id with a sampled one
-    ret_prompts: dict[tuple[str, str], str] = {}
-    ret_context: dict[str, str] = {}  # what the matcher sees: code and context, no arm's instructions
+    ret_prompts: dict[tuple[str, RetKey], str] = {}
+    ret_context: dict[RetKey, str] = {}  # what the matcher sees: code and context, no arm's instructions
     for known, unit, root, briefing in retained:
+        rkey = retention_key(known, unit)
         llm = LLMClient(provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""),
                         repo_briefing=briefing)
         for v in versions:
-            ret_prompts[(v, unit.id)] = llm.build_prompt(unit, repo_path=root,
-                                                         instructions=PROMPTS[v] if v else None)
-        ret_context[unit.id] = llm.build_prompt(unit, repo_path=root, instructions="")
+            ret_prompts[(v, rkey)] = llm.build_prompt(unit, repo_path=root,
+                                                      instructions=PROMPTS[v] if v else None)
+        ret_context[rkey] = llm.build_prompt(unit, repo_path=root, instructions="")
     write_sample(out / "sample.json",
                  json.dumps([{**asdict(u), "raw_text": None} for u, _, _ in sample], indent=1, default=str))
     if retained:
@@ -1172,7 +1209,7 @@ def _main() -> int:
               f"arms: {[a.name for a in arms]}; rough cost estimate ${est:.2f}")
     if retained and compare:
         share = 1 + RERUN_SHARE  # every unit once, the disagreeing ones again
-        ret_arms = sum((sum(len(ret_prompts[(by_name[n].prompt, u.id)]) for _, u, _, _ in retained) / 3.5
+        ret_arms = sum((sum(len(ret_prompts[(by_name[n].prompt, retention_key(k, u))]) for k, u, _, _ in retained) / 3.5
                         * PRICES[by_name[n].model][0] + len(retained) * 1500 * PRICES[by_name[n].model][1]) / 1e6
                        for n in compare) * share * rate
         # the matcher reads the code and context plus both arms' findings (~1500 output tokens' worth of text)

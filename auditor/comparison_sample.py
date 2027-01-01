@@ -238,7 +238,7 @@ def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
         a["n_at_most"] = a["sample"] - sum(a["never"].values())  # the arm's honest n: what can still be worked
     return {"comparison": name, "sample": c.sample, "started": started, "arms": arms,
             "runnable": [pid for a in arms.values() for pid in a["runnable"]],
-            "complete": all(a["left"] == 0 or a["stopped"] for a in arms.values())}
+            "complete": all(a["left"] == sum(a["never"].values()) or a["stopped"] for a in arms.values())}
 
 
 def risk_severities(tier: str) -> tuple[str, ...]:

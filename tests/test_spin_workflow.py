@@ -1,9 +1,9 @@
 """Tests for the Spin structural workflow: cycle-cut proposal generator and private_import pack emitter (#2327)."""
 from __future__ import annotations
 
+import cProfile
 import json
 import os
-import time
 from pathlib import Path
 from typing import Any
 
@@ -356,6 +356,115 @@ def test_llm_refiner_valid_accept_and_invalid_fallback(env: Path) -> None:
     assert stored[cid]["remove"] == [{"from": "app/b.py", "to": "app/a.py"}]
 
 
+def test_llm_refiner_unwraps_fenced_json_with_surrounding_prose(env: Path) -> None:
+    _write_report(env, {"mono": structure.scan_sources(ASYMMETRIC_CYCLE)})
+    model_name = next(iter(model_registry.REGISTRY.prices))
+
+    def prefaced_llm(_prompt: str) -> str:
+        return (
+            "Here is the refined spec:\n"
+            "```json\n"
+            + json.dumps({
+                "verdict": "fix",
+                "confidence": "high",
+                "note": "Move LIMIT into app/constants.py so app/b.py no longer imports app/a.py.",
+                "why": "Single constant back-edge cleanly extracts to a leaf constants module.",
+                "remove": [{"from": "app/b.py", "to": "app/a.py"}],
+                "add": [
+                    {"from": "app/a.py", "to": "app/constants.py"},
+                    {"from": "app/b.py", "to": "app/constants.py"},
+                ],
+            })
+            + "\n```\nHope that helps."
+        )
+
+    ok = spin_workflow.generate_cycle_proposals(env, model=model_name, llm_complete=prefaced_llm)
+    assert ok["generated"] == 1 and ok["llm_refined"] == 1 and ok["llm_fallbacks"] == 0
+    assert ok["proposals"][0]["llm_refined"] is True
+
+
+class _ProviderOutage(Exception):
+    """Stand-in for a provider SDK error that is not OSError or a refinement ValueError."""
+
+
+def test_transient_llm_failure_falls_back_and_keeps_proposals(env: Path) -> None:
+    """A backend error must not abort the batch or drop proposals already refined."""
+    scan_a = structure.scan_sources(ASYMMETRIC_CYCLE)
+    scan_b = structure.scan_sources(SYMMETRIC_CYCLE)
+    _write_report(env, {"repo_a": scan_a, "repo_b": scan_b})
+    cid_a = structure_packs.cycle_id("repo_a", scan_a["cycles"][0]["members"])
+    cid_b = structure_packs.cycle_id("repo_b", scan_b["cycles"][0]["members"])
+    model_name = next(iter(model_registry.REGISTRY.prices))
+    calls = {"n": 0}
+
+    def flaky_llm(_prompt: str) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return json.dumps({
+                "verdict": "fix",
+                "confidence": "high",
+                "note": "Move LIMIT into app/constants.py so app/b.py no longer imports app/a.py.",
+                "why": "Single constant back-edge cleanly extracts to a leaf constants module.",
+                "remove": [{"from": "app/b.py", "to": "app/a.py"}],
+                "add": [
+                    {"from": "app/a.py", "to": "app/constants.py"},
+                    {"from": "app/b.py", "to": "app/constants.py"},
+                ],
+            })
+        raise OSError("connection timed out")
+
+    summary = spin_workflow.run_spin_workflow(env, model=model_name, llm_complete=flaky_llm)
+    cycles = summary["cycles"]
+    assert cycles["generated"] == 2
+    assert cycles["llm_refined"] == 1
+    assert cycles["llm_fallbacks"] == 1
+    assert cycles["persisted"] is True
+    by_id = {item["id"]: item for item in cycles["proposals"]}
+    assert by_id[cid_a]["llm_refined"] is True
+    assert by_id[cid_b]["llm_refined"] is False
+    stored = load_decisions(structure_proposals.proposals_path(), "proposals")
+    assert "app/constants.py" in stored[cid_a]["note"]
+    deterministic_b = spin_workflow.solve_cycle_cut(
+        scan_b["cycles"][0]["edges"], members=scan_b["cycles"][0]["members"],
+    )
+    assert deterministic_b is not None
+    assert stored[cid_b]["remove"] == deterministic_b["remove"]
+
+    def provider_down(_prompt: str) -> str:
+        raise _ProviderOutage("provider 503")
+
+    again = spin_workflow.run_spin_workflow(env, force=True, model=model_name, llm_complete=provider_down)
+    assert again["cycles"]["generated"] == 2
+    assert again["cycles"]["llm_refined"] == 0
+    assert again["cycles"]["llm_fallbacks"] == 2
+    assert again["cycles"]["persisted"] is True
+    stored_again = load_decisions(structure_proposals.proposals_path(), "proposals")
+    assert cid_a in stored_again and cid_b in stored_again
+
+
+def test_later_candidate_error_still_persists_generated_proposals(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error outside the refiner must not discard proposals already sitting in memory."""
+    scan_a = structure.scan_sources(ASYMMETRIC_CYCLE)
+    scan_b = structure.scan_sources(SYMMETRIC_CYCLE)
+    _write_report(env, {"repo_a": scan_a, "repo_b": scan_b})
+    cid_a = structure_packs.cycle_id("repo_a", scan_a["cycles"][0]["members"])
+    real = spin_workflow.solve_cycle_cut
+    calls = {"n": 0}
+
+    def fail_second(*args: Any, **kwargs: Any):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise RuntimeError("later candidate failed")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(spin_workflow, "solve_cycle_cut", fail_second)
+    with pytest.raises(RuntimeError, match="later candidate failed"):
+        spin_workflow.run_spin_workflow(env)
+    stored = load_decisions(structure_proposals.proposals_path(), "proposals")
+    assert cid_a in stored
+    assert stored[cid_a]["remove"]
+
+
 # ── private_import Structural Pack Emitter & Evidence Integration ────────────
 
 
@@ -497,23 +606,41 @@ def test_run_spin_workflow_end_to_end_cycles_and_private_imports(env: Path) -> N
     assert (agent_pack.load_pack(env, pid) or {})["status"] == "obsolete"
 
 
-def test_solve_dense_k20_scc_bounded_time_and_valid_cut() -> None:
+def test_solve_dense_k20_scc_bounded_work_and_valid_cut() -> None:
+    """The bound is on function calls, not seconds: a busy CI runner took 0.8 s over a 0.5 s limit and turned dev red.
+    The edge-by-edge search walks the graph at least once per edge."""
     nodes = [f"dense/m{i:02d}.py" for i in range(20)]
     edges = [
         {"from": a, "to": b, "names": [f"sym_{i}"], "lazy": False, "implicit": False, "sites": [f"{a}:1"]}
         for i, (a, b) in enumerate((u, v) for u in nodes for v in nodes if u != v)
     ]
-    t0 = time.monotonic()
-    proposal = spin_workflow.solve_cycle_cut(edges, members=nodes)
-    elapsed = time.monotonic() - t0
+    def solve(given: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, int]:
+        profile = cProfile.Profile()
+        got = profile.runcall(spin_workflow.solve_cycle_cut, given, members=nodes)
+        return got, sum(entry.callcount for entry in profile.getstats())
+
+    proposal, calls = solve(edges)
+    _, searched = solve(edges[1:])  # one edge short of complete: the search the closed form avoids
     assert proposal is not None
-    assert elapsed < 0.5, f"K20 solve took {elapsed:.3f}s (expected < 0.5s)"
+    assert calls * 10 < searched, f"K20 solve made {calls} calls, the edge-by-edge search {searched}"
     assert proposal["cut_size"] == 190  # minimum feedback arc set of K_20 is C(20, 2) = 190
     checked = structure_proposals.check(proposal, edges, structure_packs.NOTE_MIN)
     have = _edge_pairs(edges)
     rem = _edge_pairs(checked["remove"])
     add = _edge_pairs(checked["add"])
     assert structure.breaks_every_circle((have - rem) | add) is True
+
+
+def test_a_rationale_too_long_for_the_limit_ends_with_an_ellipsis() -> None:
+    # 190 cut edges make a rationale far past NOTE_MAX; cut short, it must say so, as the note does.
+    nodes = [f"dense/m{i:02d}.py" for i in range(20)]
+    edges = [
+        {"from": a, "to": b, "names": [f"sym_{i}"], "lazy": False, "implicit": False, "sites": [f"{a}:1"]}
+        for i, (a, b) in enumerate((u, v) for u in nodes for v in nodes if u != v)
+    ]
+    proposal = spin_workflow.solve_cycle_cut(edges, members=nodes)
+    assert proposal is not None and proposal["cut_size"] == 190
+    assert len(proposal["why"]) == structure_proposals.NOTE_MAX and proposal["why"].endswith("...")
 
 
 def test_sync_private_import_dry_run_acquires_no_lock_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

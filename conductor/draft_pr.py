@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -11,8 +12,9 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
+from auditor.api_models.runs import Severity
 from auditor.git_ops import (
     GitError,
     commit_repair,
@@ -66,9 +68,10 @@ def _bounded_seconds(default: float) -> float:
     if not raw:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         return default
+    return value if math.isfinite(value) and value > 0 else default
 
 
 def _run_bounded(args: list[str], *, cwd: str | None = None, check: bool = False,
@@ -432,6 +435,11 @@ def _public_finding(
     return {k: _public_value(str(k), v, repo_path, limit) for k, v in finding.items()}
 
 
+def _no_mentions(text: str) -> str:
+    """*text* with a zero-width space after each "@", so GitHub notifies nobody the model or the scanned repo named."""
+    return text.replace("@", "@\u200b")
+
+
 def _fence(text: str) -> str:
     """A backtick fence longer than any backtick run in *text*, so the text can't close it early."""
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
@@ -448,8 +456,8 @@ def finding_to_pr_body(
 ) -> str:
     """The draft PR body. It is public: packs are named by id and never linked, because the audit
     API's base URL is a private host (#128). The worker's summary is free text, so it gets the same
-    redaction as the finding. *others* are the same worker's other findings, listed one line each so
-    the PR doesn't hide them. The whole body fits :data:`MAX_PR_BODY`: the summary is shortened to make
+    redaction as the finding, and its mentions are defused. *others* are the same worker's other findings,
+    listed one line each so the PR doesn't hide them. The whole body fits :data:`MAX_PR_BODY`: the summary is shortened to make
     room, never the finding."""
     pack_lines = ""
     if pack_id:
@@ -472,14 +480,15 @@ def finding_to_pr_body(
             line = f":{f['line']}" if isinstance(f.get("line"), int) and f.get("line") else ""
             title = shorten(_redact(str(f.get("title") or f.get("symbol") or "finding"), repo_path), 140)
             # repo text, so code spans it can't leave (trailers.code_span, #311)
-            items.append(" ".join(x for x in (f"- [{shorten(str(f.get('severity') or '?'), 12)}]",
+            severity = str(f.get("severity") or "").strip().upper()
+            items.append(" ".join(x for x in (f"- [{severity if severity in get_args(Severity) else '?'}]",
                                               code_span(where + line, 160, table=False),
                                               code_span(title, 140, table=False)) if x))
         more = len(rest) - _MAX_OTHER_FINDINGS
         if more > 0:
             items.append(f"- and {more} more in the pack list")
         # Model text: no mentions or links may fire from it, so it reads as code-ish plain text.
-        other_lines = "\n### Other findings in this pass (no PR)\n" + "\n".join(items).replace("@", "@\u200b") + "\n"
+        other_lines = "\n### Other findings in this pass (no PR)\n" + _no_mentions("\n".join(items)) + "\n"
     from auditor import github_schema
 
     header = github_schema.render_pr_header(
@@ -503,7 +512,7 @@ def finding_to_pr_body(
         f"{pack_lines}\n"
         "Draft PR — do not auto-merge.\n"
     )
-    summary = _redact(worker_summary or "", repo_path, root_as="the repo")
+    summary = _no_mentions(_redact(worker_summary or "", repo_path, root_as="the repo"))
     room = max(0, MAX_PR_BODY - len(head) - len(tail))
     if len(summary) > room:
         summary = summary[: max(0, room - 1)].rstrip() + "…" if room else ""

@@ -232,7 +232,8 @@ def test_pack_brief_has_callers_section_in_an_untrusted_block(repo: Path) -> Non
     brief = pack.to_brief_md()
     section = brief.split("## Callers", 1)[1]
     fence = section.split("```", 2)
-    assert fence[0].strip() == "" and "untrusted" in fence[1]  # the section opens with the fence
+    assert len(fence) == 3, "the block is closed"
+    assert fence[0].strip() == "" and "untrusted" in fence[1].splitlines()[0]  # the section opens with the fence
     assert 'app.py:10: return resolve_target(" a ")' in fence[1]
     assert "tests/test_lib.py" in fence[1]
     assert "Callers of resolve_target: 1 (app.py); test files naming it: 1" in pack.to_compact_md()
@@ -263,3 +264,24 @@ def test_a_name_inside_a_multi_line_import_is_not_a_caller(tmp_path: Path) -> No
         "run(\n    resolve_target,\n)\n")
     refs = callers.find_references(tmp_path, "resolve_target")
     assert refs["callers"] == ["uses.py:6: resolve_target,", "uses.py:9: resolve_target,"], refs
+
+
+def test_a_bracket_in_the_opening_lines_comment_still_opens_the_import(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-bbf29f6ecd: `[^)]*$` stopped at a `)` inside the opening line's trailing comment,
+    so the import's names below it were not tied to that import and counted as callers."""
+    (tmp_path / "lib.py").write_text("def resolve_target(name):\n    return name\n")
+    (tmp_path / "only_imports.py").write_text(
+        "from lib import (  # see RFC (1234)\n    Store,\n    resolve_target,\n)\n"
+        "from lib import (  # see https://example.com/x)\n    resolve_target,\n)\n")
+    (tmp_path / "only_imports.ts").write_text(
+        "import {  // a { in a comment\n  resolve_target,\n} from './lib'\n")
+    (tmp_path / "uses.py").write_text("print(resolve_target('x'))\n")
+    refs = callers.find_references(tmp_path, "resolve_target")
+    assert refs["callers"] == ["uses.py:1: print(resolve_target('x'))"], refs
+
+
+def test_a_javascript_name_ending_in_a_dollar_sign_is_found_at_its_definition(tmp_path: Path) -> None:
+    root = _git_repo(tmp_path, {"web/a.ts": "export function total$(c: number) {\n  return c;\n}\n",
+                                "web/b.ts": "export const label = (c: number) => total$(c);\n"})
+    refs = callers.find_references(root, "total$")
+    assert [c.split(":")[0] for c in refs["callers"]] == ["web/b.ts"], refs

@@ -271,6 +271,14 @@ def _bad_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     yield "the checked-in example, in place", ROOT / "contrib" / "profiles" / "example"
 
 
+def test_sqlite_tilde_path_is_checked_as_sqlite_relative_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    d = make_profile(tmp_path, profile_yaml={"database_url_env": "PROFILE_DB"})
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("PROFILE_DB", "sqlite:///~/data/app.db")
+    with pytest.raises(ProfileError, match="database .* inside this repo"):
+        profile.load(d)
+
+
 def test_sqlite_database_inside_repo_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     d = make_profile(tmp_path, profile_yaml={"database_url_env": "PROFILE_DB"})
     monkeypatch.setenv("PROFILE_DB", f"sqlite:///{ROOT / 'reports' / 'audit.db'}")
@@ -707,6 +715,7 @@ def test_every_overnight_timer_and_gpu_window_is_read(tmp_path: Path) -> None:
                                                                                  "ai-audit-red-ci-bot",
                                                                                  "ai-audit-review-bot",
                                                                                  "ai-audit-merge-bot",
+                                                                                 "ai-audit-landing-queue",
                                                                                  "ai-audit-dependency-sweeper"}
     assert timers <= {b.name for b in profile.busy_windows()}  # these run all day, a pass at a time
 
@@ -726,9 +735,11 @@ def test_a_gpu_window_in_minutes_is_read(tmp_path: Path) -> None:
     (tmp_path / "config").mkdir()
     (tmp_path / "config/gpu_lease.yaml").write_text(yaml.safe_dump({"windows": [
         {"name": "a", "start": "14:00", "duration": "90m"}, {"name": "b", "start": "01:00", "duration": "1h30m"},
-        {"name": "c", "start": "03:00", "duration": "1.5h"}, {"name": "d", "start": "05:00", "duration": "2h"}]}))
+        {"name": "c", "start": "03:00", "duration": "1.5h"}, {"name": "d", "start": "05:00", "duration": "2h"},
+        {"name": "e", "start": "08:00", "duration": "4.1h"}]}))
     assert [(b.name, b.end - b.start) for b in profile.busy_windows(tmp_path)] == [
-        ("GPU lease window a", 90), ("GPU lease window b", 90), ("GPU lease window c", 90), ("GPU lease window d", 120)]
+        ("GPU lease window a", 90), ("GPU lease window b", 90), ("GPU lease window c", 90), ("GPU lease window d", 120),
+        ("GPU lease window e", 246)]  # 4.1 * 60 is a hair under 246 in floating point
     (tmp_path / "config/gpu_lease.yaml").write_text(yaml.safe_dump({"windows": [
         {"name": "x", "start": "14:00", "duration": "soon"}]}))
     with pytest.raises(ProfileError, match="duration"):

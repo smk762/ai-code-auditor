@@ -28,15 +28,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from auditor.textio import read_text_lenient
+from auditor.opened_pr_log import LOG_NAME as LOG_NAME, SHA as _SHA, kept as _kept, path, records as records, rows as _read
 
 logger = logging.getLogger(__name__)
 
-LOG_NAME = "prs_opened.jsonl"
 BASE = "dev"
 LIST_LIMIT = 200
 _REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\Z")
-_SHA = re.compile(r"^[0-9a-f]{40}\Z")
 _RECORD_KEYS = ("at", "agent", "repo", "pr", "head", "pack_backed")
 
 
@@ -186,35 +184,6 @@ def lookup(repo: str, number: int) -> ForgePr:
     return replace(judge(meta, reads.messages()), reads=reads)
 
 
-def path(output_dir: str | Path) -> Path:
-    return Path(output_dir) / LOG_NAME
-
-
-def _read(file: Path) -> list[dict[str, Any]]:
-    lines = read_text_lenient(file, default="").splitlines()
-    out = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            out.append(row)
-    return out
-
-
-def _kept(row: dict[str, Any]) -> dict[str, Any] | None:
-    """A record line as the page and the usage count show it, or None when it is not one."""
-    if row.get("kind") != "record" or not isinstance(row.get("pr"), int):
-        return None
-    head = str(row.get("head") or "")
-    agent, repo, at = (str(row.get(k) or "") for k in ("agent", "repo", "at"))
-    if not (agent and repo and at and _SHA.match(head)):
-        return None
-    return {"at": at, "agent": agent, "repo": repo, "pr": row["pr"], "head": head,
-            "pack_backed": row.get("pack_backed") is True}
-
-
 @contextmanager
 def _locked(file: Path) -> Iterator[None]:
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -273,11 +242,6 @@ def register(output_dir: str | Path, *, agent: str, repo: str, pr: int, head: st
             "note": "already recorded; the first record stands"}
 
 
-def records(output_dir: str | Path) -> list[dict[str, Any]]:
-    """The kept records, oldest first. Attempt lines are not records."""
-    return [r for row in _read(path(output_dir)) if (r := _kept(row))]
-
-
 def listing(output_dir: str | Path, *, limit: int = LIST_LIMIT) -> dict[str, Any]:
     """The newest kept records, and how many attempts were logged beside them."""
     rows = _read(path(output_dir))
@@ -289,6 +253,8 @@ def listing(output_dir: str | Path, *, limit: int = LIST_LIMIT) -> dict[str, Any
 
 def handoff(base_url: str, repo: str, pr: int) -> dict[str, Any]:
     """The instruction the pull requests page copies: one line that fetches this text, and the text itself."""
+    from auditor.work import WRITE_HEADERS
+
     repo = check_repo(repo)
     if not isinstance(pr, int) or not 1 <= pr <= 100_000_000:
         raise ValueError("pr must be a pull request number")
@@ -305,7 +271,7 @@ def handoff(base_url: str, repo: str, pr: int) -> dict[str, Any]:
         "",
         (
             f"curl -s -X POST {base}/audit/prs/opened -H 'Content-Type: application/json' "
-            "-H \"X-API-Token: $AI_AUDIT_AGENT_TOKEN\" "
+            f"{WRITE_HEADERS} "
             f"-d '{{\"repo\":\"{repo}\",\"pr\":{pr}}}'"
         ),
     ])

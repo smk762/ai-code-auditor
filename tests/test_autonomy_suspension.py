@@ -7,6 +7,7 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -281,3 +282,55 @@ def test_an_unusable_conductor_model_does_not_abort_the_session(monkeypatch, tmp
     got = cs.run_rest_session(force=True, dry_run=True, enable_pr_review=False, enable_draft_prs=False,
                               send_webhook=False, ingest_rag=False, output_dir=tmp_path)
     assert isinstance(got, dict) and got.get("status", {}).get("run_id")
+
+
+def test_a_bare_string_gate_is_one_gate_not_its_characters(tmp_path: Path) -> None:
+    # `list("gate1")` splits the string into characters; a bare gate id must be recorded as one gate
+    row = suspension.suspend(reason="", by="auto:evidence.seeded_recall", gates="evidence.seeded_recall",
+                             output_dir=tmp_path)
+    assert row["gates"] == ["evidence.seeded_recall"]
+    assert suspension.held_gates(tmp_path) == {"evidence.seeded_recall"}
+
+
+def test_a_gate_report_stamped_ahead_of_the_clock_is_refused(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-e2f1821991: a report stamped up to MAX_GATES_AGE in the future passed the
+    freshness check, so it stayed accepted for about twice the age limit. A future stamp beyond a small
+    clock-skew tolerance is refused; a stamp a few seconds ahead (ordinary skew) is still accepted."""
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
+    row = suspension.suspend(reason=REASON, now=now - timedelta(hours=2), output_dir=tmp_path)
+    ahead = _green()
+    ahead["at"] = (now + timedelta(minutes=30)).isoformat()
+    with pytest.raises(suspension.ResumeRefused, match="not fresh"):
+        suspension.resume(row["id"], reason=REASON, gates_report=ahead, output_dir=tmp_path, now=now)
+    skewed = _green()
+    skewed["at"] = (now + timedelta(seconds=5)).isoformat()
+    suspension.resume(row["id"], reason=REASON, gates_report=skewed, output_dir=tmp_path, now=now)
+
+
+@pytest.mark.parametrize("scope", ["r/ssrf/claude-code:claude-opus-5.5/extra", "smk762/r/ssrf/*", "", "/ssrf/*",
+                                   "r//*", "r/ssrf/"])
+def test_the_cli_refuses_a_scope_it_would_have_to_guess_at(tmp_path: Path, monkeypatch, scope: str) -> None:
+    """A fourth part was dropped and an empty one read as any, so the suspension wasn't the one asked for."""
+    import cli
+
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config", lambda: SimpleNamespace(
+        auth_mode=False, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
+    monkeypatch.setattr("sys.argv", ["ai-audit", "autonomy", "suspend", "--scope", scope, "--reason", REASON])
+    with pytest.raises(SystemExit, match="repo/class/agent"):
+        cli.main()
+    assert suspension.active(tmp_path) == []
+
+
+@pytest.mark.parametrize(("scope", "want"), [("r", ("r", "*", "*")), ("r/ssrf", ("r", "ssrf", "*")),
+                                             ("*/*/*", ("*", "*", "*"))])
+def test_the_cli_still_takes_a_short_scope(tmp_path: Path, monkeypatch, scope: str, want: tuple[str, ...]) -> None:
+    import cli
+
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config", lambda: SimpleNamespace(
+        auth_mode=False, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
+    monkeypatch.setattr("sys.argv", ["ai-audit", "autonomy", "suspend", "--scope", scope, "--reason", REASON])
+    cli.main()
+    (row,) = suspension.active(tmp_path)
+    assert (row["repo"], row["finding_class"], row["agent"]) == want

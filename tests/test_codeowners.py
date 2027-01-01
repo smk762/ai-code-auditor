@@ -31,10 +31,29 @@ def _owners(path: str) -> list[str]:
     return next((owners for pattern, owners in reversed(_rules()) if _matches(pattern, path)), [])
 
 
+def _named(glob: str) -> str:
+    """*glob* spelled as the file it names, when it names one: ``web/dockerfile`` is ``web/Dockerfile``."""
+    at, parts = ROOT, []
+    for part in glob.split("/"):
+        names = {p.name.lower(): p.name for p in at.iterdir()} if at.is_dir() else {}
+        if part.lower() not in names:
+            return glob
+        parts.append(names[part.lower()])
+        at /= names[part.lower()]
+    return "/".join(parts)
+
+
+def test_named_spells_a_mixed_case_glob_as_the_file_it_names() -> None:
+    assert _named("WEB/Dockerfile") == "web/Dockerfile"
+    assert _named("web/no-such-file") == "web/no-such-file"
+
+
 @pytest.mark.parametrize("glob", autonomy.POLICY_PATHS)
 def test_every_policy_path_has_an_owner(glob: str) -> None:
+    # CODEOWNERS is case-sensitive and the globs are lower case: ask about a file by the name it has
     # fnmatch's * crosses "/", so "*/x" is x at any depth
-    for path in {glob.replace("*", "a"), glob.replace("*", "a/b")}:
+    path_glob = _named(glob)
+    for path in {path_glob.replace("*", "a"), path_glob.replace("*", "a/b")}:
         assert _owners(path), f"{path} (autonomy.POLICY_PATHS {glob!r}) has no owner in .github/CODEOWNERS"
 
 

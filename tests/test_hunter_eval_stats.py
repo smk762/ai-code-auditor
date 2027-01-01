@@ -196,7 +196,7 @@ def test_a_dry_run_of_a_rejudge_prints_the_judge_price_and_calls_nothing(tmp_pat
     argv = ["--rejudge", str(tmp_path), "--ledger", str(tmp_path / "spend.db"), "--dry-run"]
     assert he.main([*argv, "--yes"]) == 0  # --yes with --dry-run still spends nothing
     out = capsys.readouterr().out
-    assert "2 judge calls on" in out and re.search(r"expected total \$0*[1-9.]", out)
+    assert "2 judge calls on" in out and re.search(r"expected total \$[0.]*[1-9]", out)
 
 
 def test_the_judge_sees_the_cited_code_and_anonymised_findings_never_the_arm(tmp_path, monkeypatch):
@@ -348,3 +348,75 @@ def test_a_ledger_read_error_keeps_every_other_judgement_and_the_summary(tmp_pat
     judged = [json.loads(line) for line in (out / "judgements.jsonl").read_text().splitlines()]
     assert len(judged) == 2 and sum("database is locked" in (j.get("error") or "") for j in judged) == 1
     assert (out / "summary.json").exists()
+
+
+def test_a_task_with_no_rows_is_judged_as_skipped_not_dropped(tmp_path, monkeypatch):
+    # pack-ai-code-auditor-77486cd596: the judging loop ran over by_task, so a task whose rows were all
+    # filtered out (both arms SKIPPED by --max-usd) had no judgement and no error: it just vanished
+    import argparse
+
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    from auditor import spend_ledger
+    from conductor.missions import bughunt_task
+
+    tasks = [bughunt_task(repo=n, repo_path=tmp_path) for n in ("r1", "r2")]
+    rows = [_row(tasks[0].id, "bughunt", arm, [{"title": f"{arm} r1"}]) for arm in stats.ARMS]
+    seen = []
+
+    def judge_task(client, task, by_arm, seed):
+        seen.append(task.id)
+        if not by_arm:  # what the real judge_task returns when a task has no findings to judge
+            return {"labels": {}, "judgement": {"findings": [], "missed_issues": []}, "cost": 0.0, "skipped": True}
+        return {"labels": {}, "judgement": {"findings": [], "missed_issues": []}, "cost": 0.2, "error": ""}
+
+    monkeypatch.setattr(he, "judge_task", judge_task)
+    monkeypatch.setattr(he, "run_spent", lambda *a: 0.0)
+    monkeypatch.setattr(spend_ledger, "spent_matching", lambda **k: 0.0)
+    args = argparse.Namespace(max_usd=10.0, concurrency=2, seed=1, model="m", effort="low")
+    out = tmp_path / "o"
+    out.mkdir()
+    assert he.judge_and_summarize(args, None, tasks, rows, out, tmp_path / "spend.db", "run1", 0.0) == 0
+    judged = {j["task_id"]: j for j in map(json.loads, (out / "judgements.jsonl").read_text().splitlines())}
+    assert set(judged) == {t.id for t in tasks}
+    assert judged[tasks[1].id]["skipped"] is True and not judged[tasks[1].id].get("error")
+    assert sorted(seen) == sorted(t.id for t in tasks)  # both tasks reach the judge; the rowless one costs nothing
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["run"]["tasks"] == 2 and summary["run"]["tasks_skipped"] == 1
+    assert summary["run"]["judge_errors"] == 0 and summary["run"]["judge_usd"] == 0.2
+
+
+@pytest.mark.parametrize(("cost", "max_usd", "count", "judged"), [(0.05, 5.0, 16, 16), (0.5, 1.5, 8, 2)])
+def test_a_task_waits_for_a_reservation_and_only_real_spend_skips_it(
+    tmp_path, monkeypatch, cost, max_usd, count, judged
+):
+    # pack-ai-code-auditor-3dc8fa9544: the reservations of calls in flight skipped every task still queued
+    import argparse
+    import time
+
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    from auditor import spend_ledger
+    from conductor.missions import bughunt_task
+
+    tasks = [bughunt_task(repo=f"r{n}", repo_path=tmp_path) for n in range(count)]
+    rows = [_row(t.id, "bughunt", arm, [{"title": f"{arm} {t.repo}"}]) for t in tasks for arm in stats.ARMS]
+    spent: list[float] = []
+
+    def judge_task(client, task, by_arm, seed):
+        time.sleep(0.05)  # in flight while the other workers ask
+        spent.append(cost)
+        return {"labels": {}, "judgement": {"findings": [], "missed_issues": []}, "cost": cost, "error": ""}
+
+    monkeypatch.setattr(he, "judge_task", judge_task)
+    monkeypatch.setattr(he, "run_spent", lambda *a: sum(spent))
+    monkeypatch.setattr(spend_ledger, "spent_matching", lambda **k: 0.0)
+    args = argparse.Namespace(max_usd=max_usd, concurrency=count, seed=1, model="m", effort="low")
+    out = tmp_path / "o"
+    out.mkdir()
+    assert he.judge_and_summarize(args, None, tasks, rows, out, tmp_path / "spend.db", "run1", 0.0) == 0
+    got = [json.loads(line) for line in (out / "judgements.jsonl").read_text().splitlines()]
+    assert len(spent) == judged
+    assert sum(j.get("error") == "run reached --max-usd" for j in got) == len(tasks) - judged

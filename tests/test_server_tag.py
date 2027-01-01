@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_grants, merge_trust,
@@ -444,6 +445,25 @@ def test_harm_open_a_came_back_pack_or_an_unlabelled_fix_forward_is_shown_and_ne
     assert o.tagged and o.facts["harm"][kind] == 2
 
 
+def test_a_pr_row_with_no_url_or_number_keeps_its_own_harm_events(world) -> None:
+    """A trust report row naming neither a PR url nor a number has no identity to dedup on: two such rows must not
+    share the one key "None" (the second's reverts would be silently dropped), and the events must name the row
+    rather than report a `pr` of None."""
+    _grant(world, "nightly")
+    rev = "e" * 40
+    world["hub"].dates[rev] = "2026-12-08T09:00:00Z"
+    rows = [{"repo": "demo", "url": None, "number": None, "merged_at": "2026-12-01T10:00:00Z", "reverts": [rev]},
+            {"repo": "demo", "url": "", "number": None, "merged_at": "2026-12-02T10:00:00Z", "reverts": [rev]}]
+    _trust(world["out"], rows)
+    o = _refused(world, "nightly", "harm_open")
+    assert "2 confirmed harm event(s)" in o.reasons[-1], o.reasons
+    assert "None:" not in o.reasons[-1], o.reasons
+    events = server_tag.harm_events("demo", world["out"], world["cfg"], lambda sha: "2026-12-08T09:00:00Z")
+    assert [e["merged_at"] for e in events] == ["2026-12-01T10:00:00Z", "2026-12-02T10:00:00Z"], events
+    assert all(e["pr"] and "none" not in str(e["pr"]).lower() for e in events), events
+    assert len({e["pr"] for e in events}) == 2, events
+
+
 def test_every_harm_where_path_is_a_current_web_page() -> None:
     """Every /ui/... path and #fragment in HARM_WHERE names a current page in web/routes.mjs and an anchor on it (#1072)."""
     web = Path(__file__).resolve().parents[1] / "web"
@@ -490,7 +510,8 @@ def test_version_not_next(world) -> None:
 
 def test_no_aged_nightly(world) -> None:
     _grant(world)
-    world["hub"].refs.pop("nightly-2026-12-05")
+    del world["hub"].refs["nightly-2026-12-05"]
+    assert "nightly-2026-12-08" in world["hub"].refs  # one night old: there is a nightly, and it is too young
     _refused(world, "rc", "no_aged_nightly")
 
 
@@ -527,7 +548,7 @@ def test_harm_in_nightly_shows_a_came_back_pack_or_an_unlabelled_fix_forward_and
 
 
 @pytest.mark.parametrize("breaks", ["no_pr", "not_merged", "base_dev", "head_not_dev", "other_merge_commit",
-                                    "fork_head"])
+                                    "fork_head", "deleted_fork_head"])
 def test_main_not_release_merge(world, breaks: str) -> None:
     world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
     _grant(world)
@@ -542,8 +563,10 @@ def test_main_not_release_merge(world, breaks: str) -> None:
         pr["head_ref"] = "feat/x"
     elif breaks == "other_merge_commit":
         pr["merge_commit_sha"] = "7" * 40
-    else:
+    elif breaks == "fork_head":
         pr["head_repo"] = "someone/demo"
+    else:
+        pr["head_repo"] = ""  # what GitHubTagHub.pull reads when GitHub answers head.repo null
     _refused(world, "release", "main_not_release_merge")
 
 
@@ -810,7 +833,7 @@ def test_a_tag_is_never_created_without_a_live_grant_at_that_level(world) -> Non
                            expires=NOW + timedelta(days=3), output_dir=out, now=NOW)
             o = server_tag.tag("demo", level, output_dir=out, now=NOW)
             assert o.codes == ["no_grant"], o.as_dict()
-    assert world["hub"].created == []
+    assert world["hub"].created == [] and world["hub"].calls == []
     assert tag_grants.covering("demo", "rc", output_dir=world["out"], now=NOW) is None
 
 
@@ -1021,6 +1044,8 @@ def test_only_a_person_can_add_or_revoke_a_tag_grant_never_an_agent_token(world)
     for tok in (world["token"], admin):
         assert c.post("/audit/autonomy/tag-grants", json=body, headers={"X-API-Token": tok}).status_code == 403
     assert c.post("/audit/autonomy/tag-grants", json=body).status_code == 401
+    late = {**body, "expires": (datetime.now(UTC) + timedelta(days=31)).isoformat()}
+    assert c.post("/audit/autonomy/tag-grants", json=late, headers={"X-API-Token": SHARED}).status_code == 422
     assert tag_grants.live(out) == []
     r = c.post("/audit/autonomy/tag-grants", json=body, headers={"X-API-Token": SHARED})
     assert r.status_code == 200, r.text
@@ -1076,6 +1101,23 @@ def test_a_grant_is_recorded_in_the_authenticated_persons_name_never_the_bodys(w
     assert (r.status_code, r.json()["recorded_by"]) == (200, "token"), "the shared token names nobody: its by stands"
 
 
+def test_a_malformed_tag_grant_reusing_an_id_does_not_cancel_the_valid_one(tmp_path) -> None:
+    """pack-ai-code-auditor-87691788d8: a later row with a valid grant's id but no level is not a grant, so it must
+    leave the earlier one standing instead of taking its id and then being dropped."""
+    import json
+
+    from auditor import merge_grants
+
+    now = datetime.now(UTC)
+    g = tag_grants.add(repo="demo", level="nightly", reason="tagging levels, said the owner", by="owner",
+                       expires=now + timedelta(days=7), output_dir=tmp_path, now=now)
+    bad = {**g, "level": "not-a-level"}
+    with (tmp_path / tag_grants.LOG_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(bad) + "\n")
+    assert [x["id"] for x in tag_grants.live(tmp_path, now=now)] == [g["id"]]
+    assert merge_grants.live(tmp_path, now=now) == []
+
+
 def test_merge_grants_are_untouched_by_tag_grants(world) -> None:
     from auditor import merge_grants
 
@@ -1096,6 +1138,8 @@ def test_the_tag_config_is_validated(tmp_path) -> None:
     # "tag" (…/test_the_tag_config_is_validated0/a.yaml) and a bare match="tag" passes on any ValueError that quotes
     # the path - a parse error, an empty file - with the tag section never looked at.
     hours = "tag.trust_max_age_hours: must be a number above 0"
+    large_hours = "tag: {trust_max_age_hours: 1.0e+12}"
+    assert isinstance(yaml.safe_load(large_hours)["tag"]["trust_max_age_hours"], float)
     for bad, why in (("tag: {rc_age_nights: 0}", "tag.rc_age_nights: must be a positive integer"),
                      ("tag: {next_version: {demo: v1.2.3}}", "tag.next_version.demo: 'v1.2.3' must be a version X.Y.Z"),
                      ("tag: {next_version: {demo: 1.2}}", "tag.next_version.demo: 1.2 must be a version X.Y.Z"),
@@ -1105,7 +1149,7 @@ def test_the_tag_config_is_validated(tmp_path) -> None:
                      ("tag: {trust_max_age_hours: 0}", hours),
                      ("tag: {trust_max_age_hours: -1}", hours),
                      ("tag: {trust_max_age_hours: 25}", hours),
-                     ("tag: {trust_max_age_hours: 1.0e12}", hours),
+                     ("tag: {trust_max_age_hours: 1.0e+12}", hours),
                      ("tag: {trust_max_age_hours: .nan}", hours),
                      ("tag: {trust_max_age_hours: .inf}", hours),
                      ("tag: {trust_max_age_hours: true}", hours),
@@ -1317,7 +1361,10 @@ def test_the_nightly_step_fails_only_on_a_tag_error(world) -> None:
     _grant(world, "nightly")
     world["hub"].create_error = RuntimeError("connection reset")
     rep = server_tag.nightly(world["out"], now=NOW, cfg=world["cfg"])
-    assert rep["calls"][0]["outcome"] == "error" and rep["failed"]
+    assert rep["calls"][0]["outcome"] == "error" and rep["failed"] is True
+    world["hub"].create_error = None
+    rep = server_tag.nightly(world["out"], now=NOW, cfg=world["cfg"])
+    assert rep["calls"][0]["outcome"] == "tagged" and rep["failed"] is False
 
 
 def test_the_nightly_dry_run_decides_only(world) -> None:

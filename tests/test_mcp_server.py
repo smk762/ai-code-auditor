@@ -49,6 +49,13 @@ def test_every_tool_is_listed_with_annotations_from_its_risk(mcp) -> None:
         assert "ctx" not in tools[name]["inputSchema"].get("properties", {}), name
 
 
+def test_claude_codes_models_are_listed_before_it_cuts_the_instructions() -> None:
+    """Claude Code keeps the first 4096 characters: a model whose line falls past them reads that it isn't listed."""
+    kept = mcp_server.INSTRUCTIONS[:4096]
+    ours = [(aid, var) for _, aid, var in agent_tokens.LISTED_MODELS if aid.startswith("claude-code:")]
+    assert ours and all(f"({aid}): {var};" in kept for aid, var in ours)
+
+
 def test_a_read_tool_needs_no_token(mcp, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "tok")
     err, text = _call(mcp, "pack_brief", pack_id="pack-one")
@@ -130,6 +137,7 @@ def test_this_module_never_imports_the_api() -> None:
     ("pack_set_status", {"pack_id": "pack-one", "status": "claimed"}),
     ("validate_patch", {"repo": "argus-cortex", "patch": "diff --git a/x b/x\n", "pack_id": "pack-one"}),
     ("pack_feedback", {"pack_id": "pack-one", "category": "other", "message": "a reason long enough"}),
+    ("pack_move", {"pack_id": "pack-one", "owner_repo": "argus-mint", "reason": "the fix lives in that repo"}),
     ("merge_pr", {"repo": "argus-cortex", "pr": 7}),
     ("tag_repo", {"repo": "argus-cortex", "level": "nightly"}),
     ("pr_opened", {"repo": "argus-cortex", "pr": 7}),
@@ -187,6 +195,21 @@ def test_the_web_apps_mcp_page_has_every_tool_its_arguments_and_this_servers_url
     assert {t["name"] for t in d["tools"] if not t["read_only"]} == {n for n, kind in mcp_server.TOOLS.items() if kind == "write"}
     assert d["endpoint"] == "https://audit.test/mcp" and d["endpoint"] in d["connect_html"]
     assert "$AI_AUDIT_PUBLIC_BASE_URL/mcp" not in d["connect_html"] and 'href="../' not in d["connect_html"]
+
+
+def test_a_multi_type_schema_reads_like_the_any_of_branch(mcp, monkeypatch) -> None:
+    """pack-ai-code-auditor-58ba594d1f: ``["string", "null"]`` (valid JSON Schema) showed as a Python list repr."""
+    from types import SimpleNamespace
+
+    tool = SimpleNamespace(name="probe", description="A probe.", parameters={
+        "type": "object", "required": ["note"],
+        "properties": {"note": {"type": ["string", "null"]},
+                       "tags": {"type": ["array", "null"], "items": {"type": "string"}}}})
+    monkeypatch.setattr(mcp_server, "mcp",
+                        SimpleNamespace(_tool_manager=SimpleNamespace(list_tools=lambda: [tool])))
+    monkeypatch.setitem(mcp_server.TOOLS, "probe", "read")
+    probe = next(t for t in mcp.get("/audit/mcp.json").json()["tools"] if t["name"] == "probe")
+    assert {a["name"]: a["type"] for a in probe["arguments"]} == {"note": "string", "tags": "list of string"}
 
 
 def test_the_ui_page_uses_the_requests_own_base_without_a_public_one(mcp, monkeypatch) -> None:
@@ -315,7 +338,7 @@ def test_a_planted_title_and_path_stay_inside_the_bundles_untrusted_block(mcp, t
     write_pack(pack, tmp_path)
     rebuild_index(tmp_path)
     _, got = _bundle(mcp)
-    lines = got["titles"].split("\n")
+    lines = got["titles"].splitlines()  # a lone \r ends a line in markdown too
     assert lines[0] == f"```{untrusted.LABEL}" and lines[-1] == "```"
     assert not [ln for ln in lines[1:-1] if ln.lstrip().startswith(("```", "~~~"))]
     assert got["titles"].count(said) == 2
@@ -327,3 +350,25 @@ def test_a_planted_title_and_path_stay_inside_the_bundles_untrusted_block(mcp, t
 def test_a_bundle_with_no_packs_has_no_titles(mcp) -> None:
     _, got = _bundle(mcp, limit_specialists=0)
     assert got["specialists"] == [] and got["titles"] == ""
+
+
+def test_the_doc_says_merge_decide_is_a_no_token_read_that_grants_nothing() -> None:
+    """pack-ai-code-auditor-6d83d513a6: merge_decide answers anyone with the route block, a person's merge grant
+    included. The design is kept (the grant facts are already on the open trust pages), so the doc states it."""
+    from scripts import gen_mcp_docs
+
+    doc = gen_mcp_docs.DOC.read_text(encoding="utf-8")
+    auth = doc.split("- **Auth.**", 1)[1].split("\n- **", 1)[0]
+    assert "merge_decide" in auth and "grant" in auth
+    assert "grants nothing" in " ".join(auth.split())
+    section = doc.split("### `merge_decide(repo, pr)`", 1)[1].split("### ", 1)[0]
+    assert "takes no token" in " ".join(section.split()) and "grants nothing" in " ".join(section.split())
+    assert "takes no token" in " ".join(mcp_server.merge_decide.__doc__.split())
+
+
+def test_the_client_setup_line_leaves_the_token_out_of_the_command() -> None:
+    """In double quotes the shell would put the token itself into the command line and the client's config file."""
+    from scripts import gen_mcp_docs
+
+    setup = gen_mcp_docs.DOC.read_text(encoding="utf-8").split("claude mcp add", 1)[1].split("```", 1)[0]
+    assert "--header 'X-API-Token: ${AI_AUDIT_AGENT_TOKEN}'" in setup

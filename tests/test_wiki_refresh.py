@@ -12,6 +12,7 @@ from auditor.config import RepoConfig
 from tests.test_wiki import APP, FakeClient, responder
 from wiki import refresh as rf
 from wiki.batch import Runner
+from wiki.citations import cited_ranges
 
 ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
        "GIT_COMMITTER_EMAIL": "t@example.invalid", "PATH": "/usr/bin:/bin"}
@@ -21,6 +22,11 @@ OTHER = "def helper():\n    return 2\n"
 def _commit(repo: Path, msg: str) -> None:
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=ENV)
     subprocess.run(["git", "-C", str(repo), "commit", "-qm", msg], check=True, env=ENV)
+
+
+def _sha(repo: Path) -> str:
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, env=ENV, capture_output=True,
+                          text=True).stdout.strip()
 
 
 def reply(params: dict) -> str:
@@ -218,6 +224,74 @@ def test_only_cited_lines_count(eco) -> None:
     assert rf.plan(out).kept["svc/internal"]["interfaces"] == "no critical change: cited lines as built"
 
 
+@pytest.mark.parametrize("cites, after, rebuilt", [
+    ([(1, 2), (6, 7)], [(6, 7), (11, 12)], False),       # untouched: renumbered now
+    ([(6, 7), (11, 12)], [(6, 7), (11, 12)], False),     # the run died after the page: not renumbered twice
+    ([(3, 4), (8, 9)], [(3, 4), (8, 9)], True),          # neither: left alone, and rebuilt by the next run
+])
+def test_a_run_that_died_between_a_page_and_its_index_is_picked_up(eco, cites, after, rebuilt) -> None:
+    out, repo = eco
+    rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
+    d = out / "wiki" / "svc"
+    idx = json.loads((d / "INDEX.json").read_text())
+    (entry,) = [e for e in idx["pages"] if e["slug"] == "interfaces"]
+
+    def page(ranges: list[tuple[int, int]]) -> str:
+        return "# Interfaces\n\n" + "\n".join(f"A claim [other.py:L{a}-L{b}]." for a, b in ranges) + "\n"
+
+    # five lines added on top move both cited functions, the first to where the second was
+    code = "def a():\n    return 1\n\n\n\ndef b():\n    return 2\n"
+    (repo / "other.py").write_text(code)
+    entry |= {"cited_ranges": cited_ranges(page([(1, 2), (6, 7)]), repo)}
+    _commit(repo, "as built")
+    entry["source_sha"] = _sha(repo)
+    (repo / "other.py").write_text("# one\n# two\n# three\n# four\n# five\n" + code)
+    _commit(repo, "shift")
+    (d / "INDEX.json").write_text(json.dumps(idx))
+    (d / entry["file"]).write_text(page(cites))
+    _age_index(out, 8)
+
+    rec = rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
+    assert rec["renumbered"] == ({} if rebuilt else {"svc/internal": ["interfaces"]})
+    assert (d / entry["file"]).read_text() == page(after)
+    (entry,) = [e for e in json.loads((d / "INDEX.json").read_text())["pages"] if e["slug"] == "interfaces"]
+    assert bool(entry.get("stale")) is rebuilt
+    if not rebuilt:
+        assert entry["source_sha"] == _sha(repo) and entry["cited_ranges"]["other.py"]["ranges"] == [list(r) for r in after]
+
+
+def test_renumber_handles_unsorted_or_duplicate_ranges_in_index(eco) -> None:
+    out, repo = eco
+    rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
+    d = out / "wiki" / "svc"
+    idx = json.loads((d / "INDEX.json").read_text())
+    (entry,) = [e for e in idx["pages"] if e["slug"] == "interfaces"]
+
+    def page(ranges: list[tuple[int, int]]) -> str:
+        return "# Interfaces\n\n" + "\n".join(f"A claim [other.py:L{a}-L{b}]." for a, b in ranges) + "\n"
+
+    from wiki.citations import range_hash
+    code = "def a():\n    return 1\n\n\n\ndef b():\n    return 2\n"
+    (repo / "other.py").write_text(code)
+    cr = cited_ranges(page([(1, 2), (6, 7)]), repo)
+    cr["other.py"]["ranges"] = [[6, 7], [1, 2], [6, 7]]
+    cr["other.py"]["hash"] = range_hash(code.splitlines(), cr["other.py"]["ranges"])
+    entry |= {"cited_ranges": cr}
+    _commit(repo, "as built")
+    entry["source_sha"] = _sha(repo)
+    (repo / "other.py").write_text("# one\n# two\n# three\n# four\n# five\n" + code)
+    _commit(repo, "shift")
+    (d / "INDEX.json").write_text(json.dumps(idx))
+    (d / entry["file"]).write_text(page([(1, 2), (6, 7)]))
+    _age_index(out, 8)
+
+    rec = rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
+    assert rec["renumbered"] == {"svc/internal": ["interfaces"]}
+    (entry,) = [e for e in json.loads((d / "INDEX.json").read_text())["pages"] if e["slug"] == "interfaces"]
+    assert not entry.get("stale")
+    assert entry["cited_ranges"]["other.py"]["ranges"] == [[6, 7], [11, 12]]
+
+
 def test_old_entries_get_ranges_from_git_history(eco) -> None:
     out, repo = eco
     rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
@@ -384,7 +458,9 @@ def test_formatting_comments_and_moves_in_cited_lines_are_not_critical_but_subst
     _age_index(out, 60)
     p = rf.plan(out)
     assert not p.items, p.items
-    assert all("moved" in why for why in p.kept["svc/internal"].values() if "app.py" in why)
+    app_reasons = [why for why in p.kept["svc/internal"].values() if "app.py" in why]
+    assert app_reasons
+    assert all("moved" in why for why in app_reasons)
     assert p.moves["svc/internal"]["overview"]["app.py"] == {(9, 11): (9, 12), (14, 16): (15, 17)}
     rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
     assert "[app.py:L15-L17]" in (out / "wiki" / "svc" / "overview.md").read_text()  # renumbered, not rebuilt
@@ -504,6 +580,17 @@ def test_a_dockerfile_variants_comment_only_edit_is_cosmetic() -> None:
     assert critical.classify_file("home/.bashrc", "alias ll='ls -l'\n# a comment\n",
                                   "alias ll='ls -l'\n# a comment  \n", [[2, 2]]) == [
         critical.RangeVerdict((2, 2), "cosmetic", (2, 2))]
+
+
+def test_a_dockerfile_inline_hash_is_an_argument_not_a_comment() -> None:
+    # Docker reads "#" as a comment only at the start of a line: "COPY app /app  # newer" copies into "/app"
+    # with "#" and "newer" as extra arguments, so the edit is code, not cosmetic
+    from wiki import critical
+
+    old, noted = "FROM scratch\nCOPY app /app\n", "FROM scratch\nCOPY app /app  # newer\n"
+    for path in ("images/Dockerfile.dev", "scripts/app.Dockerfile", "Dockerfile"):
+        (verdict,) = critical.classify_file(path, old, noted, [[2, 2]])
+        assert verdict.kind != "cosmetic", path
 
 
 def test_a_new_env_var_rebuilds_only_the_page_that_documents_it(eco) -> None:

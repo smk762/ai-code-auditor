@@ -322,7 +322,12 @@ def test_cost_without_outcome_lanes_are_listed() -> None:
     assert (rows["wiki"]["calls"], rows["wiki"]["usd"], rows["wiki"]["measure"]) == (2, 2.0, "none today")
     assert rows["scan"]["lanes"] == ["audit", "audit_batch", "pr_audit"] and rows["scan"]["could_serve"]
     # every lane the ledger types, but the pack loop's own (it has outcomes), says what could measure it
-    assert set(action_record.LANE_TYPES.values()) - {"session"} <= set(cost_efficiency.LANE_MEASURES)
+    assert cost_efficiency.lane_types_needing_measures() <= set(cost_efficiency.LANE_MEASURES)
+    # the excluded type is the pack loop's lane type read from LANE_TYPES, not the literal "session": retype the
+    # lane and its new type is excluded with it, so the exclusion can't drift away from the pack loop
+    assert cost_efficiency.lane_types_needing_measures({"pack_loop": "loop_work", "wiki": "wiki"}) == {"wiki"}
+    assert action_record.LANE_TYPES["pack_loop"] in {action_record.LANE_TYPES[lane]
+                                                    for lane in action_record.SESSION_LANES}
 
 
 # ── scanner rules worked again ───────────────────────────────────────────────
@@ -608,6 +613,20 @@ def test_a_model_priced_at_zero_is_the_cheapest_not_the_dearest(monkeypatch) -> 
             for i, m in enumerate(["local-free", SONNET])]
     pairs = {(c["cheaper"], c["dearer"]) for c in cost_efficiency.cheaper_model_cells(work) if c["tier"] == "MEDIUM"}
     assert ("local-free", SONNET) in pairs and not any(d == "local-free" for _c, d in pairs), pairs
+
+
+def test_p90_of_ten_sizes_is_the_ninth_not_the_largest() -> None:
+    """pack-ai-code-auditor-f62c2f63f1: int(0.9 * n) indexed one past the 90th percentile, so with ten sizes the
+    reported p90 was the largest one."""
+    work = []
+    for n in range(1, 11):
+        w = Work(kind="session", id=f"s{n}", at=NOW, agent="a", model=OPUS, tier="LOW", repo="r", pack_id="p",
+                 bucket="shipped", cause=None, billing="api", usd=1.0, cost_basis="ledger")
+        w.added = n
+        w.size_band = "<20"
+        work.append(w)
+    (row,) = cost_efficiency.size_by_tier(work)
+    assert (row["sized"], row["p90_added"]) == (10, 9)
 
 
 def test_comparables_counts_a_bucketless_or_tierless_session_once_per_key() -> None:

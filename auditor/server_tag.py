@@ -343,7 +343,8 @@ def _gate(o: Outcome, output_dir: str | Path | None, now: datetime) -> bool:
 
 
 def _credential(o: Outcome) -> str | None:
-    """The credential from its settings alone (nothing minted) and the repo's GitHub slug, or None, refused."""
+    """The repo's GitHub slug once the server's credential is known to be set up, from its settings alone (nothing
+    minted), or None, refused."""
     from auditor import github_auth, merge_trust
 
     cred = github_auth.merge_credential()
@@ -434,14 +435,19 @@ def harm_events(repo: str, output_dir: str | Path | None, cfg: Any, revert_date:
     seen: set[str] = set()
     events: list[dict[str, Any]] = []
     rows = [pr for unit in by_unit.values() if isinstance(unit, dict) for pr in unit.get("prs") or []]
-    for pr in rows:
+    for i, pr in enumerate(rows):
         if not isinstance(pr, dict) or pr.get("repo") != repo:
             continue
-        key = str(pr.get("url") or pr.get("number"))
+        ident = pr.get("url") or pr.get("number")
+        # A row with neither can't be deduped against another row, so it stands alone, keyed by its place: mapping
+        # it (and every other such row) to the one key "None" would drop all but the first of them, silently losing
+        # their reverts, fix-forwards and came-back packs. It is named in the answer too, never left as None.
+        key = str(ident) if ident is not None else f"{repo}#row-{i}"
         if key in seen:
             continue
         seen.add(key)
-        base = {"pr": pr.get("url") or pr.get("number"), "merged_at": str(pr.get("merged_at") or "")}
+        name = ident if ident is not None else f"an unnumbered {repo} PR (merged {pr.get('merged_at') or 'unknown'})"
+        base = {"pr": name, "merged_at": str(pr.get("merged_at") or "")}
         why, pending = autonomy.harm(pr, labels)
         fixes = {harm_labels.candidate_id(str(pr.get("url") or ""), str(fc.get("sha") or "")): str(fc.get("at") or "")
                  for fc in pr.get("fix_commits") or [] if isinstance(fc, dict)}
@@ -728,7 +734,7 @@ def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Pat
         if got is None:
             return
         if got["merged"] and got["merge_commit_sha"] == tip and got["base"] == MAIN and got["head_ref"] == DEV \
-                and (not got.get("head_repo") or got["head_repo"].lower() == slug.lower()):
+                and got["head_repo"].lower() == slug.lower():  # "" (GitHub names no repo for a deleted fork) is not ours
             pr = got
             break
     if pr is None:

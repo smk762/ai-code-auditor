@@ -75,11 +75,15 @@ def test_the_token_is_shown_once_and_never_in_the_list_log_or_store(api: TestCli
     rot = api.post(f"/audit/agents/tokens/{res['sha256']}/rotate", headers=_h(SHARED), json={})
     new = rot.json()["token"]
     assert rot.status_code == 200 and rot.headers["cache-control"] == "no-store"
-    api.post("/audit/packs/x/status", headers=_h(new), json={"status": "claimed"})  # a use, logged
+    used = api.post("/audit/packs/x/status", headers=_h(new), json={"status": "claimed"})  # a use, logged
+    assert used.status_code == 404, used.text
     lst = api.get("/audit/agents/tokens.json", headers=_h(SHARED))
+    proc = subprocess.run([sys.executable, str(ROOT / "cli.py"), "agent-token", "list"], check=False,
+                          capture_output=True, text=True, cwd=ROOT)
+    assert proc.returncode == 0, proc.stderr
+    assert res["sha256"] in proc.stdout and "box-1" in proc.stdout, proc.stdout
     texts = {"list": lst.text, "log": action_log.log_path().read_text(), "store": agent_tokens.path().read_text(),
-             "cli": subprocess.run([sys.executable, str(ROOT / "cli.py"), "agent-token", "list"], check=False,
-                                   capture_output=True, text=True, cwd=ROOT).stdout}
+             "cli": proc.stdout}
     for where, text in texts.items():
         assert tok not in text and new not in text, where
         assert tok[4:20] not in text and new[4:20] not in text, where
@@ -115,7 +119,8 @@ def test_an_admin_token_needs_confirmation(api: TestClient, tmp_path: Path, monk
 
 def test_the_scope_policy_refuses_a_model_above_its_cap_in_the_api_and_the_cli(api: TestClient, set_limits,
                                                                                 monkeypatch) -> None:
-    set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "work", "claude-sonnet-5-5": "read"}})
+    set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "work", "claude-sonnet-5-5": "read",
+                                               "claude-opus-5.5": "admin"}})
     r = api.post("/audit/agents/tokens", headers=_h(SHARED),
                  json={"model": "claude-haiku-5.5", "scope": "admin", "confirm_admin": True})
     assert r.status_code == 422 and "at most 'work'" in r.json()["detail"]
@@ -129,6 +134,44 @@ def test_the_scope_policy_refuses_a_model_above_its_cap_in_the_api_and_the_cli(a
     assert _issue(api, model="claude-haiku-5.5", scope="work")["scope"] == "work"
     assert _issue(api, model="claude-opus-5.5", scope="admin", confirm_admin=True)["scope"] == "admin"
     assert sorted(r["scope"] for r in agent_tokens.listing()) == ["admin", "work"]
+
+
+def test_a_model_the_scope_policy_does_not_list_never_gets_admin(api: TestClient, set_limits) -> None:
+    """A renamed or new model id matched no line and so could hold any scope, admin included."""
+    set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "work"}})
+    for model in ("claude-haiku-5.5-20261001", "claude-opus-5.5"):
+        r = api.post("/audit/agents/tokens", headers=_h(SHARED),
+                     json={"model": model, "scope": "admin", "confirm_admin": True})
+        assert r.status_code == 422 and "at most 'work'" in r.json()["detail"], model
+    assert agent_tokens.listing() == []
+    assert _issue(api, model="claude-opus-5.5", scope="work")["scope"] == "work"
+    assert _issue(api, tool="person", model="", scope="admin", confirm_admin=True)["scope"] == "admin"  # no model
+
+
+@pytest.mark.parametrize("agent", ["claude-opus-5.5", "claude-haiku-5-5", "gpt-9", "Claude-Opus-5.5:", "glm-5.3",
+                                   "us.anthropic.claude-haiku-5-5"])
+def test_a_model_id_given_as_the_tool_is_under_the_scope_policy(set_limits, agent: str) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "read"}})
+    cap = "read" if "haiku" in agent else "work"
+    with pytest.raises(ValueError, match=f"at most '{cap}'"):
+        agent_tokens.add(agent, "admin")
+    assert agent_tokens.listing() == []
+
+
+def test_an_agents_tool_without_a_model_never_gets_admin(api: TestClient, set_limits) -> None:
+    """Agents run as these tools, so the id alone was a way round the model caps, as was a policy line naming the
+    tool. A person's own id is not one."""
+    set_limits({"tokens.max_scope_by_model": {"claude-code": "admin", "cursor": "admin"}})
+    for tool in ("claude-code", "cursor", "codex", "antigravity", "fix-loop", " Claude-Code "):
+        r = api.post("/audit/agents/tokens", headers=_h(SHARED),
+                     json={"tool": tool, "model": "", "scope": "admin", "confirm_admin": True})
+        assert r.status_code == 422 and "at most 'work'" in r.json()["detail"], tool
+        assert "name the model too" in r.json()["detail"], tool  # not the policy file: a line there can't lift it
+    assert agent_tokens.listing() == []
+    set_limits({"tokens.max_scope_by_model": {"cursor": "read"}})
+    assert agent_tokens.max_scope("cursor") == "read"  # a line may still lower it
+    assert {aid.partition(":")[0] for _, aid, _ in agent_tokens.LISTED_MODELS} <= agent_tokens.agent_tools()
+    assert _issue(api, tool="person", model="", scope="admin", confirm_admin=True)["scope"] == "admin"
 
 
 def test_a_work_token_is_issued_only_to_a_listed_model(api: TestClient, monkeypatch) -> None:
@@ -498,3 +541,10 @@ def test_the_watchdog_reports_an_agent_working_on_the_shared_token() -> None:
     assert (c.name, c.status, c.alert_key) == ("tokens:shared", "warn", "shared:2026-12-10")
     assert "3 write request(s)" in c.detail and "claude-code, cursor:grok-4.7, mcp" in c.detail
     assert [x.status for x in watchdog.check_tokens(rows=[], actions=fine, now=now.timestamp())] == ["ok"]
+
+
+def test_a_short_lived_token_is_replaced_by_one_as_short_lived() -> None:
+    now = datetime.now(UTC)
+    old = agent_tokens.add(OPUS, "work", expires_days=2 / 24, now=now)
+    _, new = agent_tokens.rotate(agent_tokens.digest(old)[:12], now=now)
+    assert datetime.fromisoformat(new["expires"]) - now < timedelta(hours=2, minutes=1)

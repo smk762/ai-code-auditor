@@ -198,9 +198,10 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
         h["top_lane"] = max(h["lanes"].items(), key=lambda kv: kv[1])[0]
         h["lanes"] = dict(h["lanes"])
 
-    # Cumulative spend across the budget month, for the burn-vs-cap chart.
+    # Cumulative spend across the budget month, for the burn-vs-cap chart. The last
+    # point is the reset itself, so its projection uses the same day count as days_left.
     cum, running = [], 0.0
-    month_days = [(m_start + timedelta(days=i)) for i in range((m_reset - m_start).days)]
+    month_days = [(m_start + timedelta(days=i)) for i in range((m_reset - m_start).days + 1)]
     per_day_month: dict[date, float] = defaultdict(float)
     for r in rows:
         dd = datetime.fromtimestamp(r[0]).date()
@@ -234,9 +235,9 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
             "cap": caps.get("total"),
             "burn_per_day": round(burn, 4),
             "one_off": round(one_off, 4),
-            # Same definition as the chart's last point: today is already in month_spent, so
-            # only the full days after it are projected.
-            "projected": round(month_spent + burn * max(days_left - 1, 0), 4),
+            # Same date basis as days_left and the chart's last point (the reset):
+            # today through resets, one burn-day per day left.
+            "projected": round(month_spent + burn * days_left, 4),
         },
         "range_totals": {"cost": round(sum(by_lane.values()), 4), "calls": calls,
                          "input_tokens": tokens_in, "output_tokens": tokens_out},
@@ -335,9 +336,11 @@ def _cap_text(cap: float) -> str:
 
 def _percent(spent: float, cap: float) -> int:
     """Whole percent of *cap* spent. Below the cap it stops at 99, so 100 always means the cap is reached."""
+    if cap <= 0:  # a cap of 0 refuses every call: reached at zero spend, and a negative spend (a refund) is 0, not a division
+        return 100 if spent >= cap else 0
     if spent >= cap:
-        return 100 if cap <= 0 else round(100 * spent / cap)
-    return min(round(100 * spent / cap), 99)
+        return round(100 * spent / cap)
+    return max(0, min(round(100 * spent / cap), 99))
 
 
 def _lanes_sentence(names: list[str], one: str, many: str) -> str:
@@ -346,6 +349,16 @@ def _lanes_sentence(names: list[str], one: str, many: str) -> str:
     if len(spoken) == 1:
         return f"The {spoken[0]} lane {one}."
     return f"The {', '.join(spoken[:-1])} and {spoken[-1]} lanes {many}."
+
+
+def _credit_text(short: list[dict[str, Any]], *, dates: bool) -> str:
+    """The accounts whose credit runs out, for the summary: one phrase per date, or one for them all without *dates*."""
+    if len(short) == 1 and dates:
+        return f"; {short[0]['label']} credit runs out ~{short[0]['run_out']['date']}"
+    by_date: dict[str, list[str]] = defaultdict(list)
+    for a in short:
+        by_date[f" ~{a['run_out']['date']}" if dates else ""].append(a["label"])
+    return "".join(f"; credit runs out{when}: {', '.join(names)}" for when, names in by_date.items())
 
 
 def usage_status(data: dict[str, Any]) -> dict[str, str]:
@@ -381,8 +394,12 @@ def usage_status(data: dict[str, Any]) -> dict[str, str]:
         lanes = f"; at lane cap: {', '.join(at_cap)}"
     elif near:
         lanes = f"; near lane cap: {', '.join(near)}"
-    credit = "".join(f"; {a['label']} credit runs out ~{a['run_out']['date']}" for a in short)
-    summary = f"{head}, projected ${projected:.2f}; resets in {_days(days_left)}{lanes}{credit}"
+    head = f"{head}, projected ${projected:.2f}; resets in {_days(days_left)}"
+    credit = _credit_text(short, dates=True)
+    if len(head + credit) > SUMMARY_MAX:
+        credit = _credit_text(short, dates=False)
+    # the lane list is the open-ended part, so it comes last: what is cut is the end of it, never which credit runs out
+    summary = f"{head}{credit}{lanes}"
     if len(summary) > SUMMARY_MAX:
         summary = summary[:SUMMARY_MAX - 3].rstrip() + "..."
 

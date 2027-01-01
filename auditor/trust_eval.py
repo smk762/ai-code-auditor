@@ -215,8 +215,11 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                         len(controls) if fresh else 0, stale))
 
     # ── #52 trust metrics ──
+    from auditor import trust_metrics
+
     rc = t.get("recurrence") or {}
-    rate, share = rc.get("rate"), regressed_share or {}
+    recent, trend = rc.get("recent") or {}, rc.get("recent_30") or {}
+    rate, share = recent.get("rate"), regressed_share or {}
     if rate is not None and "share" in share:
         value = round(rate * share["share"], 4)
         lo, hi = share.get("ci95") or (None, None)
@@ -224,14 +227,17 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                 + (f"; share 95% CI {lo:.0%}-{hi:.0%}" if lo is not None else "") + ")")
     else:
         value, note = rate, share.get("why", "")
+    # the slower readings, so a slow decline or a late failure isn't lost with the short window
+    beside = [f"{name} {r:.2%} matched" for name, r in ((f"last {trend.get('days')} days", trend.get("rate")),
+                                                        ("all time", rc.get("rate"))) if r is not None]
+    note = "; ".join(x for x in (note, ", ".join(beside)) if x)
     gates.append(Gate("trust.regressed", "trust metrics", 52,
-                      "Resolved packs whose defect came back (the same defect, not another in the same area: the "
+                      f"Fixes that reached dev {trust_metrics.SETTLE_DAYS} to {trust_metrics.GATE_DAYS} days ago whose defect "
+                      f"came back within {trust_metrics.SETTLE_DAYS} days (the same defect, not another in the same area: the "
                       "matcher's rate times its hand-measured same-defect share; fleet-wide, every attribution: the "
                       "trust ranks' effectiveness rate is per agent and tier, verified PRs only)", "<=", 0.05, 50)
-                 .judge(value, int(rc.get("observed") or 0), note))
+                 .judge(value, int(recent.get("observed") or 0), note))
     prs = t.get("agent_prs") or {}
-    from auditor import trust_metrics
-
     gates.append(Gate("trust.reverted", "trust metrics", 52,
                       f"Agent fix PRs reverted at any time since merge (mature PRs only: merged "
                       f"{prs.get('mature_days') or trust_metrics.mature_days()}+ days ago; fleet-wide: in the trust ranks one "
@@ -251,10 +257,11 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     # ── #53 finding classes: measured on the blind, held-out gold set only ──
     test = ((classes or {}).get("sets") or {}).get("test") or {}
     none = "" if classes else "no gold set (~/.config/ai-code-auditor/eval/finding_classes_*.jsonl)"
-    # Judged by exact precision; family precision is informational until a blind set has been labelled under the rule.
+    # Judged by family (taxonomy `families:`): a same-family answer counts as right (#651, #724). Exact precision is in
+    # the eval report beside it, and is never a stand-in: another field here needs a harness_changes.REDEFINED entry.
     gates.append(Gate("classes.precision", "finding classes", 53,
-                      "Classifier precision on the held-out gold set, exact matches right (labelled blind)", ">=", 0.95, 30)
-                 .judge(test.get("precision"), int(test.get("classified") or 0), none))
+                      "Classifier precision on the held-out gold set, same-family answers right (labelled blind)", ">=", 0.95, 30)
+                 .judge(test.get("precision_family"), int(test.get("classified") or 0), none))
     gates.append(Gate("classes.coverage", "finding classes", 53,
                       "Held-out findings the classifier assigns a class (logic_error rows included)", ">=", 0.80, 50)
                  .judge(test.get("coverage"), int(test.get("n") or 0), none))
@@ -395,7 +402,11 @@ _SLACK = 0.02
 
 
 def metrics_exit(trust_history: list[dict[str, Any]]) -> dict[str, Any]:
-    """The headline trust metrics didn't get worse (beyond slack) across the last 4 weekly snapshots."""
+    """No headline trust metric got worse (beyond slack) at any point in the last 4 weekly snapshots.
+
+    Every snapshot is compared against the baseline (the earliest of the four), so a regression in
+    the middle of the window that recovers by the last snapshot still fails; ``to`` is the worst of
+    the window's values, not the last one."""
     weeks = weekly_last(trust_history)[-4:]
     if len(weeks) < 4:
         return {"met": False, "weeks": len(weeks), "worse": [], "note": f"{len(weeks)} of 4 weekly snapshots"}
@@ -404,8 +415,10 @@ def metrics_exit(trust_history: list[dict[str, Any]]) -> dict[str, Any]:
         vals = [w.get(k) for w in weeks if w.get(k) is not None]
         if len(vals) < 2:
             continue
-        if (k in _LOWER and vals[-1] > vals[0] + _SLACK) or (k in _HIGHER and vals[-1] < vals[0] - _SLACK):
-            worse.append({"metric": k, "from": vals[0], "to": vals[-1]})
+        base, lower = vals[0], k in _LOWER
+        worst = max(vals[1:]) if lower else min(vals[1:])
+        if (worst > base + _SLACK) if lower else (worst < base - _SLACK):
+            worse.append({"metric": k, "from": base, "to": worst})
     return {"met": not worse, "weeks": 4, "worse": worse}
 
 
@@ -456,12 +469,14 @@ def guard_hook_eval(out: Path) -> dict[str, Any] | None:
 def arch_contracts_eval(rules_path: str | Path | None = None) -> dict[str, Any]:
     """Every architecture rule against its seeded fixture (cheap: no scan). A rules file that fails
     to load is reported as an error with no rules, so the gate is insufficient, never passing."""
+    import yaml
+
     from auditor.config import load_architecture_rules
     from ecosystem import arch_contracts
 
     try:
         return arch_contracts.fixtures(load_architecture_rules(rules_path))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:  # a YAMLError isn't a ValueError
         logger.warning("architecture rules unreadable: %s", exc)
         return {"n": 0, "fired": 0, "rate": None, "rules": [], "error": str(exc)[:500]}
 

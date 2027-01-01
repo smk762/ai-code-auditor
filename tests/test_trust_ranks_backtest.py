@@ -104,6 +104,20 @@ def test_a_run_of_no_units_is_rejected_rather_than_promoting_on_day_one() -> Non
         bt.simulate(_obs(0.0), 0, rule="pr", trials=1)
 
 
+def test_harm_runs_sort_merged_at_by_chronological_time() -> None:
+    data = {
+        "now": "2024-05-10T00:00:00+00:00",
+        "prs": [
+            {"agent": "opus", "merged_at": "2024-05-01T10:00:00+00:00", "reverted": False,
+             "packs": [{"tier": "LOW", "proven": True}]},
+            {"agent": "opus", "merged_at": "2024-05-01T10:00:00+01:00", "reverted": True,
+             "packs": [{"tier": "LOW", "proven": True}]},
+        ],
+    }
+
+    assert bt.harm_runs(data, "opus", fix_forward=False)["LOW"] == 1
+
+
 def test_the_rate_rule_promotes_below_demotes_above_and_holds_between() -> None:
     assert bt.rate_verdict(0, 100, 300, 0.06, mode="raw") == "short"  # fewer than W/2 packs
     assert bt.rate_verdict(3, 300, 300, 0.04, mode="raw") == "below"
@@ -129,3 +143,23 @@ def test_the_default_is_the_shipped_rule_and_the_others_stay_options(monkeypatch
 def test_bound_rejects_unknown_rule(bad_rule: str) -> None:
     with pytest.raises(ValueError, match="unknown rule"):
         bt.bound(60, bad_rule)
+
+
+def test_short_is_fewer_than_half_an_odd_window() -> None:
+    assert bt.rate_verdict(0, 2, 5, 0.06, mode="raw") == "short"
+    assert bt.rate_verdict(0, 3, 5, 0.06, mode="raw") != "short"
+
+
+@pytest.mark.parametrize(("now", "points"), [("2024-05-15T10:00:00+00:00", 2), ("2024-05-17T10:00:00+00:00", 3)])
+def test_the_replay_ends_now_once(now: str, points: int) -> None:
+    pack = {"tier": "LOW", "proven": True, "came_back_at": None}
+    data = {"now": now, "prs": [{"agent": "opus", "merged_at": "2024-05-01T10:00:00+00:00", "packs": [pack]}]}
+    assert len(bt.replay(data, w=4, t=0.06, mode="raw")["LOW"]) == points
+
+
+@pytest.mark.parametrize("argv", [["--confirm", "0.1"], ["--label-days", "5"], ["--block", "any"]])
+def test_a_flag_the_rule_never_reads_is_refused(monkeypatch, capsys, argv: list[str]) -> None:
+    monkeypatch.setattr(bt, "gather", lambda *a, **k: pytest.fail("ran with an ignored flag"))
+    with pytest.raises(SystemExit):
+        bt.main(["out", *argv])
+    assert argv[0] in capsys.readouterr().err

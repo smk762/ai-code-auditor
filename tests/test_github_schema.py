@@ -563,7 +563,7 @@ def test_tab_indented_fake_closing_fence_cannot_end_a_block() -> None:
     assert not parsed.has_draft_line  # a fake Draft: line inside the block stays hidden
     assert "Risks & Follow-ups" not in parsed.sections  # and so does a fake heading inside it
     assert "Verification" in parsed.sections  # the trailing real section is not swallowed by the early close
-    assert "After the block." in parsed.sections["Summary"][0]
+    assert any("After the block." in section for section in parsed.sections["Summary"])
 
 
 def test_parse_sections_accumulates_duplicate_headings() -> None:
@@ -575,3 +575,26 @@ def test_parse_sections_accumulates_duplicate_headings() -> None:
     parsed = gs.parse_pr_body(text)
     assert parsed.sections["Summary"] == ["First part of summary.", "Second part of summary."]
     assert parsed.sections["Details"] == ["Some details."]
+
+
+def test_tab_indented_fence_does_not_close_block():
+    # CommonMark: a leading tab is column 4, so "\t```" is not a closing fence
+    # and the block stays open; the heading inside it must not become a section.
+    body = "## Summary\n```\n\t```\n## Injected\n```\n"
+    parsed = gs.parse_pr_body(body)
+    assert "Injected" not in parsed.sections
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~", "```markdown"])
+def test_a_fence_line_inside_a_comment_does_not_hide_the_text_after_it(fence: str) -> None:
+    body = f"before\n<!--\nexample:\n{fence}\n- [ ] hidden\n-->\n- [ ] #12 shown"
+    assert gs.strip_comments_and_fences(body).split() == "before - [ ] #12 shown".split()
+
+
+@pytest.mark.parametrize(("body", "shown"), [
+    ("```\n<!--\n```\nshown\n<!-- gone -->", "shown"),  # a comment opened inside a fence is code
+    ("<!-- never closed\n```\ncode\n```\nshown", "<!-- never closed shown"),
+    ("<!-- one line -->\n```\ncode\n```\nshown", "shown"),
+])
+def test_comments_and_fences_are_read_in_one_pass(body: str, shown: str) -> None:
+    assert gs.strip_comments_and_fences(body).split() == shown.split()

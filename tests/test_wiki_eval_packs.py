@@ -115,6 +115,17 @@ def test_a_citation_one_line_past_eof_is_invalid(we, repo) -> None:
     assert c["invalid_examples"] == ["[app.py:L3]"]
 
 
+@pytest.mark.parametrize("brk", ["\f", "\v", "\x1c", "\x85", "\u2028"])
+def test_a_citation_reads_the_line_the_model_was_shown(we, repo, brk: str) -> None:
+    # splitlines() also breaks at these, so every later citation was read one line too early
+    text = f"A = 1  # {brk} one line, as git and grep count it\ndef g():\n    return 2\n"
+    (Path(repo.path) / "page.py").write_text(text, encoding="utf-8")
+    assert "    2| def g():" in we.numbered(text)
+    c = we.check_citations("`g` [page.py:L2] and `g` [page.py:L4]", repo)
+    assert (c["valid"], c["matched"], c["invalid_examples"]) == (1, 1, ["[page.py:L4]"])
+    assert "page.py L2-L2 =====\n    2| def g():" in we.cited_code("[page.py:L2]", repo, pad=0)
+
+
 @pytest.mark.parametrize("src, exports", [
     ("__all__: list[str] = ['a', 'b']\n", ["a", "b"]),
     ("__all__ = ['a']\n__all__ += ['b']\n", ["a", "b"]),
@@ -203,6 +214,7 @@ def _full_note(path: str) -> dict:
                              "dependencies": [], "path": "app.py", "lines": 1}),
                  id="interfaces-not-strings"),
     pytest.param(b"\xff", id="not-utf8"),
+    pytest.param("[" * 200_000, id="nested-too-deep"),  # RecursionError, which is no ValueError
 ])
 def test_json_that_is_not_a_full_note_is_skipped(we, repo, tmp_path: Path, monkeypatch, capsys,
                                                  payload) -> None:
@@ -437,7 +449,8 @@ def test_a_cited_file_the_extractor_cannot_parse_does_not_abort_the_check(we, re
 
     def extract(name, f):
         if f.name == "bad.py":
-            raise ValueError("extractor cannot handle this file")
+            import tokenize
+            raise tokenize.TokenError("extractor cannot handle this file", (1, 0))
         return real(name, f)
 
     monkeypatch.setattr(we, "extract_code_units", extract)

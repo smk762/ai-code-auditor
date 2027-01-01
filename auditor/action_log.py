@@ -69,7 +69,7 @@ READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 ORIGIN_HEADER = "X-Audit-Origin"
 SESSION_HEADER = "X-Audit-Session"
 # What this repo's own clients send as their origin. Another client may send any label: it is a claim either way.
-ORIGINS = ("cli", "pack-loop", "revalidate", "awaiting-evidence", "mcp", "merge-bot")
+ORIGINS = ("cli", "pack-loop", "revalidate", "awaiting-evidence", "mcp", "merge-bot", "landing-queue")
 LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,79}\Z")
 _UA_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,39}")
 DETAIL_KEYS_MAX = 40
@@ -203,8 +203,9 @@ def phase(name: str) -> Iterator[None]:
             key = f"ms_{name}"
             if key in detail or len(detail) < DETAIL_KEYS_MAX:
                 before = detail.get(key)
+                # kept to the microsecond: rounding the running total to whole ms drops every sub-ms step
                 detail[key] = round((before if isinstance(before, int | float) else 0)
-                                    + (time.perf_counter() - started) * 1000)
+                                    + (time.perf_counter() - started) * 1000, 3)
 
 
 def set_caller(caller: str, *, agent: str = "", scope: str = "", token_sha: str = "") -> None:
@@ -267,12 +268,12 @@ def log_path(output_dir: str | Path | None = None) -> Path:
 def append(entry: dict[str, Any], output_dir: str | Path | None = None) -> None:
     """Append one line. A failure is logged, never raised: the request has already been served."""
     path = log_path(output_dir)
-    line = json.dumps(entry, sort_keys=True, default=str) + "\n"
     try:
+        line = json.dumps(entry, sort_keys=True, default=str) + "\n"
         path.parent.mkdir(parents=True, exist_ok=True)
         with _write_lock, path.open("a", encoding="utf-8") as fh:
             fh.write(line)
-    except OSError:
+    except (OSError, TypeError, ValueError):  # the last two: an entry json can't write
         logger.exception("action log: could not append to %s", path)
 
 
@@ -357,6 +358,7 @@ def summary(output_dir: str | Path | None = None, *, days: int = 14, now: dateti
             continue
         if at.tzinfo is None:  # a legacy or hand-written row without an offset: rows are written in UTC
             at = at.replace(tzinfo=UTC)
+        at = at.astimezone(UTC)
         if at < since:
             continue
         n += 1

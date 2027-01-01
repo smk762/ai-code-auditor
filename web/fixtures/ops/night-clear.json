@@ -113,7 +113,7 @@
    "semgrep": 3
   },
   "briefing_md": "",
-  "mithrandir_generated_at": null
+  "mithrandir_generated_at": "2026-11-19T06:01:00+00:00"
  },
  "history": [
   {
@@ -176,32 +176,6 @@
     "calls": 18,
     "input_tokens": 412000,
     "output_tokens": 31000
-   }
-  },
-  {
-   "run_id": "rest-20261119-0030",
-   "started_at": "2026-11-19T00:30:00+00:00",
-   "missions_total": 6,
-   "mission_counts": {
-    "COMPLETED": 6
-   },
-   "findings_reported": 1,
-   "confirmed": 1,
-   "dismissed": 0,
-   "manual_review": 0,
-   "draft_prs": [],
-   "autonomy_held": [],
-   "unverified_held": [],
-   "decisions_needed": 0,
-   "scanner_errors": [],
-   "scanner_repeated": [],
-   "ended_reason": "window_closed",
-   "headline": null,
-   "spend": {
-    "usd": 1.5,
-    "calls": 15,
-    "input_tokens": 350000,
-    "output_tokens": 24000
    }
   },
   {

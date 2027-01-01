@@ -32,6 +32,9 @@ branch (``prepare(start=...)``, #954); a PR a box opened never gets a host sessi
 plan billing can't run boxed, so such a PR goes to a person. With the box on, a plan-billed session doesn't run at all:
 not on a pack, nor on a PR a host session opened (:data:`pack_loop.PLAN_NEEDS_HOST`, #1143). Turn it on with
 ``enabled: true`` in ``config/agent_box.yaml`` or ``AI_AUDIT_AGENT_BOX=1`` (``ai-audit pack-loop --box``).
+
+This module, which waits for a person's merge, decides box or host (:func:`session_command`) and what a box reaches
+(:func:`open_box`); ``pack_loop`` starts what it is given. ``tests/test_agent_box_boundary.py`` holds that line.
 """
 from __future__ import annotations
 
@@ -45,6 +48,7 @@ import shutil
 import subprocess
 import urllib.parse
 import uuid
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -52,7 +56,7 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from auditor import merge_app
+from auditor import agent_tokens, merge_app
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +65,7 @@ CONFIG_PATH = ROOT / "config" / "agent_box.yaml"
 DOCKER_DIR = ROOT / "docker" / "agent-box"
 ENV_VAR = "AI_AUDIT_AGENT_BOX"
 BASE_URL_VAR = "AI_AUDIT_PUBLIC_BASE_URL"
+CACHE_TTL_VAR, CACHE_TTLS = "CLAUDE_CODE_PROMPT_CACHE_TTL", ("5m", "1h")  # the values Claude Code takes
 
 APP_ID_ENV = "AI_AUDIT_AGENT_APP_ID"
 APP_KEY_FILE_ENV = "AI_AUDIT_AGENT_APP_KEY_FILE"
@@ -122,12 +127,17 @@ def load_config(path: Path | None = None) -> BoxConfig:
     if not isinstance(enabled, bool):
         raise ValueError(f"agent box config: enabled must be a boolean, got {enabled!r}")
     limits = {k: str(v) for k, v in (raw.get("limits") or {}).items()}
+    raw_egress = raw.get("egress")
+    if raw_egress is not None and not isinstance(raw_egress, (list, tuple)):
+        raise ValueError(f"agent box config: egress must be a list or tuple, got {raw_egress!r}")
+    egress = tuple(str(h).strip().lower() for h in (raw_egress or ()))
+    if any(not host for host in egress):
+        raise ValueError("agent box config: egress must not contain empty or blank hosts")
     return BoxConfig(enabled=enabled, image=str(raw.get("image") or BoxConfig.image),
                      proxy_image=str(raw.get("proxy_image") or BoxConfig.proxy_image),
                      network=str(raw.get("network") or BoxConfig.network),
                      proxy=str(raw.get("proxy") or BoxConfig.proxy), root=str(raw.get("root") or BoxConfig.root),
-                     limits={**BoxConfig().limits, **limits},
-                     egress=tuple(str(h).strip().lower() for h in raw.get("egress") or ()))
+                     limits={**BoxConfig().limits, **limits}, egress=egress)
 
 
 def wanted(cfg: BoxConfig | None = None, environ: Mapping[str, str] | None = None) -> bool:
@@ -366,6 +376,27 @@ def _git(cwd: Path, *args: str) -> str:
                           timeout=600).stdout
 
 
+def _clone(box: Box, checkout: Path, start: str, identity: tuple[str, str]) -> None:
+    """The git part of :func:`prepare`."""
+    _git(checkout, "fetch", "-q", "origin")
+    _git(box.work, "init", "-q")
+    refs = ["+refs/remotes/origin/dev:refs/remotes/origin/dev"]
+    if start:
+        _git(checkout, "fetch", "-q", "origin", start)
+        refs.append(f"+refs/remotes/origin/{start}:refs/remotes/origin/{start}")
+    _git(box.work, "fetch", "-q", "--no-tags", str(checkout.resolve()), *refs)
+    _git(box.work, "checkout", "-q", "-b", box.branch, f"refs/remotes/origin/{start or 'dev'}")
+    if start:  # `git push` from the PR branch updates the PR, with no -u needed
+        _git(box.work, "config", f"branch.{box.branch}.remote", "origin")
+        _git(box.work, "config", f"branch.{box.branch}.merge", f"refs/heads/{start}")
+    _git(box.work, "remote", "add", "origin", f"https://github.com/{box.slug}.git")
+    _git(box.work, "config", "user.name", identity[0])
+    _git(box.work, "config", "user.email", identity[1])
+    # the token is the box's GH_TOKEN; the helper only reads it, so the clone's config holds no secret
+    _git(box.work, "config", "credential.helper",
+         '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f')
+
+
 def prepare(checkout: str | Path, pack_id: str, slug: str, branch: str, cfg: BoxConfig, *,
             identity: tuple[str, str], start: str = "") -> Box:
     """A fresh clone of *checkout*'s ``origin/dev`` on *branch*, in a new box dir, its remote the forge's https
@@ -388,23 +419,11 @@ def prepare(checkout: str | Path, pack_id: str, slug: str, branch: str, cfg: Box
     box.dir.mkdir(mode=0o700)
     for d in (box.work, box.state, box.cfg):
         d.mkdir(mode=0o700)
-    _git(checkout, "fetch", "-q", "origin")
-    _git(box.work, "init", "-q")
-    refs = ["+refs/remotes/origin/dev:refs/remotes/origin/dev"]
-    if start:
-        _git(checkout, "fetch", "-q", "origin", start)
-        refs.append(f"+refs/remotes/origin/{start}:refs/remotes/origin/{start}")
-    _git(box.work, "fetch", "-q", "--no-tags", str(checkout.resolve()), *refs)
-    _git(box.work, "checkout", "-q", "-b", branch, f"refs/remotes/origin/{start or 'dev'}")
-    if start:  # `git push` from the PR branch updates the PR, with no -u needed
-        _git(box.work, "config", f"branch.{branch}.remote", "origin")
-        _git(box.work, "config", f"branch.{branch}.merge", f"refs/heads/{start}")
-    _git(box.work, "remote", "add", "origin", f"https://github.com/{slug}.git")
-    _git(box.work, "config", "user.name", identity[0])
-    _git(box.work, "config", "user.email", identity[1])
-    # the token is the box's GH_TOKEN; the helper only reads it, so the clone's config holds no secret
-    _git(box.work, "config", "credential.helper",
-         '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f')
+    try:
+        _clone(box, checkout, start, identity)
+    except BaseException:  # a box no session will start in: nothing else would remove it
+        shutil.rmtree(box.dir, ignore_errors=True)
+        raise
     return box
 
 
@@ -422,15 +441,67 @@ def write_session_files(box: Box, *, agent_token: str, base_url: str, blank: tup
     return "/box-cfg/settings.json", "/box-cfg/mcp.json"
 
 
+def open_box(repo: str, checkout: str | Path, pack_id: str, branch: str, *, lock: AbstractContextManager[Any],
+             start: str = "") -> Box:
+    """A box for one session on *repo*: the network and the proxy with its allowlist up, then the clone
+    (:func:`prepare`), made while *lock* is held, as it fetches in the working checkout."""
+    from auditor.merge_trust import github_slug
+
+    cfg = load_config()
+    ensure_infra(cfg, egress_hosts(cfg), unattended=True)
+    slug = github_slug(repo)
+    if not slug:
+        raise BoxRefused(f"{repo} has no GitHub mirror to push to")
+    with lock:
+        return prepare(checkout, pack_id, slug, branch, cfg, identity=bot_identity(slug), start=start)
+
+
+def session_command(box: Box | None, binary: str, args: list[str], *, token: str, billing: str, settings: str | Path,
+                    host_env: Mapping[str, str], cache_ttl: str) -> tuple[list[str], dict[str, str]]:
+    """What starts a Claude session, and its environment: the one place that says box or host. Without a *box* it is
+    *binary* on the host with *settings* and *host_env*, refused while the box is on (:func:`wanted`). With one it is the
+    ``docker run`` and the docker client's env: the host's PATH and docker settings, plus the box's own variables,
+    which ``-e NAME`` passes on by name. *cache_ttl*, how long the session's prompt cache lives, is all a caller adds
+    to those."""
+    if box is None:
+        if wanted():
+            raise BoxRefused("the box is on, so no Claude session runs on the host")
+        return [binary, *args, "--settings", str(settings)], dict(host_env)
+    if billing != "api":
+        raise BoxRefused("plan billing would need the owner's claude.ai login in the box: box sessions bill the API key")
+    if cache_ttl not in CACHE_TTLS:
+        raise BoxRefused(f"the prompt cache time is one of {', '.join(CACHE_TTLS)}, not {cache_ttl[:20]!r}")
+    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if not api_key:
+        raise BoxRefused("ANTHROPIC_API_KEY is unset: a box session bills the API key")
+    base = os.getenv(BASE_URL_VAR, "").strip()
+    claude_bin = shutil.which(binary)
+    if not claude_bin:
+        raise BoxRefused(f"{binary!r} isn't on PATH: the box mounts the host's claude binary")
+    cfg = load_config()
+    gh_token = push_token(box.slug)
+    settings_path, mcp_path = write_session_files(box, agent_token=token, base_url=base,
+                                                  blank=tuple(agent_tokens.SHARED_SECRET_VARS))
+    benv = box_env(cfg, gh_token=gh_token, agent_token=token, api_key=api_key, base_url=base,
+                   cache_ttl=cache_ttl)
+    argv = command(box, cfg, [*args, "--settings", settings_path, "--mcp-config", mcp_path, "--strict-mcp-config"],
+                   sorted(benv), claude_bin=claude_bin)
+    host = {k: v for k, v in os.environ.items() if k in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT")}
+    # benv's HOME is the box's: without this the client would look for its config (the current context, so the
+    # daemon ensure_infra used) under /home/agent and fall back to the default socket
+    host.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
+    return argv, {**host, **benv}
+
+
 def box_env(cfg: BoxConfig, *, gh_token: str, agent_token: str, api_key: str, base_url: str,
-            extra: Mapping[str, str] | None = None) -> dict[str, str]:
+            cache_ttl: str = "") -> dict[str, str]:
     """Everything the box's environment holds: :data:`FIXED_ENV`, the proxy, and the session's own credentials.
     Nothing is inherited from the host."""
     proxy = f"http://{cfg.proxy}:{PROXY_PORT}"
     env = {**FIXED_ENV, "HTTPS_PROXY": proxy, "HTTP_PROXY": proxy, "https_proxy": proxy, "http_proxy": proxy,
            "NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost,127.0.0.1",
            "GH_TOKEN": gh_token, "AI_AUDIT_AGENT_TOKEN": agent_token, BASE_URL_VAR: base_url,
-           "ANTHROPIC_API_KEY": api_key, **(extra or {})}
+           "ANTHROPIC_API_KEY": api_key, CACHE_TTL_VAR: cache_ttl}
     return {k: v for k, v in env.items() if v}
 
 
@@ -476,24 +547,40 @@ def only_transcript(box: Box) -> Path | None:
 PR_CLOCK_SKEW = timedelta(minutes=5)  # GitHub's clock against the host's
 
 
-def pr_for(slug: str, branch: str, *, since: datetime | None = None) -> str:
+def branch_prs(branch: str, *, slug: str = "", cwd: Path | None = None, of: str = "head",
+               state: str = "all") -> list[dict[str, Any]] | None:
+    """The PRs whose *of* (``head`` or ``base``) is *branch*, newest first, from the repo itself: never one from a
+    fork's branch of that name. The repo is *slug*, else *cwd*'s. None when GitHub couldn't say."""
+    try:
+        got = subprocess.run(["gh", "pr", "list", *(["--repo", slug] if slug else []), f"--{of}", branch,
+                              "--state", state, "--json", "url,number,state,headRefOid,createdAt,isCrossRepository",
+                              "--limit", "20"],
+                             cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+        if got.returncode:
+            return None
+        return [r for r in json.loads(got.stdout or "[]") if of == "base" or r.get("isCrossRepository") is False]
+    except (subprocess.SubprocessError, OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def pr_for(slug: str, branch: str, *, since: datetime | None = None, cwd: Path | None = None) -> str | None:
     """The PR this session opened from *branch*, asked of GitHub (never of the box's clone). Every attempt at a pack
     uses the same branch name, so only a PR from *slug* itself (not a fork's branch of that name) created at or
     after *since*, the session's start, counts: an earlier attempt's closed PR isn't this session's, and taking it
-    for one would discard the clone and keep the claim. Not proven means "": the box is kept."""
+    for one would discard the clone and keep the claim. "" means GitHub shows none; None means it couldn't say, so a PR may
+    exist. The box is kept either way. A session on the host asks the same with its worktree as *cwd*
+    (``pack_loop.pr_for``)."""
+    rows = branch_prs(branch, slug=slug, cwd=cwd)
+    if rows is None:
+        return None
     try:
-        out = subprocess.run(["gh", "pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--json",
-                              "url,createdAt,isCrossRepository", "--limit", "20"],
-                             capture_output=True, text=True, timeout=60, check=False).stdout
-        for row in json.loads(out or "[]"):
-            if row.get("isCrossRepository") is not False:
-                continue
+        for row in rows:
             created = datetime.fromisoformat(str(row["createdAt"]))
             if since is None or created >= since - PR_CLOCK_SKEW:
                 return str(row["url"])
         return ""
-    except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError):
-        return ""
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def stop(box: Box, *, run: Runner = subprocess.run) -> None:

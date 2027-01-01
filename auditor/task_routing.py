@@ -266,7 +266,9 @@ def _parse_int(raw: Any, where: str, *, lo: int) -> int:
 
 
 def _parse_nonempty_str(raw: Any, where: str) -> str:
-    val = str(raw or "").strip()
+    if not isinstance(raw, str):
+        raise RoutingConfigError(f"{where}: must be a non-empty string, got {raw!r}")
+    val = raw.strip()
     if not val:
         raise RoutingConfigError(f"{where}: must be a non-empty string")
     return val
@@ -524,6 +526,8 @@ def parse_routing_config(
         ttype = str(ttype_raw).strip()
         if ttype not in TASK_TYPES:
             raise RoutingConfigError(f"{source}: unknown task_type {ttype!r} (expected one of {TASK_TYPES})")
+        if ttype in tasks:
+            raise RoutingConfigError(f"{source}: tasks.{ttype} is given twice (again as {ttype_raw!r})")
         if not isinstance(tiers_raw, Mapping) or not tiers_raw:
             raise RoutingConfigError(f"{source}: tasks.{ttype} must be a non-empty mapping")
         cells: dict[str, TaskCell] = {}
@@ -531,6 +535,8 @@ def parse_routing_config(
             tier = str(tier_raw).strip().upper()
             if tier not in ROUTING_TIERS:
                 raise RoutingConfigError(f"{source}: tasks.{ttype}: unknown tier {tier_raw!r}")
+            if tier in cells:
+                raise RoutingConfigError(f"{source}: tasks.{ttype}.{tier} is given twice (again as {tier_raw!r})")
             cells[tier] = _parse_cell(ttype, tier, cell_raw, default_standby_pct, f"{source}: tasks.{ttype}.{tier}")
         tasks[ttype] = cells
 
@@ -633,7 +639,7 @@ def _entry_to_state(task_type: str, tier: str, agent: str, entry: Mapping[str, A
     norm_tier = tier.upper()
     if not isinstance(entry, Mapping):
         return CircuitState(task_type=task_type, tier=norm_tier, agent=agent, status="closed", tripped=False)
-    tripped = bool(entry.get("tripped")) or entry.get("status") == "tripped"
+    tripped = (isinstance(entry.get("tripped"), bool) and entry["tripped"]) or entry.get("status") == "tripped"
     status: CircuitStatus = "tripped" if tripped else "closed"
     metrics_raw = entry.get("metrics")
     metrics = dict(metrics_raw) if isinstance(metrics_raw, Mapping) else {}
@@ -664,6 +670,11 @@ def get_circuit_state(output_dir: str | Path, *, task_type: str, tier: str, agen
     """Return the persisted :class:`CircuitState` for ``(task_type, tier, agent)``."""
     data = _read_circuit_file(_circuit_path(output_dir))
     return _entry_to_state(task_type, tier, agent, data.get(_circuit_key(task_type, tier, agent)))
+
+
+def last_reset(state: CircuitState) -> str:
+    """When a person last reset *state*'s breaker, "" for never."""
+    return str(state.reset_history[-1].get("reset_at") or "") if state.reset_history else ""
 
 
 def is_circuit_tripped(output_dir: str | Path, *, task_type: str, tier: str, agent: str) -> bool:
@@ -699,10 +710,14 @@ def evaluate_and_trip(
     n_resolved: int,
     harm: bool = False,
     thresholds: CircuitThresholds | Mapping[str, Any] | None = None,
+    counted_since: str | None = None,
 ) -> CircuitState:
     """Evaluate metrics for ``(task_type, tier, agent)`` and trip if any safety threshold is breached.
 
     Strict Weismann invariant: once tripped, subsequent calls with improved metrics NEVER untrip the breaker.
+
+    *counted_since* is the :func:`last_reset` the metrics were counted from. When a person has reset the breaker since,
+    they count outcomes that reset cleared: nothing changes, and the next outcome counts from the new reset.
     """
     if consecutive_failures < 0 or n_completed < 0 or n_resolved < 0 or n_resolved > n_completed:
         raise ValueError(
@@ -729,6 +744,8 @@ def evaluate_and_trip(
         prev = _entry_to_state(task_type, norm_tier, agent, existing)
         if prev.tripped:
             # Downward-only invariant: never auto-untrip even when new metrics are healthy.
+            return prev
+        if counted_since is not None and last_reset(prev) != counted_since:
             return prev
 
         reasons: list[str] = []
@@ -914,8 +931,15 @@ def _ineligibility_reason(
 
 
 def _pick_weighted_index(weights: Sequence[float], pct_point: float) -> int:
+    if not weights:
+        raise ValueError("weights must be non-empty")
+    if any(w < 0 for w in weights):
+        raise ValueError("weights must be non-negative")
     total = sum(weights)
-    shares = [w * 100.0 / total for w in weights]
+    if total <= 0.0:
+        shares = [100.0 / len(weights)] * len(weights)
+    else:
+        shares = [w * 100.0 / total for w in weights]
     idx = hash_deal.band(shares, pct_point)
     return (len(weights) - 1) if idx is None else idx
 
@@ -1059,8 +1083,10 @@ def route_task(
     escalation = pre_escalation.get_pack_escalation(esc_dir, item_id) if esc_dir is not None else None
     effective_provider_usable = provider_usable
     if escalation is not None:
-        if requested_tier != "CRITICAL" and escalation.min_severity in ROUTING_TIERS:
-            requested_tier = escalation.min_severity
+        # min_severity is a floor: raise to it, never replace a higher requested tier.
+        esc_floor = escalation.min_severity
+        if esc_floor in ROUTING_TIERS and requested_tier in ROUTING_TIERS:
+            requested_tier = max((requested_tier, esc_floor), key=ROUTING_TIERS.index)
         esc_agent = escalation.escalated_from_agent
         esc_model = escalation.escalated_from_model
         base_usable = provider_usable
@@ -1128,7 +1154,7 @@ def route_task(
                 tiers_to_check=tiers_to_check,
                 public_repo=public_repo,
                 allow_outside_models=allow_outside_models,
-                disallow_public_only=False,
+                disallow_public_only=guarded,
                 provider_usable=effective_provider_usable,
                 circuit_store=store,
             )
@@ -1169,7 +1195,7 @@ def route_task(
             tiers_to_check=tiers_to_check,
             public_repo=public_repo,
             allow_outside_models=allow_outside_models,
-            disallow_public_only=False,
+            disallow_public_only=guarded,
             provider_usable=effective_provider_usable,
             circuit_store=store,
         )
@@ -1190,7 +1216,7 @@ def route_task(
             tiers_to_check=tiers_to_check,
             public_repo=public_repo,
             allow_outside_models=allow_outside_models,
-            disallow_public_only=False,
+            disallow_public_only=guarded,
             provider_usable=effective_provider_usable,
             circuit_store=store,
         )
@@ -1295,7 +1321,7 @@ def route_task(
             if _ineligibility_reason(
                 agent=last.agent, model=last.model, stopped=last.stopped(day), task_type=resolved_task_type,
                 tiers_to_check=tiers_to_check, public_repo=public_repo, allow_outside_models=allow_outside_models,
-                disallow_public_only=False, provider_usable=may_have, circuit_store=store,
+                disallow_public_only=guarded, provider_usable=may_have, circuit_store=store,
             ):
                 continue
             deal_meta["last_resort"] = True

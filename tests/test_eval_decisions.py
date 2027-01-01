@@ -66,6 +66,17 @@ def _cards(out: Path) -> set[str]:
     return set(_digest(out))
 
 
+def test_a_missing_proposal_id_does_not_use_an_empty_decision_key(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    decision_lookup = "_last_" + "decisions"
+    monkeypatch.setitem(eval_bot.with_decisions.__globals__, decision_lookup, lambda _: {
+        "": {"decision": "rejected", "reason": WHY},
+    })
+    proposal = {"kind": "promote_to_regular_share", "summary": "No id"}
+
+    assert eval_bot.with_decisions(tmp_path, [proposal]) == [proposal]
+
+
 def test_a_rejection_outlives_the_next_run(tmp_path: Path) -> None:
     _run(tmp_path, PROMOTE, TRIP)
     eval_bot.reject(tmp_path, "eval:ep-aaaaaaaaaaaa", reason=WHY, recorded_by="cli")
@@ -80,6 +91,7 @@ def test_a_rejection_outlives_the_next_run(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("then", "now", "says"), [
     (PROMOTE, {"challenger": {"n_total": 64}}, "from 32 to 64"),
     (TRIP, {"tripped_at": "2027-01-02", "circuit_reason": "timeouts"}, "tripped_at"),
+    (TRIP, {"tripped_at": "2026-12-25"}, "circuit_reason"),
     (SEED, {"regular_share": ["a", "c"], "candidate_unit_price_usd": 1.0}, "regular_share"),
     (REBALANCE, {"incumbent": {"n_total": 101}, "best_alternative": {"model": "luna"}}, "best_alternative"),
 ])
@@ -92,6 +104,16 @@ def test_it_returns_on_new_evidence_and_says_what_changed(
     (p,) = eval_bot.load_proposals(tmp_path)["proposals"]
     assert p["status"] == "pending" and says in p["returned_because"]
     assert p["returned_because"] in _digest(tmp_path)[f"eval:{then['proposal_id']}"].why_needed
+
+
+def test_removed_evidence_is_new_evidence(tmp_path: Path) -> None:
+    (tmp_path / eval_bot.DECISIONS_FILENAME).write_text(json.dumps({
+        "proposal_id": "ep-removed", "decision": "rejected", "basis": {"circuit_reason": "timeouts"},
+    }) + "\n", encoding="utf-8")
+    proposal = {"proposal_id": "ep-removed", "kind": "unknown_kind"}
+    (result,) = eval_bot.with_decisions(tmp_path, [proposal])
+    assert result["status"] == "pending"
+    assert result["returned_because"] == "changed since: circuit_reason"
 
 
 def test_a_rejected_trip_does_not_hide_one_in_another_tier(tmp_path: Path) -> None:
@@ -179,6 +201,49 @@ def test_undoing_a_saved_rejection_restores_the_status_the_proposal_had(tmp_path
     assert _cards(tmp_path) == {"eval:ep-bbbbbbbbbbbb"}
 
 
+def test_a_missing_base_status_is_not_a_recorded_none(tmp_path: Path) -> None:
+    """A saved decision with no base_status must keep the status it has, and must not record None over it.
+
+    ``base_status`` absent means it was never recorded. A recorded None means the proposal had no status.
+    Lifting a rejection must not confuse the two, and a still-rejected row must not overwrite a recorded value.
+    """
+    # Saved by a caller that kept the decision but never a base_status. Nothing rejects it now.
+    had = {**PROMOTE, "status": "closed", "decision": {"decision": "rejected", "reason": WHY}}
+    _run(tmp_path, had)
+    loaded = eval_bot.load_proposals(tmp_path)["proposals"][0]
+    assert loaded["status"] == "closed"
+    assert "decision" not in loaded and "base_status" not in loaded
+    assert _cards(tmp_path) == set()  # closed is not pending; a dropped status would show up
+
+    # Rejection still in effect: record the status still on the row, do not invent None.
+    (tmp_path / eval_bot.DECISIONS_FILENAME).write_text(json.dumps({
+        "proposal_id": PROMOTE["proposal_id"], "decision": "rejected", "reason": WHY, "basis": {"n": 32},
+    }) + "\n", encoding="utf-8")
+    _run(tmp_path, had)
+    saved = eval_bot.load_proposals(tmp_path)["proposals"]
+    assert saved[0]["status"] == "rejected" and saved[0]["base_status"] == "closed"
+
+    _run(tmp_path, *saved)  # the original status now lives only in base_status
+    (tmp_path / eval_bot.DECISIONS_FILENAME).unlink()
+    assert _status(tmp_path) == {"ep-aaaaaaaaaaaa": "closed"}
+    assert _cards(tmp_path) == set()
+
+    # A recorded None is the original absence, not a missing key: keep it, and lift back to no status.
+    recorded_none = {**TRIP, "status": "rejected", "base_status": None,
+                     "decision": {"decision": "rejected", "reason": WHY}}
+    (tmp_path / eval_bot.DECISIONS_FILENAME).write_text(json.dumps({
+        "proposal_id": TRIP["proposal_id"], "decision": "rejected", "reason": WHY,
+        "basis": {"tripped_at": "2026-12-25", "circuit_reason": "timeouts"},
+    }) + "\n", encoding="utf-8")
+    _run(tmp_path, recorded_none)
+    kept = eval_bot.load_proposals(tmp_path)["proposals"][0]
+    assert kept["status"] == "rejected" and kept["base_status"] is None
+    _run(tmp_path, kept)
+    (tmp_path / eval_bot.DECISIONS_FILENAME).unlink()
+    lifted = eval_bot.load_proposals(tmp_path)["proposals"][0]
+    assert "status" not in lifted and "base_status" not in lifted and "decision" not in lifted
+
+
 @pytest.mark.parametrize(("item", "reason", "says"), [
     ("ep-aaaaaaaaaaaa", "no", "at least 20"),
     ("ep-dddddddddddd", WHY, "no proposal"),
@@ -222,7 +287,8 @@ def test_the_card_gives_the_command_that_rejects_it(
     assert _cards(tmp_path) == {"eval:ep-aaaaaaaaaaaa"}
 
 
-def test_an_agents_token_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_agents_token_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.6": "admin"}})  # an unlisted model gets no admin token
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "s" * 30)
     _run(tmp_path, PROMOTE)
@@ -282,11 +348,26 @@ def test_a_models_counsel_keeps_why_it_is_back_and_the_command_that_rejects_it(t
     _run(tmp_path, {**PROMOTE, "evidence": {"challenger": {"n_total": 64}}})
     item = f"eval:{PROMOTE['proposal_id']}"
     counsel = json.dumps({"cards": {item: {"why_needed": "Luna is cheaper.", "options": [
-        {"id": "a", "label": "Approve"}, {"id": "b", "label": "Reject it", "action": "Say no"}]}}})
+        {"id": "approve_proposal", "label": "Approve"}, {"id": "b", "label": "Reject it", "action": "Say no"}]}}})
     src = chancellor.DefaultChancellorSources(tmp_path, mirrors={}, forge=NoForge())
     (card,) = chancellor.build_digest(tmp_path, sources=src, feed="eval_proposals",
                                       llm_complete=lambda model, prompt: counsel).cards
     assert card.why_needed.startswith("Luna is cheaper.")
     assert WHY in card.why_needed and "from 32 to 64" in card.why_needed
-    assert [o.id for o in card.options] == ["a", "reject_proposal", "decide_later"]
+    assert [o.id for o in card.options] == ["approve_proposal", "reject_proposal", "decide_later"]
     assert card.options[1].action.startswith(f"ai-audit chancellor reject {item} ")
+
+
+def test_an_unreadable_later_decision_has_its_proposal_asked_again(tmp_path: Path) -> None:
+    _run(tmp_path, PROMOTE, TRIP)
+    for p in (PROMOTE, TRIP):
+        eval_bot.reject(tmp_path, p["proposal_id"], reason=WHY, recorded_by="smk")
+    assert set(_status(tmp_path).values()) == {"rejected"}
+    eval_bot.reopen(tmp_path, PROMOTE["proposal_id"], recorded_by="smk")
+    log = tmp_path / eval_bot.DECISIONS_FILENAME
+    log.write_bytes(log.read_bytes()[:-12] + b"\n")  # the reopening, cut short after the id
+    got = _status(tmp_path)
+    assert got[PROMOTE["proposal_id"]] != "rejected" and got[TRIP["proposal_id"]] == "rejected"
+    with log.open("a") as fh:
+        fh.write('{"at": "2026-12\n')  # names no proposal: the others keep theirs
+    assert _status(tmp_path)[TRIP["proposal_id"]] == "rejected"

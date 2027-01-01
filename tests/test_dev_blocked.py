@@ -35,6 +35,13 @@ def _api(pr: list[dict], dev: list[dict], behind: int = 27):
     return api
 
 
+def test_a_record_holding_a_unicode_line_break_is_read_whole(monkeypatch):
+    rows = [{"name": "build\x85docs\u2028x"}, {"name": "web"}]
+    out = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout=out))
+    assert dev_blocked.gh_api("repos/acme/demo/commits/dev/check-runs", ".check_runs[]") == rows
+
+
 FAILED = [_run("bake", "failure", "06:46"), _run("web", "success", "06:46")]
 
 
@@ -57,11 +64,23 @@ FAILED = [_run("bake", "failure", "06:46"), _run("web", "success", "06:46")]
      [_run("bake", "success", "07:57")], 27, "wait"),  # it passed between: a new failure
     ([*FAILED, _run("bake", "success", "07:00")], [], 27, "clear"),  # a re-run passed
     ([*FAILED, _run("bake", "", "07:00", "in_progress")], [], 27, "wait"),
-    # another check that never ends doesn't hold back the one dev has fixed
-    ([*FAILED, _run("deploy", "", "06:46", "waiting")], [_run("bake", "success", "07:57")], 27, "merge"),
+    # a check still running may fail, so it holds the merge even when dev has fixed the red one
+    ([*FAILED, _run("deploy", "", "06:46", "waiting")], [_run("bake", "success", "07:57")], 27, "wait"),
 ])
 def test_when_a_parked_pr_is_let_go(pr, dev, behind, want) -> None:
     assert dev_blocked.verdict(SLUG, "h1", _api(pr, dev, behind), NOW)[0] == want
+
+
+def test_a_check_still_running_holds_merge_and_clear() -> None:
+    """Dev has passed every red check, but another check on the PR is still in progress and may fail.
+    Merging, or clearing because the branch already holds all of dev, would let the PR go before that check finishes."""
+    pr = [*FAILED, _run("deploy", "", "08:00", "in_progress")]
+    dev = [_run("bake", "success", "07:57")]
+    what, why = dev_blocked.verdict(SLUG, "h1", _api(pr, dev, 27), NOW)
+    assert (what, why) == ("wait", "deploy still running")
+    # the branch already holds all of dev: that used to clear, which is the PR's own red, while deploy can still fail
+    what, why = dev_blocked.verdict(SLUG, "h1", _api(pr, dev, 0), NOW)
+    assert (what, why) == ("wait", "deploy still running")
 
 
 def test_a_red_commit_status_counts_and_the_pre_merge_review_never_does() -> None:
@@ -135,6 +154,14 @@ def _release(out: Path, api) -> tuple[dict[str, str], list[str]]:
     return got, did
 
 
+def _release_clear(out: Path, api) -> tuple[dict[str, str], list[str]]:
+    """:func:`_release` for a PR no person is to get and that isn't marked for the conflict bot when it is let go."""
+    did: list[str] = []
+    got = dev_blocked.release(out, [{"url": URL, "head": "h1"}], now=NOW, api=api, hand_over=_never,
+                              unlabel=lambda _u: did.append("unlabel"))
+    return got, did
+
+
 def test_a_fixed_dev_sends_the_pr_to_the_conflict_bot(out: Path) -> None:
     got, did = _release(out, _api(FAILED, [_run("bake", "success", "07:57")]))
     assert got[URL].startswith("merge") and did == ["unlabel"]
@@ -157,9 +184,35 @@ def test_a_waiting_or_unreadable_pr_keeps_its_label(out: Path) -> None:
     assert got[URL].startswith("wait") and did == [] and dev_moved.load(out) == {}
 
 
+def test_one_whose_red_check_is_its_own_is_let_go(out: Path) -> None:
+    """Kept parked for being red, it would wait for ever: no session runs on it and no person is asked."""
+    got, did = _release_clear(out, _api(FAILED, [_run("bake", "success", "07:57")], behind=0))
+    assert got[URL].startswith("clear") and did == ["unlabel"] and dev_moved.load(out) == {}
+    assert unblock.selection(out, view=lambda _u: RED, max_age_s=0, now=NOW)[0]["state"] == "red"  # its own CI's again
+
+
+@pytest.mark.parametrize("dev", [[_run("bake", "failure", "07:57")], [_run("bake", "", "07:57", "in_progress")], []])
+def test_one_that_holds_all_of_a_dev_not_yet_fixed_stays_parked(out: Path, dev) -> None:
+    got, did = _release_clear(out, _api(FAILED, dev, behind=0))
+    assert got[URL].startswith("wait") and did == []
+
+
+def test_dev_breaking_again_after_the_verdict_keeps_the_label_and_leaves_no_mark(out: Path) -> None:
+    for behind in (0, 27):
+        reads = iter([[_run("bake", "success", "07:57")], [_run("bake", "failure", "08:30")]])
+
+        def api(path: str, jq: str, behind: int = behind, reads=reads) -> list[dict]:
+            return _api(FAILED, next(reads) if "/commits/dev/check-runs" in path else [], behind)(path, jq)
+
+        got, did = _release_clear(out, api)
+        assert got[URL].startswith("wait") and did == [] and dev_moved.load(out) == {}
+
+
 def test_one_nobody_fixed_reaches_a_person_before_its_label_comes_off(out: Path) -> None:
     old = [{**_run("bake", "failure", "06:46"), "completed_at": "2026-12-19T06:46:30Z"}]
-    assert _release(out, _api(old, []))[1] == ["person", "unlabel"]
+    for dev in ([], [_run("bake", "failure", "07:57")]):  # dev still broken is why a person gets it
+        got, did = _release(out, _api(old, dev))
+        assert got[URL].startswith("person") and did == ["person", "unlabel"]
 
 
 def test_a_refused_green_pr_that_went_red_is_still_red(out: Path) -> None:
@@ -174,6 +227,13 @@ def _never(*_a, **_k):
 def test_a_rerun_that_never_ends_goes_to_a_person_after_the_wait() -> None:
     api = _api([*FAILED, _run("bake", "", "07:00", "queued")], [])
     failed = datetime(2026, 12, 22, 6, 46, 30, tzinfo=UTC)
+    assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT)[0] == "person"
+
+
+def test_a_check_that_never_ends_beside_one_dev_has_passed_goes_to_a_person_after_the_wait() -> None:
+    api = _api([*FAILED, _run("deploy", "", "06:46", "waiting")], [_run("bake", "success", "07:57")])
+    failed = datetime(2026, 12, 22, 6, 46, 30, tzinfo=UTC)
+    assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT - timedelta(minutes=1))[0] == "wait"
     assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT)[0] == "person"
 
 
@@ -314,6 +374,17 @@ def test_a_pr_parked_again_at_the_same_head_spends_its_attempts(out: Path, monke
         return json.loads((out / "pack_loop" / "prs.json").read_text())[URL]["fixes"]
 
     assert [fixes("h1"), fixes("h1"), fixes("h2")] == [0, 1, 1]
+
+
+def test_a_hand_over_that_must_label_refuses_a_url_it_cannot_label(tmp_path: Path, monkeypatch) -> None:
+    """The caller keeps the PR and tries again: no comment may say a person has it."""
+    ran: list = []
+    monkeypatch.setattr(pack_loop.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    with pytest.raises(OSError, match="not a GitHub PR URL"):
+        pack_loop.needs_human("https://git.example/o/r/pulls/7", tmp_path, "red on dev too", must_label=True)
+    assert ran == []
+    pack_loop.needs_human("https://git.example/o/r/pulls/7", tmp_path, "red on dev too")
+    assert [c[:3] for c in ran] == [["gh", "pr", "comment"]]
 
 
 def test_parking_labels_and_comments_and_never_hands_over(tmp_path: Path, monkeypatch) -> None:

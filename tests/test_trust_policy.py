@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -41,9 +42,10 @@ def test_every_config_field_is_a_setting_with_its_value_meaning_and_source(polic
 
 
 def test_duplicate_setting_definition_fails_the_drift_check(policy: dict) -> None:
-    # A second, wrong copy listed first: a dict keeps only the last entry, so a silent collapse would let it pass.
+    # An identical second copy listed first, so the duplicate is the only violation: a dict keeps only the last
+    # entry, so a silent collapse would let it pass.
     settings = policy["defines"]["settings"]
-    policy["defines"]["settings"] = [dict(settings[0], meaning="")] + settings
+    policy["defines"]["settings"] = [dict(settings[0])] + settings
     with pytest.raises(AssertionError):
         test_every_config_field_is_a_setting_with_its_value_meaning_and_source(policy)
 
@@ -153,20 +155,31 @@ def test_every_token_scope_work_route_and_model_cap_is_shown(policy: dict) -> No
     assert {r["model"]: r["max_scope"] for r in t["max_scope_by_model"]} == limits.max_scope_by_model()
 
 
-def test_every_evidence_kind_has_a_description(policy: dict) -> None:
+def test_every_evidence_kind_has_needs(policy: dict) -> None:
     assert set(trailers.EVIDENCE_NEEDS) == set(trailers.EVIDENCE_KINDS)
     shown = policy["defines"]["evidence_kinds"]
     assert [e["kind"] for e in shown] == list(trailers.EVIDENCE_KINDS)
     assert all(e["needs"] for e in shown)
 
 
+def test_every_evidence_kind_has_a_description(policy: dict) -> None:
+    """Keep the historical test id while the assertion is named for its field."""
+    test_every_evidence_kind_has_needs(policy)
+
+
 def test_every_gate_is_shown_with_its_threshold_and_minimum_sample(policy: dict) -> None:
     defined = trust_eval.build_gates(None, None)
     shown = {g["id"]: g for g in policy["gates"]["gates"]}
+    assert defined and shown, "no gate is defined or shown, so nothing is checked"
     assert list(shown) == [g.id for g in defined]
     for g in defined:
         assert (shown[g.id]["op"], shown[g.id]["threshold"], shown[g.id]["min_n"]) == (g.op, g.threshold, g.min_n)
         assert shown[g.id]["informational"] == (g.id in trust_eval.INFORMATIONAL)
+
+
+def _when_tokens(when: str) -> set[str]:
+    """Tokenize policy conditions without breaking compound severity/class names."""
+    return {word.casefold() for word in re.findall(r"[A-Za-z]+(?:[-_][A-Za-z]+)*", when)}
 
 
 def test_every_model_tier_and_its_models_are_shown(policy: dict) -> None:
@@ -176,10 +189,23 @@ def test_every_model_tier_and_its_models_are_shown(policy: dict) -> None:
     models = {m for r in tiers["rules"] for m in r["models"]}
     assert {pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU} <= models
     assert set(comparisons.models()) <= models
-    text = _flat(tiers)
-    for sev in (*pack_loop.OPUS_SEVERITIES, *pack_loop.SONNET_SEVERITIES, *pack_loop.LOW_SEVERITIES,
-                *pack_loop.SECURITY_CLASSES):
-        assert sev in text, sev
+    expected_by_model = {
+        pack_loop.MODEL: (*pack_loop.OPUS_SEVERITIES, *pack_loop.SECURITY_CLASSES),
+        pack_loop.SONNET: pack_loop.SONNET_SEVERITIES,
+        pack_loop.HAIKU: pack_loop.LOW_SEVERITIES,
+    }
+    for model, tokens in expected_by_model.items():
+        for token in tokens:
+            assert any(token.casefold() in _when_tokens(rule["when"])
+                       and model in rule["models"] for rule in tiers["rules"]), (token, model)
+
+
+def test_model_tier_check_rejects_a_severity_assigned_to_the_wrong_model(policy: dict) -> None:
+    rule = next(r for r in policy["unlocks"]["model_tiers"]["rules"]
+                if pack_loop.OPUS_SEVERITIES[0].casefold() in _when_tokens(r["when"]))
+    rule["models"] = [pack_loop.HAIKU]
+    with pytest.raises(AssertionError):
+        test_every_model_tier_and_its_models_are_shown(policy)
 
 
 def test_every_comparison_is_a_policy_source_on_the_page(policy: dict) -> None:
@@ -268,7 +294,7 @@ def test_the_document_follows_the_config_and_the_records(tmp_path: Path, monkeyp
         {"at": "2026-12-08T00:00:00+00:00", "gates": [{"id": "trust.reverted", "status": "fail", "value": 0.1, "n": 30}]}))
     p = trust_policy.build(tmp_path)
     settings = {s["key"]: s for s in p["defines"]["settings"]}
-    assert settings["mature_days"]["value"] == 9 and settings["mature_days"]["source"] == f"{cfg}: mature_days"
+    assert settings["mature_days"]["value"] == 9 and settings["mature_days"]["source"] == "autonomy.yaml: mature_days"
     assert [t["n"] for t in p["defines"]["tiers"][:3]] == [5, 6, 7]
     assert p["earned"]["start"]["rank"] == "report"
     assert "9 days" in _flat(p["earned"])
@@ -413,15 +439,14 @@ def test_the_routes_are_in_the_api_docstring() -> None:
 
 
 def test_a_seeded_new_policy_item_shows_up_without_a_description(tmp_path: Path, monkeypatch) -> None:
-    """The document lists what the sources hold, not a copy: a kind, scope or policy path added to a source
-    appears at once, and one with no line to say what it means is shown blank, which the checks above refuse."""
+    """The document lists what the sources hold, not a copy: a kind or policy path added to a source appears at
+    once, and an evidence kind with no line to say what it means is shown blank, which the checks above refuse.
+    A scope with no SCOPE_PERMITS line is not shown blank: it fails the build (test_scope_without_permits_entry_fails_loudly)."""
     monkeypatch.setattr(trailers, "EVIDENCE_KINDS", (*trailers.EVIDENCE_KINDS, "seeded_kind"))
-    monkeypatch.setattr(agent_tokens, "SCOPES", (*agent_tokens.SCOPES, "seeded_scope"))
     monkeypatch.setattr(autonomy, "POLICY_PATHS", (*autonomy.POLICY_PATHS, "seeded/policy.py"))
     p = trust_policy.build(tmp_path)
     kinds = {e["kind"]: e["needs"] for e in p["defines"]["evidence_kinds"]}
-    scopes = {s["scope"]: s["permits"] for s in p["unlocks"]["tokens"]["scopes"]}
-    assert kinds["seeded_kind"] == "" and scopes["seeded_scope"] == ""
+    assert kinds["seeded_kind"] == ""
     assert "seeded/policy.py" in p["overrides"]["policy_paths"]["paths"]
     assert set(trailers.EVIDENCE_NEEDS) != set(trailers.EVIDENCE_KINDS)  # what the drift test asserts fails
 
@@ -472,3 +497,52 @@ def test_the_policy_file_is_named_relative_to_the_checkout(monkeypatch) -> None:
     """Read from the checkout's root since #836, the suite's file is still named config/autonomy.yaml, not a server path."""
     monkeypatch.delenv("AI_AUDIT_AUTONOMY_CONFIG", raising=False)
     assert trust_policy._autonomy_config_path() == "config/autonomy.yaml"
+
+
+def test_a_profiles_files_are_named_without_where_they_are_on_the_host(tmp_path: Path, monkeypatch) -> None:
+    """The page needs no login: a profile's directory is outside the checkout, and its full path was shown."""
+    from tests.test_profile import activate, make_profile
+
+    d = make_profile(tmp_path, files={"autonomy.yaml": "mature_days: 9\n", "limits.yaml": "tokens: {max_scope_by_model: {model-a: work}}\n"})
+    activate(monkeypatch, d)
+    p = trust_policy.build(tmp_path)
+    settings = {s["key"]: s for s in p["defines"]["settings"]}
+    assert settings["mature_days"]["value"] == 9 and settings["mature_days"]["source"] == "autonomy.yaml: mature_days"
+    assert " + limits.yaml: tokens.max_scope_by_model" in _flat(p)
+    assert str(tmp_path) not in _flat(p)
+
+
+def test_scope_without_permits_entry_fails_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A scope added to SCOPES with no SCOPE_PERMITS entry must not be shown as permitting nothing.
+    monkeypatch.setattr(agent_tokens, "SCOPES", (*agent_tokens.SCOPES, "ghost"))
+    with pytest.raises(KeyError):
+        trust_policy.build(tmp_path)
+
+
+def test_with_task_routing_on_the_model_rules_are_routing_yamls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The live host deals from config/routing.yaml: a row for a share of config/comparisons.yaml there names a split
+    nothing makes. Every running arm of routing.yaml is in a row of its tier, and the comparisons say which still run."""
+    from datetime import UTC, datetime
+
+    from auditor import comparisons
+
+    monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "task_routing")
+    tiers = trust_policy.build(tmp_path)["unlocks"]["model_tiers"]
+    cfg, today = pack_loop.routing_config(), datetime.now(UTC).date()
+    assert tiers["task_routing"] and "config/routing.yaml deals" in tiers["note"]
+    rules = tiers["rules"]
+    assert not [r for r in rules if r["tier"] == "compare" or "comparisons.yaml" in r["source"]]
+    for cells in cfg.tasks.values():
+        for tier, cell in cells.items():
+            for pool, arms in (("regular_share", cell.regular_share), ("standby", cell.standby)):
+                shown = [r for r in rules if r["tier"] == pool and r["when"].startswith(f"{tier} ")]
+                want = [a.model for a in arms if not a.stopped(today)]
+                assert any(r["models"] == want for r in shown), (tier, pool)
+    trials = {t.name.split("@")[0] for t in cfg.trials}
+    assert {r["comparison"] for r in rules if r["tier"] == "trial"} <= trials
+    assert {c["name"] for c in tiers["comparisons"] if c["in_use"]} == {
+        c.name for c in comparisons.load() if c.sample and c.name in trials}
+    monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "comparisons")
+    off = trust_policy.build(tmp_path)["unlocks"]["model_tiers"]
+    assert not off["task_routing"] and all(c["in_use"] for c in off["comparisons"])
+    assert [r["comparison"] for r in off["rules"] if r["tier"] == "compare"] == [c.name for c in comparisons.load()]

@@ -200,16 +200,17 @@ def publish(ws: Path, text: str, name: str) -> None:
 
 @contextlib.contextmanager
 def scoped_process(env: dict[str, str], cwd: Path):
-    """Set env vars and the cwd for a block, then put back the env and cwd the host process had."""
-    saved_env, saved_cwd = dict(os.environ), os.getcwd()
-    os.environ.update(env)
-    os.chdir(cwd)
+    """Set env vars and the cwd for a block, then put back the env, cwd and sys.path the host process had."""
+    saved_env, saved_cwd, saved_path = dict(os.environ), os.getcwd(), list(sys.path)
     try:
+        os.environ.update(env)
+        os.chdir(cwd)
         yield
     finally:
         os.chdir(saved_cwd)
         os.environ.clear()
         os.environ.update(saved_env)
+        sys.path[:] = saved_path
 
 
 def run(ws: Path) -> None:
