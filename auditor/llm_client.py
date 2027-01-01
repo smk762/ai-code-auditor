@@ -56,6 +56,7 @@ CHAT_MAX_TOKENS = 4096
 _CUT_SHORT = frozenset({"max_tokens", "model_context_window_exceeded", "length", "MAX_TOKENS"})
 # An array of findings: its first object has a key.
 _FINDINGS_OPEN_RE = re.compile(r'\[\s*\{\s*"')
+_BRACKET_OR_QUOTE_RE = re.compile(r'\\.|["\[\]]', re.DOTALL)  # an escaped character is taken whole
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _FENCE_RE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\n(.*?)```", re.DOTALL)
 
@@ -479,9 +480,13 @@ class LLMClient:
         # per-unit classification-style task.
         lane = self._lane()
         ledger = get_ledger()
-        ledger.check(lane)
-        msg = self.anthropic_client().messages.create(**self.request_params(prompt))
-        ledger.record_usage_or_refuse(lane, self.model, msg.usage, note=self._note)
+        ledger.check(lane, self.model)
+        params = self.request_params(prompt)
+        # Its worst case is held while it runs, as an outside call's is, so a parallel process can't spend the same money
+        guess = int(len(json.dumps(params["messages"], ensure_ascii=False)) / 3.5)
+        with ledger.hold(lane, cost_usd(self.model, 0, params["max_tokens"], cache_write=guess), model=self.model):
+            msg = self.anthropic_client().messages.create(**params)
+            ledger.record_usage_or_refuse(lane, self.model, msg.usage, note=self._note)
         if msg.stop_reason == "refusal":
             raise RuntimeError(f"Anthropic refusal: {getattr(msg, 'stop_details', None)}")
         if self._cut(msg.stop_reason):
@@ -547,11 +552,9 @@ class LLMClient:
         usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
         tin, tout = billed_tokens(usage)
         rid = body.get("id")
-        try:
-            get_ledger().record(self._lane(), self.ledger_model, tin, tout, note=self._note,
-                                key=f"{self.provider}:{rid}" if isinstance(rid, str) and rid else None)
-        except Exception:  # never fail a paid call over bookkeeping
-            logger.exception("spend ledger record failed")
+        get_ledger().record_usage_or_refuse(self._lane(), self.ledger_model, {"input_tokens": tin, "output_tokens": tout},
+                                            note=self._note,
+                                            key=f"{self.provider}:{rid}" if isinstance(rid, str) and rid else None)
 
     def _do_generate(self, payload: dict[str, Any], headers: dict[str, str]) -> str:
         resp = requests.post(self.endpoint, json=payload, headers=headers, timeout=self.timeout_s)
@@ -816,9 +819,25 @@ def anthropic_create(lane: str, model: str, *, note: str = "", client: Any = Non
     return msg, usd
 
 
+def _record_cut_stream(led: Any, lane: str, model: str, stream: Any, *, note: str) -> None:
+    """Record what a stream that failed part-way had reported by then: its input is billed whatever came of it. The
+    API reports output tokens at the end, so a cut stream's output is undercounted. Never raises: the caller's own
+    error is the one to see."""
+    try:
+        msg = stream.current_message_snapshot
+    except (AssertionError, AttributeError):  # the SDK asserts one is there: nothing arrived, so nothing known is billed
+        logger.info("a %s/%s stream failed before it reported any usage", lane, model)
+        return
+    try:
+        _record_anthropic_usage(led, lane, model, msg, note=note)
+    except Exception:
+        logger.exception("spend of a cut stream not recorded (%s/%s)", lane, model)
+
+
 def anthropic_stream(lane: str, model: str, *, note: str = "", client: Any = None,
                      max_retries: int = 4, ledger: Any = None, **params: Any) -> tuple[Any, float]:
-    """Check *lane* and *model* caps, screen request text, stream an Anthropic Messages call, and record spend.
+    """Check *lane* and *model* caps, screen request text, stream an Anthropic Messages call, and record spend,
+    also when the stream fails part-way (:func:`_record_cut_stream`).
 
     Raises :class:`BudgetExceeded` before building a client or sending a request when over cap (#760).
     Returns ``(final_message, cost_usd)``.
@@ -828,7 +847,11 @@ def anthropic_stream(lane: str, model: str, *, note: str = "", client: Any = Non
     screened = _screen_anthropic_params(params, where=note or lane)
     cl = client if client is not None else anthropic_sdk_client(max_retries=max_retries)
     with cl.messages.stream(model=model, **screened) as stream:
-        msg = stream.get_final_message()
+        try:
+            msg = stream.get_final_message()
+        except BaseException:  # an interrupt too: the tokens are billed all the same
+            _record_cut_stream(led, lane, model, stream, note=note)
+            raise
     usd = _record_anthropic_usage(led, lane, model, msg, note=note)
     return msg, usd
 
@@ -848,6 +871,20 @@ def _array_in(value: Any) -> list[Any] | None:
             return value["findings"]
         return next((v for v in value.values() if isinstance(v, list)), None)
     return None
+
+
+def _array_end(text: str, start: int) -> int:
+    """Where the array opened at *start* closes, by its square brackets outside strings, or -1. For one that doesn't
+    decode, so its braces and commas aren't trusted."""
+    depth, quoted = 0, False
+    for m in _BRACKET_OR_QUOTE_RE.finditer(text, start):
+        if m[0] == '"':
+            quoted = not quoted
+        elif not quoted and m[0] in "[]":
+            depth += 1 if m[0] == "[" else -1
+            if not depth:
+                return m.start()
+    return -1
 
 
 def _extract_json_array(raw: str) -> Any:
@@ -878,9 +915,9 @@ def _extract_json_array(raw: str) -> Any:
             value = None
             if _FINDINGS_OPEN_RE.match(text, pos):
                 unread = True
-                if exc.msg.startswith("Unterminated string"):
-                    break  # the rest of the text is inside that string
-                pos = max(pos, exc.pos - 1)  # what was read so far is inside the array
+                if exc.msg.startswith("Unterminated string") or (end := _array_end(text, pos)) < 0:
+                    break  # the rest of the text is inside that string, or that array
+                pos = end  # a list inside the array ("refs": [{...}]) is part of a finding, not the findings
         if isinstance(value, list):
             if value and all(isinstance(v, dict) for v in value):
                 return value

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 
 import pytest
 import requests
@@ -27,6 +28,23 @@ def test_a_failing_webhook_never_logs_or_returns_its_credential(
     assert out["sent"] is False and out["url"] == "https://hooks.example.com/…"
     leaked = json.dumps(out) + caplog.text
     assert "s3cretTok" not in leaked and "q5ecret" not in leaked and "hooks.example.com" in leaked
+
+
+@pytest.mark.parametrize("path", [
+    "/hook/s3cret Tok%2fend", "/hook/s3cr\u00e9t", "/hook/a%7es3cret", "/hook/../s3cret/x", "/hook/x?token=s3cret Tok",
+    "/hook/x?token=a%2fs3cret", "/hook/s3cret|x?k=\u00fc"])
+def test_a_url_the_http_library_respells_is_masked_too(caplog: pytest.LogCaptureFixture, path: str) -> None:
+    """requests and urllib3 percent-encode a URL and resolve its dots before they quote it in the error."""
+    from conductor import webhook
+
+    with socket.socket() as sock:  # bound and never listening: the connection is refused by the real library
+        sock.bind(("127.0.0.1", 0))
+        target = webhook.WebhookTarget(name="t", url=f"http://127.0.0.1:{sock.getsockname()[1]}{path}", token_env="")
+        with caplog.at_level("WARNING"):
+            out = webhook.notify_extra_targets(status={"type": "x"}, targets=[target])
+    said = json.dumps(out, ensure_ascii=False) + caplog.text
+    assert out[0]["sent"] is False and "with url: /\u2026 (" in said
+    assert "s3cr" not in said and "hook" not in said.replace("webhook", "")
 
 
 def test_an_http_error_logs_only_the_host(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

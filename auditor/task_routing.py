@@ -266,7 +266,9 @@ def _parse_int(raw: Any, where: str, *, lo: int) -> int:
 
 
 def _parse_nonempty_str(raw: Any, where: str) -> str:
-    val = str(raw or "").strip()
+    if not isinstance(raw, str):
+        raise RoutingConfigError(f"{where}: must be a non-empty string, got {raw!r}")
+    val = raw.strip()
     if not val:
         raise RoutingConfigError(f"{where}: must be a non-empty string")
     return val
@@ -524,6 +526,8 @@ def parse_routing_config(
         ttype = str(ttype_raw).strip()
         if ttype not in TASK_TYPES:
             raise RoutingConfigError(f"{source}: unknown task_type {ttype!r} (expected one of {TASK_TYPES})")
+        if ttype in tasks:
+            raise RoutingConfigError(f"{source}: tasks.{ttype} is given twice (again as {ttype_raw!r})")
         if not isinstance(tiers_raw, Mapping) or not tiers_raw:
             raise RoutingConfigError(f"{source}: tasks.{ttype} must be a non-empty mapping")
         cells: dict[str, TaskCell] = {}
@@ -531,6 +535,8 @@ def parse_routing_config(
             tier = str(tier_raw).strip().upper()
             if tier not in ROUTING_TIERS:
                 raise RoutingConfigError(f"{source}: tasks.{ttype}: unknown tier {tier_raw!r}")
+            if tier in cells:
+                raise RoutingConfigError(f"{source}: tasks.{ttype}.{tier} is given twice (again as {tier_raw!r})")
             cells[tier] = _parse_cell(ttype, tier, cell_raw, default_standby_pct, f"{source}: tasks.{ttype}.{tier}")
         tasks[ttype] = cells
 

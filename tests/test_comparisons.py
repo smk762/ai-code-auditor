@@ -540,7 +540,8 @@ def test_later_outcomes_use_the_ranks_definitions(tmp_path, set_comparisons):
                                "harm_pending_label": 1, "came_back": 1, "signal": "linked_undisputed",
                                "packs_without_pr": 0}
     no_units = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
-    assert no_units["comparisons"][0]["arms"][0]["later"]["known"] is False
+    sonnet = next(a for a in no_units["comparisons"][0]["arms"] if a["agent"] == SONNET_AGENT)
+    assert sonnet["later"]["known"] is False
 
 
 def test_a_pair_says_not_enough_data_until_both_arms_have_the_minimum_and_never_names_a_winner():
@@ -758,3 +759,21 @@ def test_with_task_routing_on_assign_answers_with_the_loops_own_route(tmp_path, 
                                    consecutive_failures=0, n_completed=1, n_resolved=1, harm=True)
     r = client.get("/audit/trust/comparisons/assign", params={"pack": plain})
     assert r.status_code == 200 and r.json()["agent"] != "claude-code:claude-opus-5.6"
+
+
+@pytest.mark.parametrize(("error", "cause"), [
+    ({"error": "no capacity left on the model"}, "error"),
+    ({"error": "the process returns a non-zero status"}, "error"),
+    ({"error": "screen capture timed out"}, "timeout"),
+    ({"subtype": "error_max_turns"}, "timeout"),
+    ({"subtype": "error_turns", "error": "session ended on turns: 30 turns"}, "timeout"),
+    ({"subtype": "error_budget"}, "cap"),
+    ({"error": "stopped at the cost_cap"}, "cap"),
+])
+def test_an_error_is_counted_under_the_cause_it_names(tmp_path, set_comparisons, error, cause):
+    set_comparisons(TRIAL_ONLY)
+    (pid,) = _packs_of(HAIKU_AGENT, 1)
+    _index(tmp_path, [_e(pid)])
+    _write(tmp_path, [_session(pid, pack_loop.HAIKU, is_error=True, **error)], [])
+    (c,) = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})["comparisons"]
+    assert next(a for a in c["arms"] if a["agent"] == HAIKU_AGENT)["errors"] == {cause: 1}

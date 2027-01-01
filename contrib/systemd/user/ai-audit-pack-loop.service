@@ -18,7 +18,7 @@ Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # fails before its packs are ready). Only the night's first start runs: this check records it and skips every later
 # start until pack_loop.night_start_hour (auditor/night_start.py), since a second run would get a fresh night budget.
 ExecCondition=%h/ai-code-auditor/.venv/bin/ai-audit pack-loop --claim-night
-# --nightly takes the night's budget, the session cap and the pack count from config/limits.yaml; while
+# --nightly takes the night's budget, the session cap and the pack count from the limits (auditor/limits.py); while
 # spend.pack_loop_night_usd.anthropic is null the run is skipped (exit 0), not failed. --until stops starting new
 # sessions.
 # First, a comparison's fixed sample (the LOW cheap-model test, config/comparisons.yaml): each pack once, Claude

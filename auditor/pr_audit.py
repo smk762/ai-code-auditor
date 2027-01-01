@@ -280,8 +280,9 @@ def run_one(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_back
     from auditor.spend_ledger import spent_matching
 
     st = state_of(output_dir, repo, pr)
-    found = (read or facts)(repo, pr)
-    if st.dealt is None:
+    found = None
+    if st.dealt is None:  # nothing to record yet: a lookup that fails here raises, and registering again retries
+        found = (read or facts)(repo, pr)
         floor = limits.count("pr_audit.min_added_lines")
         st.dealt = {"kind": "dealt", "repo": repo, "pr": pr, "agent": agent, "pack_backed": pack_backed,
                     "arm": _arm(st, repo, pr), "head": found.head, "added": found.added, "min_added": floor,
@@ -298,6 +299,7 @@ def run_one(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_back
     since = time.time()
     row: dict[str, Any] = {"kind": "result", "repo": repo, "pr": pr}
     try:
+        found = found or (read or facts)(repo, pr)
         res = (review or audit)(output_dir, repo, pr, parent_head=found.parent_head)
         if isinstance(res, dict) and "state" in res:
             raise ValueError("review or audit result cannot contain 'state'")
@@ -407,6 +409,8 @@ def handoff(output_dir: str | Path, base_url: str, repo: str, pr: int) -> dict[s
 
 
 def _prompt(base_url: str, repo: str, pr: int, status: str, st: State, findings: Sequence[Mapping[str, Any]]) -> str:
+    from auditor.work import WRITE_HEADERS
+
     name = f"{repo}#{pr}"
     if status in ("small", CONTROL):
         return f"PR {name} has no pre-merge audit. There is nothing to do."
@@ -443,7 +447,7 @@ def _prompt(base_url: str, repo: str, pr: int, status: str, st: State, findings:
         out += [f"{f['id']} ({f['severity']})", untrusted.block(body), ""]
     out += ["Answer them all in one call, with your own agent token:", "",
             f"curl -s -X POST {base_url.rstrip('/')}/audit/prs/audit/answers -H 'Content-Type: application/json' "
-            "-H \"X-API-Token: $AI_AUDIT_AGENT_TOKEN\" "
+            f"{WRITE_HEADERS} "
             f"-d '{{\"repo\":\"{repo}\",\"pr\":{pr},\"answers\":[{{\"id\":\"{left[0]['id']}\",\"answer\":\"dismissed\","
             "\"reason\":\"<why>\"}]}'"]
     return "\n".join(out)
@@ -486,7 +490,9 @@ def _rate(prs: Sequence[tuple[int, int]]) -> float | None:
 def _interval(audited: Sequence[tuple[int, int]], control: Sequence[tuple[int, int]], *,
               draws: int = 2000) -> tuple[float, float] | None:
     """The 95% interval of the audited rate over the control's, less 1, resampling whole PRs: a few PRs hold most
-    findings, so counting findings as independent would make it far too narrow."""
+    findings, so counting findings as independent would make it far too narrow. None when any draw has no ratio (a
+    control without a finding): percentiles of the other draws alone would leave out the ones where the control did
+    best."""
     if len(audited) < 2 or len(control) < 2:
         return None
     rng = random.Random(0)
@@ -494,10 +500,9 @@ def _interval(audited: Sequence[tuple[int, int]], control: Sequence[tuple[int, i
     for _ in range(draws):
         a = _rate(rng.choices(audited, k=len(audited)))
         c = _rate(rng.choices(control, k=len(control)))
-        if a is not None and c:
-            got.append(a / c - 1)
-    if len(got) < draws * 0.95:  # the control often draws no finding at all: no ratio to give
-        return None
+        if a is None or not c:
+            return None
+        got.append(a / c - 1)
     got.sort()
     return round(got[int(len(got) * 0.025)], 3), round(got[int(len(got) * 0.975)], 3)
 

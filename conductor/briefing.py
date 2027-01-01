@@ -32,7 +32,45 @@ def _outcome_phrase(reason: str) -> str:
     return "The rest session finished."
 
 
-def _fit_pr_brief(brief: str, *, used: int, limit: int = 150) -> list[str]:
+MAX_WORDS = 150  # what md_passes_tts_rules allows
+_MORE = "More is on the night page."
+# Between two sentences or numbered steps of a worker's note. Not after a step's number ("1. Run") or an
+# abbreviation ("e.g. a key").
+_NOTE_SENTENCE = re.compile(r"(?<=[^\s\d]\.)\s+(?=[A-Z(]|\d+\.\s)")
+
+
+def _cut(text: str, room: int) -> str:
+    """*text* down to at most *room* counted words."""
+    words = text.split()
+    while words and count_words(" ".join(words)) > room:
+        words.pop()
+    return " ".join(words)
+
+
+def _spoken_decisions(summaries: Sequence[str], room: int) -> str:
+    """The decisions a person must take, in at most *room* words: whole sentences from the start of each, the room
+    shared between them. A worker's note can run to 180 words. A first sentence too long for its share is cut."""
+    lead = "Decisions needed:"
+    full = f"{lead} " + "; ".join(s.rstrip(".") for s in summaries) + "."
+    if count_words(full) <= room:
+        return full
+    left = room - count_words(f"{lead} {_MORE}")
+    bits: list[str] = []
+    for i, summary in enumerate(summaries):
+        share = left // (len(summaries) - i)
+        kept = ""
+        for sentence in _NOTE_SENTENCE.split(summary.strip()):
+            if count_words(f"{kept} {sentence}") > share:
+                break
+            kept = f"{kept} {sentence}".strip()
+        kept = (kept or _cut(summary, share)).rstrip(".,;: ")
+        left -= count_words(kept)
+        if kept:
+            bits.append(kept)
+    return f"{lead} " + "; ".join(bits) + f". {_MORE}" if bits else ""
+
+
+def _fit_pr_brief(brief: str, *, used: int, limit: int = MAX_WORDS) -> list[str]:
     """Blocked-PR sentences that still fit under the spoken word limit, whole sentences only."""
     out: list[str] = []
     for sentence in re.split(r"(?<=\.)\s+", (brief or "").strip()):
@@ -45,9 +83,15 @@ def _fit_pr_brief(brief: str, *, used: int, limit: int = 150) -> list[str]:
 
 
 def render_speakable_markdown(status: MithrandirStatus) -> str:
-    """Produce ~150-word prose suitable for TTS. May set speakable false upstream if invalid."""
+    """Prose of at most :data:`MAX_WORDS` words for TTS. Its last sentence, when the next window starts, is always
+    whole. May set speakable false upstream if invalid."""
     confirmed = status.findings.confirmed
     pr_count = len(status.draft_prs)
+    tail = [f"Next rest window starts {status.next_rest_window}."] if status.next_rest_window else []
+
+    def room() -> int:
+        return MAX_WORDS - count_words(" ".join(parts + tail))
+
     parts: list[str] = [_outcome_phrase(status.ended_reason)]
     parts.append(
         f"There were {confirmed} confirmed finding{'s' if confirmed != 1 else ''} "
@@ -72,8 +116,11 @@ def render_speakable_markdown(status: MithrandirStatus) -> str:
 
     decisions: Sequence[DecisionNeeded] = status.decisions_needed[:2]
     if decisions:
-        bits = [d.summary.rstrip(".") for d in decisions]
-        parts.append("Decisions needed: " + "; ".join(bits) + ".")
+        said = _spoken_decisions([d.summary for d in decisions], room())
+        if said:
+            parts.append(said)
+        else:  # no room for any of them: the tail, which the body gives way to, still says they are waiting
+            tail.insert(0, f"Decisions are waiting. {_MORE}")
     elif status.findings.top:
         top = status.findings.top[0]
         parts.append(
@@ -82,16 +129,11 @@ def render_speakable_markdown(status: MithrandirStatus) -> str:
     else:
         parts.append("No blocking decisions tonight.")
 
-    tail = [f"Next rest window starts {status.next_rest_window}."] if status.next_rest_window else []
-    parts.extend(_fit_pr_brief(status.pr_brief, used=count_words(" ".join(parts + tail))))
-    parts.extend(tail)
-
-    text = " ".join(parts)
-    # Trim to ~150 words if needed
-    words = text.split()
-    if len(words) > 150:
-        text = " ".join(words[:150])
-    return text
+    parts.extend(_fit_pr_brief(status.pr_brief, used=MAX_WORDS - room()))
+    body = " ".join(p for p in parts if p)
+    if room() < 0:  # a long finding title or scanner note: the body gives way, never the last sentence
+        body = _cut(body, MAX_WORDS - count_words(" ".join(tail))).rstrip(".,;: ") + "."
+    return " ".join([body, *tail])
 
 
 def build_briefing(status: MithrandirStatus) -> tuple[str, bool]:

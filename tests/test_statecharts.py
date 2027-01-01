@@ -75,6 +75,15 @@ def test_an_anchor_left_only_in_else_or_finally_prose_does_not_count(tmp_path, m
                                "return 5", "else:", "pass", "finally:", "pass"])
 
 
+@pytest.mark.parametrize("pseudo", ["CLAIMABLE", "[*]"])
+def test_render_refuses_a_pseudo_state_as_an_edge_target(monkeypatch, pseudo: str) -> None:
+    """Only a source is expanded (CLAIMABLE) or drawn as the start ([*]): as a target either would draw a state no
+    pack can be in."""
+    monkeypatch.setattr(gen, "EDGES", (*gen.EDGES, ("claimed", pseudo, "agent releases the claim")))
+    with pytest.raises(SystemExit, match="edge names .*, not a pack status"):
+        gen.render()
+
+
 def test_render_refuses_when_every_status_is_claimable(monkeypatch) -> None:
     """lifecycle reads CLAIMABLE_STATUSES from agent_pack. If nothing is held, note right of held[-1] must
     SystemExit like the other consistency checks, not IndexError."""
@@ -137,6 +146,21 @@ def _loop_shape() -> dict[str, Any]:
 def _with_cell(cfg: agents_config.RoutingConfig, task_type: str, **change: Any) -> agents_config.RoutingConfig:
     cell = replace(cfg.tasks[task_type]["HIGH"], **change)
     return replace(cfg, tasks={**cfg.tasks, task_type: {**cfg.tasks[task_type], "HIGH": cell}})
+
+
+def test_a_model_listed_twice_in_a_finder_mix_keeps_both_shares(monkeypatch) -> None:
+    from auditor import model_registry
+
+    reg = model_registry.REGISTRY
+    mix = model_registry.Mix(name="dup", salt="dup-v1", arms=(
+        model_registry.MixArm(model="xai/grok-4.7", share_pct=30.0),
+        model_registry.MixArm(model="xai/grok-4.7", share_pct=20.0),
+        model_registry.MixArm(model="gemini/gemini-4-neon", share_pct=50.0),
+    ))
+    jobs = {**reg.jobs, **{job: replace(reg.jobs[job], mix=mix) for job in ("batch_review", "weekly_hunt")}}
+    monkeypatch.setattr(model_registry, "REGISTRY", replace(reg, jobs=jobs))
+    text = gen.agent_mix(gen.routing())
+    assert "grok-4.7 50%" in text and "grok-4.7 20%" not in text
 
 
 def test_a_changed_share_changes_the_agent_mix() -> None:
