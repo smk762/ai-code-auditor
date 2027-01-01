@@ -155,7 +155,7 @@ def test_ask_rejects_bad_input_and_handles_refusal(built, claude) -> None:
     with pytest.raises(LookupError):
         ask(out, "nope", "q", client=FakeClaude("x"))
     res = ask(out, "svc", "q", client=FakeClaude("", stop="refusal"))
-    assert res["error"].startswith("The model declined") and res["answer_md"] == ""
+    assert res["error"].startswith("The model declined") and res["answer_md"] == "" and res["status"] == "refused"
 
 
 def test_ask_refusal_rounds_cost_like_the_answer(built, claude, monkeypatch) -> None:
@@ -180,7 +180,7 @@ def test_ask_endpoint(client: TestClient, built, claude, monkeypatch) -> None:
     r = client.post("/audit/wiki/svc/ask", json={"question": "how?"}, headers=h)
     assert r.status_code == 200
     body = r.json()
-    assert "create_app" in body["answer_html"] and body["source_sha"]
+    assert "create_app" in body["answer_html"] and body["source_sha"] and body["status"] == "answered"
     assert 'id="answer-storage"' in body["answer_html"]  # the page it is shown on may have a "Storage" section too
     assert client.post("/audit/wiki/nope/ask", json={"question": "q"}, headers=h).status_code == 404
     assert client.post("/audit/wiki/svc/ask", json={"question": ""}, headers=h).status_code == 422

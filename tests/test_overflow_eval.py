@@ -4,10 +4,13 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from auditor.contracts import CodeUnit
 from auditor.public_scope import PublicScope
@@ -99,7 +102,7 @@ def _judge_dir(tmp_path: Path) -> Path:
             "language": "python", "start_line": 1, "end_line": 2, "raw_text": "def f(): pass"}
     out = tmp_path / "run"
     out.mkdir()
-    (out / "prompts.json").write_text(json.dumps({u: {"prompt": f"review {u}", "unit": unit} for u in ("u1", "u2")}))
+    (out / "prompts.json").write_text(json.dumps({u: {"prompt": f"review {u}", "unit": {**unit, "id": u}} for u in ("u1", "u2")}))
     (out / "raw.jsonl").write_text("")
     return out
 
@@ -440,3 +443,90 @@ def test_two_runs_in_the_same_second_do_not_share_an_output_directory(tmp_path: 
     assert json.loads((first / "prompts.json").read_text())["u1"]["prompt"] == "review u1"
     assert (first / "raw.jsonl").read_text() == paid
     assert json.loads((second / "prompts.json").read_text())["u1"]["prompt"] == "review u1 again"
+
+
+def test_a_baseline_call_that_answers_with_an_error_is_asked_again(tmp_path: Path, monkeypatch) -> None:
+    """``me.call`` returns a refused or failed request. Stored, it read as a review with no findings, for good."""
+    oe = _load(monkeypatch)
+    out = _judge_dir(tmp_path)
+    asked: list[str] = []
+    down = True
+
+    def call(client, arm, content, max_tokens, schema=None):
+        if arm.name == oe.BASELINE.name:
+            asked.append(content)
+            if down and "u1" in content:
+                return {"error": "APIConnectionError: down", "latency_s": 0.1, "cost": 0.0}
+        return {"text": JUDGED if schema else "[]", "cost": 0.01}
+
+    monkeypatch.setattr(oe.me, "call", call)
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=lambda **kw: None))
+    # a run made before the fix may hold such a line already
+    (out / "raw.jsonl").write_text(json.dumps({"arm": oe.BASELINE.name, "unit": "u1", "error": "old", "findings": []}) + "\n")
+    assert oe.step_judge(SimpleNamespace(judge=str(out))) == 0
+    assert sorted(oe.read_raw(out)) == [(oe.BASELINE.name, "u2")]
+    down = False
+    asked.clear()
+    assert oe.step_judge(SimpleNamespace(judge=str(out))) == 0
+    assert asked == ["review u1"] and len(oe.read_raw(out)) == 2
+
+
+@pytest.mark.parametrize("name", ["raw.jsonl", "judgements.jsonl"])
+def test_a_result_that_cannot_be_written_costs_none_of_those_on_disk(tmp_path: Path, monkeypatch, name: str) -> None:
+    oe = _load(monkeypatch)
+    out = _judge_dir(tmp_path)
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=lambda **kw: None))
+    monkeypatch.setattr(oe.me, "call", lambda client, arm, content, max_tokens, schema=None: {
+        "text": JUDGED if schema else "[]", "cost": 0.01})
+    oe.step_judge(SimpleNamespace(judge=str(out)))
+    paid = (out / name).read_text()
+    units = json.loads((out / "prompts.json").read_text())
+    (out / "prompts.json").write_text(json.dumps(units | {"u3": {**units["u1"], "prompt": "review u3"}}))
+
+    def odd(client, arm, content, max_tokens, schema=None):
+        wrong = (schema is None) == (name == "raw.jsonl")
+        return {"text": JUDGED if schema else "[]", "cost": {1} if wrong else 0.01}  # json has no set
+
+    monkeypatch.setattr(oe.me, "call", odd)
+    with pytest.raises(TypeError):
+        oe.step_judge(SimpleNamespace(judge=str(out)))
+    assert (out / name).read_text() == paid
+
+
+def test_a_judgement_line_cut_off_by_a_killed_run_is_judged_again(tmp_path: Path, monkeypatch) -> None:
+    oe = _load(monkeypatch)
+    out = _judge_dir(tmp_path)
+    judged: list[str] = []
+
+    def call(client, arm, content, max_tokens, schema=None):
+        if schema:
+            judged.append(content)
+        return {"text": JUDGED if schema else "[]", "cost": 0.01}
+
+    monkeypatch.setattr(oe.me, "call", call)
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=lambda **kw: None))
+    oe.step_judge(SimpleNamespace(judge=str(out)))
+    kept, cut = (out / "judgements.jsonl").read_text().splitlines()
+    (out / "judgements.jsonl").write_text(f"{kept}\n[1]\n{cut[:-9]}")
+    judged.clear()
+    assert oe.step_judge(SimpleNamespace(judge=str(out))) == 0
+    assert len(judged) == 1 and json.loads(cut)["unit"] in judged[0]
+    assert len(oe.paid_judgements(out)) == 2
+
+
+def test_a_risky_unit_refused_once_is_counted_once(tmp_path: Path, monkeypatch) -> None:
+    oe = _load(monkeypatch)
+    units = [CodeUnit(id=f"u{i}", repo="svc", file_path="app.py", symbol="f", kind="function", language="python",
+                      start_line=1, end_line=2, raw_text="def f(x):\n    return eval(x)  # owner@corp.example\n" * 10)
+             for i in range(3)]
+    monkeypatch.setattr(oe, "ECOSYSTEM_DOC", tmp_path / "missing.md")
+    monkeypatch.setattr(oe, "load_ecosystem_config",
+                        lambda: SimpleNamespace(repos=[SimpleNamespace(name="svc", enabled=True)]))
+    monkeypatch.setattr(oe, "resolve_scan_root", lambda repo: tmp_path)
+    monkeypatch.setattr(oe, "scan_repo", lambda repo: ["app.py"])
+    monkeypatch.setattr(oe, "build_repo_briefing", lambda name, root: "briefing")
+    monkeypatch.setattr(oe, "extract_code_units", lambda name, f: units)
+    monkeypatch.setattr(oe.me, "RISKY", re.compile("eval"))
+    scope = PublicScope(visibility=lambda r: "public", denylist=["secret-host"], repos=["svc"], opted_in=lambda r: True)
+    picked, skipped, _ = oe.public_prompts(4, seed=1, risky_share=0.5, scope=scope)
+    assert picked == {} and skipped == {"opsec gate: email address": 3}

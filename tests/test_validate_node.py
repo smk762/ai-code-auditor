@@ -351,3 +351,59 @@ def test_node_root_refuses_a_path_that_leaves_the_tree(tmp_path: Path) -> None:
     (tmp_path / "web" / "src" / "a.js").write_text("1\n")
     (tmp_path / "alias").symlink_to(tmp_path / "web" / "src")
     assert validate_node.node_root(tmp_path, "alias/a.js") == (tmp_path / "web").resolve()
+
+
+# ── a Bombadil package: its test is a browser run of the real app (#3084) ────
+
+def _bombadil(root: Path, test: str = "./run.sh", **scripts: str) -> None:
+    _write(root, {"package.json": json.dumps({"scripts": {"test": test, **scripts},
+                                              "devDependencies": {"@antithesishq/bombadil": "0.7.10"}}),
+                  "run.sh": "echo ran > ran.txt; exit 2\n", "probe.js": "(() => 1)();\n", "spec.ts": "export {};\n"})
+
+
+def test_a_browser_run_is_not_a_check_but_a_unit_runner_beside_it_is(tmp_path: Path) -> None:
+    _bombadil(tmp_path)
+    assert project_checks(tmp_path) == []
+    _bombadil(tmp_path, lint="eslint")
+    assert [s for s, _ in project_checks(tmp_path)] == ["lint"]
+    for cmd in ("vitest run", 'npm run build && node --test "test/*.test.ts"', "node --import tsx --test"):
+        _bombadil(tmp_path, cmd)
+        assert [s for s, _ in project_checks(tmp_path)] == ["test"], cmd
+
+
+@needs_npm
+def test_a_patch_to_a_bombadil_probe_is_judged_by_its_python_tests(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (toy_python(), ""))
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/tests/test_probe.py": "def test_probe(): pass\n"})
+    ui = tmp_path / "svc/tests/bombadil"
+    _bombadil(ui)
+    changed = ["svc/tests/bombadil/probe.js", "svc/tests/test_probe.py"]
+    r = validate_patch_tree(_Repo(), tmp_path, changed, cache_dir=tmp_path / "v", node_cache_dir=tmp_path / "node")
+    assert r.passed and r.tool == "pytest+node_check", r.raw_output
+    assert "svc/tests/bombadil: test not run" in r.raw_output and not (ui / "ran.txt").exists()
+
+    (ui / "probe.js").write_text("function ( {\n")  # the syntax check still reads it
+    r = validate_patch_tree(_Repo(), tmp_path, changed, cache_dir=tmp_path / "v", node_cache_dir=tmp_path / "node")
+    assert not r.passed and "SyntaxError" in r.raw_output
+
+
+@needs_npm
+@pytest.mark.parametrize("name", ["spec.ts", "package.json", "gone.js"])
+def test_a_bombadil_file_nothing_can_check_is_never_a_pass(tmp_path: Path, name: str) -> None:
+    _bombadil(tmp_path / "ui")
+    r = validate_patch_tree(_Repo(), tmp_path, ["ui/probe.js", f"ui/{name}"], cache_dir=tmp_path / "v",
+                            node_cache_dir=tmp_path / "node")
+    assert not r.passed and r.tool == "skipped" and f"ui/{name}" in r.skipped_reason, r.raw_output
+
+
+@needs_npm
+def test_a_base_failure_naming_a_file_outside_the_project_doesnt_count(tmp_path: Path) -> None:
+    # each tree has its own temp directory: a path above the npm project kept it, and read as a new error
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    for t in (base, patched):
+        _npm_project(t / "svc/web", {"wire:check": "node -e \"console.log('File ' + require('path').resolve("
+                                                   "'../app/auth.py')); process.exit(1)\""})
+    r = validate_patch_tree(_Repo(), patched, ["svc/web/src/a.ts"], cache_dir=tmp_path / "v",
+                            node_cache_dir=tmp_path / "node", base_tree=lambda: base)
+    assert r.passed and "wire:check fails on the base branch too" in r.raw_output, r.raw_output
+    assert r.base_failures["svc/web"]["checks"] == {"wire:check": ["File svc/app/auth.py"]}

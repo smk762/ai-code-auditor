@@ -1,0 +1,9 @@
+[Unit]
+Description=Landing queue every 3 minutes (opt-in: install_overnight_timers.sh --cleanup-crew)
+
+[Timer]
+OnCalendar=*-*-* *:00/3:30
+Persistent=false
+
+[Install]
+WantedBy=timers.target

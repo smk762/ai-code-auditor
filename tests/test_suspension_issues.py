@@ -174,6 +174,35 @@ def test_the_nightly_step_says_when_the_gates_report_cannot_be_read(tmp_path: Pa
     assert suspension_issues.sync_quietly(tmp_path) == quiet
 
 
+def test_an_issue_past_the_tenth_page_is_still_found_so_no_duplicate_opens(tmp_path: Path) -> None:
+    """A full tenth page is not the end of state=all: stopping there misses an older issue and opens another."""
+    sus = suspension.auto_suspend(_red(), output_dir=tmp_path, notify=lambda _r: None)
+    old = {"number": 7, "state": "open", "labels": ["P0"],
+           "title": f"Autonomy suspended ({sus['id']}): evidence.seeded_recall failed"}
+    posted: list[Any] = []
+    seen: list[int] = []
+
+    def call(method: str, path: str, body: Any = None) -> Any:
+        if method == "GET":
+            assert "labels=P0" in path and "state=all" in path and "per_page=100" in path
+            page = int(path.rsplit("page=", 1)[1])
+            seen.append(page)
+            if page <= 10:
+                return [{"number": page * 100 + i, "state": "open", "title": f"other P0 {page}-{i}",
+                         "labels": ["P0"]} for i in range(100)]
+            if page == 11:
+                return [dict(old)]
+            return []
+        if method == "POST" and path.endswith("/issues"):
+            posted.append(body)
+            return {"number": 8, "state": "open", **(body or {})}
+        raise AssertionError(f"{method} {path}")
+
+    done = suspension_issues.sync(tmp_path, gates_report=_red(), github=(SLUG, call))
+    assert done["opened"] == [] and done["errors"] == [] and posted == []
+    assert seen == list(range(1, 12))
+
+
 def test_the_watchdog_warns_while_a_suspension_holds_and_fails_once_it_is_overdue(tmp_path: Path) -> None:
     assert [c.status for c in watchdog.check_suspensions(output_dir=tmp_path)] == ["ok"]
     at = datetime(2026, 12, 16, 19, 39, tzinfo=UTC)

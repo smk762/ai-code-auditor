@@ -308,6 +308,8 @@ cli.main()
 
 
 def test_nothing_it_does_fails_the_night(tmp_path: Path, monkeypatch) -> None:
+    real_mirrors_from_config = bombadil_nightly.mirrors_from_config
+
     def boom():
         raise ValueError("mirrors must be a list of mappings")
 
@@ -318,8 +320,10 @@ def test_nothing_it_does_fails_the_night(tmp_path: Path, monkeypatch) -> None:
     assert (seen.status, seen.alert_key) == ("fail", "raised") and "ValueError" in seen.detail
     assert "list of mappings" not in seen.detail  # the report is served without login
     # and one that can't write that either doesn't raise
+    monkeypatch.setattr(bombadil_nightly, "mirrors_from_config", real_mirrors_from_config)
     (tmp_path / "file").write_text("")
-    assert "ValueError" in bombadil_nightly.run_quietly(tmp_path / "file")["error"]
+    result = bombadil_nightly.run_quietly(tmp_path / "file", mirrors=[])
+    assert "NotADirectoryError" in result["error"]
 
 
 def test_a_child_that_finds_no_workflow_where_the_step_did_is_a_failure(memdb, tmp_path: Path) -> None:

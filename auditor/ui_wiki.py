@@ -274,7 +274,7 @@ def last_regenerate(last: dict[str, Any] | None, repo: str) -> dict[str, Any] | 
         why.append(f"left for a later run, over the wiki budget: {', '.join(deferred)}")
     why += dict.fromkeys(f"stopped early: {b['stopped']}" for b in builds if b.get("stopped"))
     # the internal pages' reason: the public ones are often skipped because they aren't needed
-    if not written and not why and (skip := skipped.get(repo) or skipped.get(f"{repo}/internal")):
+    if not written and not why and (skip := skipped.get(f"{repo}/internal") or skipped.get(repo)):
         why.append(str(skip))
     return {"finished_at": last["finished_at"], "pages_written": written, "not_rebuilt": why,
             "cost_usd": float(last.get("cost_usd") or 0)}

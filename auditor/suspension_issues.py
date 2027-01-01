@@ -99,12 +99,19 @@ def _github() -> tuple[str, Call] | None:
 def _ours(call: Call, slug: str) -> list[dict[str, Any]]:
     """Every issue (open or closed) labelled P0 that this step made, newest first."""
     out: list[dict[str, Any]] = []
-    for page in range(1, 11):
+    page = 1
+    while True:
         got = call("GET", f"/repos/{slug}/issues?state=all&labels={LABEL}&per_page=100&page={page}") or []
         out += [i for i in got if not i.get("pull_request") and str(i.get("title", "")).startswith(TITLE_MARK)]
+        # state=all only grows. A full page is not the end: stopping after a fixed count dropped older
+        # issues this step made, and the next run opened duplicates. Stop only when a page comes back short.
         if len(got) < 100:
-            break
-    return out
+            return out
+        page += 1
+        # A reply that is always full is not a list we can finish. Refuse it rather than hang the night
+        # or hand back a cut list as every issue.
+        if page > 1000:
+            raise RuntimeError(f"{slug}: more than 1000 pages of P0 issues; refusing a truncated list")
 
 
 def sync(output_dir: str | Path, *, gates_report: dict[str, Any] | None = None,

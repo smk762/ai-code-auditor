@@ -259,7 +259,7 @@ export function divergingBars(o: {
   });
   const signed = valueAxis((v) => (o.tick ?? format)(Math.abs(v)), {
     stacked: true, grid: { color: (c: { tick: { value: number } }) => token(c.tick.value === 0 ? "--text-muted" : "--grid") },
-  });
+  }, whole(o));
   return spec("diverging", [o.labels, o.positive, o.negative, flat], () => ({
     type: "bar",
     data: { labels: [...o.labels], datasets: [side(o.positive.label, o.positive.values, 1, DIVERGING.positive), side(o.negative.label, o.negative.values, -1, DIVERGING.negative)] },

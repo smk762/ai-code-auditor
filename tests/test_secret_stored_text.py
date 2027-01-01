@@ -329,7 +329,8 @@ def test_a_long_title_is_screened_before_its_cell_cuts_it(tmp_path: Path) -> Non
     d.mkdir(parents=True)
     (d / f"{pack.work_item_id}.yaml").write_text(yaml.safe_dump(pack.to_dict()))
     out = trailers.summary_markdown(tmp_path, [pack.work_item_id])
-    assert JWT[:40] not in out  # no part of the cut value
+    assert "eyJ" not in out  # no part of the cut value, however short
+    assert "quoted here: <secret:jwt>" in out
 
 
 def test_a_draft_pr_without_the_detector_is_a_failed_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
