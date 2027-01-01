@@ -198,9 +198,13 @@ def replay_command(wf: Workflow, trace: str = DEFAULT_ARTIFACT) -> str:
     ])
 
 
+def _from_workdir(wf: Workflow) -> str:
+    return f"from `{wf.workdir}`" if wf.workdir and wf.workdir != "." else ""
+
+
 def _brief(wf: Workflow, *, artifact_url: str, replay: str) -> str:
     """The three things the pack brief has to carry: replay, artifact, build and serve."""
-    where = f" from `{wf.workdir}`" if wf.workdir and wf.workdir != "." else ""
+    where = f" {_from_workdir(wf)}" if _from_workdir(wf) else ""
     steps = [*wf.build_steps, *([wf.serve] if wf.serve else [])]
     lines = [f"Replay: {replay}", ""]
     if artifact_url:
@@ -350,39 +354,49 @@ def _mirror_text(mirror: Path, rel: str) -> str:
     return "" if len(raw) > MAX_SCRIPT_BYTES else raw.decode("utf-8", errors="replace")
 
 
+# One redirection operator with the file descriptor written against it, if any (``2>``, ``&>>``, ``>|``, ``<<<``).
+_SHELL_REDIR = re.compile(r"&>>?|\d*(?:<<<|<<-?|<>|<&|>&|>>|>\||[<>])")
+# One word: escapes, quoted parts and plain characters, up to a blank or an unquoted operator.
+_SHELL_WORD = re.compile(r"""(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s\\'";&|<>()])+""", re.S)
+
+
 def _split_shell_commands(line: str) -> Iterator[tuple[str, list[str]]]:
-    """Tokenised commands and subshell markers (``"("``, ``")"``) in one logical shell line."""
-    lex = shlex.shlex(line, posix=True, punctuation_chars=";&|><()")
-    lex.whitespace_split = True
-    lex.commenters = "#"
-    tokens = list(lex)
+    """Tokenised commands and subshell markers (``"("``, ``")"``) in one logical shell line, without redirections.
+
+    Operators are read one at a time, as the shell does: ``shlex`` joins neighbours into one token (``)>``, ``;>``) and
+    splits a file descriptor from its operator (``2``, ``>``). A quote that isn't closed raises ValueError."""
     cur: list[str] = []
     skip_redir_target = False
-    for tok in tokens:
-        if tok in ("<(", ">("):
+    pos = 0
+    while pos < len(line):
+        ch = line[pos]
+        if ch.isspace():
+            pos += 1
+            continue
+        if ch == "#":  # only at the start of a word is it a comment
+            break
+        subshell = line.startswith(("<(", ">("), pos)
+        if not subshell and (redir := _SHELL_REDIR.match(line, pos)):
+            skip_redir_target = True
+            pos = redir.end()
+            continue
+        if subshell or ch in ";&|()":
             if cur:
                 yield "cmd", cur
                 cur = []
             skip_redir_target = False
-            yield "(", []
+            if subshell or ch in "()":
+                yield "(" if subshell else ch, []
+            pos += 2 if subshell else 1
             continue
-        if set(tok) <= set(";&|()"):
-            if cur:
-                yield "cmd", cur
-                cur = []
-            skip_redir_target = False
-            for ch in tok:
-                if ch in "()":
-                    yield ch, []
-            continue
+        word = _SHELL_WORD.match(line, pos)
+        if word is None:
+            raise ValueError("no closing quotation or escaped character")
+        pos = word.end()
         if skip_redir_target:
             skip_redir_target = False
             continue
-        if any(c in tok for c in "><") and set(tok) <= set("0123456789><&"):
-            if tok.endswith((">", "<", ">&", "<&")):
-                skip_redir_target = True
-            continue
-        cur.append(tok)
+        cur += shlex.split(word.group())
     if cur:
         yield "cmd", cur
 
@@ -807,6 +821,9 @@ def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path |
 
     A run that violated nothing and failed its reach check is one finding that says so."""
     replay = replay_command(wf, f"{DEFAULT_ARTIFACT}/{outcome.binary_trace}" if outcome.binary_trace else "")
+    # Both replays are relative to the working directory, and a finding's file to the repo root: say which. The leak
+    # check has a working directory of its own.
+    run_from = f" ({_from_workdir(wf)})" if _from_workdir(wf) else ""
     script_path = _join_workdir(wf.workdir, wf.script, relative=True) if wf.script else ""
     out: list[Finding] = []
     for hit in properties_in_trace(outcome.trace):
@@ -816,7 +833,7 @@ def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path |
             wf, repo=repo, name=hit.name, severity=severity_for(hit.name, hit.detail),
             file_path=file_path, line=_property_line(mirror, wf.spec, hit.name),
             description=f"Nightly Bombadil violated `{hit.name}` at {where}.",
-            evidence=hit.detail, artifact_url=outcome.artifact_url, replay=replay,
+            evidence=hit.detail, artifact_url=outcome.artifact_url, replay=replay + run_from,
         ))
     if outcome.reach and outcome.has_trace and not outcome.trace:
         out.append(_finding(
@@ -826,7 +843,7 @@ def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path |
                 "every state the check requires, so the properties about the missing ones were not tested."
             ),
             evidence=outcome.reach, artifact_url=outcome.artifact_url,
-            replay=f"./{wf.script}" if wf.script else replay,
+            replay=(f"./{wf.script}" if wf.script else replay) + run_from,
         ))
     if outcome.leak_failed and not any(f.title == "leakCheck" for f in out):
         file_path = wf.leak_script or wf.filename

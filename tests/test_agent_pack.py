@@ -1153,7 +1153,10 @@ def test_a_wontfix_note_with_a_lone_surrogate_is_recorded(tmp_path: Path):
     write_pack(_mk_pack("pack-s1"), tmp_path)
     rebuild_index(tmp_path)
     ap.update_pack_status(tmp_path, "pack-s1", "wontfix", "not a defect: the caller checks it \ud800")
-    assert load_pack(tmp_path, "pack-s1")["status"] == "wontfix"
+    stored = load_pack(tmp_path, "pack-s1")
+    assert stored["status"] == "wontfix"
+    # the text is kept and the surrogate, which UTF-8 can't hold, reads back as replacement characters
+    assert stored["status_note"].rstrip("\ufffd") == "not a defect: the caller checks it "
 
 
 def test_architecture_issue_keeps_a_pipe_in_the_rule_apart_from_the_path():

@@ -59,6 +59,7 @@ import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -160,7 +161,8 @@ class GitHubQueueHub(server_merge.GitHubMergeHub):
 
 def owned(codeowners: str, path: str) -> bool:
     """Whether CODEOWNERS text gives *path* an owner. The last matching rule decides, as on GitHub. A pattern of a
-    shape not read here (a wildcard, an unrooted directory) counts as a match: such a file isn't landed."""
+    shape not read here (a wildcard, an unrooted directory) errs towards an owner, so such a file isn't landed: with
+    owners it counts as a match, without any it clears one only where it is a name glob that surely matches."""
     hit = False
     for line in codeowners.splitlines():
         words = line.split("#", 1)[0].split()
@@ -168,7 +170,9 @@ def owned(codeowners: str, path: str) -> bool:
             continue
         pattern, owners = words[0], words[1:]
         if set(pattern) & set("*?[\\") or ("/" in pattern and not pattern.startswith("/")):
-            hit = bool(owners)
+            names_glob = not set(pattern) & set("/[\\")
+            if owners or (names_glob and any(fnmatchcase(part, pattern) for part in path.split("/"))):
+                hit = bool(owners)
         elif "/" not in pattern:
             hit = bool(owners) if pattern in path.split("/") else hit
         elif f"/{path}" == pattern or f"/{path}".startswith(pattern.rstrip("/") + "/"):
