@@ -164,10 +164,14 @@ def test_ts_references_ignore_node_modules(repo: Path) -> None:
 
 def test_js_dollar_prefixed_definitions_are_not_counted_as_callers(tmp_path: Path) -> None:
     root = _git_repo(tmp_path, {
+        "web/docs.js": 'const documentation = "$function $helper $const $value";\n',
         "web/helpers.js": "function $helper() {}\nconst $value = 2;\n",
         "web/use.js": "export function use() { return $helper() + $value; }\n",
     })
-    assert callers.find_references(root, "$helper")["callers"] == ["web/use.js:1: export function use() { return $helper() + $value; }"]
+    assert callers.find_references(root, "$helper")["callers"] == [
+        'web/docs.js:1: const documentation = "$function $helper";',
+        "web/use.js:1: export function use() { return $helper() + $value; }",
+    ]
     assert callers.find_references(root, "$value")["callers"] == ["web/use.js:1: export function use() { return $helper() + $value; }"]
 
 
