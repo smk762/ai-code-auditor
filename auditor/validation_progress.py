@@ -277,7 +277,8 @@ def _unmark(out: Path, p: Mapping[str, Any], hub: Any) -> bool:
         # not one a person took meanwhile, nor one a session works now (it makes the PR ready when it ends)
         if (now.get("draft") and not got["ready"] and not have & {*pr_labels.IN_PROGRESS, pr_labels.HUMAN_ONLY}
                 and _give_back_ready(rec, now)):
-            hub.mark_ready(str(now.get("node_id") or ""))
+            if node_id := str(now.get("node_id") or ""):
+                hub.mark_ready(node_id)
     if marked:  # last: a step that failed above leaves it on, so the next pass tries again
         pr_labels.apply(hub, slug, number, add=[], remove=[pr_labels.VALIDATING])
     with _state(out) as state:

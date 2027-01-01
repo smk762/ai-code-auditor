@@ -21,6 +21,8 @@ class Github(Forge):
     refuse_ready = refuse_draft = False
 
     def _by(self, node_id: str) -> dict[str, Any]:
+        if not node_id:
+            raise ValueError("empty node_id")
         return next(p for p in self.prs.values() if p["node_id"] == node_id)
 
     def mark_draft(self, node_id: str) -> None:
@@ -100,6 +102,16 @@ def test_a_draft_that_waited_on_evidence_alone_is_made_ready_once_proven(tmp_pat
     assert pr["draft"]
     _end(tmp_path, run)
     assert pr["labels"] == [] and not pr["draft"]
+
+
+def test_a_draft_without_node_id_is_unmarked_and_state_popped_when_proven(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE), draft=True, body="Draft: evidence\n")
+    pr.pop("node_id", None)
+    run = _begin(tmp_path)
+    _validated(tmp_path, pr["diff"])
+    _end(tmp_path, run)
+    assert pr["labels"] == []
+
 
 
 def test_a_push_nobody_labelled_yet_is_seen(tmp_path: Path, gh: Github) -> None:
