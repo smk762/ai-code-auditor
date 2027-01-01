@@ -198,9 +198,13 @@ def replay_command(wf: Workflow, trace: str = DEFAULT_ARTIFACT) -> str:
     ])
 
 
+def _from_workdir(wf: Workflow) -> str:
+    return f"from `{wf.workdir}`" if wf.workdir and wf.workdir != "." else ""
+
+
 def _brief(wf: Workflow, *, artifact_url: str, replay: str) -> str:
     """The three things the pack brief has to carry: replay, artifact, build and serve."""
-    where = f" from `{wf.workdir}`" if wf.workdir and wf.workdir != "." else ""
+    where = f" {_from_workdir(wf)}" if _from_workdir(wf) else ""
     steps = [*wf.build_steps, *([wf.serve] if wf.serve else [])]
     lines = [f"Replay: {replay}", ""]
     if artifact_url:
@@ -817,6 +821,9 @@ def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path |
 
     A run that violated nothing and failed its reach check is one finding that says so."""
     replay = replay_command(wf, f"{DEFAULT_ARTIFACT}/{outcome.binary_trace}" if outcome.binary_trace else "")
+    # Both replays are relative to the working directory, and a finding's file to the repo root: say which. The leak
+    # check has a working directory of its own.
+    run_from = f" ({_from_workdir(wf)})" if _from_workdir(wf) else ""
     script_path = _join_workdir(wf.workdir, wf.script, relative=True) if wf.script else ""
     out: list[Finding] = []
     for hit in properties_in_trace(outcome.trace):
@@ -826,7 +833,7 @@ def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path |
             wf, repo=repo, name=hit.name, severity=severity_for(hit.name, hit.detail),
             file_path=file_path, line=_property_line(mirror, wf.spec, hit.name),
             description=f"Nightly Bombadil violated `{hit.name}` at {where}.",
-            evidence=hit.detail, artifact_url=outcome.artifact_url, replay=replay,
+            evidence=hit.detail, artifact_url=outcome.artifact_url, replay=replay + run_from,
         ))
     if outcome.reach and outcome.has_trace and not outcome.trace:
         out.append(_finding(
@@ -836,7 +843,7 @@ def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path |
                 "every state the check requires, so the properties about the missing ones were not tested."
             ),
             evidence=outcome.reach, artifact_url=outcome.artifact_url,
-            replay=f"./{wf.script}" if wf.script else replay,
+            replay=(f"./{wf.script}" if wf.script else replay) + run_from,
         ))
     if outcome.leak_failed and not any(f.title == "leakCheck" for f in out):
         file_path = wf.leak_script or wf.filename

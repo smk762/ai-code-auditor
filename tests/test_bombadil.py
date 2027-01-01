@@ -1019,6 +1019,22 @@ def test_a_walk_that_only_missed_a_state_is_reported_as_that(quiet, memdb, tmp_p
     assert [f["title"] for f in both["findings"]] == ["noUncaughtExceptions"]
 
 
+@pytest.mark.parametrize("artifact", [
+    {"trace": CLEAN, "reach": REACH},  # the reach check failed: the script is run again
+    {"trace": VIOLATED},  # a violation, with no spec to replay: the same
+])
+def test_a_scripts_replay_names_the_directory_it_is_run_from(
+        quiet, memdb, tmp_path: Path, artifact: dict[str, str]) -> None:
+    """The finding's file is repo-relative and ``./run.sh`` is not: the brief has to say where it starts."""
+    mirror = _script_mirror(tmp_path, script='bombadil browser test http://127.0.0.1:4173/ "$SPEC"\n')
+    result = _night(mirror, _artifact(out=BINARY, **artifact), tmp_path)
+    (row,) = result["findings"]
+    assert row["file"] == "demo/bombadil/run.sh"
+    (pack_id,) = result["packs"]
+    brief = AgentCodingPack.from_dict(load_pack(tmp_path / "packs", pack_id), fallback_id=pack_id).to_brief_md()
+    assert "Replay: ./run.sh (from `demo/bombadil`)" in brief
+
+
 def test_what_the_reach_check_printed_is_cut_and_put_on_one_line(tmp_path: Path) -> None:
     (wf,) = discover(_script_mirror(tmp_path).path)
     gh = GitHub(opener=_GitHub(_artifact(trace=CLEAN, reach="a\x1b[2J\n```\n" + "x" * 100_000)))
