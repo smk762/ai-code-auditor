@@ -146,7 +146,7 @@ def authors(output_dir: str | Path) -> dict[tuple[str, int], str]:
         out.setdefault((row["repo"], row["pr"]), str(row["agent"]))
     try:
         prs = pack_loop._load_prs(Path(output_dir))
-    except OSError:
+    except (OSError, pack_loop.PrsUnreadable):
         return out
     for url, p in prs.items():
         if isinstance(p, dict) and (author := pack_loop.recorded_author(p)):
@@ -277,6 +277,8 @@ def record(output_dir: str | Path, *, agent: str, repo: str, pr: int, head: str,
 
 def handoff(base_url: str, repo: str, pr: int) -> dict[str, Any]:
     """The instruction a page copies: one line that fetches this text, and the text itself."""
+    from auditor.work import WRITE_HEADERS
+
     repo = opened_prs.check_repo(repo)
     if not isinstance(pr, int) or not 1 <= pr <= 100_000_000:
         raise ValueError("pr must be a pull request number")
@@ -300,7 +302,7 @@ def handoff(base_url: str, repo: str, pr: int) -> dict[str, Any]:
         "",
         (
             f"curl -s -X POST {base}/audit/prs/reviewed -H 'Content-Type: application/json' "
-            "-H \"X-API-Token: $AI_AUDIT_AGENT_TOKEN\" "
+            f"{WRITE_HEADERS} "
             f"-d '{{\"repo\":\"{repo}\",\"pr\":{pr},\"head\":\"<the commit you read>\",\"level\":\"high\"}}'"
         ),
     ])

@@ -85,7 +85,7 @@ def _line(value: object) -> int:
     can't throw away the rest of the run's findings."""
     try:
         return int(value or 0)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # Infinity, which json.loads accepts
         return 0
 
 
@@ -99,6 +99,24 @@ def _run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
     except subprocess.TimeoutExpired:
         logger.warning("%s timed out after %ss; skipping its findings", cmd[0], STATIC_TOOL_TIMEOUT_S)
         return None
+    except OSError as exc:  # gone or not runnable since tool_path found it: a failed run, as a shell reports one
+        return subprocess.CompletedProcess(cmd, 127, "", str(exc))
+
+
+def _report(tool: str, repo_name: str, result: subprocess.CompletedProcess[str]) -> dict | None:
+    """The JSON report *tool* printed, or None with the failure recorded. Both scanners print one however little they
+    find, so no output is a failed run, never a clean one: a Python tool that crashes exits 1, their code for "found
+    something"."""
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        why = "output is not JSON" if result.stdout.strip() else f"no output (exit {result.returncode})"
+        _failed(tool, repo_name, why, (result.stderr or "").strip()[-400:] or str(exc))
+        return None
+    if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+        _failed(tool, repo_name, "output is not a report", str(payload)[:400])
+        return None
+    return payload
 
 
 def tool_path(name: str) -> str | None:
@@ -280,10 +298,8 @@ def _run_bandit(repo_name: str, target_args: list[str], *, root: str | None = No
         return _failed("bandit", repo_name, f"timed out after {STATIC_TOOL_TIMEOUT_S}s")
     if result.returncode not in (0, 1):
         return _failed("bandit", repo_name, f"exit {result.returncode}", (result.stderr or "").strip()[-400:])
-    try:
-        payload = json.loads(result.stdout or "{}")
-    except json.JSONDecodeError as exc:
-        return _failed("bandit", repo_name, "output is not JSON", str(exc))
+    if (payload := _report("bandit", repo_name, result)) is None:
+        return []
     errors = payload.get("errors") or []
     if errors:
         # Files bandit couldn't parse (a syntax or decode error) went unscanned; the rest did not. Reported as
@@ -309,7 +325,7 @@ def _run_bandit(repo_name: str, target_args: list[str], *, root: str | None = No
             recommendation=rule_fixes.GENERIC,  # the brief shows the rule's own fix
             source="bandit",
         )
-        for issue in payload.get("results", [])
+        for issue in payload["results"]
         if not _is_test_path(str(issue.get("filename", "")), root)
     ])
 
@@ -384,7 +400,8 @@ def semgrep_rule_paths(path: Path | None = None) -> dict[str, tuple[str, ...]]:
         rule, globs = _exclude_entry_name(entry, "id", warn=False), _dict(entry).get("globs")
         kept = tuple(g.strip() for g in globs if isinstance(g, str) and g.strip()) if isinstance(globs, list) else ()
         if rule and kept:
-            scopes[rule] = kept
+            # one entry per reason, so a rule may have several
+            scopes[rule] = tuple(dict.fromkeys((*scopes.get(rule, ()), *kept)))
     return scopes
 
 
@@ -428,7 +445,7 @@ def semgrep_exclude_reasons(path: Path | None = None) -> dict[str, str]:
             return why[rule]
         if config_error:
             return "excluded by semgrep exclude config (config unreadable)"
-        return "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES"
+        return "excluded by semgrep exclude config (no reason given)"  # a listed rule with a blank reason
     return {r: reason(r) for r in rules}
 
 
@@ -502,10 +519,8 @@ def _run_semgrep(repo_name: str, target_args: list[str], *, root: str | None = N
     # error) is a failed run, not a clean one: recorded (recording_failures), never passed off as "nothing".
     if result.returncode not in (0, 1):
         return _failed("semgrep", repo_name, f"exit {result.returncode}", (result.stderr or "").strip()[-400:])
-    try:
-        payload = json.loads(result.stdout or "{}")
-    except json.JSONDecodeError as exc:
-        return _failed("semgrep", repo_name, "output is not JSON", str(exc))
+    if (payload := _report("semgrep", repo_name, result)) is None:
+        return []
     errors = payload.get("errors") or []
     if errors:
         first = errors[0] if isinstance(errors[0], dict) else {"message": str(errors[0])}
@@ -536,7 +551,7 @@ def _run_semgrep(repo_name: str, target_args: list[str], *, root: str | None = N
             recommendation="Apply the Semgrep recommendation and re-run checks.",
             source="semgrep",
         )
-        for issue in payload.get("results") or []
+        for issue in payload["results"]
         if isinstance(issue, dict)
         and not _path_scoped(str(issue.get("check_id") or ""), str(issue.get("path") or ""), root, scopes)
     ])

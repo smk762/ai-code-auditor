@@ -39,6 +39,7 @@ class _SDK:
         self.replies: dict[str, str] = {}  # custom_id -> text; a request without one errored
         self.stop = "end_turn"  # why each batched reply ended
         self.create_error: Exception | None = None
+        self.held_at_send = 0.0  # what the audit lane had on hold when a batch was sent
         self.messages = SimpleNamespace(create=self._create, batches=self)
         self.with_options = lambda **kw: self
 
@@ -48,6 +49,7 @@ class _SDK:
                                model=kw["model"], content=[SimpleNamespace(type="text", text="[]")])
 
     def create(self, *, requests: list[dict[str, Any]]) -> Any:
+        self.held_at_send = get_ledger().reserved("audit")
         if self.create_error is not None:
             raise self.create_error
         self.batches_sent.append(requests)
@@ -548,6 +550,7 @@ def test_a_send_that_made_no_batch_frees_its_hold(env: Path, kind: str) -> None:
     c.analyze_code(_unit(), "/m/r")
     with pytest.raises(br.BatchNotSent):
         br.submit_queue(c, q)
+    assert sdk.held_at_send > 0  # there was a hold to free
     assert get_ledger().reserved("audit") == 0
 
 
@@ -597,3 +600,17 @@ def test_a_non_sqlite_record_failure_after_send_is_not_treated_as_not_sent(
     assert any(bid in r.getMessage() and "could not be recorded" in r.getMessage() for r in caplog.records)
     keys = [row[0] for row in get_ledger()._conn.execute("SELECT key FROM reservation")]
     assert keys and all(str(k).startswith(f"auditq:{bid}:") for k in keys)
+
+
+def test_an_empty_page_with_more_behind_it_is_maybe_sent_not_none_sent(env: Path) -> None:
+    # pack-ai-code-auditor-eb7bbd2611: the walk used to end on an empty page whose has_more was set, and read the
+    # listed-so-far as "none made": the caller then resends the batch the API may already hold
+    sdk = _SDK()
+    sdk.create_error = _api_error("timeout")
+    sdk.list = lambda **kw: SimpleNamespace(data=[], has_more=True, last_id="msgbatch_gone")
+    c = _client(sdk)
+    q = c.batch_queue = br.audit_queue(c)
+    c.analyze_code(_unit(), "/m/r")
+    with pytest.raises(br.BatchMaybeSent, match="came back empty before its end"):
+        br.submit_queue(c, q)
+    assert get_ledger().reserved("audit") > 0

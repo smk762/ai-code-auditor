@@ -51,6 +51,19 @@ def a_child_handed_in(proc: subprocess.Popen) -> None:
     proc.wait()  # expect: subprocess-timeout suite
 
 
+def _reap_unannotated(proc) -> None:
+    proc.kill()
+    proc.wait()  # expect: subprocess-timeout
+
+
+def a_bare_wait_in_an_unannotated_helper(cmd: list[str]) -> None:
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        _reap_unannotated(proc)
+
+
 def a_child_that_may_be_none(proc: subprocess.Popen | None, other: Optional[Popen]) -> None:
     if proc is not None:
         proc.wait()  # expect: subprocess-timeout
@@ -89,3 +102,8 @@ def http_get(url: str) -> str:
 
 def http_post(url: str, body: dict) -> int:
     return requests.post(url, json=body, timeout=None).status_code  # expect: S113 ruff suite
+
+
+def http_session_get(url: str) -> str:
+    with requests.Session() as session:
+        return session.get(url).text  # expect: S113

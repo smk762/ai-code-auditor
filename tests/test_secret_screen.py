@@ -817,9 +817,11 @@ def test_fixer_proxy_forwards_the_screened_body(tmp_path: Path) -> None:
 
 
 def test_a_models_signed_thinking_block_is_forwarded_untouched() -> None:
-    block = {"type": "thinking", "thinking": f"recall {AWS_ID}", "signature": "sig"}
-    assert secret_screen.screen_request([{"role": "assistant", "content": [block]}]) == \
-        [{"role": "assistant", "content": [block]}]
+    def message() -> list[dict[str, Any]]:  # built afresh: compared with itself, a block changed in place would pass
+        return [{"role": "assistant", "content": [
+            {"type": "thinking", "thinking": f"recall {AWS_ID}", "signature": "sig"}]}]
+
+    assert secret_screen.screen_request(message()) == message()
 
 
 def test_a_dry_run_prefetch_and_a_refused_wiki_batch_need_no_screen_and_leave_no_intent(
