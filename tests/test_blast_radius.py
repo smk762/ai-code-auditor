@@ -363,9 +363,18 @@ def test_parallel_in_flight_sessions_wait_on_hop1_blast_radius_overlap(
 def test_fix_loop_coassign_quarantines_unproven_passenger_and_keeps_resolved_pr_clean(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    for k, v in (
+        ("GIT_AUTHOR_NAME", "t"),
+        ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
+        ("GIT_COMMITTER_NAME", "t"),
+        ("GIT_COMMITTER_EMAIL", "t@example.invalid"),
+    ):
+        monkeypatch.setenv(k, v)
     wt_dir = tmp_path / "wt"
     wt_dir.mkdir()
     _git(wt_dir, "init", "-q", "-b", "fix/coassign-test")
+    _git(wt_dir, "config", "user.name", "t")
+    _git(wt_dir, "config", "user.email", "t@example.invalid")
     (wt_dir / "app.py").write_text("def calc(x: int) -> int:\n    return x\n", encoding="utf-8")
     _git(wt_dir, "add", "app.py")
     _git(wt_dir, "commit", "-q", "-m", "base")
