@@ -591,3 +591,14 @@ def test_a_link_resolves_only_against_its_own_base(monkeypatch) -> None:
     got = dr.assess(DictTree({**REPO, **files, "docs/AGENTS.md": "links\n"}), "demo", Mirrors())
     assert got["unread"] == [] and got["judged"] == 3
     assert [r["text"] for r in got["dead"]] == ["/guide.md"]
+
+
+def test_punctuation_after_a_closing_quote_leaves_the_path_whole() -> None:
+    text = "```bash\ncat \"auditor/work.py\", 'auditor/evidence.py'.\n```\n"
+    assert {r.text for r in dr.extract("README.md", text)} == {"auditor/work.py", "auditor/evidence.py"}
+
+
+def test_a_word_that_is_also_an_extension_is_no_file_name() -> None:
+    """``auditor/json`` may be a branch or two choices: only a name with an extension claims to be a file."""
+    got = _assess("The branch is `auditor/json`.")
+    assert got["dead"] == [] and got["judged"] == 0, got

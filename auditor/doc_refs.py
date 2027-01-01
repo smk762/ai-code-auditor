@@ -152,7 +152,7 @@ def _pathish(tok: str) -> bool:
 
 
 def _is_file_name(tok: str) -> bool:
-    return tok.rpartition(".")[2] in _EXTS
+    return "." in tok and tok.rpartition(".")[2] in _EXTS  # the word ``json`` names no file
 
 
 def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[Ref]:
@@ -175,7 +175,7 @@ def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[
         comment = code.lstrip().startswith("#")
         verb = next((t for t in toks if t not in ("$", "sudo")), "")
         for i, raw in enumerate(toks):
-            tok = _clean(raw)
+            tok = _clean(raw.rstrip(".,;:\"'"))  # the punctuation may come after the closing quote
             if tok in scripts:
                 # A command only where one starts: "# demo is installed by pip" names no subcommand.
                 starts = i == 0 or toks[i - 1] in _LEADS or "=" in toks[i - 1]
