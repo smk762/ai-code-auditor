@@ -1650,7 +1650,7 @@ class Api:
 
     def release(self, pack_id: str, current: str, note: str) -> None:
         """Back to ``open``, only if it is still *current* (compare-and-set)."""
-        self._req("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status",
+        self._req("POST", f"/audit/packs/{urllib.parse.quote(pack_id, safe='')}/status",
                   {"status": "open", "expect_status": [current], "note": note})
 
     def release_stale(self, pick: Pick, stale_days: int) -> None:
@@ -3017,6 +3017,8 @@ def needs_human(url: str, cwd: Path, why: str, *, reason: str = "", must_label: 
             if must_label:
                 raise OSError(f"couldn't label {url} {pr_labels.NEEDS_HUMAN}: {type(exc).__name__}") from exc
             logger.warning("pack-loop: couldn't label %s needs-human", url, exc_info=True)
+    elif must_label:
+        raise OSError(f"couldn't label {url} {pr_labels.NEEDS_HUMAN}: not a GitHub PR URL")
     else:
         logger.warning("pack-loop: %s is not a GitHub PR URL; not labelled", url)
     subprocess.run(["gh", "pr", "comment", url, "--body", body], cwd=cwd, capture_output=True, **LENIENT_TEXT,

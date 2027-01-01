@@ -572,15 +572,15 @@ class AgentApi:
         return raw
 
     def brief(self, pack_id: str) -> str:
-        return self._open("GET", f"/audit/packs/{urllib.parse.quote(pack_id)}/brief", None).decode("utf-8", "replace")
+        return self._open("GET", f"/audit/packs/{urllib.parse.quote(pack_id, safe='')}/brief", None).decode("utf-8", "replace")
 
     def claim(self, pack_id: str) -> None:
-        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status",
+        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id, safe='')}/status",
                    {"status": "claimed", "take_reserved": True})  # the loop, or a person, dealt it this pack
 
     def feedback(self, pack_id: str, category: str, message: str, agent: str, *, blocked_on: str = "",
                  owner_repo: str = "") -> None:
-        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/feedback",
+        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id, safe='')}/feedback",
                    {"category": category, "message": message, "agent": agent,
                     **({"blocked_on": blocked_on} if blocked_on else {}),
                     **({"owner_repo": owner_repo} if owner_repo else {})})
@@ -895,6 +895,15 @@ def _args(call: dict[str, Any]) -> dict[str, Any]:
     return got
 
 
+def _provider_error(exc: Exception) -> str:
+    """*exc*'s type and text for the session's outcome, which is stored and shown. The provider's answer may quote a key:
+    credentials are replaced before the text is cut, and with no screen only the type is said."""
+    try:
+        return f"{type(exc).__name__}: {secret_screen.redact(str(exc), where='fix-loop provider error')}"
+    except secret_screen.ScreenUnavailable:
+        return f"{type(exc).__name__}: its text could not be screened for credentials"
+
+
 def _text(args: dict[str, Any], name: str) -> str:
     """A string argument the model must give."""
     value = args.get(name)
@@ -1021,9 +1030,8 @@ def _converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handl
             return End("context", str(exc)[:300])
         except Exception as exc:  # noqa: BLE001 — a provider error ends this session, never the loop's run
             chat.outage = session_error(exc)
-            # in our own words: the provider's answer may quote a key
-            why = f" ({SPENDING_CAP_WHY})" if chat.outage == SPENDING_CAP else ""
-            return End("error", f"{type(exc).__name__}: {exc}"[:300 - len(why)] + why)
+            why = f" ({SPENDING_CAP_WHY})" if chat.outage == SPENDING_CAP else ""  # in our own words
+            return End("error", _provider_error(exc)[:300 - len(why)] + why)
         calls = msg.get("tool_calls") or []
         if not calls:
             nudges += 1
@@ -1158,6 +1166,18 @@ def _commit_env() -> dict[str, str]:
             "TZ": "UTC", "GIT_TERMINAL_PROMPT": "0"}
 
 
+def _opened_after_all(worktree: Path, branch: str) -> str:
+    """The URL of *branch*'s open PR into dev, or "": what a ``gh pr create`` killed at its timeout may have left."""
+    try:
+        got = subprocess.run(["gh", "pr", "list", "--head", branch, "--base", "dev", "--state", "open", "--json", "url",
+                              "--jq", ".[0].url // empty"], cwd=worktree, check=True, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60).stdout.strip()
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("fix loop: couldn't look for a PR of %s after a timeout: %s", branch, type(exc).__name__)
+        return ""
+    return got if got.startswith("http") else ""
+
+
 def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, labels: Sequence[str] = ()) -> str:
     """Open the PR into dev with ``gh``; its URL. *labels* (``auditor/pr_labels.py``) go on through the REST API
     (``gh pr edit`` fails on repos that had classic Projects)."""
@@ -1166,8 +1186,12 @@ def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, 
     title = secret_screen.redact(title, where=f"fix-loop PR {branch} title")  # leaves the host (#759 task 3)
     body = secret_screen.redact(body, where=f"fix-loop PR {branch} body")
     cmd = ["gh", "pr", "create", "--base", "dev", "--head", branch, "--title", title, "--body", body]
-    out = subprocess.run(cmd + (["--draft"] if draft else []), cwd=worktree, check=True, capture_output=True,
-                         text=True, encoding="utf-8", errors="replace", timeout=120).stdout
+    try:
+        out = subprocess.run(cmd + (["--draft"] if draft else []), cwd=worktree, check=True, capture_output=True,
+                             text=True, encoding="utf-8", errors="replace", timeout=120).stdout
+    except subprocess.TimeoutExpired:  # GitHub may have opened it before gh was killed
+        if not (out := _opened_after_all(worktree, branch)):
+            raise
     url = next((ln.strip() for ln in reversed(out.splitlines()) if ln.strip().startswith("http")), "")
     if labels and (m := re.search(r"/pull/(\d+)", url)):
         creates = [["label", "create", lb.name, "--color", lb.color, "--description", lb.description, "--force"]
@@ -1829,10 +1853,9 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         try:
             if n["fixed"]:
                 wt.tidy(diff.base, wt.changed())
-                what = secret_screen.redact(got["summary"] or "Fix what the review found.",
-                                            where=f"fix-loop review commit {branch}")
+                # counts only, as in the comment: the commit is on the PR too
                 _git(wt.root, "commit", "-q", "-m",
-                     f"fix review findings [{trailers.pack_suffix(pack_id)}]\n\n{what}\n\nAgent: {agent}\n",
+                     f"fix review findings [{trailers.pack_suffix(pack_id)}]\n\n{counts}.\n\nAgent: {agent}\n",
                      env=_commit_env())
                 # read before the push: nothing that can fail stands between the push and ``pushed``
                 fix_head = _git(wt.root, "rev-parse", "HEAD").strip()
@@ -1867,6 +1890,6 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         with contextlib.suppress(subprocess.SubprocessError, OSError):
             _git(worktree, "reset", "-q", "--hard", diff.head)
     _write_trace(output_dir, session, chat, pack=pack_id, repo=repo, pr=pr_url, result=line, error=error[:300],
-                 reason=end.detail if end.outcome == "cant_fix" else "")
+                 reason=end.detail if end.outcome == "cant_fix" else "", summary=got["summary"])
     return _result(chat, token=token, session=session, line=line, error=error,
                    subtype=f"error_{end.outcome}" if error else "")
