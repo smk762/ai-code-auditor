@@ -855,6 +855,19 @@ def test_a_reusable_nightly_reads_the_same_with_a_mirror(tmp_path: Path) -> None
     ("bash -euo pipefail -c 'cd demo && ./bombadil/run.sh'", "", True),
     ("npm ci \\\n  && ./run.sh", "demo/bombadil", True),
     ("cat <(./run.sh)", "demo/bombadil", True),
+    # operators written against each other, and a file descriptor against its operator
+    ("(cd /tmp && ls)>/dev/null; ./run.sh", "demo/bombadil", True),
+    ("(cd demo)>/dev/null; ./bombadil/run.sh", "", False),
+    ("make;>walk.log ./run.sh", "demo/bombadil", True),
+    (">|walk.log ./run.sh", "demo/bombadil", True),
+    ("2>/dev/null ./run.sh", "demo/bombadil", True),
+    ("bash 2>&1 run.sh", "demo/bombadil", True),
+    ("&>>walk.log ./run.sh", "demo/bombadil", True),
+    ("make > >(tee log) 2>&1 && ./run.sh", "demo/bombadil", True),
+    ("echo a#b \"2 > x\"; ./run.sh", "demo/bombadil", True),
+    ("bash run.sh2>x", "demo/bombadil", False),  # no descriptor: the 2 is the word's
+    ("echo hi >| ./run.sh", "demo/bombadil", False),
+    ("echo hi # ; ./run.sh", "demo/bombadil", False),
     ("echo 'npm ci && ./run.sh'", "demo/bombadil", False),
     ("echo hi > ./run.sh", "demo/bombadil", False),
     ("run.sh", "demo/bombadil", False),  # looked up on PATH, not here

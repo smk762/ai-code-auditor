@@ -569,6 +569,20 @@ def test_a_provider_heading_for_its_cap_fails_and_one_well_under_it_does_not(tmp
     assert _fails(watchdog.check_spend(ledger_path=over, now=NOW))["spend:gemini:cap"].alert_key == "over"
 
 
+def test_the_cap_forecast_does_not_count_today_twice(tmp_path: Path, lim) -> None:
+    """At noon the month holds today's spend already: half a day and six whole ones are left to the Dec 1 reset."""
+    rows = [(_at(d), "council", "gemini/gemini-3.8-flash", 1.0) for d in range(1, 25)]
+    db = _spend(tmp_path, rows)
+    noon = _at(24) + 60
+    left = (datetime(2026, 12, 1).timestamp() - noon) / 86400
+    assert 6 < left < 7
+    lim(gemini_usd=24 + 7, cap_margin_pct=0)  # $24 and a full day for the 24th again would reach it
+    assert "spend:gemini:cap" not in _fails(watchdog.check_spend(ledger_path=db, now=noon))
+    lim(gemini_usd=24 + 6, cap_margin_pct=0)
+    cap = _fails(watchdog.check_spend(ledger_path=db, now=noon))["spend:gemini:cap"]
+    assert f"it heads for ${24 + left:.2f} by the 2026-12-01 reset" in cap.detail
+
+
 def test_recorded_credit_that_runs_out_before_the_reset_fails(tmp_path: Path, lim) -> None:
     db = _spend(tmp_path, [(_at(d), "council", "xai/grok-4.7", 1.0) for d in range(10, 24)])
     SpendLedger(db).record_credit("xai", 5.0, ts=_at(20, 0))
