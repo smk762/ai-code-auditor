@@ -57,6 +57,7 @@ TAIL = (("auditor.revalidate", "run_quietly", "revalidate"),
         ("auditor.suspension", "auto_suspend_quietly", "suspension"),
         ("auditor.suspension_issues", "sync_quietly", "suspension_issues"))
 PACK_STAGES = (("auditor.pack_gc", "run_quietly", "pack_gc"),
+               ("auditor.release_stuck", "run_quietly", "release_stuck"),
                ("auditor.pack_classes", "run_quietly", "pack_classes"),
                ("auditor.class_packs", "run_quietly", "class_packs"),
                ("auditor.structure", "run_quietly", "structure"),
