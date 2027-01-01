@@ -1397,6 +1397,7 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
                         cand_ts, prev_ts = _parse_ts(cand["at"]), _parse_ts(prev["at"])
                         if cand_ts is not None and (prev_ts is None or cand_ts < prev_ts):
                             fixes[i] = cand
+        reverted_reverts: set[str] = set()
         for c in commits:
             for target in re.findall(r"This reverts commit ([0-9a-f]{7,40})", c["message"]):
                 t = next((x for s, x in by_sha.items() if s.startswith(target)), None)
@@ -1404,6 +1405,18 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
                     continue
                 when, base = _parse_ts(c["date"]), _parse_ts(t["date"])
                 if not (when and base and timedelta(0) <= when - base <= timedelta(days=window_days)):
+                    continue
+                if t["message"].lstrip().lower().startswith("revert"):
+                    reverted_reverts.add(t["sha"])
+        for c in commits:
+            for target in re.findall(r"This reverts commit ([0-9a-f]{7,40})", c["message"]):
+                t = next((x for s, x in by_sha.items() if s.startswith(target)), None)
+                if t is None:
+                    continue
+                when, base = _parse_ts(c["date"]), _parse_ts(t["date"])
+                if not (when and base and timedelta(0) <= when - base <= timedelta(days=window_days)):
+                    continue
+                if c["sha"] in reverted_reverts:
                     continue
                 members = [t] + [by_sha[s] for s in merged_by(repo, t) if s in by_sha]
                 for m in members:
