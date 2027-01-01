@@ -707,6 +707,23 @@ def test_structured_epic_detected_via_schema_and_child_refs_ignore_code_fences()
     assert not ia.is_epic_issue(_schema_issue(10, itype="bug", title="Fix widget"))
 
 
+def test_a_task_after_a_commented_out_fence_still_counts() -> None:
+    epic = _issue(7, title="Epic: Fleet", body="- [x] first\n<!--\n```\n-->\n- [ ] #12 second")
+    assert ia.child_issue_numbers(epic) == (12,)
+    assert "still open: #12" in ia.unfinished(epic)
+
+
+def test_a_pr_that_two_pages_repeat_counts_once() -> None:
+    first = [_pr(n, "x") for n in range(1, 101)]
+    pages = {1: first, 2: [first[-1], _pr(101, "x")]}
+
+    def call(method: str, path: str, body: Any = None) -> Any:
+        return pages[int(path.rpartition("page=")[2])]
+
+    got = ia.merged_prs(call, "o/r", datetime(2000, 1, 1, tzinfo=UTC))
+    assert sorted(p["number"] for p in got) == list(range(1, 102))
+
+
 def test_epic_with_open_child_sub_issues_is_never_closable_and_reports_progress(out: Path, root: Path) -> None:
     epic = _schema_issue(
         2259,
@@ -872,7 +889,7 @@ def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
         _issue(1, created_at=old_ts, updated_at=old_ts),  # fixed -> complete
         _issue(2, "Drop `pkg/old.py`.", created_at=old_ts, updated_at=old_ts),  # stale verdict -> deprecated
         _issue(3, created_at=old_ts, updated_at=old_ts),  # open & inactive >= 30d -> stale
-        _issue(4, created_at=old_ts, updated_at=recent_ts),  # open & updated 10d ago -> active
+        _issue(4, created_at=recent_ts, updated_at=recent_ts),  # open & created 10d ago -> active
         _issue(5, created_at=old_ts, updated_at=old_ts),  # open & PR merged 10d ago -> active
         _issue(6, "- [x] a", labels=("epic",), created_at=old_ts, updated_at=old_ts),  # epic -> never stale
         _issue(7, created_at=old_ts, updated_at=old_ts),  # partly -> partly_done
@@ -915,6 +932,16 @@ def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
         "99": _pr(99, "Fixes #999", "2026-12-19T00:00:00Z"),
     }
     assert ia.last_activity_at(issues[4], prs=pr_map) == datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+
+    # Issue updated_at (bumped by bot comments, labels, edits) must not mask staleness.
+    bot_bumped = {
+        "number": 99,
+        "created_at": "2026-10-01T00:00:00Z",
+        "updated_at": "2026-12-19T00:00:00Z",
+    }
+    bot_comments = [{"user": {"login": "github-actions[bot]", "type": "Bot"}, "created_at": "2026-12-19T00:00:00Z"}]
+    assert ia.last_activity_at(bot_bumped, comments=bot_comments) == datetime(2026, 10, 1, 0, 0, tzinfo=UTC)
+    assert ia.is_stale_activity(bot_bumped, now=NOW, stale_days=30, comments=bot_comments) is True
 
     # comment: false writes zero GitHub mutations; suggestions stay advisory in issues_audit.json.
     assert hub.wrote == []

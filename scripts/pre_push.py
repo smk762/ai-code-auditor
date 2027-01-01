@@ -133,6 +133,12 @@ def install(root: Path, *, python: str = sys.executable) -> str:
     return str(hook)
 
 
+def _unchecked(exc: Exception) -> int:
+    """Say that the checks couldn't be set up. That alone never stops a push."""
+    print(f"pre-push: couldn't set the checks up ({type(exc).__name__}: {exc}); CI will run them", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="The static checks CI runs, before a push.")
     mode = ap.add_mutually_exclusive_group()
@@ -142,12 +148,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.install:
         print(f"wrote {install(ROOT)}")
         return 0
+    failed: list[tuple[str, str]] = []
     try:
         shas = [_git(ROOT, "rev-parse", "HEAD")] if args.check else pushed(sys.stdin.read().splitlines())
-        failed = [f for sha in shas for f in check_commit(ROOT, sha)]
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:  # nothing was checked: that never stops a push
-        print(f"pre-push: couldn't set the checks up ({type(exc).__name__}: {exc}); CI will run them", file=sys.stderr)
-        return 0
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return _unchecked(exc)
+    for sha in shas:
+        try:
+            failed += check_commit(ROOT, sha)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:  # the other commits' failures still count
+            _unchecked(exc)
     for name, output in failed:
         print(f"\npre-push: {name} failed\n{output[-4000:]}", file=sys.stderr)
     if failed:

@@ -78,8 +78,6 @@ _NAME = re.compile(r"`([A-Za-z_][\w.:]{4,60})(?:\(\))?`")
 _HIT = re.compile(r"[0-9a-f]{40,64}:([^\0]+)\0(\d+)\0[^\n]*(?:\n|\Z)|Binary file [0-9a-f]{40,64}:(.+) matches\n")
 _BOX_LINE = re.compile(r"^\s*(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\](.*)$", re.MULTILINE)
 _ISSUE_REF = re.compile(r"(?<![\w/])#([1-9]\d*)(?!\d)")
-_FENCE_OPEN = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _NONE_TOKENS = frozenset({"", "none", "no", "n/a", "-", "—"})
 
 Call = Callable[..., Any]  # (method, path, body=None) -> the decoded JSON reply
@@ -202,14 +200,15 @@ def open_issues(call: Call, slug: str) -> list[dict[str, Any]]:
 
 
 def merged_prs(call: Call, slug: str, since: datetime) -> list[dict[str, Any]]:
-    """Every PR merged into dev after *since*, newest first. The pages are by last update, which a merge is."""
-    out: list[dict[str, Any]] = []
+    """Every PR merged into dev after *since*, newest first. The pages are by last update, which a merge is.
+    A PR updated between two calls moves the rows after it down, so a page can repeat one: each counts once."""
+    out: dict[int, dict[str, Any]] = {}
     for page in range(1, PAGES + 1):
         got = call("GET", f"/repos/{slug}/pulls?state=closed&base=dev&sort=updated&direction=desc"
                           f"&per_page=100&page={page}") or []
-        out += [p for p in got if p.get("merged_at") and _when(p["merged_at"]) > since]
+        out.update({int(p["number"]): p for p in got if p.get("merged_at") and _when(p["merged_at"]) > since})
         if len(got) < 100 or _when(got[-1]["updated_at"]) <= since:
-            return sorted(out, key=lambda p: str(p["merged_at"]), reverse=True)
+            return sorted(out.values(), key=lambda p: str(p["merged_at"]), reverse=True)
     raise RuntimeError(f"more than {PAGES} pages of PRs since {since.date()}")
 
 
@@ -448,31 +447,6 @@ class Case:
         return int(self.issue["number"])
 
 
-def _strip_fences_and_comments(text: str) -> str:
-    """Strip CommonMark fenced code blocks and HTML comments before parsing checklist items or issue refs."""
-    out: list[str] = []
-    fence_char = ""
-    fence_len = 0
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if fence_char:
-            stripped = line.lstrip(" ")
-            body = stripped.rstrip(" \t")
-            indent = len(line) - len(stripped)
-            if not line.startswith("\t") and indent <= 3 and len(body) >= fence_len and set(body) == {fence_char}:
-                fence_char = ""
-                fence_len = 0
-            continue
-        m = _FENCE_OPEN.match(line)
-        if m:
-            tok = m.group(1)
-            if tok[0] != "`" or "`" not in line[m.end():]:
-                fence_char = tok[0]
-                fence_len = len(tok)
-                continue
-        out.append(line)
-    return _HTML_COMMENT.sub("", "\n".join(out))
-
-
 def is_epic_issue(issue: dict[str, Any], parsed: github_schema.ParsedIssue | None = None) -> bool:
     """Whether *issue* is an epic by label, title prefix, or structured ``<!-- issue-schema:v1 -->`` Type."""
     if "epic" in {lb.lower() for lb in _labels(issue)}:
@@ -502,7 +476,7 @@ def child_issue_numbers(issue: dict[str, Any], parsed: github_schema.ParsedIssue
     linked_raw = parsed.fields.get("Linked", "")
     if linked_raw and linked_raw.strip().strip("`").lower() not in _NONE_TOKENS:
         add_refs(linked_raw)
-    visible = _strip_fences_and_comments(body)
+    visible = github_schema.strip_comments_and_fences(body)
     for match in _BOX_LINE.finditer(visible):
         add_refs(match.group(2))
     return tuple(found)
@@ -570,7 +544,7 @@ def epic_progress(
         return EpicProgress(is_epic=False)
 
     self_num = int(issue.get("number") or 0)
-    visible = _strip_fences_and_comments(body)
+    visible = github_schema.strip_comments_and_fences(body)
     boxes_total = 0
     boxes_done = 0
     non_child_boxes_open = 0
@@ -671,10 +645,9 @@ def last_activity_at(
 ) -> datetime | None:
     """Most recent activity timestamp across *issue* metadata, trusted comments, and merged PRs mentioning it."""
     stamps: list[datetime] = []
-    for key in ("created_at", "updated_at"):
-        ts = _parse_timestamp(issue.get(key))
-        if ts is not None:
-            stamps.append(ts)
+    ts = _parse_timestamp(issue.get("created_at"))
+    if ts is not None:
+        stamps.append(ts)
     for c in _people(list(comments)):
         ts = _parse_timestamp(c.get("updated_at") or c.get("created_at"))
         if ts is not None:

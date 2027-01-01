@@ -348,6 +348,28 @@ def test_chancellor_fallback_reads_proposed_adrs_and_skips_symlinks(
     assert adr_ids == ["adr:repo:docs/adr/0001-real.md"]
 
 
+def test_chancellor_fallback_with_llm_requested_reports_no_llm_use(
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
+    """The fallback makes no LLM call, so a live-requested run must not report llm_used or a spend lane."""
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=UTC)
+    cfg = _write_standing_agents_cfg(tmp_path / "agents.yaml", chancellor_cap=25.0)
+
+    digest = governance_surfaces.get_chancellor_digest(
+        tmp_path / "out",
+        llm=True,
+        dry_run=False,
+        now=now,
+        standing_config_path=cfg,
+    )
+    assert digest.get("llm_used") is not True
+    assert "actual_cost_usd" not in digest
+    assert "spend_lane" not in digest
+
+
 def test_http_chancellor_defer_enforces_person_auth(
     auth_client: TestClient,
     standalone_mode: None,
@@ -1908,6 +1930,15 @@ def test_classify_task_type_snake_case_boundaries(
         "cortex_dedupe|HIGH",
         "architecture|HIGH",
         "bug_security|HIGH",
+    }
+    assert {
+        key: sum(model["n_total"] for model in group["ranked_models"])
+        for key, group in groups.items()
+    } == {
+        "module_cycle|HIGH": 2,
+        "cortex_dedupe|HIGH": 2,
+        "architecture|HIGH": 2,
+        "bug_security|HIGH": 1,
     }
 
 

@@ -35,6 +35,13 @@ def _api(pr: list[dict], dev: list[dict], behind: int = 27):
     return api
 
 
+def test_a_record_holding_a_unicode_line_break_is_read_whole(monkeypatch):
+    rows = [{"name": "build\x85docs\u2028x"}, {"name": "web"}]
+    out = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout=out))
+    assert dev_blocked.gh_api("repos/acme/demo/commits/dev/check-runs", ".check_runs[]") == rows
+
+
 FAILED = [_run("bake", "failure", "06:46"), _run("web", "success", "06:46")]
 
 
@@ -223,6 +230,13 @@ def test_a_rerun_that_never_ends_goes_to_a_person_after_the_wait() -> None:
     assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT)[0] == "person"
 
 
+def test_a_check_that_never_ends_beside_one_dev_has_passed_goes_to_a_person_after_the_wait() -> None:
+    api = _api([*FAILED, _run("deploy", "", "06:46", "waiting")], [_run("bake", "success", "07:57")])
+    failed = datetime(2026, 12, 22, 6, 46, 30, tzinfo=UTC)
+    assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT - timedelta(minutes=1))[0] == "wait"
+    assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT)[0] == "person"
+
+
 def test_a_pr_a_person_could_not_be_given_stays_parked(out: Path, monkeypatch) -> None:
     """needs-human first, or neither label is on and the PR gets paid sessions again."""
     def refused(*_a, **_k):
@@ -360,6 +374,17 @@ def test_a_pr_parked_again_at_the_same_head_spends_its_attempts(out: Path, monke
         return json.loads((out / "pack_loop" / "prs.json").read_text())[URL]["fixes"]
 
     assert [fixes("h1"), fixes("h1"), fixes("h2")] == [0, 1, 1]
+
+
+def test_a_hand_over_that_must_label_refuses_a_url_it_cannot_label(tmp_path: Path, monkeypatch) -> None:
+    """The caller keeps the PR and tries again: no comment may say a person has it."""
+    ran: list = []
+    monkeypatch.setattr(pack_loop.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    with pytest.raises(OSError, match="not a GitHub PR URL"):
+        pack_loop.needs_human("https://git.example/o/r/pulls/7", tmp_path, "red on dev too", must_label=True)
+    assert ran == []
+    pack_loop.needs_human("https://git.example/o/r/pulls/7", tmp_path, "red on dev too")
+    assert [c[:3] for c in ran] == [["gh", "pr", "comment"]]
 
 
 def test_parking_labels_and_comments_and_never_hands_over(tmp_path: Path, monkeypatch) -> None:

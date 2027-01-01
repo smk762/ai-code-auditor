@@ -25,10 +25,12 @@ What it holds back, and why:
   its session, the pack is ordinary work again.
 * a **stale claim** the nightly loop would release: a work token can't take a held pack over (no ``force``), so
   offering one would only earn a 409.
-* a pack **the asking agent itself gave up**: one it left stop feedback on (``pack_feedback.STOP_CATEGORIES``) and
-  that is open again. The server knows this from the agent's own token, so a long run needn't carry every pack it
-  passed over in ``skip``, a list a URL cuts short (and :data:`MAX_SKIP` caps). Another agent, a person and the
-  nightly loop are still offered it: the hold is the asker's alone.
+* a pack **the asking agent itself gave up** in the last :data:`HOLD_DAYS` days: one it left stop feedback on
+  (``pack_feedback.STOP_CATEGORIES``) and that is open again. The hold ends because its reason may: a broken tool or a
+  thin brief gets fixed, and an agent id is a tool and model, so it covers that model's later sessions too. The
+  server knows this from the agent's own token, so a long run needn't carry every pack it passed over in ``skip``, a
+  list a URL cuts short (and :data:`MAX_SKIP` caps). Another agent, a person and the nightly loop are still offered
+  it: the hold is the asker's alone.
 
 A pack the open-ended hash splits deal (the outside models' shares, the Haiku/Sonnet LOW trial) is handed out: those
 comparisons deal every pack of their tier for as long as they run and count only sessions the pack loop ran, so an
@@ -40,7 +42,7 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, get_args
 from urllib.parse import quote
@@ -170,16 +172,28 @@ def _sampled(output_dir: str | Path) -> dict[str, tuple[str, str]]:
     return out
 
 
-GAVE_UP = "you gave it up: your feedback is on it"
+HOLD_DAYS = 14
+GAVE_UP = f"you gave it up in the last {HOLD_DAYS} days: your feedback is on it"
 
 
-def gave_up(output_dir: str | Path, pack_id: str, agent: str) -> bool:
-    """Whether *agent* (a token's agent, never a request's claim) left stop feedback on the pack. A report that
-    isn't a verdict (``root_example``) doesn't count: it may come with a fix."""
+def _recent(at: Any, now: datetime) -> bool:
+    """Whether feedback stamped *at* is under :data:`HOLD_DAYS` old. A stamp that can't be read isn't: a hold that
+    could never end is worse than one more offer."""
+    try:
+        when = datetime.fromisoformat(str(at))
+    except ValueError:
+        return False
+    return now - (when if when.tzinfo else when.replace(tzinfo=UTC)) < timedelta(days=HOLD_DAYS)
+
+
+def gave_up(output_dir: str | Path, pack_id: str, agent: str, *, now: datetime | None = None) -> bool:
+    """Whether *agent* (the asking token's) left stop feedback on the pack in the last :data:`HOLD_DAYS` days. A report that isn't a
+    verdict (``root_example``) doesn't count: it may come with a fix."""
     from auditor import pack_feedback
 
+    now = now or datetime.now(UTC)
     return bool(agent) and any(f.get("agent") == agent and f.get("category") in pack_feedback.STOP_CATEGORIES
-                               for f in pack_feedback.for_pack(output_dir, pack_id))
+                               and _recent(f.get("at"), now) for f in pack_feedback.standing(output_dir, pack_id, now=now))
 
 
 def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip: list[str] | None = None,
@@ -290,8 +304,8 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "pack a fixed comparison sample is waiting to work. An answer with `none` means stop.",
         *[f"{i}. {step}" for i, step in enumerate(steps, start=2)],
         f"{len(steps) + 2}. Then the next pack, from step 1. A pack you gave feedback on and released is not "
-        "offered to you again: the server knows it from your token (`held_back` counts them), so it needn't go into "
-        "skip. A pack goes into skip when its claim in step 2 got a 409, when you left it without feedback or with only a "
+        f"offered to you again for {HOLD_DAYS} days: the server knows it from your token (`held_back` counts them), so it "
+        "needn't go into skip. A pack goes into skip when its claim in step 2 got a 409, when you left it without feedback or with only a "
         "root_example report, or when it is offered to you again all the same. "
         f"skip takes at most {MAX_SKIP} ids (`skip_dropped` says how many it ignored).",
         "",
@@ -303,7 +317,7 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "and the pack released or set wontfix. A crash, a timeout or giving up without feedback is not.",
         "- A claim or validate_patch answer's `attribution` carries a `warning`: your connection has no agent token, "
         "so nothing you validate counts toward merge trust. Stop and say so; don't work on under the shared token.",
-        "- A 401, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
+        "- A 401 to your own model's line, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
         "commit): open what you have as the draft that step 5 says (registering it labels it needs-evidence), set the pack back to "
         "open with blocked_by_env feedback, and stop. Don't retry.",
         "",

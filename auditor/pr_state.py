@@ -18,7 +18,8 @@ nothing: what a refresh wrote is itself a change, which the next pass checks. On
 tried again, :data:`TRIES` times, until its state changes again.
 
 A PR a session is working (``*-in-progress``, or a live lease: a PR that was a draft already gets no such label) is
-left until the session ends. Both are read again just before a PR is written, since the search may be minutes old by
+left until the session ends, as is one a validate_patch run is on (``validation-in-progress``, which the pass puts on
+and takes off where the API couldn't: :mod:`auditor.validation_progress`). Both are read again just before a PR is written, since the search may be minutes old by
 then. A pass refreshes at most
 :data:`MAX_REFRESHES` PRs. The nightly sweeps still do every PR: they catch a change of the rules, which no key shows.
 
@@ -38,7 +39,7 @@ from typing import Any
 
 from argus_cortex.fs import safe_join
 
-from auditor import merge_trust, pr_card, pr_labeller, pr_labels, readiness_shown
+from auditor import merge_trust, pr_card, pr_labeller, pr_labels, readiness_shown, validation_progress
 from auditor.fsutil import atomic_write_text
 from auditor.pr_lease import leases, locked
 
@@ -105,8 +106,8 @@ def _refresh(pr: Mapping[str, Any], out: Path, hub: Any, *, agent_pr: bool, dry_
         labels = [str(n) for n in now.get("labels") or []]  # the search's may be minutes old: a session or a hold since
         if str(now.get("state") or "open") != "open":
             return {**row, "problem": "the PR is not open"}
-        if pr_labels.IN_PROGRESS & {n.lower() for n in labels}:
-            return {**row, "problem": "a session is working it"}
+        if pr_labels.UNDER_WAY & {n.lower() for n in labels}:
+            return {**row, "problem": "a session or a validation is working it"}
         got = pr_labeller.label_pr(repo, number, out, hub=hub, current=labels, fetch=lambda _repo, _number: now,
                                    dry_run=dry_run)
         row.update(added=got["added"], removed=got["removed"], ready=got["ready"])
@@ -154,6 +155,12 @@ def _run(out: Path, hub: Any, owner: str, repos: set[str], dry_run: bool, *,
     rows: list[dict[str, Any]] = []
     known, runs = _load(out / NAME), _runs(out)
     found = hub.open_prs(owner, "", query="base:dev", repos=repos, tolerate_errors=True)
+    marked: set[str] = set()  # written just now: the next pass's
+    try:
+        if not dry_run:
+            marked = validation_progress.sweep(out, found, hub=hub)
+    except Exception:  # its own file unreadable: the labels and cards don't wait for that
+        logger.warning("pr state: the running validations weren't shown", exc_info=True)
     cut_off = [p for p in found if p.get("error")]
     rows += [{"url": str(p.get("url") or ""), "error": str(p["error"])[:300]} for p in cut_off]
     # a PR a cut-off search left out may still be open: its row stays
@@ -168,10 +175,10 @@ def _run(out: Path, hub: Any, owner: str, repos: set[str], dry_run: bool, *,
         old = known.get(url) or {}
         if old:
             keep[url] = old
-        agent_pr = pr_labeller._agent_pr(p, tracked)
+        agent_pr = pr_labeller.is_agent_pr(p, tracked)
         if not agent_pr and p["repo"] not in pr_card.enabled_repos():
             continue
-        if url in leased or pr_labels.IN_PROGRESS & {str(n).lower() for n in p.get("labels") or []}:
+        if url in leased or url in marked or pr_labels.UNDER_WAY & {str(n).lower() for n in p.get("labels") or []}:
             continue
         key = _key(p, out, runs, agent_pr=agent_pr, registered=registered.get(url, ""))
         tries = int(old.get("tries") or 0) if old.get("seen") == key else 0

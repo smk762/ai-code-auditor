@@ -436,7 +436,8 @@ _NON_VALUES = frozenset({"None", "True", "False", "Null", "NULL", "Nil"})
 # (``{...job, status: "done"}``, ``Peer { state: State::Open }``) or a keyword argument (``replace(o, status="paid")``).
 _FIELD = re.compile(r"(?<![\w.>:])(?P<ref>[A-Za-z_]\w*)[ \t]*[:=](?![=>:])[ \t]*(?P<val>[^\n;,)}]+)")
 _STATE_TYPE = re.compile(r"(?:State|Status|Phase|Stage)$|_(?:state|status|phase|stage)(?:_t)?$")
-_PY_RETURNS = re.compile(r"\)\s*->\s*(?P<t>[^:\n]+):")
+_PY_DEF = re.compile(r"[ \t]*(?:async[ \t]+)?def[ \t]+\w+[ \t]*")
+_PY_ARROW = re.compile(r"[\s\\]*->")
 _RETURN_MEMBER = re.compile(r"\breturn\s+(?P<q>(?:[A-Za-z_]\w*(?:\.|::))*[A-Za-z_]\w*)(?:\.|::)[A-Z]\w*")
 _TABLE = re.compile(r"^[ \t]*(?:(?:export|pub(?:\([^)]*\))?|const|let|var|static|final|private|public|readonly|"
                     r"lazy_static!\s*\{\s*static\s+ref)\s+)*(?P<name>\w*(?:transitions?|next_states?|nextstates?|"
@@ -517,21 +518,63 @@ def _line_at(text: str, off: int, base: int) -> int:
     return base + text.count("\n", 0, off)
 
 
+def _py_return_type(bare: str) -> str:
+    """The return annotation of the ``def`` that *bare* starts with: from the ``->`` after its balanced parameters to
+    the header's own colon, the first outside brackets (never one in an annotation, a slice or the body)."""
+    m = _PY_DEF.match(bare)
+    at: int | None = m.end() if m else None
+    if at is not None and bare[at:at + 1] == "[":  # type parameters: def f[T: (int, str)](...)
+        at = _skip_group(bare, at)
+    at = _skip_group(bare, at) if at is not None else None
+    arrow = _PY_ARROW.match(bare, at) if at is not None else None
+    j = start = arrow.end() if arrow else len(bare)
+    while j < len(bare) and bare[j] != ":":
+        past = _skip_group(bare, j) if bare[j] in _CLOSE else j + 1
+        if past is None:
+            return ""
+        j = past
+    return bare[start:j].strip()
+
+
+def _trailing_return(tail: str) -> str:
+    """The type after the ``->`` of a C++ signature's *tail* (what follows its parameters), or "". A ``->`` inside
+    brackets (``noexcept(noexcept(a->b))``) is member access."""
+    i = 0
+    while i < len(tail):
+        if tail.startswith("->", i):
+            return tail[i + 2:]
+        i = (_skip_group(tail, i) or len(tail)) if tail[i] in _CLOSE else i + 1
+    return ""
+
+
+def _brace_outside_types(head: str) -> bool:
+    """Whether *head*, the text before a parameter list, opens a ``{`` outside its type parameters (``[...]`` or
+    ``<...>``): that brace is a body's, so the ``(`` after it isn't the parameter list."""
+    depth = 0
+    for i, c in enumerate(head):
+        if c in "[<":
+            depth += 1
+        elif c in "]>" and depth and head[i - 1] not in "-=":  # -> and => close nothing
+            depth -= 1
+        elif c == "{" and not depth:
+            return True
+    return False
+
+
 def _return_type(u: Unit, lang: str) -> str:
     """The text of *u*'s declared return type ("" when it has none, or the signature can't be read)."""
     b = u.bare
     if lang == "python":
-        head = re.search(r":[ \t]*$", b, re.MULTILINE)
-        m = _PY_RETURNS.search(b, 0, head.end()) if head else None
-        return m.group("t") if m else ""
+        return _py_return_type(b)
     go = _DEFS["go"][0].match(b) if lang == "go" else None
     paren = go.start("paren") if go else b.find("(")
-    if paren < 0 or "{" in b[:paren]:
+    if paren < 0 or _brace_outside_types(b[:paren]):
         return ""
-    if lang in ("c", "cpp"):  # the type comes before the name
-        return re.sub(rf"(?:\w+::)*~?{re.escape(u.name)}\s*$", "", b[:paren])
     after, body = _skip_group(b, paren), _body_open(b, paren)
-    return b[after:body] if after is not None and body is not None else ""
+    tail = b[after:body] if after is not None and body is not None else ""
+    if lang in ("c", "cpp"):  # the type comes before the name, unless it trails (``auto f() -> T``)
+        return _trailing_return(tail) or re.sub(rf"(?:\w+::)*~?{re.escape(u.name)}\s*$", "", b[:paren])
+    return tail
 
 
 def _is_state_type(name: str, enums: dict[str, int]) -> bool:

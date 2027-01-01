@@ -1,6 +1,7 @@
 """validate_patch on a clean tree, per project: lint the changed files, run each project's tests."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import validator
+from auditor import netns, validator
 from auditor.audit_api import app  # imported here: it loads .env, which the conftest then overrides
 from auditor.validator import project_root, validate_patch_tree
 from tests.toy_env import toy_python
@@ -825,3 +826,76 @@ def test_a_project_declaring_nothing_gets_what_its_ci_installs(tmp_path: Path, m
     (repo / "requirements.txt").unlink()
     _write(repo, {"pyproject.toml": "[tool.poetry]\nname = 'p'\n"})
     assert _venv_requirements(repo, tmp_path / "c3", monkeypatch) == ["pytest"]
+
+
+# A repo whose suite is already red, with a data file its other tests read: the patch changes no .py or JS file.
+RED_REPO = {"pyproject.toml": '[project]\nname = "p"\nversion = "0"\n', "limit.txt": "3\n", "README.md": "old\n",
+            "tests/test_a_known.py": "def test_known_broken():\n    assert False\n",
+            "tests/test_b_limit.py": "from pathlib import Path\n\ndef test_limit():\n"
+                                     "    assert int(Path('limit.txt').read_text()) == 3\n"}
+
+
+@pytest.fixture
+def pytest_on_path(tmp_path: Path, monkeypatch) -> None:
+    """A host with pytest installed: without one, validate_repo lints. Some hosts that run this suite have none."""
+    _write(tmp_path / "host_bin", {"pytest": f'#!/bin/sh\nexec "{toy_python()}" -P -m pytest "$@"\n'})
+    (tmp_path / "host_bin" / "pytest").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'host_bin'}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_a_docs_patch_through_the_route_is_not_failed_for_the_repos_old_failures(
+        tmp_path: Path, monkeypatch, pytest_on_path) -> None:
+    repo = tmp_path / "mono"
+    _write(repo, RED_REPO)
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "base")
+
+    class _RepoCfg:
+        name = "mono"
+        path = str(repo)
+
+    class _Cfg:
+        output_dir = str(tmp_path / "reports")
+        auth_mode = False
+        auth_code_env = "AI_AUDIT_AUTH_CODE"
+        repos = [_RepoCfg()]
+
+    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
+    patch = "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n"
+    body = TestClient(app).post("/audit/validate_patch", json={"repo": "mono", "patch": patch}).json()
+    assert body["patch_applied"] and body["passed"] and body["tool"] == "pytest", body
+    assert body["base_failures"] == {".": {"failed": ["tests/test_a_known.py::test_known_broken"]}}
+
+
+def test_a_non_code_patch_is_still_failed_for_what_it_breaks_behind_an_old_failure(tmp_path: Path, pytest_on_path) -> None:
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, RED_REPO)
+    _write(patched, {**RED_REPO, "limit.txt": "4\n"})
+    r = validate_patch_tree(_Repo(), patched, ["limit.txt"], base_tree=lambda: base)
+    assert not r.passed and "new failures from this patch: tests/test_b_limit.py::test_limit\n" in r.raw_output
+    # with no base tree to compare with, the old failure stands
+    assert not validate_patch_tree(_Repo(), patched, ["limit.txt"], base_tree=lambda: None).passed
+
+
+@pytest.mark.parametrize("tool,marker,old,new", [
+    ("go", "go.mod", "--- FAIL: TestOld (0.00s)\nFAIL\nFAIL\tm/a\t0.1s", "FAIL\tm/a [build failed]"),
+    ("cargo", "Cargo.toml", "test old ... FAILED\nerror: 1 target failed:\n    `--lib`",
+     "test new ... FAILED\nerror: 1 target failed:\n    `--test it`"),
+])
+def test_go_and_cargo_failures_are_compared_with_the_base_too(tmp_path: Path, monkeypatch, tool: str, marker: str,
+                                                              old: str, new: str) -> None:
+    monkeypatch.setenv(netns.MODE_ENV, netns.ALLOW)  # go and cargo run only with isolation off
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)
+    base, patched, tools = tmp_path / "base", tmp_path / "patched", tmp_path / "bin"
+    _write(base, {marker: "", "out.txt": old})
+    _write(patched, {marker: "", "out.txt": old})
+    _write(tools, {tool: "#!/bin/sh\ncat out.txt\nexit 1\n"})  # a stand-in: prints the tree's own result
+    (tools / tool).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    r = validate_patch_tree(_Repo(), patched, ["out.txt"], base_tree=lambda: base)
+    assert r.passed and r.tool == f"{tool}_test" and r.base_failures["."]["failed"], r.raw_output
+    for text in (f"{old}\n{new}\n", "it broke before any test\n", f"{old}\npanic: boom\n"):
+        _write(patched, {"out.txt": text})
+        assert not validate_patch_tree(_Repo(), patched, ["out.txt"], base_tree=lambda: base).passed, text

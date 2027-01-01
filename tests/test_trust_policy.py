@@ -170,6 +170,7 @@ def test_every_evidence_kind_has_a_description(policy: dict) -> None:
 def test_every_gate_is_shown_with_its_threshold_and_minimum_sample(policy: dict) -> None:
     defined = trust_eval.build_gates(None, None)
     shown = {g["id"]: g for g in policy["gates"]["gates"]}
+    assert defined and shown, "no gate is defined or shown, so nothing is checked"
     assert list(shown) == [g.id for g in defined]
     for g in defined:
         assert (shown[g.id]["op"], shown[g.id]["threshold"], shown[g.id]["min_n"]) == (g.op, g.threshold, g.min_n)
@@ -293,7 +294,7 @@ def test_the_document_follows_the_config_and_the_records(tmp_path: Path, monkeyp
         {"at": "2026-12-08T00:00:00+00:00", "gates": [{"id": "trust.reverted", "status": "fail", "value": 0.1, "n": 30}]}))
     p = trust_policy.build(tmp_path)
     settings = {s["key"]: s for s in p["defines"]["settings"]}
-    assert settings["mature_days"]["value"] == 9 and settings["mature_days"]["source"] == f"{cfg}: mature_days"
+    assert settings["mature_days"]["value"] == 9 and settings["mature_days"]["source"] == "autonomy.yaml: mature_days"
     assert [t["n"] for t in p["defines"]["tiers"][:3]] == [5, 6, 7]
     assert p["earned"]["start"]["rank"] == "report"
     assert "9 days" in _flat(p["earned"])
@@ -496,6 +497,19 @@ def test_the_policy_file_is_named_relative_to_the_checkout(monkeypatch) -> None:
     """Read from the checkout's root since #836, the suite's file is still named config/autonomy.yaml, not a server path."""
     monkeypatch.delenv("AI_AUDIT_AUTONOMY_CONFIG", raising=False)
     assert trust_policy._autonomy_config_path() == "config/autonomy.yaml"
+
+
+def test_a_profiles_files_are_named_without_where_they_are_on_the_host(tmp_path: Path, monkeypatch) -> None:
+    """The page needs no login: a profile's directory is outside the checkout, and its full path was shown."""
+    from tests.test_profile import activate, make_profile
+
+    d = make_profile(tmp_path, files={"autonomy.yaml": "mature_days: 9\n", "limits.yaml": "tokens: {max_scope_by_model: {model-a: work}}\n"})
+    activate(monkeypatch, d)
+    p = trust_policy.build(tmp_path)
+    settings = {s["key"]: s for s in p["defines"]["settings"]}
+    assert settings["mature_days"]["value"] == 9 and settings["mature_days"]["source"] == "autonomy.yaml: mature_days"
+    assert " + limits.yaml: tokens.max_scope_by_model" in _flat(p)
+    assert str(tmp_path) not in _flat(p)
 
 
 def test_scope_without_permits_entry_fails_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

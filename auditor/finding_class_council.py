@@ -34,13 +34,13 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import finding_class_review as review, yamlio
+from auditor import finding_class_review as review, untrusted, yamlio
 from auditor.finding_class import Taxonomy, eval_dir, taxonomy
 from auditor.finding_class_llm import EXTRA_LABELS, LANE
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"  # v2: what the finding quotes from its repo is in an untrusted block
 CHUNK = 10
 SNIPPET_LINES = 30
 TEXT_CHARS = 1200
@@ -70,6 +70,7 @@ def build_system(tax: Taxonomy) -> str:
     lines = [_INSTRUCTIONS, "", "Classes:"]
     lines += [f"- {c.id}: {c.description}" for c in tax.classes]
     lines.append("- logic_error: plain logic bug that fits no other class")
+    lines += ["", untrusted.NOTE]
     return "\n".join(lines)
 
 
@@ -91,15 +92,15 @@ def pack_context(pack_id: str, packs_dir: Path) -> dict[str, str]:
 
 
 def _item(i: int, row: dict[str, Any], ctx: dict[str, str]) -> str:
-    parts = [f"## Finding {i}", f"Label: {row['label']}", f"Title: {row['title']}"]
+    parts = [f"Title: {' '.join(str(row['title']).split())}"]
     desc = ctx.get("description") or str(row.get("desc") or "")
     if desc:
         parts.append(f"Description: {' '.join(desc.split())}")
     if ctx.get("recommendation"):
         parts.append(f"Recommendation: {' '.join(ctx['recommendation'].split())}")
     if ctx.get("snippet"):
-        parts.append(f"Code ({ctx.get('file') or 'cited'}):\n```\n{ctx['snippet']}\n```")
-    return "\n".join(parts)
+        parts.append(f"Code ({ctx.get('file') or 'cited'}):\n{ctx['snippet']}")
+    return f"## Finding {i}\nLabel: {row['label']}\n" + untrusted.block("\n".join(parts))
 
 
 def build_requests(rows: list[dict[str, Any]], model: str, system: str, packs_dir: Path) -> list[tuple[Any, list[int]]]:
@@ -127,7 +128,7 @@ def parse_verdicts(text: str, n: int, valid: set[str]) -> list[dict[str, str] | 
             data, _ = decoder.raw_decode(text, brace.start())
         except ValueError:
             continue
-        if isinstance(data, dict) and "verdicts" in data:
+        if isinstance(data, dict) and isinstance(data.get("verdicts"), list):
             verdicts = data["verdicts"]
             break
     if not isinstance(verdicts, list):

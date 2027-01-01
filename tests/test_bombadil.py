@@ -382,6 +382,16 @@ def test_build_steps_refuse_shell_metacharacters_after_the_npm_run_prefix() -> N
     assert reused.build_steps == ["npm ci"]
 
 
+def test_a_build_command_that_cannot_be_read_gives_no_build_step() -> None:
+    """pack-ai-code-auditor-fdf35c17e6: an expression with no default counted as a command, so the brief said to run
+    `npm ci` alone as if that were the build."""
+    wf = parse_workflow(REUSABLE.replace("npm run build:static", "${{ inputs.build }}"), "bombadil-nightly.yml")
+    assert wf is not None and wf.build_steps == []
+    wf = parse_workflow(REUSABLE.replace("npm run build:static", "${{ inputs.build || 'npm run build' }}"),
+                        "bombadil-nightly.yml")
+    assert wf is not None and wf.build_steps == ["npm ci", "npm run build"]
+
+
 def test_severity_and_one_finding_per_property() -> None:
     assert severity_for("noUncaughtExceptions", "") == "HIGH"
     assert severity_for("noUnhandledPromiseRejections", "") == "HIGH"
@@ -853,7 +863,27 @@ def test_a_reusable_nightly_reads_the_same_with_a_mirror(tmp_path: Path) -> None
     ("make || ./run.sh", "demo/bombadil", True),
     ("echo start; ./run.sh | tee walk.log", "demo/bombadil", True),
     ("bash -euo pipefail -c 'cd demo && ./bombadil/run.sh'", "", True),
+    # options that take a word, and "+" ones, come before the command or the script
+    ("bash -O extglob -c 'cd demo && ./bombadil/run.sh'", "", True),
+    ("bash +O extglob demo/bombadil/run.sh", "", True),
+    ("bash -co pipefail 'cd demo && ./bombadil/run.sh'", "", True),
+    ("bash +e demo/bombadil/run.sh", "", True),
+    ("bash +o posix demo/bombadil/run.sh", "", True),
     ("npm ci \\\n  && ./run.sh", "demo/bombadil", True),
+    ("cat <(./run.sh)", "demo/bombadil", True),
+    # operators written against each other, and a file descriptor against its operator
+    ("(cd /tmp && ls)>/dev/null; ./run.sh", "demo/bombadil", True),
+    ("(cd demo)>/dev/null; ./bombadil/run.sh", "", False),
+    ("make;>walk.log ./run.sh", "demo/bombadil", True),
+    (">|walk.log ./run.sh", "demo/bombadil", True),
+    ("2>/dev/null ./run.sh", "demo/bombadil", True),
+    ("bash 2>&1 run.sh", "demo/bombadil", True),
+    ("&>>walk.log ./run.sh", "demo/bombadil", True),
+    ("make > >(tee log) 2>&1 && ./run.sh", "demo/bombadil", True),
+    ("echo a#b \"2 > x\"; ./run.sh", "demo/bombadil", True),
+    ("bash run.sh2>x", "demo/bombadil", False),  # no descriptor: the 2 is the word's
+    ("echo hi >| ./run.sh", "demo/bombadil", False),
+    ("echo hi # ; ./run.sh", "demo/bombadil", False),
     ("echo 'npm ci && ./run.sh'", "demo/bombadil", False),
     ("echo hi > ./run.sh", "demo/bombadil", False),
     ("run.sh", "demo/bombadil", False),  # looked up on PATH, not here
@@ -1005,6 +1035,22 @@ def test_a_walk_that_only_missed_a_state_is_reported_as_that(quiet, memdb, tmp_p
     assert [f["title"] for f in both["findings"]] == ["noUncaughtExceptions"]
 
 
+@pytest.mark.parametrize("artifact", [
+    {"trace": CLEAN, "reach": REACH},  # the reach check failed: the script is run again
+    {"trace": VIOLATED},  # a violation, with no spec to replay: the same
+])
+def test_a_scripts_replay_names_the_directory_it_is_run_from(
+        quiet, memdb, tmp_path: Path, artifact: dict[str, str]) -> None:
+    """The finding's file is repo-relative and ``./run.sh`` is not: the brief has to say where it starts."""
+    mirror = _script_mirror(tmp_path, script='bombadil browser test http://127.0.0.1:4173/ "$SPEC"\n')
+    result = _night(mirror, _artifact(out=BINARY, **artifact), tmp_path)
+    (row,) = result["findings"]
+    assert row["file"] == "demo/bombadil/run.sh"
+    (pack_id,) = result["packs"]
+    brief = AgentCodingPack.from_dict(load_pack(tmp_path / "packs", pack_id), fallback_id=pack_id).to_brief_md()
+    assert "Replay: ./run.sh (from `demo/bombadil`)" in brief
+
+
 def test_what_the_reach_check_printed_is_cut_and_put_on_one_line(tmp_path: Path) -> None:
     (wf,) = discover(_script_mirror(tmp_path).path)
     gh = GitHub(opener=_GitHub(_artifact(trace=CLEAN, reach="a\x1b[2J\n```\n" + "x" * 100_000)))
@@ -1024,3 +1070,32 @@ def test_a_failed_run_whose_artifact_says_too_little_is_skipped_with_the_reason(
     result = _night(_script_mirror(tmp_path), artifact, tmp_path)
     assert result["findings"] == [] and result["packs"] == [] and result["cleared"] == []
     assert [reason in row["reason"] for row in result["skipped"]] == [True]
+
+
+NEGATED_UPLOAD = """\
+name: nightly
+on:
+  schedule:
+    - cron: "0 3 * * *"
+jobs:
+  walk:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make lint
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lint-output
+          path: |
+            build/**
+            !bombadil/**
+"""
+
+
+def test_an_upload_that_excludes_bombadil_is_not_a_bombadil_nightly(tmp_path: Path) -> None:
+    """A negated path (``!bombadil/**``) excludes the mention, so the workflow is not a Bombadil nightly."""
+    root = tmp_path / "repo"
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / ".github" / "workflows" / "nightly.yml").write_text(NEGATED_UPLOAD)
+    unreadable: list[str] = []
+    assert discover(root, unreadable) == []
+    assert unreadable == []

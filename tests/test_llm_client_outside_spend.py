@@ -4,6 +4,7 @@ refused before the HTTP request; a replayed reply id is charged once. No real HT
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -139,3 +140,39 @@ def test_a_free_tier_provider_is_recorded_at_zero_and_not_capped(monkeypatch: py
     assert len(sent) == 1
     [row] = get_ledger().rows_since(0)
     assert (row[4], row[5], row[7]) == (1200, 300, 0.0)
+
+
+def test_an_outside_scan_call_that_cannot_be_recorded_stops_the_next(monkeypatch: pytest.MonkeyPatch) -> None:
+    def record(*_: object, **__: object) -> float:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(type(get_ledger()), "record", record)
+    sent = _posts(monkeypatch, _reply())
+    c = _client("xai", "grok-4.3", "https://api.x.ai/v1/chat/completions")
+    assert c.generate("one", repo=REPO) == "[]"
+    assert c.generate("two", repo=REPO) == ""
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("cap, sent", [(5.0, 1), (0.01, 0)])
+def test_an_anthropic_scan_call_holds_its_worst_case_while_it_runs(
+    monkeypatch: pytest.MonkeyPatch, set_limits, cap: float, sent: int,
+) -> None:
+    """Two processes could each pass the check and then both spend the last of the cap."""
+    set_limits({"spend.total_usd": cap})
+    held: list[float] = []
+
+    def create(**params: Any) -> Any:
+        held.append(get_ledger().reserved("audit"))
+        return SimpleNamespace(usage=SimpleNamespace(input_tokens=10, output_tokens=5), stop_reason="end_turn",
+                               content=[SimpleNamespace(type="text", text="[]")])
+
+    c = _client("anthropic", "claude-opus-5-5", "")
+    monkeypatch.setattr(c, "anthropic_client", lambda: SimpleNamespace(messages=SimpleNamespace(create=create)))
+    if sent:
+        assert c.generate("review this") == "[]"
+        assert held[0] >= cost_usd("claude-opus-5-5", 0, 8192)
+        assert get_ledger().reserved("audit") == 0  # freed once the real cost is in
+        assert 0 < get_ledger().spent("audit") < held[0]
+    else:
+        assert c.generate("review this") == "" and not held  # refused before anything is sent, as at the cap

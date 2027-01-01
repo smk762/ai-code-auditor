@@ -53,10 +53,15 @@ def _same_remote(actual: str, wanted: str) -> bool:
 
 
 def _refuse_escaped_entries(bundle: Path) -> None:
-    """Refuse a symlink, or a file whose resolved path is outside the bundle, before anything is copied."""
+    """Refuse a symlink, git metadata (a ``.git`` at any depth), or a file whose resolved path is outside the
+    bundle, before anything is copied."""
     root = bundle.resolve()
     for f in sorted(bundle.rglob("*")):
         rel = f.relative_to(bundle)
+        # copied into the checkout it would land in the repository's own metadata, which the bundle hash and
+        # the commit both leave out
+        if any(part.casefold() == ".git" for part in rel.parts):
+            raise RuntimeError(f"bundle entry {rel} is git metadata; refusing to publish it")
         if f.is_symlink():
             raise RuntimeError(f"bundle entry {rel} is a symlink; refusing to publish it")
         if f.is_file() and not f.resolve().is_relative_to(root):
@@ -101,12 +106,17 @@ def _write_new_file(dest: Path, data: bytes) -> None:
     """Create ``dest`` and write ``data``. ``O_NOFOLLOW|O_EXCL`` so a planted symlink is not followed."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    written = False
     try:
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view):]
+        written = True
     finally:
         os.close(fd)
+        if not written:
+            # O_EXCL made this file ours: a part-written one must not stay and fail every later write with FileExistsError
+            dest.unlink(missing_ok=True)
 
 
 def _snapshot_bundle(bundle: Path) -> tempfile.TemporaryDirectory[str]:

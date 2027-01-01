@@ -348,6 +348,21 @@ def test_a_session_that_ran_the_prompt_gate_unrefused_is_counted(tmp_path: Path,
     assert got == {"value": 0.1 if counted else 0.0, "n": 10}
 
 
+def test_corrupt_gzip_transcript_is_skipped(tmp_path: Path) -> None:
+    d = tmp_path / "pack_loop" / "transcripts"
+    d.mkdir(parents=True)
+    # A valid gzip header followed by an invalid deflate block is a damaged archive,
+    # rather than a truncated file handled by the existing EOF/OSError cases.
+    (d / "corrupt.jsonl.gz").write_bytes(
+        b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\xff"
+        b"\x01\x00\x00\x00\x00"
+        b"\x00\x00\x00\x00\x00\x00\x00\x00"
+    )
+    _transcript(tmp_path, "good", T0)
+    got = hm.read(hm.Logs(tmp_path), "prompt_gate_agent_verdict_share", T0, T0 + DAY)
+    assert got == {"value": 0.0, "n": 1}
+
+
 def test_one_session_past_the_refusal_is_a_verdict_of_worse(tmp_path: Path) -> None:
     """A tripwire's margin is 0: one session in a week of quiet days is the finding, not a move chance explains."""
     name = "manual:prompt_gate_agent_verdict_share"
