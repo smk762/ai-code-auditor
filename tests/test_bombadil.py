@@ -382,6 +382,16 @@ def test_build_steps_refuse_shell_metacharacters_after_the_npm_run_prefix() -> N
     assert reused.build_steps == ["npm ci"]
 
 
+def test_a_build_command_that_cannot_be_read_gives_no_build_step() -> None:
+    """pack-ai-code-auditor-fdf35c17e6: an expression with no default counted as a command, so the brief said to run
+    `npm ci` alone as if that were the build."""
+    wf = parse_workflow(REUSABLE.replace("npm run build:static", "${{ inputs.build }}"), "bombadil-nightly.yml")
+    assert wf is not None and wf.build_steps == []
+    wf = parse_workflow(REUSABLE.replace("npm run build:static", "${{ inputs.build || 'npm run build' }}"),
+                        "bombadil-nightly.yml")
+    assert wf is not None and wf.build_steps == ["npm ci", "npm run build"]
+
+
 def test_severity_and_one_finding_per_property() -> None:
     assert severity_for("noUncaughtExceptions", "") == "HIGH"
     assert severity_for("noUnhandledPromiseRejections", "") == "HIGH"

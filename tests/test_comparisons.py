@@ -540,7 +540,8 @@ def test_later_outcomes_use_the_ranks_definitions(tmp_path, set_comparisons):
                                "harm_pending_label": 1, "came_back": 1, "signal": "linked_undisputed",
                                "packs_without_pr": 0}
     no_units = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
-    assert no_units["comparisons"][0]["arms"][0]["later"]["known"] is False
+    sonnet = next(a for a in no_units["comparisons"][0]["arms"] if a["agent"] == SONNET_AGENT)
+    assert sonnet["later"]["known"] is False
 
 
 def test_a_pair_says_not_enough_data_until_both_arms_have_the_minimum_and_never_names_a_winner():

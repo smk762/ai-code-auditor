@@ -504,8 +504,9 @@ def test_the_migration_pushes_nothing_until_the_api_serves_the_flow(monkeypatch)
     monkeypatch.setattr(m, "_run_bounded", lambda *a, **k: pytest.fail(f"ran {a}"))
     assert "unset" in m.flow_served("argus-x", base="")
     monkeypatch.setattr(m, "flow_served", lambda _r: "https://api/audit/agent-flow?repo=argus-x does not serve")
-    out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=True)
-    assert out.startswith("argus-x: skipped (") and "does not serve" in out
+    for yes in (True, False):  # the dry run says the same: pack-ai-code-auditor-3a39b7d10a
+        out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=yes)
+        assert out.startswith("argus-x: skipped (") and "does not serve" in out
 
 
 def test_the_github_token_goes_to_the_api_only_and_never_through_a_redirect(monkeypatch) -> None:

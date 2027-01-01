@@ -48,14 +48,14 @@ def test_every_non_get_route_writes_one_line_refused_ones_included(api: TestClie
         row = rows[-1]
         assert (row["method"], row["route"], row["status"]) == (method, path, r.status_code)
         assert row["id"] and r.headers.get("X-Request-Id") == row["id"]
-        if path != "/mcp":  # the MCP endpoint and the GitHub hook authenticate their own way
+        if path != "/mcp":  # the MCP endpoint authenticates each tool call itself
             assert r.status_code in (401, 422) and row["caller"] == "none", (method, path, r.status_code)
         if 400 <= r.status_code < 500:
             assert action_log.label(row["detail"]["refusal"]), (method, path)
 
 
 def test_reads_are_not_logged(api: TestClient) -> None:
-    api.get("/audit/packs/pack-a")
+    assert api.get("/audit/packs/pack-a").status_code == 200
     assert action_log.read() == []
 
 

@@ -832,7 +832,7 @@ def test_a_tag_is_never_created_without_a_live_grant_at_that_level(world) -> Non
                            expires=NOW + timedelta(days=3), output_dir=out, now=NOW)
             o = server_tag.tag("demo", level, output_dir=out, now=NOW)
             assert o.codes == ["no_grant"], o.as_dict()
-    assert world["hub"].created == []
+    assert world["hub"].created == [] and world["hub"].calls == []
     assert tag_grants.covering("demo", "rc", output_dir=world["out"], now=NOW) is None
 
 
@@ -1358,7 +1358,10 @@ def test_the_nightly_step_fails_only_on_a_tag_error(world) -> None:
     _grant(world, "nightly")
     world["hub"].create_error = RuntimeError("connection reset")
     rep = server_tag.nightly(world["out"], now=NOW, cfg=world["cfg"])
-    assert rep["calls"][0]["outcome"] == "error" and rep["failed"]
+    assert rep["calls"][0]["outcome"] == "error" and rep["failed"] is True
+    world["hub"].create_error = None
+    rep = server_tag.nightly(world["out"], now=NOW, cfg=world["cfg"])
+    assert rep["calls"][0]["outcome"] == "tagged" and rep["failed"] is False
 
 
 def test_the_nightly_dry_run_decides_only(world) -> None:

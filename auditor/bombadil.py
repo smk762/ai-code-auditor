@@ -615,9 +615,10 @@ def parse_workflow(text: str, filename: str, mirror: Path | None = None) -> Work
     # The trace's upload, not whichever upload (a server log, screenshots) comes last.
     named = [name for name, path in uploads if "bombadil" in f"{name} {path}".lower()]
     artifact = (named or [name for name, _ in uploads] or [DEFAULT_ARTIFACT])[0]
-    build = [_npm_step(_literal(with_.get("build-command")))] if with_.get("build-command") else _build_steps(steps)
+    build_command = _literal(with_.get("build-command"))  # empty for an expression with no default: nothing to run
+    build = [_npm_step(build_command)] if build_command else _build_steps(steps)
     build = [s for s in build if s]
-    if with_.get("build-command") and "npm ci" not in build:
+    if build_command and "npm ci" not in build:
         build = ["npm ci", *build]
     serve_dir = _literal(with_.get("serve-dir"))
     if not serve and serve_dir:

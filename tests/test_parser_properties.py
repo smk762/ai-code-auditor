@@ -112,12 +112,15 @@ def test_extract_tar_writes_nothing_outside_its_destination(tmp_path: Path, memb
             info.mode = 0o755  # TarInfo's default 0o644 makes a directory nobody can enter, so pytest can't clean up
             tar.addfile(info)
     buf.seek(0)
+    above = [tmp_path, tmp_path.parent]  # where "../../x" and "../../../x" would land
+    before = [sorted(p.name for p in d.iterdir()) for d in above]
     with tarfile.open(fileobj=buf) as tar:
         try:
             extract_tar(tar, dest, drop_escaping_links=drop_links)
         except (tarfile.TarError, OSError):
             pass  # refusing the archive is fine (and only as a TarError or OSError); writing outside dest isn't
     assert sorted(p.name for p in sandbox.iterdir()) == ["dest"]
+    assert [sorted(p.name for p in d.iterdir()) for d in above] == before
     for dirpath, dirnames, filenames in os.walk(dest):
         for n in dirnames + filenames:
             p = Path(dirpath) / n

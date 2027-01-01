@@ -157,11 +157,13 @@ def test_a_path_scope_reads_the_path_inside_the_repo_and_never_drops_what_it_can
     custom = tmp_path / "exclude.yaml"
     custom.write_text(yaml.safe_dump({"rules": [], "rule_paths": [
         {"id": "a.b.c", "globs": ["tests/*", "*.test.*"], "reason": "its hits in tests are the test's own data"},
+        {"id": "two.reasons", "globs": ["docs/*"], "reason": "its hits in docs are examples"},
+        {"id": "two.reasons", "globs": ["demo/*", "docs/*"], "reason": "its hits in the demo are recorded output"},
         {"id": "no.globs.rule", "globs": [], "reason": "an entry without a glob scopes nothing"},
         {"id": "null.glob.rule", "globs": [None, " "], "reason": "a null or blank glob scopes nothing"}]}),
         encoding="utf-8")
     monkeypatch.setattr(static_tools, "SEMGREP_EXCLUDE_FILE", custom)
-    assert static_tools.semgrep_rule_paths() == {"a.b.c": ("tests/*", "*.test.*")}
+    assert static_tools.semgrep_rule_paths() == {"a.b.c": ("tests/*", "*.test.*"), "two.reasons": ("docs/*", "demo/*")}
     # a checkout that sits under a `tests` directory, or whose name looks like a test file, scopes nothing
     root = tmp_path / "tests" / "checkout.test.d" / "demo"
     (root / "src").mkdir(parents=True)
@@ -186,7 +188,7 @@ def test_a_path_scope_reads_the_path_inside_the_repo_and_never_drops_what_it_can
     monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "none")
     assert static_tools.semgrep_rule_paths() == {} and len(scan(True)) == len(hits)
     monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "p.q.r")
-    assert static_tools.semgrep_rule_paths() == {"a.b.c": ("tests/*", "*.test.*")}
+    assert static_tools.semgrep_rule_paths() == {"a.b.c": ("tests/*", "*.test.*"), "two.reasons": ("docs/*", "demo/*")}
     assert static_tools.semgrep_rule_paths(tmp_path / "gone.yaml") == {}
 
 

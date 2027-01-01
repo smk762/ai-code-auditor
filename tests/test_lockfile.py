@@ -282,10 +282,14 @@ def _uv_pins(text: str) -> list[str]:
     return [pin.rstrip(".") for pin in _UV_PIN.findall(text)]
 
 
-def test_the_installer_and_the_image_pin_one_uv() -> None:
-    script = _uv_pins((ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
-    image = _uv_pins((ROOT / "Dockerfile").read_text(encoding="utf-8"))
-    assert script and len(set(script + image)) == 1, (script, image)
+def test_every_install_of_uv_pins_the_same_one() -> None:
+    """pack-ai-code-auditor-7f9ee333fa: this compared the script with the Dockerfile, which has had no pin of its own
+    since the image installs through the script, so it compared nothing."""
+    files = ["scripts/install_locked.sh", "Dockerfile",
+             *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / ".github/workflows").glob("*.y*ml"))]
+    pins = {f: found for f in files if (found := _uv_pins((ROOT / f).read_text(encoding="utf-8")))}
+    assert {"scripts/install_locked.sh", ".github/workflows/lint.yml"} <= set(pins), pins
+    assert len({pin for found in pins.values() for pin in found}) == 1, pins
 
 
 def test_uv_pin_check_does_not_truncate_pep_440_suffixes() -> None:
