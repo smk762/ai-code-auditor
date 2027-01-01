@@ -155,7 +155,7 @@ def _public_ollama_endpoint(endpoint: str) -> bool:
     spelling the resolver takes (``134744072`` is 8.8.8.8), or one whose host is unclear (:func:`_host`). A bare
     hostname stays local: GPU lease nodes are addressed by name."""
     host = _host(endpoint)
-    if "\\" in endpoint or host == _OLLAMA_CLOUD or host.endswith("." + _OLLAMA_CLOUD):
+    if not host or host == _OLLAMA_CLOUD or host.endswith("." + _OLLAMA_CLOUD):
         return True
     try:
         ipaddress.ip_address(host)

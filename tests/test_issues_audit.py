@@ -889,7 +889,7 @@ def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
         _issue(1, created_at=old_ts, updated_at=old_ts),  # fixed -> complete
         _issue(2, "Drop `pkg/old.py`.", created_at=old_ts, updated_at=old_ts),  # stale verdict -> deprecated
         _issue(3, created_at=old_ts, updated_at=old_ts),  # open & inactive >= 30d -> stale
-        _issue(4, created_at=old_ts, updated_at=recent_ts),  # open & updated 10d ago -> active
+        _issue(4, created_at=recent_ts, updated_at=recent_ts),  # open & created 10d ago -> active
         _issue(5, created_at=old_ts, updated_at=old_ts),  # open & PR merged 10d ago -> active
         _issue(6, "- [x] a", labels=("epic",), created_at=old_ts, updated_at=old_ts),  # epic -> never stale
         _issue(7, created_at=old_ts, updated_at=old_ts),  # partly -> partly_done
@@ -932,6 +932,16 @@ def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
         "99": _pr(99, "Fixes #999", "2026-12-19T00:00:00Z"),
     }
     assert ia.last_activity_at(issues[4], prs=pr_map) == datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+
+    # Issue updated_at (bumped by bot comments, labels, edits) must not mask staleness.
+    bot_bumped = {
+        "number": 99,
+        "created_at": "2026-10-01T00:00:00Z",
+        "updated_at": "2026-12-19T00:00:00Z",
+    }
+    bot_comments = [{"user": {"login": "github-actions[bot]", "type": "Bot"}, "created_at": "2026-12-19T00:00:00Z"}]
+    assert ia.last_activity_at(bot_bumped, comments=bot_comments) == datetime(2026, 10, 1, 0, 0, tzinfo=UTC)
+    assert ia.is_stale_activity(bot_bumped, now=NOW, stale_days=30, comments=bot_comments) is True
 
     # comment: false writes zero GitHub mutations; suggestions stay advisory in issues_audit.json.
     assert hub.wrote == []

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -283,3 +284,23 @@ def test_proxy_key_does_not_follow_a_symlink_to_a_key(tmp_path: Path) -> None:
     path.symlink_to(target)
     with pytest.raises(OSError):
         fr.proxy_key(path)
+
+
+def test_pilot_per_run_reads_a_ledger_whose_path_has_uri_characters(tmp_path: Path,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    # ? # and % in the path are URI syntax unless the path is percent-encoded first
+    ledger = tmp_path / "led?ger#1%41.db"
+    con = sqlite3.connect(ledger)
+    con.execute("CREATE TABLE spend (lane TEXT, note TEXT, cost_usd REAL)")
+    con.execute("INSERT INTO spend VALUES ('fixer_eval', 'run-1', 0.25)")
+    con.commit()
+    con.close()
+    monkeypatch.setattr(fr.stats, "load", lambda path: [{"run": "run-1"}])
+    assert fr.pilot_per_run(ledger, tmp_path / "pilot.jsonl") == [0.25]
+    assert not (tmp_path / "led").exists()  # the read-only open did not reach for a different file
+
+
+def test_scale_refuses_a_pilot_with_a_zero_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fr, "model_rates", lambda model: (0.0, 0.0) if model == fr.PILOT_MODEL else (1.0, 2.0))
+    with pytest.raises(SystemExit, match="don't scale alike"):
+        fr.scale("claude-sonnet-5-6")

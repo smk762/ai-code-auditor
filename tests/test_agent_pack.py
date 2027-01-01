@@ -1132,6 +1132,46 @@ def test_link_duplicate_notes_backfills_only_on_apply_and_only_once(tmp_path: Pa
     assert again["planned"] == 0 and again["linked"] == 0
 
 
+def test_link_duplicate_notes_finds_candidates_when_the_index_is_missing(tmp_path: Path):
+    """pack-ai-code-auditor-3e65d020a6: with no INDEX.json the backfill reported zero links without looking at a pack."""
+    from auditor import agent_pack as ap
+
+    write_pack(_mk_pack("pack-k1", status="resolved"), tmp_path)
+    dup = _mk_pack("pack-d1", status="wontfix")
+    dup.status_note = "Duplicate of pack-k1: same finding"
+    write_pack(dup, tmp_path, preserve_status=False)
+    assert not (tmp_path / "agent_packs" / "INDEX.json").exists()
+
+    dry = ap.link_duplicate_notes(tmp_path)
+    assert [d["id"] for d in dry["links"]] == ["pack-d1"] and dry["planned"] == 1
+
+
+def test_a_wontfix_note_with_a_lone_surrogate_is_recorded(tmp_path: Path):
+    """pack-ai-code-auditor-2efd3a97cc: a note carrying a lone surrogate (a JSON \\ud800 escape) raised UnicodeEncodeError."""
+    from auditor import agent_pack as ap
+
+    write_pack(_mk_pack("pack-s1"), tmp_path)
+    rebuild_index(tmp_path)
+    ap.update_pack_status(tmp_path, "pack-s1", "wontfix", "not a defect: the caller checks it \ud800")
+    assert load_pack(tmp_path, "pack-s1")["status"] == "wontfix"
+
+
+def test_architecture_issue_keeps_a_pipe_in_the_rule_apart_from_the_path():
+    """pack-ai-code-auditor-487b8fff40: an unescaped '|' let two different (rule, path) pairs share one key."""
+    from auditor.agent_pack import architecture_issue
+
+    assert architecture_issue("a|b", "c") != architecture_issue("a", "b|c")
+    assert architecture_issue("rule", "pkg/m.py:12") == "rule|pkg/m.py"  # ordinary keys are unchanged
+
+
+def test_a_repo_slug_cut_at_a_hyphen_leaves_no_trailing_hyphen():
+    """pack-ai-code-auditor-139ea8f00f: truncating the slug after stripping left a '-' at its end, so the id read '--'."""
+    from auditor.agent_pack import stable_pack_id
+
+    pid = stable_pack_id(repo="a" * 31 + "-b", file_path="x.py", title="t")
+    assert pid.startswith("pack-" + "a" * 31 + "-") and "--" not in pid
+
+
 def test_the_world_model_is_not_counted_as_open_packs(tmp_path: Path):
     """#657: the world model packs are context every bundle opens with, always "open": the open count isn't them."""
     write_pack(_mk_pack("pack-world-x", kind="world_model"), tmp_path)

@@ -370,8 +370,9 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
     for p in packs:
         if repo and p.repo != repo:
             continue
-        if not (p.is_finding and p.path) and not (p.kind in TTL_KINDS and p.status == "open"):
-            continue  # a non-finding or pathless pack is considered only as an open TTL pack (invariants, #657)
+        if not (p.is_finding and (p.path or p.duplicate_of)) and not (p.kind in TTL_KINDS and p.status == "open"):
+            continue  # a non-finding or pathless pack is considered only as an open TTL pack (invariants, #657), or
+            # as a duplicate: that one closes with its keeper, whatever file it names
         if not (p.status == "open" and not p.duplicate_of) and p.status != "wontfix":
             continue
         considered[(p.repo, p.status)] += 1
@@ -624,7 +625,7 @@ def path_excludes(path: str | Path | None = None) -> dict[str, tuple[str, ...]]:
     except CONFIG_ERRORS as exc:  # an unreadable config excludes no path: GC closes nothing on it
         logger.warning("pack gc: no repo exclude globs (%s)", exc)
         return {}
-    return {r.name: tuple(r.exclude) for r in cfg.repos if r.exclude}
+    return {r.name: tuple(r.exclude) for r in cfg.repos if r.enabled and r.exclude}
 
 
 def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_status: str,

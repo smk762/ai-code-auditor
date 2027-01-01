@@ -1738,12 +1738,18 @@
             ],
             "title": "Source Sha"
           },
+          "status": {
+            "const": "answered",
+            "title": "Status",
+            "type": "string"
+          },
           "truncated": {
             "title": "Truncated",
             "type": "boolean"
           }
         },
         "required": [
+          "status",
           "repo",
           "question",
           "answer_md",
@@ -1760,6 +1766,7 @@
       },
       "AskRefused": {
         "additionalProperties": false,
+        "description": "No answer: ``error`` says why.",
         "properties": {
           "answer_html": {
             "title": "Answer Html",
@@ -1799,9 +1806,15 @@
               }
             ],
             "title": "Source Sha"
+          },
+          "status": {
+            "const": "refused",
+            "title": "Status",
+            "type": "string"
           }
         },
         "required": [
+          "status",
           "repo",
           "question",
           "answer_md",
@@ -7657,6 +7670,15 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -7702,6 +7724,13 @@
             "type": "string"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
@@ -7778,6 +7807,13 @@
             "type": "string"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
@@ -15499,10 +15535,26 @@
             "type": "number"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -29495,10 +29547,26 @@
             "title": "Score"
           },
           "severity": {
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INFO"
+            ],
             "title": "Severity",
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -29638,6 +29706,17 @@
             "type": "string"
           },
           "provider": {
+            "description": "a provider's account id; any other is refused (422)",
+            "enum": [
+              "anthropic",
+              "gemini",
+              "xai",
+              "openai",
+              "vertex",
+              "bedrock",
+              "azure",
+              "openrouter"
+            ],
             "maxLength": 40,
             "minLength": 1,
             "title": "Provider",
@@ -29664,6 +29743,10 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "approved",
+              "dismissed"
+            ],
             "title": "Status",
             "type": "string"
           }
@@ -29682,6 +29765,10 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "approved",
+              "dismissed"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -29691,7 +29778,8 @@
             "type": "string"
           },
           "target_repo": {
-            "default": "argus-cortex",
+            "default": "",
+            "description": "where the shared code goes; required to approve",
             "title": "Target Repo",
             "type": "string"
           },
@@ -30267,6 +30355,15 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
             "title": "Status",
             "type": "string"
           }
