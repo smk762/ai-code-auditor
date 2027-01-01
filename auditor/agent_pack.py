@@ -1719,6 +1719,7 @@ def build_pack_bundle(
     status: str = ",".join(BUNDLE_STATUSES),
     public_base_url: str = "",
     reserved: Callable[[list[str]], dict[str, str]] | None = None,
+    capped: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
     """One-call mission bundle for a consuming agent working in *repo*.
 
@@ -1729,6 +1730,9 @@ def build_pack_bundle(
 
     *reserved* answers which of some pack ids are kept for one agent, and why (``clear_packs.reserved_reasons``): they
     are left out and named under ``reserved``. The caller passes it, because this module may not reach what it reads.
+
+    *capped* says of an index entry whether the cap on open PRs holds it back (``auditor/pr_cap.py``): those are left out
+    and counted under ``held_back``.
 
     Raises ``ValueError`` when *repo* is not a plain repo name (letters, digits, ``.``, ``_``, ``-``; no ``..``).
     """
@@ -1745,6 +1749,8 @@ def build_pack_bundle(
         ),
         key=lambda t: (-t[0], str(t[1].get("id", ""))),
     )
+    open_to = [(r, e) for r, e in ranked if not (capped and capped(e))]
+    held_back, ranked = len(ranked) - len(open_to), open_to
     held = reserved([str(e.get("id") or "") for _, e in ranked]) if reserved else {}
     ranked = consolidation_first([(r, e) for r, e in ranked if str(e.get("id") or "") not in held])
     candidates = len(ranked)
@@ -1837,6 +1843,7 @@ def build_pack_bundle(
         "dropped_ids": dropped,
         # left out: another session's work on one would lose it to its comparison
         "reserved": dict(sorted(held.items())),
+        "held_back": held_back,
         "discovery": discovery,
         "hints": [
             "Read briefs_markdown first; fetch GET /audit/packs/{id} for full evidence.",

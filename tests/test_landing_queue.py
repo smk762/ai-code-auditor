@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from auditor import (
     agent_tokens,
+    approval_list,
     audit_api,
     github_auth,
     http_open,
@@ -807,3 +808,37 @@ def test_the_timer_asks_the_server_with_the_jobs_token_and_reads_the_status_with
                      ("GET", "http://127.0.0.1:8765/audit/landing.json", None)]
     with pytest.raises(ValueError, match="http"):
         landing_queue.ask_server("file:///etc")
+
+
+# ── the approval list's steps (auditor/approval_list.py) ─────────────────────
+
+def _follow(pr: dict, steps: list[str], at: float) -> None:
+    """Do what the steps say, in their order, a minute apart, on the landing queue's fake GitHub."""
+    for n, step in enumerate(steps):
+        if "Ready for review" in step:
+            pr["draft"] = False
+        if "Take needs-human off" in step:
+            pr["labels"].remove("needs-human")
+        for label in ("hold-lifted", "approved-to-land"):
+            if f"add {label}" in step:
+                pr["labels"].append(label)
+                pr["events"].append(_label(label, at=at + n))
+
+
+def test_following_the_steps_lands_the_pr(world) -> None:
+    labels = ["needs-human", "touches-auth"]
+    pr = world.hub.pr(1, labels=list(labels), draft=True, events=[_label("needs-human", at=-40), _label("touches-auth", at=-40)])
+    _follow(pr, approval_list.steps({"labels": labels, "draft": True, "owned": False, "fork": False}, queue=True)["steps"], at=-20)
+    world.run(2)
+    assert world.hub.dev == ("c1",) and world.told == []
+
+
+def test_approved_under_a_hold_it_is_turned_down_and_the_note_says_what_lands_it(world) -> None:
+    pr = world.hub.pr(1, labels=["needs-human", "approved-to-land"], events=[_label("needs-human", at=-40), _label(at=-20)])
+    world.run()
+    assert [n for n, _ in world.told] == [1] and world.hub.dev == ()
+    assert "Take needs-human off, then add approved-to-land once more" in approval_list.TURNED_DOWN
+    pr["labels"].remove("needs-human")
+    pr["events"].append(_label(at=1))
+    world.run(2)
+    assert world.hub.dev == ("c1",)

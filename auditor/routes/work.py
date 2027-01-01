@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
-from auditor.api_models.work import ClearPacks, PackLoop, Triage, Unblock, WorkHistory, WorkPack, WorkQueue
+from auditor.api_models.work import ClearFirst, ClearPacks, PackLoop, Triage, Unblock, WorkHistory, WorkPack, WorkQueue
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -94,6 +94,30 @@ def get_work_clear_packs(
     if format == "text":
         return PlainTextResponse(res["prompt"])
     return JSONResponse(res)
+
+
+@router.get("/audit/work/clear-first", responses=answers(ClearFirst))
+def get_work_clear_first(
+    repo: str = Query(..., min_length=1, max_length=200),
+    format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
+    x_api_token: str | None = Header(default=None),
+    out_dir: str = Depends(output_dir),
+):
+    """A repo's open PRs agents can finish, against the cap on them, and which to clear before a new pack
+    (``auditor/pr_cap.py``). With an agent's token, ``yours`` marks those it may take and ``capped`` says whether its
+    claim on a pack below HIGH would be refused. Read-only, no auth: a PR is picked up through the unblock flow."""
+    from auditor import agent_tokens, clear_packs, pr_cap
+    from conductor.publish import agent_api_base
+
+    if repo.strip() not in clear_packs.known_repos(out_dir):
+        raise HTTPException(status_code=404, detail=f"the ai-code-auditor has no packs for a repo named {repo.strip()!r}")
+    try:
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    agent = grant.agent if grant is not None and not agent_tokens.is_job(grant.agent) else ""
+    res = pr_cap.answer(out_dir, repo.strip(), agent, agent_api_base())
+    return PlainTextResponse(res["prompt"]) if format == "text" else JSONResponse(res)
 
 
 @router.get("/audit/work/triage", responses=answers(Triage))

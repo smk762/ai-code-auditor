@@ -163,6 +163,31 @@ class Unblock(Shape):
     instruction: str
 
 
+class ClearFirstPr(Shape):
+    number: int
+    url: str
+    days: int
+    need: Literal["red", "conflict", "test_missing", "review", "merge"]
+    what: str
+    author: str
+    yours: bool
+
+
+class ClearFirst(Shape):
+    """A repo's open PRs agents can finish, against the cap on them (``auditor/pr_cap.py``)."""
+    repo: str
+    capped: bool
+    over: bool
+    code: Literal["under", "over", "unknown", "none_workable", "person"]
+    count: int | None
+    limit: int
+    why: str
+    prs: list[ClearFirstPr]
+    more: int
+    prompt: str
+    instruction: str
+
+
 class LoopSkip(Shape):
     id: str | None
     repo: str | None
@@ -192,6 +217,12 @@ class LoopCi(Shape):
     cost_usd: float
 
 
+class LoopHeldBack(Shape):
+    repo: str
+    why: str
+    packs: int
+
+
 class LoopRun(Shape):
     started_at: str | None
     stopped: str
@@ -200,6 +231,7 @@ class LoopRun(Shape):
     preflight: list[LoopSkip]
     outcomes: list[LoopOutcome]
     ci: list[LoopCi]
+    held_back: list[LoopHeldBack]
 
 
 class LoopTally(Shape):

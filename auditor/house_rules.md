@@ -21,6 +21,12 @@ A `git push` refused by a `pre-push` hook found what CI would fail on: fix it an
 Never work in a shared checkout (other sessions switch its branch and carry your changes into their
 commits), and never branch from `main`.
 
+**Open PRs come before a new pack.** Once a repo has as many open PRs as agents may leave unfinished
+(`agent_prs.max_open_per_repo`), a claim on a pack there answers 409 with the PRs to clear first, oldest first, as
+`packs_next`, the bundle and the hand-off do. Take one through the unblock flow (`unblock_list`, `unblock_claim`), or ask the
+merge route for a green one, and then claim again. PRs waiting for a person don't count, and a HIGH or CRITICAL pack is never
+held back. Send `take_past_cap` only for a pack a person named to you, and `fixes_dev` only for the fix of a red `dev`.
+
 ## 2. Finish with a PR, without asking
 
 If you changed anything `dev` does not already contain, commit it (`TZ=UTC`, with the pack trailers from

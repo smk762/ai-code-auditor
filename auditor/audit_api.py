@@ -32,6 +32,7 @@ GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=
 GET  /audit/work/clear-packs          The clear-packs loop for an interactive agent (?severity=&count=&repo=[&format=text]): MCP prompt clear_packs
 GET  /audit/work/triage               The tasks worth a daytime session, per repo: urgent packs, files with many, a person's (?repo=&kind=&limit=&offset=)
 GET  /audit/work/next                 The next pack an interactive agent takes in a repo (?repo=&severity=&skip=), its brief and what is left; claims nothing
+GET  /audit/work/clear-first          A repo's open PRs agents can finish, against the cap on them, and which to clear before a new pack (?repo=[&format=text])
 POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + publish (auth); GET /audit/wiki/refresh
 POST /audit/wiki/{repo}/ask           Answer a question from the repo's wiki + notes, cited (auth; ask lane)
 GET  /audit/night/provider-errors.json  Errors the pack loop's sessions ended in, per provider, with first-seen dates
@@ -116,6 +117,7 @@ POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + messa
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
 GET  /audit/prs/opened.json           PRs an agent registered opening, newest first (info only; no merge trust)
+GET  /audit/prs/approvals.json        Held PRs that miss only the owner's approval, and what the others still miss; read-only
 GET  /audit/prs/fixes.json            Sessions sent to blocked agent PRs, and whether each unblocked its PR (?days=&agent=&outcome=)
 GET  /audit/cleanup.json              The cleanup crew's bots: on or off, standing, last pass and what each left
 POST /audit/cleanup/{bot}/run         Ask for a bot's next pass (within 5 minutes) to skip its retry wait
@@ -1295,6 +1297,17 @@ def get_work_json(repo: str = Query(default="", max_length=200)) -> JSONResponse
     return JSONResponse(work_data(_output_dir(), repo.strip()))
 
 
+def _asker(token: str | None) -> str:
+    """The agent a read's token names, "" for none, a job's or a refused one: it changes only what the answer offers."""
+    from auditor import agent_tokens
+
+    try:
+        grant = agent_tokens.resolve(token or "")
+    except agent_tokens.TokenRefused:
+        return ""
+    return grant.agent if grant and not agent_tokens.is_job(grant.agent) else ""
+
+
 @app.get("/audit/work/handoff", tags=[UI_TAG], responses=answers(HandoffPart | HandoffMany))
 def get_work_handoff(
     repo: str = Query(default="", max_length=200, description="omit to hand over ids from several repos, one part each"),
@@ -1302,16 +1315,19 @@ def get_work_handoff(
                      description="comma-separated pack ids; the 25 most severe per repo are handed over"),
     format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
     loop: bool = Query(default=False, description="the pack loop's variant: its last step stops at the open PR"),
+    named: bool = Query(default=False, description="a person picked these packs: no open PR comes before them"),
+    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
 ):
     """Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.
 
     Read-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one
     repo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because
-    the loop's CI pass follows CI (#417)."""
+    the loop's CI pass follows CI (#417). For a repo with too many open PRs agents can finish, the text opens with
+    those to clear first (``auditor/pr_cap.py``), unless every pack is HIGH or above, or ``named=1``."""
     from conductor.publish import agent_api_base
 
-    from auditor import clear_packs
-    from auditor.work import handoff, handoff_many
+    from auditor import clear_packs, pr_cap
+    from auditor.work import handoff, handoff_many, work_entries
 
     # The instruction is a curl an agent runs from its own shell, so a relative URL won't do.
     base, out = agent_api_base(), _output_dir()
@@ -1320,8 +1336,12 @@ def get_work_handoff(
         return clear_packs.reserved_reasons(out, pack_ids)
 
     res = (handoff(out, repo.strip(), ids.split(","), base_url=base, loop=loop,
-                   reserved=reserved) if repo.strip()
-           else handoff_many(out, ids.split(","), base_url=base, reserved=reserved))
+                   reserved=reserved, named=named) if repo.strip()
+           else handoff_many(out, ids.split(","), base_url=base, reserved=reserved, named=named))
+    if not (loop or named):
+        given = set(res["ids"])
+        severities = {str(e["id"]): str(e.get("severity") or "") for e in work_entries(Path(out)) if e.get("id") in given}
+        res = pr_cap.lead_hand_off(out, res, severities, _asker(x_api_token), base)
     if format == "text":
         return PlainTextResponse(res["prompt"])
     return JSONResponse(res)
@@ -1339,20 +1359,26 @@ def get_work_next(
     are left per severity, or ``none`` with why. Read-only, no auth: it claims nothing (the claim route's
     compare-and-set decides who gets a pack). An agent token, when one is sent, only names the asker, so the packs
     it gave up itself are held back; a token that is refused names nobody, and the answer is the one anyone gets.
-    ``skip_dropped`` is how many ids of *skip* were past ``clear_packs.MAX_SKIP`` and ignored."""
-    from auditor import agent_tokens, clear_packs
+    ``skip_dropped`` is how many ids of *skip* were past ``clear_packs.MAX_SKIP`` and ignored. In a repo with too many
+    open PRs agents can finish, only a HIGH or CRITICAL pack is handed out; else ``none`` and ``clear_first``
+    (``auditor/pr_cap.py``), whose ``prompt`` says what to do."""
+    from auditor import clear_packs, pr_cap
+    from conductor.publish import agent_api_base
 
     given = [i for i in skip.split(",") if i.strip()]
     ids = given[:clear_packs.MAX_SKIP]
+    agent, out, gates = _asker(x_api_token), _output_dir(), []
+
+    def cap() -> pr_cap.Gate:
+        gates.append(pr_cap.check(out, repo.strip(), agent))
+        return gates[-1]
+
     try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused:
-        grant = None
-    try:
-        res = clear_packs.next_pack(_output_dir(), repo.strip(), severity=severity, skip=ids,
-                                    agent=grant.agent if grant else "")
+        res = clear_packs.next_pack(out, repo.strip(), severity=severity, skip=ids, agent=agent, cap=cap)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if res["clear_first"]:
+        res["clear_first"]["prompt"] = pr_cap.clear_first(gates[-1], agent_api_base())
     if len(given) > len(ids):
         res["skip_dropped"] = len(given) - len(ids)
     if res.get("pack"):
@@ -5136,15 +5162,25 @@ def get_agent_pack_bundle(
         default=",".join(BUNDLE_STATUSES),
         description="Specialist statuses to include (comma-separated); the default is the claimable ones",
     ),
+    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
 ) -> JSONResponse:
-    """One-call mission bundle: world model + ranked specialist packs + capped briefs."""
-    from auditor import clear_packs
-    from auditor.agent_pack import build_pack_bundle, index_path, rebuild_index
-    from conductor.publish import public_base_url
+    """One-call mission bundle: world model + ranked specialist packs + capped briefs. In a repo with too many open PRs
+    agents can finish, the packs to claim are the HIGH and CRITICAL ones, and the briefs open with the PRs to clear first
+    (``clear_first``, ``auditor/pr_cap.py``)."""
+    from auditor import clear_packs, pr_cap
+    from auditor.agent_pack import CLAIMABLE_STATUSES, build_pack_bundle, index_path, rebuild_index
+    from conductor.publish import agent_api_base, public_base_url
 
     out = _output_dir()
     if not index_path(out).exists():
         rebuild_index(out, public_base_url=public_base_url())
+    gate = pr_cap.check(out, repo.strip(), _asker(x_api_token))
+    top = pr_cap.raised(out) if gate.over else frozenset()
+
+    def capped(entry: dict[str, Any]) -> bool:
+        return (str(entry.get("severity") or "").upper() not in pr_cap.TOP and str(entry.get("id")) not in top
+                and str(entry.get("status") or "open") in CLAIMABLE_STATUSES)
+
     try:
         bundle = build_pack_bundle(
             out,
@@ -5155,9 +5191,13 @@ def get_agent_pack_bundle(
             status=status,
             public_base_url=public_base_url(),
             reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
+            capped=capped if gate.over else None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    bundle["clear_first"] = {**gate.public(), "prompt": pr_cap.clear_first(gate, agent_api_base())} if gate.over else None
+    if gate.over:
+        bundle["briefs_markdown"] = f"{bundle['clear_first']['prompt']}\n\n{bundle['briefs_markdown']}"
     return JSONResponse(bundle)
 
 
@@ -5179,6 +5219,11 @@ class _PackStatusRequest(BaseModel):
     # An agent takes a pack a comparison's fixed sample waits for, which is refused (409) without this: the loop dealt it
     # the pack, or a person named it. Recorded in the action log.
     take_reserved: bool = False
+    # An agent takes a pack though its repo has too many open PRs agents can finish (auditor/pr_cap.py), which is
+    # refused (409) without one of these: a person named the pack or the loop dealt it; or the pack fixes a red dev,
+    # which the server checks. Recorded in the action log.
+    take_past_cap: bool = False
+    fixes_dev: bool = False
     # "resolved" only: a person's reason for resolving without validate_patch (>= 20 chars), recorded and counted.
     override_reason: str = Field(default="", max_length=1000)
 
@@ -5206,6 +5251,23 @@ def record_class_guard(pack_id: str, request: _ClassGuardRequest) -> JSONRespons
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse({"id": pack_id, "repo": request.repo, "guard": rec})
+
+
+def _past_the_pr_cap(pack_id: str, pack: dict[str, Any], agent: str, request: _PackStatusRequest, *, held: bool) -> str:
+    """Refuse (409) a new pack in a repo with too many open PRs *agent* can finish (``auditor/pr_cap.py``), with those to
+    clear first. Otherwise why it went through though the repo is over, or uncounted; "" when nothing needs saying."""
+    from auditor import pr_cap
+    from conductor.publish import agent_api_base
+
+    gate = pr_cap.for_claim(_output_dir(), pack_id, pack, agent, held=held, named=request.take_past_cap,
+                            fixes_dev=request.fixes_dev)
+    if gate.code not in ("under", "severity", "held_already"):
+        action_log.note(pr_cap=gate.code, **({} if gate.count is None else {"agent_prs": gate.count}))
+    if gate.capped:
+        action_log.refuse("open_pr_cap")
+        raise HTTPException(status_code=409, detail={"error": pr_cap.clear_first(gate, agent_api_base()),
+                                                     "clear_first": gate.public()})
+    return gate.why if gate.code in ("none_workable", "unknown") else ""
 
 
 @app.post("/audit/packs/{pack_id}/status", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
@@ -5245,10 +5307,12 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
 
         action_log.refuse("shared_token_claim")
         raise HTTPException(status_code=403, detail=f"{SHARED_TOKEN_CLAIM_REFUSED} {ISSUE_OWN}")
+    cap_note = ""
     if request.status in HOLDING_STATUSES and (agent := action_log.agent()):
         # in_progress on a pack somebody holds already is its holder's next step, not a taking
-        free = request.status == "claimed" or str((load_pack(_output_dir(), pack_id) or {}).get("status")
-                                                  or "open") in CLAIMABLE_STATUSES
+        pack = load_pack(_output_dir(), pack_id) or {}
+        taken = str(pack.get("status") or "open") not in CLAIMABLE_STATUSES
+        free = request.status == "claimed" or not taken
         held_for = clear_packs.reserved(_output_dir(), [pack_id]).get(pack_id) if free else None
         if held_for and held_for[1] != agent:
             action_log.note(reserved=held_for[0])
@@ -5258,6 +5322,8 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
                     "error": f"pack {pack_id} is {clear_packs.reserved_why(*held_for)}; pick another pack. Only if a "
                              "person named this pack to you, send \"take_reserved\": true",
                     "reserved_for": held_for[1], "comparison": held_for[0]})
+        if pack:
+            cap_note = _past_the_pr_cap(pack_id, pack, agent, request, held=taken)
     expect = request.expect_status
     if request.status == "claimed" and not request.force:
         # A caller's expect_status may narrow the claimable set, never widen it: otherwise naming the
@@ -5302,6 +5368,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         "status_updated_at": updated["status_updated_at"],
         "draft_pr_url": (updated.get("repair") or {}).get("draft_pr_url"),
         "attribution": _attribution(),  # a claim is the first call: tell an agent on the shared token now (#503)
+        "cap_note": cap_note,
     })
 
 

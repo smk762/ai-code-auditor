@@ -278,6 +278,12 @@ pre_merge_review:
   # stack parent's lines left out. The sample counted every line, so the floor now catches somewhat fewer PRs.
   min_added_lines: 400
 
+agent_prs:
+  # Open PRs into dev that an agent could finish now (fix, review or ask to merge), per repo. At this many, an agent
+  # clears one before it takes a new pack there, and the night loops skip the repo's new packs (auditor/pr_cap.py). HIGH
+  # and CRITICAL packs are never held back, and PRs waiting for a person never count. A two-week trial from 2027-01-02.
+  max_open_per_repo: 15
+
 pr_audit:
   # The pre-merge audit trial (#617, auditor/pr_audit.py): registered PRs that add at least this many own hand-written
   # lines are in it. PRs of 100+ carried 81% of the introduced MEDIUM+ findings from 2026-12-14 to 12-24.

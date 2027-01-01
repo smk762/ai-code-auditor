@@ -512,13 +512,15 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     # only the claim (the loop dealt it the pack: tests/test_reserved_packs.py), the last step, the several-packs note and
     # the header naming the agent (the loop's session holds its own model's token)
     # differ, and the page's copy line and URL are the same
-    claim = '{"status":"claimed","take_reserved":true}'
+    claim = '{"status":"claimed","take_reserved":true,"take_past_cap":true}'
     assert claim in loop["prompt"] and "take_reserved" not in page["prompt"]
     assert work.SEVERAL_PACKS in page["prompt"] and work.SEVERAL_PACKS not in loop["prompt"]
     assert (loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP).replace(claim, '{"status":"claimed"}')
-            .replace(" take_reserved is for the pack you were given: claim any other pack without it, and leave one that "
+            .replace(" Both flags are for the pack you were given: claim any other pack without them, and leave one that "
                      "gets a 409.", "")
             == page["prompt"].replace(work.SEVERAL_PACKS, "").replace(", or it is reserved for a comparison", "")
+            .replace(" One that lists open PRs to clear means the repo has too many: clear one of those first, then claim "
+                     "again.", "")
             .replace(work.WRITE_HEADERS, work.AUTH_HEADER).replace(work.NAMED, ""))
     assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
 

@@ -76,7 +76,7 @@ def test_a_hand_off_skips_it_with_the_reason_and_the_loops_own_keeps_it(tmp_path
     assert "take_reserved" not in person["prompt"]  # no agent is taught to pass it by default
     loop = _handoff(repo=repo, ids=ids, loop=1)
     assert set(loop["ids"]) == {held[HAIKU], held["free"]} and '"take_reserved":true' in loop["prompt"]
-    assert "claim any other pack without it" in loop["prompt"]  # a pack of the same file may be another arm's
+    assert "claim any other pack without them" in loop["prompt"]  # a pack of the same file may be another arm's
     assert _handoff(ids=ids)["ids"] == [held["free"]]  # any number of repos
 
 

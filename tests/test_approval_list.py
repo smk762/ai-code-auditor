@@ -1,0 +1,82 @@
+"""The owner's approval list: what is on it and what the other held PRs miss (that its steps land a PR: test_landing_queue)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from auditor import approval_list, audit_api, landing_entries, review_findings
+from tests.open_pr_board import GROK, NOW, OPUS, Board, check, install, review
+
+HELD = ("needs-human", "touches-auth")
+PENDING_REVIEW = [check(), review("FAILURE", "needs a review")]
+
+
+@pytest.fixture
+def board(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Board:
+    monkeypatch.setattr(approval_list, "by_label", lambda repo: True)
+    return install(tmp_path, monkeypatch)
+
+
+def _build(board: Board) -> dict:
+    return approval_list.build(board.out, now=NOW)
+
+
+def test_a_row_says_why_it_is_held_who_reviewed_it_and_how_to_land_it(board: Board, monkeypatch) -> None:
+    board.add(7, labels=HELD, draft=True, body="Draft: sensitive", days=6,
+              checks=[check(), review(note="reviewed at high on 7")])
+    head = board.nodes[0]["headRefOid"]
+    old = {"at": "2026-12-30T00:00:00+00:00", "repo": "demo", "pr": 7, "reviewer": OPUS, "author": OPUS, "level": "high"}
+    monkeypatch.setattr(review_findings, "reviews", lambda out: [
+        {**old, "head": "f" * 40, "findings": []},
+        {**old, "at": "2026-12-31T00:00:00+00:00", "reviewer": GROK, "head": "e" * 40, "fix_head": head, "source": "route",
+         "findings": [{"status": "fixed"}, {"status": "left"}]}])
+    [row] = _build(board)["ready"]
+    assert (row["number"], row["days"], row["additions"], row["deletions"], row["files"]) == (7, 6, 30, 4, 1)
+    assert [h["label"] for h in row["held_for"]] == ["touches-auth"] and row["held_for"][0]["what"]
+    r = row["review"]
+    assert (r["reviewer"], r["outcome"], r["findings"], r["same_agent"]) == (GROK, "corrected", 2, False)
+    assert row["how"] == "label" and "hold-lifted" in " ".join(row["steps"]) and "approved-to-land" in row["steps"][-1]
+
+
+def test_what_the_others_miss_is_counted_and_the_nearest_come_first(board: Board) -> None:
+    board.add(1, labels=HELD, checks=PENDING_REVIEW, mergeable="CONFLICTING", days=30)
+    board.add(2, labels=HELD, checks=PENDING_REVIEW, days=2)
+    board.add(3, labels=(*HELD, "needs-evidence"), days=5)
+    board.add(4, labels=HELD)
+    board.add(5)  # green, not held, and the merge route leaves it to a person
+    board.red(6)
+    got = _build(board)
+    assert [r["number"] for r in got["ready"]] == [4] and [r["number"] for r in got["held"]] == [3, 2, 1]
+    assert {m["key"]: (m["count"], m["only"]) for m in got["missing"]} == {"conflict": (1, 0), "review": (2, 1), "evidence": (1, 1)}
+    assert [r["number"] for r in got["unheld"]] == [5] and got["groups"] == {"agent": 1, "ready": 1, "person": 4, "moving": 0, "other": 0}
+
+
+@pytest.mark.parametrize("kw, why", [({"files": ("auditor/limits.py",)}, "code owner"),
+                                     ({"files": (".github/workflows/x.yml",)}, "code owner"), ({"fork": True}, "fork")])
+def test_what_the_queue_never_lands_is_merged_by_the_owner_on_github(board: Board, kw: dict, why: str) -> None:
+    board.add(1, labels=HELD, **kw)
+    board.add(2)  # the repo has a PR of an agent's whatever becomes of the first
+    [row] = _build(board)["ready"]
+    assert row["how"] == "github" and why in row["why"] and "approved-to-land" not in " ".join(row["steps"])
+
+
+def test_a_repo_github_wont_show_is_named_not_left_out(board: Board) -> None:
+    board.add(1, labels=HELD)
+    board.down = True
+    got = _build(board)
+    assert got["ready"] == [] and [u["repo"] for u in got["unread"]] == ["demo"]
+
+
+def test_only_a_repo_in_the_landing_queue_is_approved_by_label() -> None:
+    assert approval_list.by_label(landing_entries.load_config().repos[0]) is True
+    assert approval_list.by_label("no-such-repo") is False
+
+
+def test_the_list_is_read_only(board: Board) -> None:
+    board.add(1, labels=HELD)
+    http = TestClient(audit_api.app)
+    assert [r["number"] for r in http.get("/audit/prs/approvals.json").json()["ready"]] == [1]
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        assert http.request(method, "/audit/prs/approvals.json").status_code == 405

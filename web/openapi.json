@@ -1303,6 +1303,137 @@
         "title": "Alerts",
         "type": "object"
       },
+      "ApprovalReview": {
+        "additionalProperties": false,
+        "properties": {
+          "findings": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Findings"
+          },
+          "fixed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixed"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "",
+              "corrected",
+              "marked",
+              "reviewed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reviewer": {
+            "title": "Reviewer",
+            "type": "string"
+          },
+          "same_agent": {
+            "title": "Same Agent",
+            "type": "boolean"
+          },
+          "state": {
+            "enum": [
+              "passed",
+              "not_needed",
+              "missing"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "note",
+          "reviewer",
+          "outcome",
+          "findings",
+          "fixed",
+          "same_agent"
+        ],
+        "title": "ApprovalReview",
+        "type": "object"
+      },
+      "Approvals": {
+        "additionalProperties": false,
+        "description": "``auditor/approval_list.py``: what only the owner's word holds up, and what the other held PRs miss.",
+        "properties": {
+          "groups": {
+            "$ref": "#/components/schemas/SortCounts"
+          },
+          "held": {
+            "items": {
+              "$ref": "#/components/schemas/auditor__api_models__prs__WaitingPr__1"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "missing": {
+            "items": {
+              "$ref": "#/components/schemas/MissingCount"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "ready": {
+            "items": {
+              "$ref": "#/components/schemas/ReadyPr"
+            },
+            "title": "Ready",
+            "type": "array"
+          },
+          "unheld": {
+            "items": {
+              "$ref": "#/components/schemas/auditor__api_models__prs__WaitingPr__1"
+            },
+            "title": "Unheld",
+            "type": "array"
+          },
+          "unread": {
+            "items": {
+              "$ref": "#/components/schemas/UnreadRepo"
+            },
+            "title": "Unread",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ready",
+          "held",
+          "unheld",
+          "unread",
+          "missing",
+          "groups",
+          "notes"
+        ],
+        "title": "Approvals",
+        "type": "object"
+      },
       "AreaRecurrence": {
         "additionalProperties": false,
         "properties": {
@@ -2344,7 +2475,7 @@
           },
           "waiting": {
             "items": {
-              "$ref": "#/components/schemas/WaitingPr"
+              "$ref": "#/components/schemas/auditor__api_models__prs__WaitingPr__2"
             },
             "title": "Waiting",
             "type": "array"
@@ -3663,6 +3794,139 @@
           "bots"
         ],
         "title": "CleanupStatus",
+        "type": "object"
+      },
+      "ClearFirst": {
+        "additionalProperties": false,
+        "description": "A repo's open PRs agents can finish, against the cap on them (``auditor/pr_cap.py``).",
+        "properties": {
+          "capped": {
+            "title": "Capped",
+            "type": "boolean"
+          },
+          "code": {
+            "enum": [
+              "under",
+              "over",
+              "unknown",
+              "none_workable",
+              "person"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "more": {
+            "title": "More",
+            "type": "integer"
+          },
+          "over": {
+            "title": "Over",
+            "type": "boolean"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "prs": {
+            "items": {
+              "$ref": "#/components/schemas/ClearFirstPr"
+            },
+            "title": "Prs",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "capped",
+          "over",
+          "code",
+          "count",
+          "limit",
+          "why",
+          "prs",
+          "more",
+          "prompt",
+          "instruction"
+        ],
+        "title": "ClearFirst",
+        "type": "object"
+      },
+      "ClearFirstPr": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "need": {
+            "enum": [
+              "red",
+              "conflict",
+              "test_missing",
+              "review",
+              "merge"
+            ],
+            "title": "Need",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "what": {
+            "title": "What",
+            "type": "string"
+          },
+          "yours": {
+            "title": "Yours",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "number",
+          "url",
+          "days",
+          "need",
+          "what",
+          "author",
+          "yours"
+        ],
+        "title": "ClearFirstPr",
         "type": "object"
       },
       "ClearPacks": {
@@ -10678,6 +10942,25 @@
         "title": "HeadlineInputs",
         "type": "object"
       },
+      "HeldFor": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "what": {
+            "title": "What",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "what"
+        ],
+        "title": "HeldFor",
+        "type": "object"
+      },
       "HistoryEntry": {
         "additionalProperties": false,
         "properties": {
@@ -12720,6 +13003,30 @@
         "title": "LoopDay",
         "type": "object"
       },
+      "LoopHeldBack": {
+        "additionalProperties": false,
+        "properties": {
+          "packs": {
+            "title": "Packs",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "why",
+          "packs"
+        ],
+        "title": "LoopHeldBack",
+        "type": "object"
+      },
       "LoopOutcome": {
         "additionalProperties": false,
         "properties": {
@@ -12894,6 +13201,13 @@
             "title": "Eligible",
             "type": "integer"
           },
+          "held_back": {
+            "items": {
+              "$ref": "#/components/schemas/LoopHeldBack"
+            },
+            "title": "Held Back",
+            "type": "array"
+          },
           "outcomes": {
             "items": {
               "$ref": "#/components/schemas/LoopOutcome"
@@ -12935,7 +13249,8 @@
           "eligible",
           "preflight",
           "outcomes",
-          "ci"
+          "ci",
+          "held_back"
         ],
         "title": "LoopRun",
         "type": "object"
@@ -13570,6 +13885,46 @@
           "action"
         ],
         "title": "MirrorSkip",
+        "type": "object"
+      },
+      "MissingCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "key": {
+            "enum": [
+              "conflict",
+              "ci",
+              "review",
+              "evidence",
+              "changes",
+              "waits",
+              "draft",
+              "working",
+              "unknown"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "only": {
+            "title": "Only",
+            "type": "integer"
+          },
+          "what": {
+            "title": "What",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "what",
+          "count",
+          "only"
+        ],
+        "title": "MissingCount",
         "type": "object"
       },
       "Mission": {
@@ -19898,6 +20253,115 @@
         "title": "Reading",
         "type": "object"
       },
+      "ReadyPr": {
+        "additionalProperties": false,
+        "properties": {
+          "additions": {
+            "title": "Additions",
+            "type": "integer"
+          },
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "ci": {
+            "enum": [
+              "green",
+              "red",
+              "pending",
+              "none"
+            ],
+            "title": "Ci",
+            "type": "string"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "deletions": {
+            "title": "Deletions",
+            "type": "integer"
+          },
+          "draft": {
+            "title": "Draft",
+            "type": "boolean"
+          },
+          "files": {
+            "title": "Files",
+            "type": "integer"
+          },
+          "head": {
+            "title": "Head",
+            "type": "string"
+          },
+          "held_for": {
+            "items": {
+              "$ref": "#/components/schemas/HeldFor"
+            },
+            "title": "Held For",
+            "type": "array"
+          },
+          "how": {
+            "enum": [
+              "label",
+              "github"
+            ],
+            "title": "How",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "review": {
+            "$ref": "#/components/schemas/ApprovalReview"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "number",
+          "title",
+          "url",
+          "head",
+          "days",
+          "additions",
+          "deletions",
+          "files",
+          "author",
+          "draft",
+          "ci",
+          "held_for",
+          "review",
+          "how",
+          "why",
+          "steps"
+        ],
+        "title": "ReadyPr",
+        "type": "object"
+      },
       "RecentMerge": {
         "additionalProperties": false,
         "properties": {
@@ -24330,6 +24794,40 @@
         "title": "SkippedPacks",
         "type": "object"
       },
+      "SortCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "integer"
+          },
+          "moving": {
+            "title": "Moving",
+            "type": "integer"
+          },
+          "other": {
+            "title": "Other",
+            "type": "integer"
+          },
+          "person": {
+            "title": "Person",
+            "type": "integer"
+          },
+          "ready": {
+            "title": "Ready",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent",
+          "ready",
+          "person",
+          "moving",
+          "other"
+        ],
+        "title": "SortCounts",
+        "type": "object"
+      },
       "Span": {
         "additionalProperties": false,
         "properties": {
@@ -24753,6 +25251,10 @@
             ],
             "title": "Attribution"
           },
+          "cap_note": {
+            "title": "Cap Note",
+            "type": "string"
+          },
           "draft_pr_url": {
             "anyOf": [
               {
@@ -24787,7 +25289,8 @@
           "status_note",
           "status_updated_at",
           "draft_pr_url",
-          "attribution"
+          "attribution",
+          "cap_note"
         ],
         "title": "StatusSaved",
         "type": "object"
@@ -27725,6 +28228,25 @@
         "title": "UnpricedModel",
         "type": "object"
       },
+      "UnreadRepo": {
+        "additionalProperties": false,
+        "properties": {
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "why"
+        ],
+        "title": "UnreadRepo",
+        "type": "object"
+      },
       "UnverifiedHeld": {
         "additionalProperties": false,
         "properties": {
@@ -28532,25 +29054,6 @@
           "page"
         ],
         "title": "WaitingLabels",
-        "type": "object"
-      },
-      "WaitingPr": {
-        "additionalProperties": false,
-        "properties": {
-          "url": {
-            "title": "Url",
-            "type": "string"
-          },
-          "why": {
-            "title": "Why",
-            "type": "string"
-          }
-        },
-        "required": [
-          "url",
-          "why"
-        ],
-        "title": "WaitingPr",
         "type": "object"
       },
       "Waste": {
@@ -30408,6 +30911,11 @@
             ],
             "title": "Expect Status"
           },
+          "fixes_dev": {
+            "default": false,
+            "title": "Fixes Dev",
+            "type": "boolean"
+          },
           "force": {
             "default": false,
             "title": "Force",
@@ -30436,6 +30944,11 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "take_past_cap": {
+            "default": false,
+            "title": "Take Past Cap",
+            "type": "boolean"
           },
           "take_reserved": {
             "default": false,
@@ -30812,6 +31325,99 @@
           "groups"
         ],
         "title": "Split",
+        "type": "object"
+      },
+      "auditor__api_models__prs__WaitingPr__1": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "ci": {
+            "enum": [
+              "green",
+              "red",
+              "pending",
+              "none"
+            ],
+            "title": "Ci",
+            "type": "string"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "missing": {
+            "items": {
+              "enum": [
+                "conflict",
+                "ci",
+                "review",
+                "evidence",
+                "changes",
+                "waits",
+                "draft",
+                "working",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "number",
+          "title",
+          "url",
+          "days",
+          "author",
+          "ci",
+          "missing",
+          "why"
+        ],
+        "title": "WaitingPr",
+        "type": "object"
+      },
+      "auditor__api_models__prs__WaitingPr__2": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "why"
+        ],
+        "title": "WaitingPr",
         "type": "object"
       },
       "auditor__api_models__structure__PackRef": {
@@ -35124,6 +35730,29 @@
         ]
       }
     },
+    "/audit/prs/approvals.json": {
+      "get": {
+        "description": "The PRs held for a person with nothing else missing, each with the steps to land it, and what every other held PR\nstill misses (``auditor/approval_list.py``). Read-only, no auth: an approval is the owner's label on GitHub, and no\nroute here sets it.",
+        "operationId": "get_approvals_audit_prs_approvals_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Approvals"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [],
+        "summary": "Get Approvals",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/prs/audit.json": {
       "get": {
         "description": "The pre-merge audit trial (#617, ``auditor/pr_audit.py``): each arm's PRs and the MEDIUM+ findings the\npost-merge audit credits to them per 1,000 added lines, and what became of the findings handed over. Counts only.",
@@ -38108,6 +38737,82 @@
         ]
       }
     },
+    "/audit/work/clear-first": {
+      "get": {
+        "description": "A repo's open PRs agents can finish, against the cap on them, and which to clear before a new pack\n(``auditor/pr_cap.py``). With an agent's token, ``yours`` marks those it may take and ``capped`` says whether its\nclaim on a pack below HIGH would be refused. Read-only, no auth: a PR is picked up through the unblock flow.",
+        "operationId": "get_work_clear_first_audit_work_clear_first_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearFirst"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Work Clear First",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/work/clear-packs": {
       "get": {
         "description": "The clear-packs loop for an interactive agent (``auditor/clear_packs.py``): the text the MCP prompt\n``clear_packs`` gives and the work page's form copies a line fetching. Read-only, no auth: every step it describes\nneeds the agent's token.",
@@ -38198,7 +38903,7 @@
     },
     "/audit/work/handoff": {
       "get": {
-        "description": "Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.\n\nRead-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one\nrepo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because\nthe loop's CI pass follows CI (#417).",
+        "description": "Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.\n\nRead-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one\nrepo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because\nthe loop's CI pass follows CI (#417). For a repo with too many open PRs agents can finish, the text opens with\nthose to clear first (``auditor/pr_cap.py``), unless every pack is HIGH or above, or ``named=1``.",
         "operationId": "get_work_handoff_audit_work_handoff_get",
         "parameters": [
           {
@@ -38251,6 +38956,34 @@
               "description": "the pack loop's variant: its last step stops at the open PR",
               "title": "Loop",
               "type": "boolean"
+            }
+          },
+          {
+            "description": "a person picked these packs: no open PR comes before them",
+            "in": "query",
+            "name": "named",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "a person picked these packs: no open PR comes before them",
+              "title": "Named",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
             }
           }
         ],

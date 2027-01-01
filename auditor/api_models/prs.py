@@ -196,3 +196,85 @@ class PrFixes(Shape):
     total: int
     limit: int
     offset: int
+
+
+MissingKey = Literal["conflict", "ci", "review", "evidence", "changes", "waits", "draft", "working", "unknown"]
+CiNow = Literal["green", "red", "pending", "none"]
+
+
+class HeldFor(Shape):
+    label: str
+    what: str
+
+
+class ApprovalReview(Shape):
+    state: Literal["passed", "not_needed", "missing"]
+    note: str
+    reviewer: str
+    outcome: Literal["", "corrected", "marked", "reviewed"]
+    findings: int | None
+    fixed: int | None
+    same_agent: bool
+
+
+class ReadyPr(Shape):
+    repo: str
+    number: int
+    title: str
+    url: str
+    head: str
+    days: int
+    additions: int
+    deletions: int
+    files: int
+    author: str
+    draft: bool
+    ci: CiNow
+    held_for: list[HeldFor]
+    review: ApprovalReview
+    how: Literal["label", "github"]
+    why: str
+    steps: list[str]
+
+
+class WaitingPr(Shape):
+    repo: str
+    number: int
+    title: str
+    url: str
+    days: int
+    author: str
+    ci: CiNow
+    missing: list[MissingKey]
+    why: str
+
+
+class MissingCount(Shape):
+    key: MissingKey
+    what: str
+    count: int
+    only: int
+
+
+class UnreadRepo(Shape):
+    repo: str
+    why: str
+
+
+class SortCounts(Shape):
+    agent: int
+    ready: int
+    person: int
+    moving: int
+    other: int
+
+
+class Approvals(Shape):
+    """``auditor/approval_list.py``: what only the owner's word holds up, and what the other held PRs miss."""
+    ready: list[ReadyPr]
+    held: list[WaitingPr]
+    unheld: list[WaitingPr]
+    unread: list[UnreadRepo]
+    missing: list[MissingCount]
+    groups: SortCounts
+    notes: list[str]

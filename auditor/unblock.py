@@ -94,7 +94,7 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     """``{url: {repo, number, author, model, source}}`` of the open PRs an agent opened: the pack loop's (its model
     recorded) and those registered through ``POST /audit/prs/opened`` (the agent its token named). The loop's record
     comes first: it names the model the PR's sessions run on. A registered PR is only a claim of authorship until
-    :func:`selection` checks it against the PR's commits (:func:`_authored`). One the forge showed merged or closed
+    :func:`selection` checks it against the PR's commits (:func:`authored`). One the forge showed merged or closed
     (``unblock_done.json``) is left out, so the forge reads don't grow with every PR ever registered. A pack-loop PR
     the loop already has merged, closed, or ``needs_human`` is left out too, even when the same URL was registered.
     The mirror config is read once per registered repo, afresh on every call."""
@@ -311,7 +311,7 @@ def _waits_for(v: Mapping[str, Any], url: str) -> list[list[Any]]:
             if (slug.lower(), int(n)) != self_key]
 
 
-def _row(v: Mapping[str, Any], *, url: str = "") -> dict[str, Any]:
+def forge_row(v: Mapping[str, Any], *, url: str = "") -> dict[str, Any]:
     """What the selection keeps of one ``gh pr view``: its state, branch, whether it comes from a fork, the
     agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines), and any PRs its body
     says it waits for. A view that failed to read is the same shape (empty branch, not a fork, no agents) with
@@ -408,7 +408,7 @@ def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[st
         if _fresh(cached, prs, now, max_age_s):
             _record_done(output_dir, _ended_registered(cached, prs))
             return {u: v for u, v in cached.items() if u != "_meta"}
-        rows = {url: _row(v, url=url) for url, v in _views(sorted(prs), view).items()}
+        rows = {url: forge_row(v, url=url) for url, v in _views(sorted(prs), view).items()}
         # The state log, then DONE, then the cache: a PR in DONE is never read again, so its last state is logged first,
         # and a crash before the cache is written only means the next call reads the forge again.
         pr_fixes.note_states(output_dir, rows, now)
@@ -418,7 +418,7 @@ def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[st
     return rows
 
 
-def _authored(p: Mapping[str, Any], st: Mapping[str, Any]) -> bool:
+def authored(p: Mapping[str, Any], st: Mapping[str, Any]) -> bool:
     """Whether the PR is the agent's it is tracked as: never a fork's, and a registered one only when its commits
     name that agent. Registering takes any open PR into dev, a person's included, and the forge's author is the
     owner's login on every agent PR, so the commits are what tells an agent's PR from anyone else's."""
@@ -485,7 +485,7 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
         st = shown.get(url) or {}
         state = st.get("state")
         state = dev_moved.shown(out, url, str(st.get("head") or ""), str(state or ""))
-        if state not in states or not _authored(p, st):
+        if state not in states or not authored(p, st):
             continue
         key = _pr_key(url)
         blocks_prs = list(rev_deps.get(key, ())) if key is not None else []

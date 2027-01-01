@@ -80,7 +80,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `packs_bundle(repo, token_budget, q, limit_specialists)`
 
-**Read-only.** Start here: briefs_markdown, read first, holds the repo's world model and its top-ranked open specialist packs, capped at about token_budget tokens. specialists lists those packs by bundle_rank, in_brief false for one that didn't fit; titles has each one's path and title by that number. world_model is ids: pack_brief on one gives its whole text, which the briefs may cut. q boosts packs matching a keyword. Pick one specialist, read its pack_brief if it isn't in the briefs, and claim it with pack_set_status before you start.
+**Read-only.** Start here: briefs_markdown, read first, holds the repo's world model and its top-ranked open specialist packs, capped at about token_budget tokens. specialists lists those packs by bundle_rank, in_brief false for one that didn't fit; titles has each one's path and title by that number. world_model is ids: pack_brief on one gives its whole text, which the briefs may cut. q boosts packs matching a keyword. Pick one specialist, read its pack_brief if it isn't in the briefs, and claim it with pack_set_status before you start. With clear_first, the repo has too many open PRs agents can finish: only HIGH and CRITICAL packs are listed, and the briefs open with the PRs to clear.
 
 ### `packs_list(repo, status, kind, q, limit)`
 
@@ -88,7 +88,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `packs_next(repo, severity, skip)`
 
-**Read-only.** The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list). none says why there is nothing to take. It claims nothing: claim it with pack_set_status, and on a 409 ask again with the pack in skip.
+**Read-only.** The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list). none says why there is nothing to take; with clear_first, too many open PRs wait for an agent there, and its prompt says which to clear before you ask again. It claims nothing: claim it with pack_set_status, and on a 409 for a held pack ask again with the pack in skip.
 
 ### `pr_audit(repo, pr)`
 
@@ -146,9 +146,9 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Changes state (needs the token).** Hand a pack to the scanned repo whose code its fix changes, when that isn't the repo the pack is in: a copied or generated file, a shared library's behaviour, another service's API. The finding becomes a pack there, or joins the one that already says it, and this pack closes as its duplicate, so don't release or close it yourself. Check first that the finding is real: a wrong one is a wontfix, not a move. owner_repo is that repo's name, reason (20-1000 chars) why the fix lives there, path its path[:line] there when you know it.
 
-### `pack_set_status(pack_id, status, note, force, take_reserved)`
+### `pack_set_status(pack_id, status, note, force, take_reserved, take_past_cap, fixes_dev)`
 
-**Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A claim also fails on a pack reserved for a comparison between models; take_reserved takes it, only when a person named that pack to you. A pack resolves only through validate_patch, never here.
+**Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A claim also fails on a pack reserved for a comparison between models; take_reserved takes it, only when a person named that pack to you. And it fails while the repo has too many open PRs agents can finish: the answer lists those to clear first (unblock_list). HIGH and CRITICAL packs pass; take_past_cap is for a pack a person named, fixes_dev for the fix of a red dev. A pack resolves only through validate_patch, never here.
 
 ### `pr_audit_answer(repo, pr, answers)`
 

@@ -1158,6 +1158,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/prs/approvals.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Approvals
+         * @description The PRs held for a person with nothing else missing, each with the steps to land it, and what every other held PR
+         *     still misses (``auditor/approval_list.py``). Read-only, no auth: an approval is the owner's label on GitHub, and no
+         *     route here sets it.
+         */
+        get: operations["get_approvals_audit_prs_approvals_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/prs/audit.json": {
         parameters: {
             query?: never;
@@ -2408,6 +2430,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/work/clear-first": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Work Clear First
+         * @description A repo's open PRs agents can finish, against the cap on them, and which to clear before a new pack
+         *     (``auditor/pr_cap.py``). With an agent's token, ``yours`` marks those it may take and ``capped`` says whether its
+         *     claim on a pack below HIGH would be refused. Read-only, no auth: a PR is picked up through the unblock flow.
+         */
+        get: operations["get_work_clear_first_audit_work_clear_first_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/work/clear-packs": {
         parameters: {
             query?: never;
@@ -2443,7 +2487,8 @@ export interface paths {
          *
          *     Read-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one
          *     repo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because
-         *     the loop's CI pass follows CI (#417).
+         *     the loop's CI pass follows CI (#417). For a repo with too many open PRs agents can finish, the text opens with
+         *     those to clear first (``auditor/pr_cap.py``), unless every pack is HIGH or above, or ``named=1``.
          */
         get: operations["get_work_handoff_audit_work_handoff_get"];
         put?: never;
@@ -2907,6 +2952,48 @@ export interface components {
             /** Ran At */
             ran_at: string | null;
         };
+        /** ApprovalReview */
+        ApprovalReview: {
+            /** Findings */
+            findings: number | null;
+            /** Fixed */
+            fixed: number | null;
+            /** Note */
+            note: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "" | "corrected" | "marked" | "reviewed";
+            /** Reviewer */
+            reviewer: string;
+            /** Same Agent */
+            same_agent: boolean;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "passed" | "not_needed" | "missing";
+        };
+        /**
+         * Approvals
+         * @description ``auditor/approval_list.py``: what only the owner's word holds up, and what the other held PRs miss.
+         */
+        Approvals: {
+            groups: components["schemas"]["SortCounts"];
+            /** Held */
+            held: components["schemas"]["auditor__api_models__prs__WaitingPr__1"][];
+            /** Missing */
+            missing: components["schemas"]["MissingCount"][];
+            /** Notes */
+            notes: string[];
+            /** Ready */
+            ready: components["schemas"]["ReadyPr"][];
+            /** Unheld */
+            unheld: components["schemas"]["auditor__api_models__prs__WaitingPr__1"][];
+            /** Unread */
+            unread: components["schemas"]["UnreadRepo"][];
+        };
         /** AreaRecurrence */
         AreaRecurrence: {
             /** Any */
@@ -3232,7 +3319,7 @@ export interface components {
             /** Stopped */
             stopped: string;
             /** Waiting */
-            waiting: components["schemas"]["WaitingPr"][];
+            waiting: components["schemas"]["auditor__api_models__prs__WaitingPr__2"][];
         };
         /** Boundary */
         Boundary: {
@@ -3622,6 +3709,57 @@ export interface components {
         CleanupStatus: {
             /** Bots */
             bots: components["schemas"]["CleanupBot"][];
+        };
+        /**
+         * ClearFirst
+         * @description A repo's open PRs agents can finish, against the cap on them (``auditor/pr_cap.py``).
+         */
+        ClearFirst: {
+            /** Capped */
+            capped: boolean;
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "under" | "over" | "unknown" | "none_workable" | "person";
+            /** Count */
+            count: number | null;
+            /** Instruction */
+            instruction: string;
+            /** Limit */
+            limit: number;
+            /** More */
+            more: number;
+            /** Over */
+            over: boolean;
+            /** Prompt */
+            prompt: string;
+            /** Prs */
+            prs: components["schemas"]["ClearFirstPr"][];
+            /** Repo */
+            repo: string;
+            /** Why */
+            why: string;
+        };
+        /** ClearFirstPr */
+        ClearFirstPr: {
+            /** Author */
+            author: string;
+            /** Days */
+            days: number;
+            /**
+             * Need
+             * @enum {string}
+             */
+            need: "red" | "conflict" | "test_missing" | "review" | "merge";
+            /** Number */
+            number: number;
+            /** Url */
+            url: string;
+            /** What */
+            what: string;
+            /** Yours */
+            yours: boolean;
         };
         /** ClearPacks */
         ClearPacks: {
@@ -5803,6 +5941,13 @@ export interface components {
             /** Runs */
             runs: number;
         };
+        /** HeldFor */
+        HeldFor: {
+            /** Label */
+            label: string;
+            /** What */
+            what: string;
+        };
         /** HistoryEntry */
         HistoryEntry: {
             /** Agent */
@@ -6463,6 +6608,15 @@ export interface components {
             /** Spent */
             spent: number;
         };
+        /** LoopHeldBack */
+        LoopHeldBack: {
+            /** Packs */
+            packs: number;
+            /** Repo */
+            repo: string;
+            /** Why */
+            why: string;
+        };
         /** LoopOutcome */
         LoopOutcome: {
             /** Billing */
@@ -6511,6 +6665,8 @@ export interface components {
             ci: components["schemas"]["LoopCi"][];
             /** Eligible */
             eligible: number;
+            /** Held Back */
+            held_back: components["schemas"]["LoopHeldBack"][];
             /** Outcomes */
             outcomes: components["schemas"]["LoopOutcome"][];
             /** Preflight */
@@ -6720,6 +6876,20 @@ export interface components {
             packs_skipped: number;
             /** Repo */
             repo: string;
+        };
+        /** MissingCount */
+        MissingCount: {
+            /** Count */
+            count: number;
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "conflict" | "ci" | "review" | "evidence" | "changes" | "waits" | "draft" | "working" | "unknown";
+            /** Only */
+            only: number;
+            /** What */
+            what: string;
         };
         /** Mission */
         Mission: {
@@ -8686,6 +8856,48 @@ export interface components {
             /** Value */
             value?: number | null;
         };
+        /** ReadyPr */
+        ReadyPr: {
+            /** Additions */
+            additions: number;
+            /** Author */
+            author: string;
+            /**
+             * Ci
+             * @enum {string}
+             */
+            ci: "green" | "red" | "pending" | "none";
+            /** Days */
+            days: number;
+            /** Deletions */
+            deletions: number;
+            /** Draft */
+            draft: boolean;
+            /** Files */
+            files: number;
+            /** Head */
+            head: string;
+            /** Held For */
+            held_for: components["schemas"]["HeldFor"][];
+            /**
+             * How
+             * @enum {string}
+             */
+            how: "label" | "github";
+            /** Number */
+            number: number;
+            /** Repo */
+            repo: string;
+            review: components["schemas"]["ApprovalReview"];
+            /** Steps */
+            steps: string[];
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
+        };
         /** RecentMerge */
         RecentMerge: {
             /** At */
@@ -10031,6 +10243,19 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** SortCounts */
+        SortCounts: {
+            /** Agent */
+            agent: number;
+            /** Moving */
+            moving: number;
+            /** Other */
+            other: number;
+            /** Person */
+            person: number;
+            /** Ready */
+            ready: number;
+        };
         /** Span */
         Span: {
             /** Since */
@@ -10178,6 +10403,8 @@ export interface components {
         StatusSaved: {
             /** Attribution */
             attribution: components["schemas"]["AgentCredit"] | components["schemas"]["NoAgentCredit"];
+            /** Cap Note */
+            cap_note: string;
             /** Draft Pr Url */
             draft_pr_url: string | null;
             /** Id */
@@ -11171,6 +11398,13 @@ export interface components {
             /** Model */
             model: string;
         };
+        /** UnreadRepo */
+        UnreadRepo: {
+            /** Repo */
+            repo: string;
+            /** Why */
+            why: string;
+        };
         /** UnverifiedHeld */
         UnverifiedHeld: {
             /** Reason */
@@ -11418,13 +11652,6 @@ export interface components {
             ids: string[];
             /** Page */
             page: string;
-        };
-        /** WaitingPr */
-        WaitingPr: {
-            /** Url */
-            url: string;
-            /** Why */
-            why: string;
         };
         /** Waste */
         Waste: {
@@ -12063,6 +12290,11 @@ export interface components {
             /** Expect Status */
             expect_status?: string[] | null;
             /**
+             * Fixes Dev
+             * @default false
+             */
+            fixes_dev: boolean;
+            /**
              * Force
              * @default false
              */
@@ -12082,6 +12314,11 @@ export interface components {
              * @enum {string}
              */
             status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
+            /**
+             * Take Past Cap
+             * @default false
+             */
+            take_past_cap: boolean;
             /**
              * Take Reserved
              * @default false
@@ -12271,6 +12508,37 @@ export interface components {
             groups: components["schemas"]["SplitGroup"][];
             /** Packs */
             packs: number;
+        };
+        /** WaitingPr */
+        auditor__api_models__prs__WaitingPr__1: {
+            /** Author */
+            author: string;
+            /**
+             * Ci
+             * @enum {string}
+             */
+            ci: "green" | "red" | "pending" | "none";
+            /** Days */
+            days: number;
+            /** Missing */
+            missing: ("conflict" | "ci" | "review" | "evidence" | "changes" | "waits" | "draft" | "working" | "unknown")[];
+            /** Number */
+            number: number;
+            /** Repo */
+            repo: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
+        };
+        /** WaitingPr */
+        auditor__api_models__prs__WaitingPr__2: {
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
         };
         /** PackRef */
         auditor__api_models__structure__PackRef: {
@@ -14152,6 +14420,26 @@ export interface operations {
             };
         };
     };
+    get_approvals_audit_prs_approvals_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approvals"];
+                };
+            };
+        };
+    };
     get_pr_audit_trial_audit_prs_audit_json_get: {
         parameters: {
             query?: never;
@@ -15763,6 +16051,40 @@ export interface operations {
             };
         };
     };
+    get_work_clear_first_audit_work_clear_first_get: {
+        parameters: {
+            query: {
+                repo: string;
+                format?: "json" | "text";
+            };
+            header?: {
+                "x-api-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClearFirst"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_work_clear_packs_audit_work_clear_packs_get: {
         parameters: {
             query?: {
@@ -15810,8 +16132,12 @@ export interface operations {
                 format?: "json" | "text";
                 /** @description the pack loop's variant: its last step stops at the open PR */
                 loop?: boolean;
+                /** @description a person picked these packs: no open PR comes before them */
+                named?: boolean;
             };
-            header?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };

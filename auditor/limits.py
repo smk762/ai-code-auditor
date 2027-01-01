@@ -176,6 +176,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "readiness.pack_loop_eligible": (FLAG, False),
     "readiness.doc_refs_interval_days": (DAYS0, 7.0),
     "pre_merge_review.min_added_lines": (COUNT, 400),
+    # a repo's open PRs an agent could finish, at which no new pack below HIGH is taken there (auditor/pr_cap.py)
+    "agent_prs.max_open_per_repo": (COUNT, 15),
     # the pre-merge audit trial (auditor/pr_audit.py)
     "pr_audit.min_added_lines": (COUNT, 100),
     "pr_audit.share_pct": (Kind(False, 0.0, 100.0), 50.0),

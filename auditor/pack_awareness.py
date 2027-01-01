@@ -115,6 +115,8 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
    `{agent_tokens.AGENT_HEADER}: <your listed agent id>`: the API refuses the write when the token is another agent's.
    {agent_tokens.TOKEN_ASK}
    Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
+   A 409 that lists open PRs means too many wait for an agent here: clear one of those first, as it says, then claim
+   again. HIGH and CRITICAL packs are never held back; `"take_past_cap":true` is for a pack a person named to you.
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
    HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{{"pack_id":"<id>","mode":"review"}}`),
    or read `GET {base}/audit/packs/<id>` / `.../brief` and implement it yourself.

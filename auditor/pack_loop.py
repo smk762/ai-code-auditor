@@ -1255,6 +1255,8 @@ class Report:
     # "packs_per_severity", "providers"} (those that may use it)
     room: list[dict[str, Any]] = field(default_factory=list)
     ended: dict[str, str] = field(default_factory=dict)  # a provider, or one model → why it ran no more sessions
+    # repos whose new packs waited for open PRs (auditor/pr_cap.py): repo → {"why", "packs": how many it passed over}
+    held_back: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def spent(self) -> float:
@@ -4430,7 +4432,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
         mirror_dirs: Mapping[str, Path] | None = None,
         max_coassigned: int | None = None,
-        coassign_extra_usd_pct: int | None = None) -> Report:
+        coassign_extra_usd_pct: int | None = None,
+        pr_cap: Callable[[str], Any] | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -4467,6 +4470,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
       when every model of it that still has packs is among those that missed: what they share is then what is failing.
       Counted per provider alone, a good model's decisions would hide a failing one, whose packs have one session each;
     * a session that raises ends its model's night, and the error is raised once the others are done.
+
+    *pr_cap* answers, for a repo, whether its open PRs come before new packs (``pr_cap.for_loop``): one over the cap has
+    its packs below HIGH passed over for the rest of the run (``rep.held_back``), while the CI pass goes on with its PRs.
+    Not asked for packs named by *ids* or *assign*.
 
     *hold* reserves a Claude session's cap (:func:`reserving`; the ledger's unless given).
 
@@ -4774,6 +4781,20 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     return answer
             return no
 
+        def behind_prs(pick: Pick) -> str:
+            """Why *pick* waits for its repo's open PRs, or "". Once over, a repo stays so for the run: the CI pass that
+            clears them comes after the packs."""
+            if pr_cap is None or ids or assign or pick.severity in ("CRITICAL", "HIGH") or pick.raised:
+                return ""
+            if pick.repo not in rep.held_back:
+                gate = pr_cap(pick.repo)
+                if not gate.capped:
+                    return ""
+                logger.info("pack-loop: no new pack in %s: %s", pick.repo, gate.why)
+                rep.held_back[pick.repo] = {"why": gate.why, "packs": 0}
+            rep.held_back[pick.repo]["packs"] += 1
+            return str(rep.held_back[pick.repo]["why"])
+
         def consider(pick: Pick) -> _Flight | _Wait | str:
             """Whether *pick* gets a session now: the flight to start, on its own model or on another when that one is
             down, or _SKIP (passed over), a _Wait (only a running session holds it back) or _STOP (the run stops here)."""
@@ -4783,6 +4804,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             reached.add(pick.id)
             if r is not None and r.deal.get("no_model_left"):  # a skip, not a session: no provider's miss
                 rep.skipped.append({"id": pick.id, "repo": pick.repo, "why": r.why})
+                return _SKIP
+            if pick.id not in handing and (why := behind_prs(pick)):
+                passed_over(pick, r, "open_pr_cap", why)
                 return _SKIP
             got = admit(pick, r)
             if isinstance(got, _No) and got.down and r is not None and may_move(pick, r):
@@ -5368,6 +5392,8 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
             } for o in rep.get("outcomes") or []],
             "ci": [{"url": c.get("url"), "state": c.get("state"), "action": c.get("action"),
                     "cost_usd": c.get("cost_usd") or 0} for c in rep.get("ci") or [] if c.get("action") != "none"],
+            "held_back": [{"repo": repo, "why": str(h.get("why") or ""), "packs": int(h.get("packs") or 0)}
+                          for repo, h in sorted((rep.get("held_back") or {}).items())],
         }
     today = (now or datetime.now(UTC)).date()
     per_day = []
@@ -5432,6 +5458,8 @@ def render(rep: Report, *, show: int = 15, assign: dict[str, str] | None = None)
         lines.append(mirror_sync_line(rep.mirror_sync) + ":")
         lines += mirror_sync_rows(rep.mirror_sync)
     lines += [f"Opened {room_line(r)}" for r in rep.room]
+    lines += [f"No new pack below HIGH in {repo}: {h['why']} ({h['packs']} passed over)"
+              for repo, h in sorted(rep.held_back.items())]
     if rep.outcomes:
         taken = sum(o.taken for o in rep.outcomes)
         if taken:

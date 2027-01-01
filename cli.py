@@ -1741,7 +1741,7 @@ def _work_packs(args, out: str) -> str:
     """One run of the pack loop; what it did, in one line that holds no error text (it is the run's public note)."""
     from dataclasses import asdict
 
-    from auditor import pack_loop
+    from auditor import pack_loop, pr_cap
     from conductor.publish import public_base_url
 
     if getattr(args, "box", None) is not None:
@@ -1830,7 +1830,7 @@ def _work_packs(args, out: str) -> str:
                             parallel=_limits.count("pack_loop.night_sessions") if args.nightly or assign else 1,
                             per_provider=(_limits.count("pack_loop.night_sessions_per_provider") if args.nightly else
                                           _limits.count("pack_loop.night_sessions") if assign else 1),
-                            stopping=stopping)
+                            stopping=stopping, pr_cap=lambda repo: pr_cap.for_loop(out, repo))
     print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json else pack_loop.render(rep, assign=assign))
     if not args.dry_run and (rep.outcomes or rep.ci):  # the API serves these files: show tonight's sessions
         from auditor.usage_store import refresh_quietly

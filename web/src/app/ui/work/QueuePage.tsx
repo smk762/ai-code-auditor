@@ -17,6 +17,7 @@ import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { updatePref, usePref } from "@/lib/prefs";
 import { PackDetail } from "../packs/PackDetail";
+import { ClearFirst } from "./ClearFirst";
 import { BlockedBadge, type Status, STATUSES } from "../packs/parts";
 import { canHandOver, handoffLimit, PackPanel, PackStatus, place, PrLink } from "./packs";
 import { RepoPick } from "./repo";
@@ -115,6 +116,7 @@ export function QueuePage() {
   const perRepo = [...selected.values()].reduce((m, r) => m.set(r, (m.get(r) ?? 0) + 1), new Map<string, number>());
 
   const { state: hand, handOff, close: closeHand } = useHandoff();
+  const [named, setNamed] = useState(false); // these packs go first, whatever open PRs the repo has
   const panel = useListPanel("work", shown && drawn.map((r) => r.id), packUrl);
   const closePanel = () => { panel.close(); if (Object.keys(moved).length) void refresh(); };
   const filter = (patch: Partial<typeof FILTERS>) => {
@@ -126,6 +128,7 @@ export function QueuePage() {
   const pickRepo = (r: string) => {
     closeHand();
     setTicks({ repo: r, ids: new Map() }); // a repo picked starts afresh
+    setNamed(false);
     filter({ repo: r, kind: "", cls: "" });
   };
   const toggle = (group: string) => {
@@ -145,7 +148,7 @@ export function QueuePage() {
     setSaid(null);
     try {
       const out = await send("post", "/audit/packs/{pack_id}/status", { path: { pack_id: p.id } },
-        { status: to, note: "set from the work list", force: false, take_reserved: false, override_reason: "" });
+        { status: to, note: "set from the work list", force: false, take_reserved: false, take_past_cap: false, fixes_dev: false, override_reason: "" });
       setSaid({ ok: true, text: `Moved ${out.id} to ${words(out.status)}` });
       if (!canHandOver(out.status, p.kind)) dropTick(p.id);
       setMoves((n) => n + 1);
@@ -198,10 +201,11 @@ export function QueuePage() {
           <Pick label="Order" value={sort} onChange={(v) => filter({ sort: v })} options={none(Object.keys(SORTS))} names={SORTS} all={null} />
         </div>
 
+        {repo && <ClearFirst key={repo} repo={repo} named={named} onNamed={(on) => { closeHand(); setNamed(on); }} />}
         {shown && (
           <div className="actions" role="group" aria-label="Hand over">
             <button type="button" className="primary" disabled={!handed || hand.busy}
-              onClick={() => void handOff(selected.size ? [...selected.keys()] : nextUp, repo)}>
+              onClick={() => void handOff(selected.size ? [...selected.keys()] : nextUp, repo, named)}>
               {selected.size ? `Hand over ${int(handed)} selected` : `Hand over the next ${int(handed)}`}
             </button>
             <InfoTip term="work_handoff" label="About handing over" />
