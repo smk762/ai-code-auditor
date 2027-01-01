@@ -71,6 +71,14 @@ def test_two_boxes_for_the_same_pack_in_one_second_get_distinct_dirs(tmp_path, c
     assert "20260102t030405" in first.name and "20260102t030405" in second.name
 
 
+def test_a_box_whose_clone_fails_is_removed(tmp_path, checkout):
+    """pack-ai-code-auditor-79878c2572: a start branch that isn't on origin left a half-made box behind each time."""
+    cfg = agent_box.BoxConfig(root=str(tmp_path / "boxes"))
+    with pytest.raises(Exception, match="no-such-branch"):
+        agent_box.prepare(checkout, "pack-r-abc", "o/r", "b", cfg, identity=("n", "e"), start="no-such-branch")
+    assert list((tmp_path / "boxes").iterdir()) == []
+
+
 def test_a_slug_that_isnt_owner_name_is_refused(tmp_path, checkout):
     cfg = agent_box.BoxConfig(root=str(tmp_path / "boxes"))
     with pytest.raises(agent_box.BoxRefused):
@@ -116,6 +124,9 @@ def test_the_session_files_put_the_agent_token_in_the_mcp_header(tmp_path):
 def test_the_agent_app_can_push_and_open_prs_but_never_administer_or_touch_workflows():
     assert agent_box.PERMISSIONS["contents"] == "write" and agent_box.PERMISSIONS["pull_requests"] == "write"
     assert not set(agent_box.FORBIDDEN_PERMISSIONS) & set(agent_box.PERMISSIONS)
+    # the negative half, stated: the forbidden list names administration and workflows, and neither is granted
+    assert {"administration", "workflows"} <= set(agent_box.FORBIDDEN_PERMISSIONS)
+    assert "administration" not in agent_box.PERMISSIONS and "workflows" not in agent_box.PERMISSIONS
 
 
 def test_the_agent_app_must_be_set_and_must_not_be_the_merge_app(monkeypatch):
@@ -780,7 +791,8 @@ def test_the_boxed_docker_client_keeps_the_hosts_docker_config(tmp_path, monkeyp
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-x")
     monkeypatch.setenv(agent_box.BASE_URL_VAR, "https://h.dev")
     monkeypatch.setattr(agent_box, "push_token", lambda _slug: "ghs_x")
-    _argv, env = pack_loop.box_command(box, "sh", ["-p", "x"], token="aat_x", billing="api")
+    _argv, env = agent_box.session_command(box, "sh", ["-p", "x"], token="aat_x", billing="api", settings="s.json",
+                                           host_env={}, cache_ttl="1h")
     assert env["HOME"] == agent_box.BOX_HOME  # the box's, passed on by name
     assert env["DOCKER_CONFIG"] == str(Path.home() / ".docker")  # the client still finds the host's context
 
@@ -959,7 +971,7 @@ def test_a_box_session_that_fails_before_it_starts_is_refused(tmp_path, monkeypa
     def no(*_a, **_k):
         raise OSError("disk full")
 
-    monkeypatch.setattr(pack_loop, "box_command", no)
+    monkeypatch.setattr(agent_box, "session_command", no)
     res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, box=box)
     assert res["box_refused"] and res["box_fault"] and res["is_error"] and "disk full" in res["result"]
     monkeypatch.setattr(pack_loop, "session_settings", no)

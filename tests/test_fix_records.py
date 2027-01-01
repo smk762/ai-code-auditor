@@ -230,6 +230,11 @@ def test_a_judged_pr_is_kept_without_its_mirror_and_takes_todays_credit(repo: Re
     assert [r["outcome"] for r in rep["prs"]] == ["clean"] and rep["prs"][0]["credited"] == FIXER
 
 
+def test_a_non_string_agent_is_credited_to_itself_when_it_is_the_one_credited() -> None:
+    row = {"agent": 12345, "outcome": "corrected", "credited": "12345"}
+    assert fix_records.summary([row])["12345"]["corrected_credited_to"] == {"by_self": 1}
+
+
 def test_a_rate_needs_enough_prs_and_the_text_says_who_it_counts_against() -> None:
     row = {"agent": FIXER, "outcome": "corrected", "credited": "unknown"}
     few = fix_records.summary([row])

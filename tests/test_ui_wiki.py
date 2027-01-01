@@ -102,6 +102,10 @@ def test_the_rendered_page_the_app_reads(wiki: Path, monkeypatch) -> None:
     assert client.get("/audit/wiki/svc/findings/view.json").json()["from_data"] is True
     for path in ("svc/evil", "svc/nope", "nope/overview", "..%2Fsvc/overview"):
         assert client.get(f"/audit/wiki/{path}/view.json").status_code == 404, path
+    # the encoded slash above never reaches the handler (routing refuses it); a ".." repo does, and the page lookup
+    # refuses it by name
+    refused = client.get("/audit/wiki/%2E%2E/overview/view.json")
+    assert refused.status_code == 404 and refused.json()["detail"] == "No wiki page 'overview' for '..'."
 
 
 def test_the_refresh_status_is_only_about_this_repo(wiki: Path, monkeypatch) -> None:
@@ -135,6 +139,15 @@ def test_a_regenerate_that_left_pages_stale_says_why() -> None:
                deferred=[{"repo": "svc", "pages": ["integration"]}, {"repo": "other", "pages": ["x"]}],
                skipped={"svc/public": "not needed"}) == [
         "failed: interfaces", "left for a later run, over the wiki budget: integration", "stopped early: wiki budget spent"]
+
+
+def test_the_internal_pages_skip_reason_wins_over_the_public_one() -> None:
+    """Both skipped: the public reason ("not needed") must not hide the internal one that says why nothing was written."""
+    got = ui_wiki.last_regenerate({"repos": ["svc"], "finished_at": "2026-11-14T05:00:00+00:00",
+                                   "skipped": {"svc": "not needed", "svc/internal": "built 2d ago (every 7d at most)"}},
+                                  "svc")
+    assert got is not None
+    assert got["not_rebuilt"] == ["built 2d ago (every 7d at most)"]
 
 
 def test_search_links_stay_on_this_site(monkeypatch) -> None:

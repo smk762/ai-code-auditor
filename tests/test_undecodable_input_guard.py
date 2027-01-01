@@ -144,10 +144,6 @@ def _own(scope: ast.AST) -> Iterator[ast.AST]:
             yield from _own(child)
 
 
-def _strict_in(node: ast.AST) -> list[ast.Call]:
-    return [c for c in ast.walk(node) if isinstance(c, ast.Call) and strict_decode(c)]
-
-
 def _binding(n: ast.AST) -> tuple[str, ast.expr] | None:
     """``(name, value)`` when *n* assigns a value to one plain name, annotated or not."""
     if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
@@ -186,32 +182,128 @@ def _swallows_json_error(handler: ast.ExceptHandler) -> bool:
     return catches and not _reraises(handler)
 
 
-def _parses_lines_in_a_try(loop: ast.For | ast.AsyncFor) -> bool:
-    """The loop means to lose one bad JSON line: ``json.loads`` in a ``try`` that swallows the decode error."""
-    tries = [t for stmt in loop.body for t in ast.walk(stmt) if isinstance(t, ast.Try)]
+def _parses_lines_in_a_try(stmts: list[ast.stmt]) -> bool:
+    """The block means to lose one bad JSON line: ``json.loads`` in a ``try`` that swallows the decode error."""
+    tries = [t for stmt in stmts for t in _own(stmt) if isinstance(t, ast.Try)] + [
+        stmt for stmt in stmts if isinstance(stmt, ast.Try)
+    ]
     return any(any(_swallows_json_error(h) for h in t.handlers)
                and any(_json_loads(c) for stmt in t.body for c in ast.walk(stmt))
                for t in tries)
 
 
-def _whole_file_jsonl(scope: ast.AST) -> list[ast.Call]:
-    """UDI002 in one scope: the decodes a tolerant per-line loop iterates, directly or through a name."""
+def _whole_doc_parse(node: ast.AST) -> bool:
+    """A call that parses a whole document at once (not line-by-line JSONL), so its output is already structured."""
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    return (isinstance(node.func.value, ast.Name)
+            and ((node.func.value.id == "json" and node.func.attr in ("loads", "load"))
+                 or (node.func.value.id in ("yaml", "yamlio", "tomllib") and node.func.attr in ("safe_load", "loads", "load"))))
+
+
+def _line_strict_in(node: ast.AST) -> list[ast.Call]:
+    """Strict decodes in *node* that yield unparsed text/lines (stopping at whole-document parsers like ``json.loads``)."""
+    out: list[ast.Call] = []
+
+    def _visit(cur: ast.AST) -> None:
+        if _whole_doc_parse(cur):
+            return
+        if isinstance(cur, ast.Call) and strict_decode(cur):
+            out.append(cur)
+        for child in ast.iter_child_nodes(cur):
+            if not isinstance(child, _SCOPES):
+                _visit(child)
+
+    _visit(node)
+    return out
+
+
+def _line_names_in(node: ast.AST) -> list[str]:
+    """Referenced ``ast.Name`` ids in *node* outside whole-document parsers."""
+    out: list[str] = []
+
+    def _visit(cur: ast.AST) -> None:
+        if _whole_doc_parse(cur):
+            return
+        if isinstance(cur, ast.Name):
+            out.append(cur.id)
+        for child in ast.iter_child_nodes(cur):
+            if not isinstance(child, _SCOPES):
+                _visit(child)
+
+    _visit(node)
+    return out
+
+
+def _target_names(target: ast.AST) -> set[str]:
+    return {n.id for n in ast.walk(target) if isinstance(n, ast.Name)}
+
+
+def _calls_helper(nodes: list[ast.AST], helpers: set[str], targets: set[str]) -> bool:
+    if not helpers or not targets:
+        return False
+    for root in nodes:
+        for n in [root, *_own(root)]:
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in helpers
+                    and any(isinstance(x, ast.Name) and x.id in targets
+                            for a in (*n.args, *(k.value for k in n.keywords))
+                            for x in ast.walk(a))):
+                return True
+    return False
+
+
+def _map_over_tolerant_helper(expr: ast.expr, helpers: set[str]) -> ast.expr | None:
+    """When *expr* is ``map(helper, iterable)`` with *helper* in *helpers*, return ``iterable``."""
+    if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "map"
+            and len(expr.args) == 2 and isinstance(expr.args[0], ast.Name) and expr.args[0].id in helpers):
+        return expr.args[1]
+    return None
+
+
+def _whole_file_jsonl(scope: ast.AST, outer_helpers: set[str] | None = None) -> list[ast.Call]:
+    """UDI002 in one scope: the decodes a tolerant per-line loop/comprehension/map iterates, directly or via a name."""
     named: dict[str, list[ast.Call]] = {}
     nodes = list(_own(scope))
+    helpers = set(outer_helpers or ())
+    for n in nodes:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and _parses_lines_in_a_try(n.body):
+            helpers.add(n.name)
     for n in nodes:
         if (bound := _binding(n)) is not None:
             name, value = bound
-            via = [c for x in ast.walk(value) if isinstance(x, ast.Name) for c in named.get(x.id, [])]
-            named[name] = _strict_in(value) + via  # text = read_text(); lines = text.splitlines(); the last binding wins
+            via = [c for x in _line_names_in(value) for c in named.get(x, [])]
+            named[name] = _line_strict_in(value) + via  # text = read_text(); lines = text.splitlines(); last binding wins
         elif isinstance(n, (ast.With, ast.AsyncWith)):
             for item in n.items:
                 if isinstance(item.optional_vars, ast.Name):
-                    named[item.optional_vars.id] = _strict_in(item.context_expr)
+                    named[item.optional_vars.id] = _line_strict_in(item.context_expr)
+
+    def _from_iter(it: ast.expr) -> list[ast.Call]:
+        return _line_strict_in(it) + [c for x in _line_names_in(it) for c in named.get(x, [])]
+
     out: list[ast.Call] = []
+    seen_maps: set[int] = set()
     for n in nodes:
-        if isinstance(n, (ast.For, ast.AsyncFor)) and _parses_lines_in_a_try(n):
-            out += _strict_in(n.iter)
-            out += [c for x in ast.walk(n.iter) if isinstance(x, ast.Name) for c in named.get(x.id, [])]
+        if isinstance(n, (ast.For, ast.AsyncFor)):
+            mapped = _map_over_tolerant_helper(n.iter, helpers)
+            if mapped is not None:
+                seen_maps.add(id(n.iter))
+                out += _from_iter(mapped)
+            elif _parses_lines_in_a_try(n.body) or _calls_helper(list(n.body), helpers, _target_names(n.target)):
+                out += _from_iter(n.iter)
+        elif isinstance(n, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            body_exprs = [n.key, n.value] if isinstance(n, ast.DictComp) else [n.elt]
+            for gen in n.generators:
+                mapped = _map_over_tolerant_helper(gen.iter, helpers)
+                if mapped is not None:
+                    seen_maps.add(id(gen.iter))
+                    out += _from_iter(mapped)
+                elif _calls_helper([*body_exprs, *gen.ifs], helpers, _target_names(gen.target)):
+                    out += _from_iter(gen.iter)
+        elif isinstance(n, ast.Call) and id(n) not in seen_maps:
+            mapped = _map_over_tolerant_helper(n, helpers)
+            if mapped is not None:
+                out += _from_iter(mapped)
     return out
 
 
@@ -236,8 +328,65 @@ def _git_subcommand(args: list[ast.expr]) -> str | None:
     return None
 
 
+def _is_content_subprocess(c: ast.AST, params: set[str], lists: dict[str, list[ast.List]]) -> bool:
+    if not (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr in _SUBPROCESS):
+        return False
+    cmd = c.args[0] if c.args else _kw(c, "args")
+    if cmd is None:
+        return False
+    return (isinstance(cmd, ast.Name) and cmd.id in params) or any(_prints_content(e) for e in _commands(cmd, lists))
+
+
+def _raw_content_subprocess(c: ast.AST, params: set[str], lists: dict[str, list[ast.List]]) -> bool:
+    """A binary content subprocess call (returns raw bytes, not decoded text)."""
+    return (isinstance(c, ast.Call) and _is_content_subprocess(c, params, lists)
+            and not strict_decode(c) and _kw(c, "errors") is None)
+
+
+def _is_raw_proc_bytes(expr: ast.AST, raw_procs: set[str], raw_bytes: set[str],
+                       params: set[str], lists: dict[str, list[ast.List]]) -> bool:
+    if isinstance(expr, ast.Name):
+        return expr.id in raw_bytes
+    if isinstance(expr, ast.Call):
+        if isinstance(expr.func, ast.Attribute) and expr.func.attr == "check_output":
+            return _raw_content_subprocess(expr, params, lists)
+        if isinstance(expr.func, ast.Attribute) and expr.func.attr == "communicate":
+            base = expr.func.value
+            return (isinstance(base, ast.Name) and base.id in raw_procs) or _raw_content_subprocess(base, params, lists)
+        return False
+    if isinstance(expr, ast.Attribute) and expr.attr in ("stdout", "stderr"):
+        base = expr.value
+        return (isinstance(base, ast.Name) and base.id in raw_procs) or _raw_content_subprocess(base, params, lists)
+    if isinstance(expr, ast.Subscript) and isinstance(expr.value, ast.Call):
+        return _is_raw_proc_bytes(expr.value, raw_procs, raw_bytes, params, lists)
+    return False
+
+
+def _covered_decodes(scope: ast.AST) -> set[int]:
+    """``id(call)`` for decodes inside a ``try`` in *scope* whose handler catches ``UnicodeDecodeError``."""
+    covered_ids: set[int] = set()
+
+    def _visit(node: ast.AST, is_cov: bool) -> None:
+        if isinstance(node, ast.Try) or type(node).__name__ == "TryStar":
+            here = is_cov or any(_covers(h) for h in node.handlers)
+            for stmt in node.body:
+                _visit(stmt, here)
+            for part in (*node.handlers, *node.orelse, *node.finalbody):
+                _visit(part, is_cov)
+            return
+        if isinstance(node, _SCOPES) and node is not scope:
+            return
+        if is_cov and isinstance(node, ast.Call):
+            covered_ids.add(id(node))
+        for child in ast.iter_child_nodes(node):
+            _visit(child, is_cov)
+
+    _visit(scope, False)
+    return covered_ids
+
+
 def _strict_process_output(scope: ast.AST) -> list[ast.Call]:
-    """UDI003 in one scope."""
+    """UDI003 in one scope: strict text-mode git/param subprocess calls, or raw bytes from one strictly decoded."""
     params: set[str] = set()
     if isinstance(scope, _FUNCTIONS):
         params = {a.arg for a in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs)}
@@ -248,15 +397,39 @@ def _strict_process_output(scope: ast.AST) -> list[ast.Call]:
     for n in nodes:
         if (bound := _binding(n)) is not None and isinstance(bound[1], ast.List):
             lists.setdefault(bound[0], []).append(bound[1])
+    raw_procs: set[str] = set()
+    raw_bytes: set[str] = set()
+    for n in nodes:
+        if (bound := _binding(n)) is not None:
+            name, value = bound
+            if _raw_content_subprocess(value, params, lists) and isinstance(value, ast.Call) \
+                    and isinstance(value.func, ast.Attribute) and value.func.attr in ("run", "Popen"):
+                raw_procs.add(name)
+                raw_bytes.discard(name)
+            elif _is_raw_proc_bytes(value, raw_procs, raw_bytes, params, lists):
+                raw_bytes.add(name)
+                raw_procs.discard(name)
+            else:
+                raw_procs.discard(name)
+                raw_bytes.discard(name)
+        elif isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Tuple):
+            is_tainted = _is_raw_proc_bytes(n.value, raw_procs, raw_bytes, params, lists)
+            for elt in n.targets[0].elts:
+                if isinstance(elt, ast.Name):
+                    raw_procs.discard(elt.id)
+                    if is_tainted:
+                        raw_bytes.add(elt.id)
+                    else:
+                        raw_bytes.discard(elt.id)
+    covered = _covered_decodes(scope)
     out = []
     for c in nodes:
-        if not (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr in _SUBPROCESS
-                and strict_decode(c)):
+        if not isinstance(c, ast.Call) or not strict_decode(c):
             continue
-        cmd = c.args[0] if c.args else _kw(c, "args")
-        if cmd is None:
-            continue
-        if (isinstance(cmd, ast.Name) and cmd.id in params) or any(_prints_content(e) for e in _commands(cmd, lists)):
+        if _is_content_subprocess(c, params, lists):
+            out.append(c)
+        elif (id(c) not in covered and isinstance(c.func, ast.Attribute) and c.func.attr == "decode"
+              and _is_raw_proc_bytes(c.func.value, raw_procs, raw_bytes, params, lists)):
             out.append(c)
     return out
 
@@ -311,8 +484,13 @@ def hits(path: Path, *, product: bool = True) -> list[tuple[int, str, str]]:
     _walk(tree, False, False, escaping)
     found = [(CODE, c) for c in escaping]
     if product:
+        module_helpers = {
+            n.name
+            for n in _own(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and _parses_lines_in_a_try(n.body)
+        }
         scopes = [tree, *(n for n in ast.walk(tree) if isinstance(n, _SCOPES))]
-        found += [("UDI002", c) for s in scopes for c in _whole_file_jsonl(s)]
+        found += [("UDI002", c) for s in scopes for c in _whole_file_jsonl(s, module_helpers)]
         found += [("UDI003", c) for s in scopes for c in _strict_process_output(s)]
         found += [("UDI004", c) for c in ast.walk(tree) if isinstance(c, ast.Call) and _locale_decode(c)]
     first: dict[int, tuple[str, ast.Call]] = {}
@@ -331,7 +509,7 @@ def test_fires_on_the_unguarded_fixture() -> None:
     path = FIXTURES / "unguarded.py"
     got = [(line, code) for line, code, _ in hits(path)]
     assert got == _expected(path), got
-    assert Counter(code for _, code in got) == {"UDI001": 8, "UDI002": 5, "UDI003": 9, "UDI004": 3}
+    assert Counter(code for _, code in got) == {"UDI001": 8, "UDI002": 6, "UDI003": 10, "UDI004": 3}
 
 
 def test_silent_on_the_guarded_fixture() -> None:

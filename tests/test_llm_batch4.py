@@ -127,3 +127,16 @@ def test_a_single_fallback_written_without_a_list_is_one_model(tmp_path: Path) -
     gen.write_text("fallbacks:\n  model: ollama/local\n", encoding="utf-8")
     with pytest.raises(ValueError, match="fallbacks must be a list of model ids, not dict"):
         cl.load_conductor_models(gen)
+
+
+def test_a_call_that_cannot_be_recorded_stops_the_next(ledger: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    def record(*_: object, **__: object) -> float:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(type(get_ledger()), "record", record)
+    calls = _litellm(monkeypatch, [], fail=set())
+    ask = [{"role": "user", "content": "hi"}]
+    assert cl.completion(ask, model="openai/gpt-x") == "openai/gpt-x"
+    with pytest.raises(BudgetExceeded, match="couldn't record"):
+        cl.completion(ask, model="openai/gpt-x")
+    assert calls == ["openai/gpt-x"]

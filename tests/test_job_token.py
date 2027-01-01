@@ -238,8 +238,11 @@ def test_the_hosts_jobs_never_read_the_shared_token_themselves() -> None:
                 "auditor/awaiting_evidence.py", "auditor/merge_poll.py"):
         assert not _SHARED_READ.search((ROOT / rel).read_text(encoding="utf-8")), rel
     text = (ROOT / "cli.py").read_text(encoding="utf-8")
-    apis = re.findall(r"pack_loop\.Api\(([^)]*\))", text)
-    assert apis and all("job_token()" in a for a in apis), apis
+    # every call parsed, so a nested call before the token argument can't cut the match short
+    apis = [node for node in ast.walk(ast.parse(text))
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "pack_loop.Api"]
+    assert apis and all(any(ast.unparse(a).endswith("job_token()") for a in node.args) for node in apis), \
+        [ast.unparse(node) for node in apis]
     poll = _merge_poll_block(text)
     assert "_post_merge_refresh(" in poll, "merge-poll block should call _post_merge_refresh"
     assert "job=True" in poll, "merge-poll block should pass the job token"

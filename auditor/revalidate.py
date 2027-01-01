@@ -147,7 +147,12 @@ def prs_for(c: Candidate, named: dict[str, list[dict[str, Any]]], prs: list[dict
     any that don't change the pack's file."""
     out = [("named", pr) for pr in named.get(c.pack_id, [])]
     seen = {k for _, pr in out if (k := _pr_key(pr)) is not None}
-    since = _ts(c.since)
+    if c.since:
+        since = _ts(c.since)
+        if since is None:
+            return out
+    else:
+        since = None
     for pr in sorted(prs, key=lambda p: p.get("merged_at") or ""):
         key = _pr_key(pr)
         if not (pr.get("repo") == c.repo and pr.get("merge_sha") and (key is None or key not in seen)):
@@ -186,9 +191,13 @@ def _has(git_dir: Path, sha: str) -> bool:
     return _git(git_dir, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
 
 
-def _files(git_dir: Path, *args: str) -> list[str]:
-    r = _git(git_dir, *args)
-    return [x for x in r.stdout.splitlines() if x] if r.returncode == 0 else []
+def _files(git_dir: Path, command: str, *args: str) -> list[str]:
+    """The files a ``diff`` *command* names, spelled as on disk (``-z``: git quotes any name that isn't plain ASCII).
+    Raises when git fails: read as "no files", it would say the PR changed nothing."""
+    r = _git(git_dir, command, "-z", "--name-only", *args)
+    if r.returncode:
+        raise RuntimeError(f"git {command} failed: {r.stderr.strip()[-200:]}")
+    return [x for x in r.stdout.split("\0") if x]
 
 
 def _patch_id(git_dir: Path, sha: str) -> str | None:
@@ -297,7 +306,8 @@ def _merge_base_of_pr(git_dir: Path, merge: str, pr: dict[str, Any]) -> tuple[st
 def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, list[str]]:
     """``(base_sha, patch, files)`` for *pr*'s fix to *path*: the PR's change, from the commit it
     merged onto, to the files of every PR commit that touched *path* (else *path* and the PR's
-    test files). ``("", "", [])`` when the PR's merge isn't in the cache or doesn't touch *path*."""
+    test files). ``("", "", [])`` when the PR's merge isn't in the cache or doesn't touch *path*. Raises when git
+    can't list what changed."""
     merge = str(pr.get("merge_sha") or "")
     if not merge or not _has(git_dir, merge):
         return "", "", []
@@ -306,7 +316,7 @@ def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, l
         return "", "", []
     # --no-renames: a rename is its old path deleted and its new one added, or the patch would add
     # the new file and leave the old one in place (diff-tree below never pairs renames either)
-    changed = set(_files(git_dir, "diff", "--no-renames", "--name-only", base, merge))
+    changed = set(_files(git_dir, "diff", "--no-renames", base, merge))
     if path not in changed:
         return "", "", []
     files: set[str] = set()
@@ -314,7 +324,7 @@ def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, l
     for sha in rebased or pr.get("commit_shas") or []:
         if not _has(git_dir, sha):
             continue
-        touched = _files(git_dir, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha)
+        touched = _files(git_dir, "diff-tree", "--no-commit-id", "-r", "--root", sha)
         if path in touched:
             files.update(touched)
     if not files:
