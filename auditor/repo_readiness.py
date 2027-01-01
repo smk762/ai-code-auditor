@@ -760,7 +760,8 @@ _COV_VALUE_RE = re.compile(r"(?:\.\w+)*(?:=|\s+)['\"]?(\d+(?:\.\d+)?)['\"]?(?!\S
 _FAIL_UNDER_RE = re.compile(r"^\s*fail_under\s*=\s*['\"]?(\d+(?:\.\d+)?)", re.MULTILINE)
 _ADDOPTS_COV_RE = re.compile(r"--cov-fail-under[= ]\s*['\"]?(\d+)")
 _JS_THRESHOLD_RE = re.compile(r"\b(coverageThreshold|thresholds|check-coverage|checkCoverage)\b")
-_JS_COLLECT_RE = re.compile(r"\b(collectCoverage\s*[:=]\s*true|\"collectCoverage\"\s*:\s*true|enabled\s*:\s*true)")
+_JS_COLLECT_RE = re.compile(r"\b(collectCoverage\s*[:=]\s*true|\"collectCoverage\"\s*:\s*true"
+                            r"|coverage\s*:\s*\{(?:[^{}]|\{[^{}]*\})*?\benabled\s*:\s*true)")
 _JS_COV_CONFIGS = re.compile(r"(^|/)(jest|vitest|vite)\.config\.[cm]?[jt]s$|(^|/)\.(nycrc|c8rc)(\.json|\.ya?ml)?$")
 
 

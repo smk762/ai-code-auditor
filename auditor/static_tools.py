@@ -85,7 +85,7 @@ def _line(value: object) -> int:
     can't throw away the rest of the run's findings."""
     try:
         return int(value or 0)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # Infinity, which json.loads accepts
         return 0
 
 

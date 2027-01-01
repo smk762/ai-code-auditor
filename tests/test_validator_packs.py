@@ -821,3 +821,8 @@ def test_env_gap_cause_ignores_changed_paths_outside_the_tree(tmp_path: Path, mo
     assert not any("the env lacks" in reason for reason in empty.lint_only_why), empty.lint_only_why
     assert any("failed at import" in reason for reason in empty.lint_only_why), empty.lint_only_why
     assert probed == []
+
+
+def test_a_path_that_looks_like_an_option_stays_a_path(tmp_path: Path) -> None:
+    _, cmds = suggest_test_commands(_py_repo(tmp_path), "--basetemp=x.py")
+    assert shlex.split(cmds[0])[:2] == ["pytest", "./--basetemp=x.py"]

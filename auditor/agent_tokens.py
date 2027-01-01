@@ -603,7 +603,8 @@ def rotate(sha_prefix: str, *, grace_hours: float | None = None, now: datetime |
         days = None
         created, expires = _when(old.get("created")), _when(old.get("expires"))
         if expires:
-            days = max(1.0, round((expires - created).total_seconds() / 86400, 3)) if created else 30.0
+            ran_for = (expires - created).total_seconds() / 86400 if created else 0.0
+            days = ran_for if ran_for > 0 else 30.0
         token, row = _new_row(str(old.get("agent") or ""), str(old.get("scope") or ""), expires_days=days,
                               label=label_of(old), note=str(old.get("note") or ""), now=now)
         row["rotated_from"] = str(old.get("sha256", ""))[:SHA_SHOWN]
@@ -736,8 +737,12 @@ def session_token(agent: str, *, now: datetime | None = None) -> str:
                 note=SESSION_NOTE)
     store[aid] = token
     p = session_store_path()
-    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    atomic_write_text(p, yaml.safe_dump({"sessions": store}, sort_keys=True), mode=0o600)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write_text(p, yaml.safe_dump({"sessions": store}, sort_keys=True), mode=0o600)
+    except OSError:  # not stored, so nobody would use it or know to revoke it
+        revoke(sha_prefix=digest(token), now=now, by="pack-loop")
+        raise
     return token
 
 
