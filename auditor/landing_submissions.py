@@ -28,7 +28,7 @@ import hashlib
 import json
 import re
 import subprocess
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -361,6 +361,83 @@ def _pack_evidence_summary(out: Path, packs: Sequence[str]) -> list[dict[str, An
     return rows
 
 
+def _pack_reopened_since(out: Path, pids: Iterable[str], landed_at: str) -> bool:
+    """True only when an overlapping pack recorded a non-``resolved`` lifecycle event strictly after *landed_at*."""
+    from auditor.agent_pack import load_pack
+
+    if not landed_at:
+        return False
+    try:
+        cut = landing_entries.when(landed_at)
+    except ValueError:
+        return False
+    for pid in pids:
+        try:
+            pk = load_pack(out, pid) or {}
+        except (OSError, ValueError):
+            continue
+        for h in (pk.get("status_history") or []) if isinstance(pk, dict) else ():
+            if not isinstance(h, dict) or str(h.get("status") or "") == "resolved":
+                continue
+            try:
+                if h.get("at") and landing_entries.when(h["at"]) > cut:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
+def _local_dev_tips(out: Path, repos: Iterable[str]) -> dict[str, str]:
+    """Known per-repo ``dev`` SHAs from local state (``merge_poll``, ``landing_queue.json``, or local git mirrors)."""
+    from auditor.merge_poll import load_state, merge_poll_state_path
+
+    wanted = {r for r in repos if r}
+    if not wanted:
+        return {}
+    tips: dict[str, str] = {}
+    try:
+        poll_repos = load_state(merge_poll_state_path(out)).get("repos") or {}
+    except (OSError, ValueError):
+        poll_repos = {}
+    if isinstance(poll_repos, Mapping):
+        for r in wanted:
+            info = poll_repos.get(r)
+            sha = str(info.get("sha") or "").strip().lower() if isinstance(info, Mapping) else ""
+            if _SHA_RE.fullmatch(sha):
+                tips[r] = sha
+    if len(tips) < len(wanted):
+        try:
+            q_state = json.loads((out / "landing_queue.json").read_bytes())
+        except (OSError, ValueError):
+            q_state = {}
+        if isinstance(q_state, Mapping):
+            for r in wanted - tips.keys():
+                st = q_state.get(r)
+                batch = st.get("batch") if isinstance(st, Mapping) else None
+                base = str(batch.get("base") or "").strip().lower() if isinstance(batch, Mapping) else ""
+                if _SHA_RE.fullmatch(base):
+                    tips[r] = base
+    if len(tips) < len(wanted):
+        mirrors = repo_paths.mirror_paths()
+        for r in wanted - tips.keys():
+            mirror = mirrors.get(r)
+            if mirror is None or not mirror.is_dir():
+                continue
+            for ref in ("origin/dev", "dev", "HEAD"):
+                res = subprocess.run(
+                    ["git", "-C", str(mirror), "rev-parse", "--verify", ref],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    sha = res.stdout.decode("utf-8", errors="replace").strip().lower()
+                    if _SHA_RE.fullmatch(sha):
+                        tips[r] = sha
+                        break
+    return tips
+
+
 def _mirror_codeowners(repo: str) -> str:
     """Read ``.github/CODEOWNERS`` (or ``CODEOWNERS`` / ``docs/CODEOWNERS``) from *repo*'s local mirror on ``dev``."""
     mirror = repo_paths.mirror_paths().get(repo)
@@ -557,7 +634,28 @@ def submit(
                     "submission": decorate_submission(old, subs),
                 }
             if old.get("state") == "landed":
-                continue
+                landed_at = str((old.get("stages") or {}).get("landed") or "")
+                reopened = False
+                if landed_at and decision.validated_at:
+                    try:
+                        reopened = (
+                            landing_entries.when(decision.validated_at) > landing_entries.when(landed_at)
+                            and _pack_reopened_since(out, set(old.get("packs") or []) & pack_set_lookup, landed_at)
+                        )
+                    except ValueError:
+                        reopened = False
+                if reopened:
+                    continue
+                return {
+                    "accepted": False,
+                    "route": "pr",
+                    "codes": ["already_landed"],
+                    "reasons": [
+                        f"submission {old_id} already landed for overlapping packs at {old.get('commit_sha') or landed_at}"
+                    ],
+                    "decision": decision.as_dict(),
+                    "submission": decorate_submission(old, subs),
+                }
             if old.get("held") or old.get("state") == "held":
                 hold_why = str(old.get("hold_reason") or "held by a person")
                 return {
@@ -574,6 +672,16 @@ def submit(
                     "route": "pr",
                     "codes": ["submission_testing"],
                     "reasons": [f"submission {old_id} covering these packs is currently in an active landing batch"],
+                    "decision": decision.as_dict(),
+                }
+            if old.get("state") == "queued" and old.get("agent") != agent and old_id != sub_id:
+                return {
+                    "accepted": False,
+                    "route": "pr",
+                    "codes": ["submission_queued"],
+                    "reasons": [
+                        f"submission {old_id} by {old.get('agent')} is already queued for overlapping packs"
+                    ],
                     "decision": decision.as_dict(),
                 }
         existing = subs.get(sub_id)
@@ -726,7 +834,11 @@ def get_submission(
     out = landing_entries.out_dir(output_dir)
     subs = _store_raw(out)["submissions"]
     rec = subs.get(submission_id)
-    return decorate_submission(rec, subs, dev_tip=dev_tip) if rec is not None else None
+    if rec is None:
+        return None
+    repo_name = str(rec.get("repo") or "")
+    eff_tip = dev_tip or _local_dev_tips(out, [repo_name]).get(repo_name, "")
+    return decorate_submission(rec, subs, dev_tip=eff_tip)
 
 
 def list_submissions(
@@ -737,7 +849,8 @@ def list_submissions(
 ) -> dict[str, Any]:
     out = landing_entries.out_dir(output_dir)
     subs = _store_raw(out)["submissions"]
-    tips = dev_tips or {}
+    relevant_repos = {str(rec.get("repo") or "") for rec in subs.values() if not repo or rec.get("repo") == repo}
+    tips = {**_local_dev_tips(out, relevant_repos), **(dev_tips or {})}
     rows = [
         decorate_submission(rec, subs, dev_tip=tips.get(str(rec.get("repo") or ""), ""))
         for rec in subs.values()

@@ -647,6 +647,41 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     stale_json = client.get(f"/audit/landing/submissions/{sid3}?dev_tip={'b' * 40}").json()
     assert stale_json["stale"] is True and "older dev commit" in stale_json["stale_reason"]
 
+    # Another agent cannot queue a second concurrent submission for pack-demo-s3 while sid3 is queued
+    (tmp_path / autonomy.STATE_NAME).write_text(
+        json.dumps(
+            {
+                "units": {
+                    **{autonomy.unit_key(AGENT, t): {"rank": "merge", "earned": "merge", "reason": "test"}
+                       for t in ("LOW", "MEDIUM", "HIGH")},
+                    **{autonomy.unit_key(OTHER_AGENT, t): {"rank": "merge", "earned": "merge", "reason": "test"}
+                       for t in ("LOW", "MEDIUM", "HIGH")},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    patch3_alt = _make_patch("pkg/c.py", added_count=4)
+    assert merge_trust.record(tmp_path, repo="demo", patch=patch3_alt, agent=OTHER_AGENT, base_sha=BASE_SHA,
+                              packs=[{"id": "pack-demo-s3", "class": "silent_failure"}])
+    dup_queued = client.post(
+        "/audit/landing/submit",
+        headers={"X-API-Token": other_tok, "X-Audit-Agent": OTHER_AGENT},
+        json={"repo": "demo", "patch": patch3_alt, "base_sha": BASE_SHA, "title": "fix: pkg/c.py (pack-demo-s3)"},
+    )
+    assert dup_queued.status_code == 409 and "submission_queued" in dup_queued.json()["detail"]["codes"]
+
+    # Submitting a different patch for an already-landed pack (pack-demo-s1) without reopening is refused
+    patch1_alt = _make_patch("pkg/a.py", added_count=5)
+    assert merge_trust.record(tmp_path, repo="demo", patch=patch1_alt, agent=AGENT, base_sha=BASE_SHA,
+                              packs=[{"id": "pack-demo-s1", "class": "silent_failure"}])
+    dup_landed = client.post(
+        "/audit/landing/submit",
+        headers={"X-API-Token": agent_tok, "X-Audit-Agent": AGENT},
+        json={"repo": "demo", "patch": patch1_alt, "base_sha": BASE_SHA, "title": "fix: pkg/a.py (pack-demo-s1)"},
+    )
+    assert dup_landed.status_code == 409 and "already_landed" in dup_landed.json()["detail"]["codes"]
+
     # Mirror CODEOWNERS check at submit time refuses code_owned immediately with 409 (route='pr')
     co_mirror = tmp_path / "co_mirror"
     git_env = {
@@ -662,6 +697,13 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     subprocess.run(["git", "-C", str(co_mirror), "add", "."], check=True, env=git_env)
     subprocess.run(["git", "-C", str(co_mirror), "commit", "-q", "-m", "owners"], check=True, env=git_env)
     monkeypatch.setattr(repo_paths, "mirror_paths", lambda: {"demo": co_mirror})
+
+    # Default GET /audit/landing/submissions (no query string) auto-detects stale base_sha against local mirror dev tip!
+    auto_list = client.get("/audit/landing/submissions").json()
+    sid3_row = next(s for s in auto_list["submissions"] if s["id"] == sid3)
+    assert sid3_row["stale"] is True and "older dev commit" in sid3_row["stale_reason"]
+    auto_one = client.get(f"/audit/landing/submissions/{sid3}").json()
+    assert auto_one["stale"] is True and "older dev commit" in auto_one["stale_reason"]
     _write_pack(tmp_path, "pack-demo-owned", severity="LOW", title="Owned file pack")
     p_owned = _make_patch("pkg/owned.py", added_count=1)
     assert merge_trust.record(tmp_path, repo="demo", patch=p_owned, agent=AGENT, base_sha=BASE_SHA,
