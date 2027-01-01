@@ -115,18 +115,6 @@
    "count": 1
   },
   {
-   "rule": "credential-plain-http",
-   "path": "auditor/merge_bot.py",
-   "text": "headers[\"X-API-Token\"] = agent_tokens.session_token(agent)",
-   "count": 1
-  },
-  {
-   "rule": "credential-plain-http",
-   "path": "auditor/pack_loop.py",
-   "text": "headers={\"Content-Type\": \"application/json\", \"X-API-Token\": self.token,",
-   "count": 1
-  },
-  {
    "rule": "dockerfile-user-copy",
    "path": "tests/test_dockerfile_user.py",
    "text": "elif len(parts) == 2 and parts[0].upper() == \"USER\":",
@@ -220,12 +208,6 @@
    "rule": "jsonl-splitlines",
    "path": "auditor/comparison_sample.py",
    "text": "for line in raw.decode(\"utf-8\", errors=\"replace\").splitlines():",
-   "count": 1
-  },
-  {
-   "rule": "jsonl-splitlines",
-   "path": "auditor/dev_blocked.py",
-   "text": "return [json.loads(line) for line in text.splitlines() if line.strip()]",
    "count": 1
   },
   {

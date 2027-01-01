@@ -26,6 +26,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import requests
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
 from auditor import http_credential
 from conductor.publish import latest_urls, public_base_url
@@ -155,20 +157,40 @@ def redact_url(url: str) -> str:
     return f"{parts.scheme}://{host}{tail}"
 
 
-def _redact_text(text: str, url: str) -> str:
-    """*text* (an exception message) with *url*, and its path and query, masked: requests and urllib3
-    quote either the whole URL or ``url: /path?query``."""
+def _spellings(url: str) -> list[str]:
+    """*url* as it was given, as ``requests`` sends it and as urllib3 quotes it: they percent-encode characters, change
+    the case of an escape and resolve ``..``."""
+    out = [url]
     try:
-        parts = urlsplit(url)
-    except ValueError:  # e.g. an unclosed "[" IPv6 host: no parts to mask, so mask the whole URL
-        return text.replace(url, "<webhook url>")
-    path_query = parts.path + (f"?{parts.query}" if parts.query else "")
-    text = text.replace(url, redact_url(url))
-    for secret, mask in ((path_query, "/…"), (parts.path, "/…"), (parts.query, "…")):
-        if secret not in ("", "/"):
-            text = text.replace(secret, mask)
-    if parts.username or parts.password:
-        text = text.replace(parts.netloc, parts.hostname or "")
+        out.append(requests.Request("POST", url).prepare().url or "")
+    except (requests.RequestException, ValueError):
+        logger.debug("a webhook URL that requests can't prepare is masked as it was given")
+    for known in tuple(out):
+        try:
+            out.append(parse_url(known).url)
+        except LocationParseError:
+            logger.debug("a webhook URL that urllib3 can't parse is masked as it was given")
+    return list(dict.fromkeys(u for u in out if u))
+
+
+def _redact_text(text: str, url: str) -> str:
+    """*text* (an exception message) with *url*, and its path and query, masked in each of its :func:`_spellings`:
+    requests and urllib3 quote either the whole URL or ``url: /path?query``."""
+    spellings = _spellings(url)
+    for known in spellings:
+        text = text.replace(known, redact_url(known))
+    masks: dict[str, str] = {}
+    for known in spellings:
+        try:
+            parts = urlsplit(known)
+        except ValueError:  # e.g. an unclosed "[" IPv6 host: no parts to mask, and the whole URL is masked above
+            continue
+        masks |= {f"{parts.path}?{parts.query}": "/…", parts.path: "/…", parts.query: "…"}
+        if parts.username or parts.password:
+            masks[parts.netloc] = parts.hostname or ""
+    for secret in sorted(masks, key=len, reverse=True):  # the longest first: one can hold another
+        if secret not in ("", "/", "?", "/?"):
+            text = text.replace(secret, masks[secret])
     return text
 
 

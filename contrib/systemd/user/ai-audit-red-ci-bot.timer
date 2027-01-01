@@ -1,9 +1,9 @@
 [Unit]
-Description=Cleanup crew red-ci-bot hourly (opt-in: install_overnight_timers.sh --cleanup-crew)
+Description=Cleanup crew red-ci-bot every 15 minutes (opt-in: install_overnight_timers.sh --cleanup-crew)
 
 [Timer]
-# hourly, the crew a quarter of an hour apart so their passes don't run into each other
-OnCalendar=*-*-* *:20:00
+# every 15 minutes, the crew minutes apart so their passes seldom run at once (merge-bot: :10, :30, :50)
+OnCalendar=*-*-* *:7/15:00
 Persistent=false
 
 [Install]
