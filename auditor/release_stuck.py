@@ -6,7 +6,7 @@ nobody is offered a claimed pack. On 2027-01-02, 68 packs were held that way, 17
 
 :func:`run` sets such a pack back to ``open``. A claim is dead when all of these hold:
 
-* it is stale by the loop's own rule (:func:`auditor.pack_loop.claim_is_stale`), and no ``validate_patch`` run on the
+* it is stale by the loop's own rule (``pack_loop._stale``, :data:`~auditor.pack_loop.STALE_DAYS`), and no ``validate_patch`` run on the
   pack was recorded since then;
 * no open PR names it. Three signs, each enough to keep the claim: the pack's ``draft_pr_url`` is open; an open PR's
   title, body or commit messages hold its id (a ``Pack:`` trailer, a table row or prose); or the claim's holder
@@ -39,7 +39,7 @@ from auditor import opened_pr_log, pack_feedback, pr_lease, validation_progress,
 from auditor.agent_pack import PackStatusConflict, load_pack, pack_lock, refresh_pack_rag, update_pack_status
 from auditor.awaiting_evidence import pack_ids
 from auditor.fsutil import atomic_write_text
-from auditor.pack_loop import BLOCKING_FEEDBACK, CLAIMED, STALE_DAYS, claim_is_stale
+from auditor.pack_loop import CLAIMED, STALE_DAYS, _stale
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ class Claim:
     since: str  # when the claim was made
     changed: str  # its last status change: what the compare-and-set is on
     draft_pr: str
-    refused: str  # the feedback that keeps the loop off it, which stays
+    feedback: str  # its latest reason to stop, which stays
     pr_was: str = ""  # its own PR: merged | closed | "" (none)
 
 
@@ -138,10 +138,12 @@ def _is_release(pr: Mapping[str, Any], slug: str) -> bool:
 
 def stale_claim(output_dir: str | Path, data: Mapping[str, Any], *, now: datetime) -> Claim | None:
     """The stale claim on the pack *data*, or None: not held, or held by someone who may be alive."""
-    if not claim_is_stale(data.get("status"), data.get("status_updated_at"), now=now):
+    before = now - timedelta(days=STALE_DAYS)
+    # the loop leaves a pack with any PR link alone; whether that PR is still open is asked of GitHub in run()
+    if not _stale({k: data.get(k) for k in ("status", "status_updated_at")}, before):
         return None
     attempts = (data.get("verification") or {}).get("attempts") or []
-    if any((at := work._ts(a.get("at"))) and at > now - timedelta(days=STALE_DAYS)
+    if any((at := work._ts(a.get("at"))) and at > before
            for a in attempts if isinstance(a, dict)):
         return None
     pid = str(data.get("work_item_id") or "")
@@ -151,7 +153,7 @@ def stale_claim(output_dir: str | Path, data: Mapping[str, Any], *, now: datetim
             break
         holder, since = holder or str(e.get("agent") or ""), str(e.get("at") or "") or since
     said = [str(f.get("category")) for f in pack_feedback.standing(output_dir, pid, now=now)
-            if f.get("category") in BLOCKING_FEEDBACK]
+            if f.get("category") in pack_feedback.STOP_CATEGORIES]
     return Claim(pid, str((data.get("repo") or {}).get("name") or ""), str(data["status"]), holder, since,
                  str(data.get("status_updated_at") or ""), str((data.get("repair") or {}).get("draft_pr_url") or ""),
                  said[-1] if said else "")

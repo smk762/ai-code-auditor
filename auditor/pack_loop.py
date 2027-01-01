@@ -1528,11 +1528,12 @@ def _nobody_left(pick: Pick, out: Path, failures: int, routing_cfg: task_routing
     return ""
 
 
-def claim_is_stale(status: Any, changed_at: Any, *, now: datetime, stale_days: int = STALE_DAYS) -> bool:
-    """Whether a pack's claim is dead by its age: held, with no status change for *stale_days*. A time that can't be
-    read is a live claim. The nightly release of stuck claims (``auditor/release_stuck.py``) goes by it too."""
-    at = work._ts(changed_at)
-    return status in CLAIMED and at is not None and at <= now - timedelta(days=stale_days)
+def _stale(entry: Mapping[str, Any], before: datetime) -> bool:
+    """Whether the claim on *entry* (an index entry, or the pack) is one nobody works any more: held since before
+    *before*, and no PR, the place to finish work in flight. One whose age can't be read is live."""
+    at = work._ts(entry.get("status_updated_at"))
+    pr = entry.get("draft_pr_url") or (entry.get("repair") or {}).get("draft_pr_url")
+    return str(entry.get("status") or "") in CLAIMED and not pr and at is not None and at <= before
 
 
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
@@ -1545,6 +1546,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
     for an interactive agent (``auditor/clear_packs.py``), which may take a readiness pack the unattended loop leaves."""
     out = Path(output_dir)
     now = now or datetime.now(UTC)
+    stale_before = now - timedelta(days=stale_days)
     sevs = {s.upper() for s in severities} if severities else None
     cos = checkout_map if checkout_map is not None else checkouts()
     history = _history(out)
@@ -1588,10 +1590,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             continue
         stale = False
         if status in CLAIMED:
-            if e.get("draft_pr_url"):
-                continue  # work in flight: its PR is the place to finish it
-            if not claim_is_stale(status, e.get("status_updated_at"), now=now, stale_days=stale_days):
-                continue  # a live claim: another agent holds it
+            if not _stale(e, stale_before):
+                continue
             stale = True
         elif status not in FREE:
             continue

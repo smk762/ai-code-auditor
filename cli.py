@@ -2329,7 +2329,7 @@ def _run_release_stuck(args: argparse.Namespace) -> None:
         return
     for c in rep["released"]:
         print(f"{c['pack_id']}  {c['repo']}  {c['status']} by {c['holder'] or 'unknown'} since {c['since'][:16]}"
-              + (f"  refused: {c['refused']}" if c["refused"] else "") + (f"  PR {c['pr_was']}" if c["pr_was"] else ""))
+              + (f"  feedback: {c['feedback']}" if c["feedback"] else "") + (f"  PR {c['pr_was']}" if c["pr_was"] else ""))
     for k in rep["kept"]:
         print(f"kept {k['pack_id']}  {k['repo']}: {k['why']}")
     print(release_stuck.summary(rep))

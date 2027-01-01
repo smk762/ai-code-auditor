@@ -178,13 +178,17 @@ def test_a_fresh_claim_and_one_validated_since_are_live(tmp_path, hub) -> None:
     assert _status(tmp_path) == _status(tmp_path, "pack-two") == "claimed"
 
 
-def test_stale_means_what_the_loop_means_by_it() -> None:
+def test_stale_means_what_the_loop_means_by_it(tmp_path, hub, monkeypatch) -> None:
     def stale(days: float, **kw: Any) -> bool:
-        return pack_loop.claim_is_stale("claimed", (NOW - timedelta(days=days)).isoformat(), now=NOW, **kw)
+        return pack_loop._stale({"status": "claimed", "status_updated_at": (NOW - timedelta(days=days)).isoformat(), **kw},
+                                NOW - timedelta(days=pack_loop.STALE_DAYS))
 
-    assert stale(7) and not stale(6.99) and stale(3, stale_days=3)
-    assert not pack_loop.claim_is_stale("claimed", None, now=NOW) and not pack_loop.claim_is_stale("open", "2026-01-01", now=NOW)
-    assert release_stuck.claim_is_stale is pack_loop.claim_is_stale
+    assert stale(7) and not stale(6.99) and not stale(8, status="open") and not stale(8, status_updated_at=None)
+    assert not stale(8, draft_pr_url=PR) and not stale(8, repair={"draft_pr_url": PR})
+    _claim(tmp_path)
+    assert release_stuck._stale is pack_loop._stale
+    monkeypatch.setattr(release_stuck, "_stale", lambda *_: False)  # one rule: this step has no other
+    assert _run(tmp_path, hub)["stale"] == 0
 
 
 @pytest.mark.parametrize("change", ["claimed", "resolved"])
@@ -239,7 +243,7 @@ def test_a_refused_pack_keeps_its_feedback_and_stays_refused(tmp_path, hub) -> N
     _claim(tmp_path)
     pack_feedback.record(tmp_path, "pack-one", category="false_positive", message="the input is checked by the caller")
     before = pack_feedback.for_pack(tmp_path, "pack-one")
-    assert _run(tmp_path, hub)["released"][0]["refused"] == "false_positive"
+    assert _run(tmp_path, hub)["released"][0]["feedback"] == "false_positive"
     assert pack_feedback.for_pack(tmp_path, "pack-one") == before
     picks, skipped = pack_loop.select(tmp_path, checkout_map={"argus-assay": tmp_path})
     assert not picks and len(skipped) == 1
