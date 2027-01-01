@@ -146,6 +146,15 @@ pack_loop:
   # The most of the nightly loop's sessions one provider may have. `compare run` has one a lane, `--assign` no such cap.
   # Default 1.
   night_sessions_per_provider: 2
+  # Coupled open packs in the same repo, risk tier and routed model co-assigned into one session at most (1 = off,
+  # up to validate_patch's 25-pack limit). Default 3.
+  max_coassigned_packs: 3
+  # Percent of a session's base USD cap added for each extra co-assigned passenger pack, bounded by the provider's
+  # remaining night and monthly budgets. Default 35.
+  coassign_extra_pack_usd_pct: 35
+  # Internal reverse-importer count above which a Python module is treated as a shared utility hub so its 1-hop import
+  # edges alone don't couple or serialize unrelated callers. Default 25.
+  blast_radius_hub_importers: 25
 
 validate:
   # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.
