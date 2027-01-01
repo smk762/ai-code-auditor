@@ -4,7 +4,6 @@ from __future__ import annotations
 import ast
 import fnmatch
 import re
-from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -72,7 +71,8 @@ def test_each_gate_is_built_from_the_one_list() -> None:
 
 # ── what the gates import ────────────────────────────────────────────────────
 
-AUDIT_API = "auditor/audit_api.py"  # every route: only what its autonomy routes use is walked
+# It imports every route module to serve them, the ordinary ones too. What each may be: tests/test_api_authority.py.
+API_APP = "auditor/api_app.py"
 # What a gate module imports that decides no merge or tag (the last group aside), so an agent may still change it. Each
 # was read, and has the reason. A module that holds a verdict, a threshold, an identity or a credential rule the merge or tag decision relies
 # on belongs in MERGE_POLICY instead.
@@ -114,9 +114,28 @@ NOT_A_DECIDER = {
     "auditor/ui.py": "the DB session the trust metrics read with",
     "auditor/usage_store.py": "a report people read; no rank or tag does",
     "auditor/work.py": "the work page's trend",
+    # records and work lists the API's protected routes write or read beside the decision
+    "auditor/clear_packs.py": "which packs a comparison's sample holds back, and the clear-packs loop's text",
+    "auditor/harm_context.py": "the text shown beside a harm candidate, and a short commit id written out in full",
+    "auditor/opened_prs.py": "who registered a PR; decide, the merge route and grants do not read it",
+    "auditor/pack_gc.py": "closes packs no scan reports as obsolete, never resolved",
+    "auditor/pack_move.py": "puts a pack on another repo's list and closes this one as its duplicate, never resolved",
+    "auditor/pr_audit.py": "the pre-merge audit trial; decide, the merge route and merge trust do not read it",
+    "auditor/pr_lease.py": "which session works a PR now",
+    "auditor/repro_reach.py": "where a repro's input comes from, recorded and read by nothing that decides",
+    "auditor/review_records.py": "who reviewed a PR; decide, the merge route and grants do not read it",
+    "auditor/unblock.py": "which agent takes a blocked PR next",
+    "auditor/validate_circuit.py": "refuses a validation that would time out again, never passes one",
     # labels, messages and response shapes
     "auditor/api_models/__init__.py": "response shapes",
+    "auditor/api_models/agents.py": "response shapes",
+    "auditor/api_models/labelling.py": "response shapes",
+    "auditor/api_models/packs.py": "response shapes",
+    "auditor/api_models/review.py": "response shapes",
     "auditor/api_models/trust.py": "response shapes",
+    "auditor/pr_card.py": "a PR's status card; in AGENT_TEXT, so a PR on it is labelled needs-human",
+    "auditor/pr_labeller.py": "puts the labels on; in AGENT_TEXT, so a PR on it is labelled needs-human",
+    "auditor/validation_progress.py": "a label while a validation runs; in AGENT_TEXT, so a PR on it is labelled needs-human",
     "auditor/pr_labels.py": "label names and texts; in AGENT_TEXT, so a PR on it is labelled needs-human",
     "auditor/pre_escalation.py": "the evidence sweep's diagnosis before it asks a person",
     "auditor/standing_agents.py": "the evidence sweep records that it ran; no merge or tag reads that record",
@@ -126,7 +145,14 @@ NOT_A_DECIDER = {
     # not held although part of each is read by a gate: agents change them most weeks, so holding one is the owner's call
     "auditor/agent_pack.py": "loads a pack's YAML; also links a finding that came back to the pack it repeats",
     "auditor/limits.py": "loads config/limits.yaml, which holds a few of the gates' thresholds",
+    "auditor/equivalence.py": "says which of a patch's changes claim no change in behaviour (opt-in)",
+    "auditor/own_outputs.py": "refuses a patch that writes the auditor's own reports",
+    "auditor/readiness_shown.py": "runs a readiness pack's check on the patched files, for the PR's labels",
+    "auditor/shared_helpers.py": "says whether a patch ends a repo's own copy of a cortex helper",
+    "auditor/structure.py": "says whether a patch ends a module cycle or a private import",
+    "auditor/validate_base_cache.py": "keeps what a repo's tests did on a dev commit",
     "auditor/validate_node.py": "installs and runs node projects, and says whether their tests passed",
+    "auditor/validate_result_cache.py": "keeps a patch's passing run for the same caller sending it again",
     "auditor/validator.py": "builds the test environments, and says whether a patch's tests passed",
 }
 
@@ -151,53 +177,11 @@ def _imports(*nodes: ast.AST) -> set[str]:
     return out - {""}
 
 
-def _module_level(body: Iterable[ast.AST]) -> Iterator[ast.AST]:
-    """Every statement that runs when the module loads: *body*, and what its ``if``, ``try``, ``with`` and loops hold."""
-    for n in body:
-        yield n
-        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            yield from _module_level(c for c in ast.iter_child_nodes(n)
-                                     if isinstance(c, (ast.stmt, ast.ExceptHandler, ast.match_case)))
-
-
-def _autonomy_routes(tree: ast.Module) -> list[ast.stmt]:
-    """The ``/audit/autonomy`` routes of the API and every top-level definition and import they use, followed through."""
-    defs: dict[str, list[ast.stmt]] = {}  # every statement that binds the name: any of them may be the one in force
-    for n in tree.body:
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            defs.setdefault(n.name, []).append(n)
-        elif isinstance(n, ast.Import):
-            for a in n.names:
-                defs.setdefault((a.asname or a.name).split(".")[0], []).append(ast.Import(names=[a]))
-        elif isinstance(n, ast.ImportFrom):
-            for a in n.names:
-                defs.setdefault(a.asname or a.name, []).append(
-                    ast.ImportFrom(module=n.module, names=[a], level=n.level))
-        else:  # an assignment, unpacked or not, or a block (``try``, ``if``) that binds names at any depth
-            for x in ast.walk(n):
-                bound = ([x.id] if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)
-                         else [x.name] if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                         else [(x.asname or x.name).split(".")[0]] if isinstance(x, ast.alias) else [])
-                for name in bound:
-                    defs.setdefault(name, []).append(n)
-    assert defs.pop("app", None), "expected module-level 'app' binding in audit_api.py"  # its start-up code serves every route
-    todo: list[ast.stmt] = [n for n in _module_level(tree.body)
-                            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                            and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]
-    seen: list[ast.stmt] = []
-    while todo:
-        if (n := todo.pop()) not in seen:
-            seen.append(n)
-            todo += [d for x in ast.walk(n) if isinstance(x, ast.Name) for d in defs.get(x.id, ())]
-    return seen
-
-
 def _gate_imports() -> dict[str, set[str]]:
     """Each module of ``MERGE_POLICY`` and the first-party files it imports."""
     out = {}
-    for path in (g for g in pp.MERGE_POLICY if g.endswith(".py")):
-        tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
-        out[path] = _imports(*_autonomy_routes(tree)) if path == AUDIT_API else _imports(tree)
+    for path in (g for g in pp.MERGE_POLICY if g.endswith(".py") and g != API_APP):
+        out[path] = _imports(ast.parse((ROOT / path).read_text(encoding="utf-8")))
     return out
 
 
@@ -223,55 +207,8 @@ def test_the_walk_sees_each_way_a_gate_imports() -> None:
     assert "auditor/finding_match.py" in got["auditor/trust_metrics.py"]  # from auditor.x import y
     assert "auditor/cost_efficiency.py" in got["auditor/trust_recompute.py"]  # by name, at run time
     assert {"auditor/server_merge.py", "auditor/server_tag.py", "auditor/merge_grants.py", "auditor/tag_grants.py",
-            "auditor/auth.py"} <= got[AUDIT_API]  # the routes, and the person check they depend on
-    assert "auditor/pack_gc.py" not in got[AUDIT_API]  # another route's
-
-
-def test_the_walk_sees_what_a_route_uses_from_inside_a_top_level_block() -> None:
-    tree = ast.parse("""
-app = FastAPI()
-try:
-    from auditor import server_merge as gate
-except ImportError:
-    from auditor import merge_grants as gate
-if FAST:
-    def helper():
-        from auditor import pack_gc
-        return gate
-else:
-    from auditor.auth import helper
-with warnings.catch_warnings():
-    import auditor.ui as unused
-@app.post("/audit/autonomy/merge")
-def merge():
-    return helper()
-""")
-    assert _imports(*_autonomy_routes(tree)) == {"auditor/server_merge.py", "auditor/merge_grants.py", "auditor/pack_gc.py",
-                                                 "auditor/auth.py"}
-
-
-@pytest.mark.parametrize("bound", [
-    "X, Y = import_module('auditor.db'), 1",
-    "[Y, (X, *Z)] = 1, (import_module('auditor.db'), 2)",
-    "X = []\nX += [import_module('auditor.db')]",
-    "X = [import_module('auditor.db')]\nX += [1]",  # the later statement doesn't hide the first
-])
-def test_the_walk_follows_each_way_a_module_level_name_is_bound(bound: str) -> None:
-    route = "@app.get('/audit/autonomy/x')\ndef route():\n    return X\n"
-    assert _imports(*_autonomy_routes(ast.parse(f"app = FastAPI()\n{bound}\n{route}"))) == {"auditor/db.py"}
-
-
-@pytest.mark.parametrize("binds", [
-    "check = make()", "check: object = make()", "check, other = make()", "[other, (check, *rest)] = make()",
-    "check = None\ncheck += make()", "check = make()\ncheck = check or None",
-    "try:\n    check = make()\nexcept ValueError:\n    check = None",
-    "if True:\n    from auditor.server_merge import merge as check",
-    "if True:\n    def check():\n        return make()",
-])
-def test_the_walk_follows_a_name_however_the_module_binds_it(binds: str) -> None:
-    tree = ast.parse("app = object()\ndef make():\n    from auditor import server_merge\n    return server_merge\n"
-                     f"{binds}\n@app.post('/audit/autonomy/x')\ndef route():\n    return check\n")
-    assert _imports(*_autonomy_routes(tree)) == {"auditor/server_merge.py"}
+            "auditor/api_core.py"} <= got["auditor/api_merge.py"]  # the routes, and where the person check is
+    assert "auditor/auth.py" in got["auditor/api_core.py"]
 
 
 def test_the_pre_merge_review_check_is_protected() -> None:

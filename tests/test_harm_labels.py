@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, harm_context, harm_labels, untrusted
+from auditor import agent_tokens, api_app, audit_api, harm_context, harm_labels, untrusted
 
 SHARED = "shared-" + "t" * 25
 PR = "https://github.com/o/demo/pull/7"
@@ -28,7 +28,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
             {"url": PR, "repo": "demo", "number": 7, "merged_at": "2026-11-20T00:00:00+00:00",
              "attribution": "verified",
              "fix_commits": [{"sha": "f00dfeed", "at": "2026-11-22T00:00:00+00:00", "subject": HOSTILE}]}]}}}))
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 @pytest.mark.parametrize("scope", ["work", "admin", "read"])
@@ -99,7 +99,7 @@ def test_the_labels_are_merge_policy() -> None:
 def test_the_security_classes_and_person_routes_are_merge_policy() -> None:
     from auditor import autonomy
 
-    assert autonomy.policy_reason(["auditor/risk.py"]) and autonomy.policy_reason(["auditor/audit_api.py"])
+    assert autonomy.policy_reason(["auditor/risk.py"]) and autonomy.policy_reason(["auditor/api_core.py"])
 
 
 def test_the_cli_labels_as_the_person_and_refuses_an_agent_session(api: TestClient, tmp_path: Path, monkeypatch,
