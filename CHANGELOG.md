@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Landing queue:** a CODEOWNERS line with no owner no longer clears the owner of a file it does not match.
 - **PR intel:** a PR with more than 50 checks was read only up to the 50th, so a failing one past it was missed. It now
   reads 100, and past that goes by the state GitHub gives the whole commit.
 - **A failed `ai-audit repair` run now exits non-zero:** an error event, a stream that ends without a final result, or an
