@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Trust ranks read every merged agent PR again:** the list came from a GitHub search per repo and month, and a search
+  returns at most 1000 results without saying so. This repo passed that in December, so about 600 merged PRs fell off
+  their agents' records. A range over the cap is now split by date, and a listing that can't be whole keeps the saved one.
 - **`validate_patch` no longer runs a Bombadil package's browser test (#3084):** it drives the real app in Chrome, which
   the validator doesn't have, so every patch to such a folder failed. Its `.js` files get a syntax check and the patch's
   other tests decide; a `.ts` or JSON file there with no other check still can't pass. An npm check that fails on `dev` too

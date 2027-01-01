@@ -1450,6 +1450,7 @@ def mirror_pack_commits(mirror_paths: dict[str, Path], *, since: str) -> tuple[d
 _PR_QUERY = """
 query($q: String!, $cursor: String) {
   search(query: $q, type: ISSUE, first: 50, after: $cursor) {
+    issueCount
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
       number title body url mergedAt baseRefName
@@ -1461,9 +1462,10 @@ query($q: String!, $cursor: String) {
 }"""
 
 
-# GitHub search returns at most 1000 results a query, and the PRs naming packs passed that: one query per repo
-# and month keeps each well under it. The first month with agent PRs.
-PR_FETCH_START = "2026-10"
+# GitHub search returns at most 1000 results a query and drops the rest without an error. A query starts as one repo
+# and month; one that matches more is split by date (``_pr_nodes``).
+SEARCH_CAP = 1000
+PR_FETCH_START = "2026-10"  # the first month with agent PRs
 
 
 def _months(start: str, now: datetime) -> list[str]:
@@ -1493,56 +1495,85 @@ def _search_page(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], q: st
     return {}
 
 
+class IncompleteSearch(RuntimeError):
+    """GitHub has more merged PRs for a search than it would list: a short list must not pass for the whole one."""
+
+
+def _halves(merged: str) -> tuple[str, str] | None:
+    """A ``merged:`` range of days as two ranges, or None for a single day."""
+    first, last = (datetime.fromisoformat(d).date() for d in merged.split(".."))
+    if first >= last:
+        return None
+    mid = first + (last - first) // 2
+    return f"{first}..{mid}", f"{mid + timedelta(days=1)}..{last}"
+
+
+def _pr_nodes(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], scope: str, merged: str, terms: str, *,
+              max_pages: int) -> Iterator[dict[str, Any]]:
+    """Every PR one search matches. A range over :data:`SEARCH_CAP` is split until each part fits. Raises
+    :class:`IncompleteSearch` when a single day is over it, or *max_pages* ends before the results do."""
+    q, cursor = f"{scope} is:pr is:merged merged:{merged} {terms}", None
+    for _ in range(max_pages):
+        data = _search_page(graphql, q, cursor)
+        if (count := int(data.get("issueCount") or 0)) > SEARCH_CAP:
+            parts = _halves(merged)
+            if parts is None:
+                raise IncompleteSearch(f"GitHub search matches {count} PRs in one day and lists {SEARCH_CAP}: {q}")
+            for part in parts:
+                yield from _pr_nodes(graphql, scope, part, terms, max_pages=max_pages)
+            return
+        yield from (n for n in data.get("nodes") or [] if n)
+        info = data.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return
+        cursor = info.get("endCursor")
+    raise IncompleteSearch(f"more than {max_pages} pages of PRs, the rest not read: {q}")
+
+
 def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], owner: str, *,
                     repos: set[str], max_pages: int = 20, start: str = PR_FETCH_START,
                     now: datetime | None = None) -> list[dict[str, Any]]:
-    """Merged PRs under *owner* that fix audit packs (see :func:`is_agent_pr`), searched per repo and month so no
-    query reaches GitHub's 1000-result cap. ``base`` is the branch each merged into: a PR into anything but dev
+    """Merged PRs under *owner* that fix audit packs (see :func:`is_agent_pr`), searched per repo and month, and
+    by shorter ranges where a month passes GitHub's 1000-result cap (:func:`_pr_nodes`): a PR left out here is taken
+    off its agent's record, harm and all. ``base`` is the branch each merged into: a PR into anything but dev
     didn't ship its fix (``dev_landings`` reads that from ancestry, not from this). *repos* is required, and only
     those repos are searched: an empty set searches none, never every repo under *owner* (#921)."""
     found: dict[str, dict[str, Any]] = {}
     scopes = [f"repo:{owner}/{r}" for r in sorted(repos)]
     if not scopes:
         return []
-    queries = [f'{scope} is:pr is:merged merged:{month} {terms}'
-               for scope in scopes for month in _months(start, now or datetime.now(UTC))
-               for terms in ('"ai-code-auditor" in:title,body', '"pack-" in:body')]
-    for q in queries:
-        cursor = None
-        for _ in range(max_pages):
-            data = _search_page(graphql, q, cursor)
-            for n in data.get("nodes") or []:
-                if not n or not n.get("mergedAt"):
-                    continue
-                repo = (n.get("repository") or {}).get("name") or ""
-                if repos is not None and repo not in repos:
-                    continue
-                from auditor.trailers import agents as trailer_agents
-                from auditor.trailers import pack_ids as trailer_ids
+    searches = [(scope, month, terms)
+                for scope in scopes for month in _months(start, now or datetime.now(UTC))
+                for terms in ('"ai-code-auditor" in:title,body', '"pack-" in:body')]
+    for scope, month, terms in searches:
+        for n in _pr_nodes(graphql, scope, month, terms, max_pages=max_pages):
+            if not n.get("mergedAt"):
+                continue
+            repo = (n.get("repository") or {}).get("name") or ""
+            if repos is not None and repo not in repos:
+                continue
+            from auditor.trailers import agents as trailer_agents
+            from auditor.trailers import pack_ids as trailer_ids
 
-                msgs = [c["commit"].get("message") or "" for c in ((n.get("commits") or {}).get("nodes") or [])
-                        if c and c.get("commit")]
-                trailed = sorted({i for m in msgs for i in trailer_ids(m)})
-                # Trailers first (#73): a commit that names its packs is an agent fix, whatever the title.
-                if not trailed and not is_agent_pr(n.get("title") or "", n.get("body") or ""):
-                    continue
-                found[n["url"]] = {
-                    "repo": repo, "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
-                    "number": n.get("number"), "title": n.get("title") or "", "url": n["url"],
-                    "merged_at": n["mergedAt"], "merge_sha": (n.get("mergeCommit") or {}).get("oid") or "",
-                    "base": n.get("baseRefName") or "",
-                    "commit_shas": [c["commit"]["oid"] for c in ((n.get("commits") or {}).get("nodes") or [])
-                                    if c and c.get("commit")],
-                    "pack_ids": sorted(set(PACK_ID_RE.findall(n.get("body") or "")) | set(trailed)),
-                    "trailers": bool(trailed),
-                    # who says they made it: Agent trailers, else known agents' Co-Authored-By lines. Display
-                    # only: by_scope credits the server's record (attribute), never this
-                    "claimed_agents": sorted({a for m in msgs for a in trailer_agents(m)}),
-                }
-            info = data.get("pageInfo") or {}
-            if not info.get("hasNextPage"):
-                break
-            cursor = info.get("endCursor")
+            msgs = [c["commit"].get("message") or "" for c in ((n.get("commits") or {}).get("nodes") or [])
+                    if c and c.get("commit")]
+            trailed = sorted({i for m in msgs for i in trailer_ids(m)})
+            # Trailers first (#73): a commit that names its packs is an agent fix, whatever the title.
+            if not trailed and not is_agent_pr(n.get("title") or "", n.get("body") or ""):
+                continue
+            found[n["url"]] = {
+                "repo": repo, "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
+                "number": n.get("number"), "title": n.get("title") or "", "url": n["url"],
+                "merged_at": n["mergedAt"], "merge_sha": (n.get("mergeCommit") or {}).get("oid") or "",
+                "base": n.get("baseRefName") or "",
+                "commit_shas": [c["commit"]["oid"] for c in ((n.get("commits") or {}).get("nodes") or [])
+                                if c and c.get("commit")],
+                "pack_ids": sorted(set(PACK_ID_RE.findall(n.get("body") or "")) | set(trailed)),
+                "trailers": bool(trailed),
+                # who says they made it: Agent trailers, else known agents' Co-Authored-By lines. Display
+                # only: by_scope credits the server's record (attribute), never this
+                "claimed_agents": sorted({a for m in msgs for a in trailer_agents(m)}),
+            }
     return sorted(found.values(), key=lambda p: p["merged_at"])
 
 

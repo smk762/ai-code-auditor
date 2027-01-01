@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import re
 
 import auditor.agent_pack  # ValidatedPass is looked up at call time: these files must load on dev
 from auditor import trust_metrics as tm
@@ -444,6 +445,52 @@ def test_fetch_agent_prs_filters_and_paginates() -> None:
     assert [p["claimed_agents"] for p in prs] == [[], ["cursor"]]  # what the trailers claim: display only
     # a row cached before the key was renamed still shows its claim
     assert tm.claimed_agents({"agents": ["cursor"]}) == ["cursor"] and tm.claimed_agents({}) == []
+
+
+def _capped_github(per_day: dict[str, int]):
+    """GitHub's search as it answers: every match in ``issueCount``, at most 1000 listed, 50 a page, no error."""
+    prs = [{"number": n, "title": "Fix ai-code-auditor findings", "body": "", "url": f"https://g/x/{n}",
+            "mergedAt": f"{day}T10:00:00Z", "repository": {"name": "x", "nameWithOwner": "o/x"}}
+           for n, day in enumerate(d for d, k in per_day.items() for _ in range(k))]
+
+    def gql(_query: str, v: dict) -> dict:
+        first, last = re.search(r"merged:(\S+?)\.\.(\S+)", v["q"]).groups()
+        hits = [p for p in prs if first <= p["mergedAt"][:10] <= last]
+        i = int(v["cursor"] or 0)
+        more = i + 50 < min(len(hits), 1000)
+        return {"search": {"issueCount": len(hits), "nodes": hits[:1000][i:i + 50],
+                           "pageInfo": {"hasNextPage": more, "endCursor": str(i + 50)}}}
+    return gql
+
+
+@pytest.mark.parametrize("per_day", [
+    {f"2026-12-{d:02d}": 70 for d in range(1, 32)},                     # a month over the cap
+    {"2026-12-01": 3, "2026-12-30": 1000, "2026-12-31": 1000},          # two full days at its end
+    {"2026-12-05": 1000},                                               # at the cap: no split
+])
+def test_every_merged_pr_is_listed_when_a_month_passes_the_search_cap(per_day) -> None:
+    """ai-code-auditor passed 1000 in December 2026: about 600 merged PRs fell off their agents' records."""
+    got = tm.fetch_agent_prs(_capped_github(per_day), "o", repos={"x"}, start="2026-12",
+                             now=datetime(2026, 12, 31, tzinfo=UTC))
+    assert len(got) == sum(per_day.values())
+
+
+def test_a_listing_that_cannot_be_whole_raises_and_keeps_the_saved_list(tmp_path, monkeypatch) -> None:
+    from auditor import merge_poll, pr_intel
+
+    now = datetime(2026, 12, 31, tzinfo=UTC)
+    with pytest.raises(tm.IncompleteSearch, match="1001 PRs in one day"):
+        tm.fetch_agent_prs(_capped_github({"2026-12-05": 1001}), "o", repos={"x"}, start="2026-12", now=now)
+    with pytest.raises(tm.IncompleteSearch, match="more than 2 pages"):
+        tm.fetch_agent_prs(_capped_github({"2026-12-05": 101}), "o", repos={"x"}, start="2026-12", now=now, max_pages=2)
+    saved = tmp_path / tm.PRS_CACHE_NAME
+    saved.write_text('{"prs": [{"number": 7}]}')
+    monkeypatch.setattr(tm, "suite_repos", lambda p=None: {"x"})
+    monkeypatch.setattr(merge_poll, "github_token", lambda: "t")
+    monkeypatch.setattr(pr_intel, "github_graphql", lambda _t: _capped_github({"2026-12-05": 1001}))
+    with pytest.raises(tm.IncompleteSearch):
+        tm.refresh_prs(tmp_path)
+    assert tm.load_prs_cache(tmp_path) == [{"number": 7}]
 
 
 # ── end to end ───────────────────────────────────────────────────────────────
