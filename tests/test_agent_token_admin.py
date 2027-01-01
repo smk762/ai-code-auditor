@@ -239,6 +239,20 @@ def test_revoke_one_by_sha_all_of_an_agent_or_all_on_a_machine(api: TestClient) 
     assert api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"sha_prefix": "abc"}).status_code == 422
 
 
+def test_a_blank_label_is_refused_by_the_revoke_route_and_a_padded_one_matches(api: TestClient) -> None:
+    # The route must hand the label on as sent: stripped there, a blank one reads as "no label" and the agent filter
+    # alone cuts off that agent on every machine
+    a1 = agent_tokens.add(OPUS, "work", label="box-1")
+    a2 = agent_tokens.add(OPUS, "work", label="box-2")
+    r = api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"agent": OPUS, "label": "  "})
+    assert r.status_code == 422 and "blank label" in r.json()["detail"]
+    for t in (a1, a2):
+        grant = agent_tokens.resolve(t)
+        assert grant is not None and grant.agent == OPUS
+    r = api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"agent": OPUS, "label": " box-1 "})
+    assert r.json()["revoked"] == [agent_tokens.digest(a1)[:12]]
+
+
 @pytest.mark.parametrize("grace", [float("nan"), float("inf"), float("-inf")])
 def test_a_non_finite_grace_is_refused_before_the_store_is_touched(grace: float) -> None:
     old = agent_tokens.add(OPUS, "work", label="box-1")

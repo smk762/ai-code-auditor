@@ -95,8 +95,13 @@ curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/reviewed" \
   -d '{"repo":"<repo>","pr":<pr>,"head":"<the commit you read>","level":"high"}'
 ```
 
-A later push needs a new marker. Agent PRs from packs are exempt from the size floor only (they carry
-`validate_patch` evidence), not from the sensitive, merge-policy or workflow gates.
+A later push needs a new marker, with one exception: the review still counts when all that came after it is merges of
+`dev` that git makes without a conflict, and your own change is what it was. The status then stays green by itself and
+names the commit that was reviewed, so don't review again and don't post a marker. Any commit of your own, a conflict
+you resolved, an edit inside the merge, a merge of another branch, a change of the PR's base, or `dev` changing the
+lines right around yours needs a new review. CI must be green on the new head either way. Agent PRs from packs are
+exempt from the size floor only (they carry `validate_patch` evidence), not from the sensitive, merge-policy or
+workflow gates.
 
 A session never ends with uncommitted changes that `dev` does not already contain, or with commits that
 aren't in a PR. If you stop before the work is done, push anyway and open a draft PR whose body says
@@ -295,6 +300,15 @@ won't re-add `needs-human` or `touches-*` on the next sweep, a person removes th
 To **take a PR away from agents** (including a sensitive PR that already carries `needs-human` + `touches-*`), a
 person adds `human-only`. Agents never add or remove `hold-lifted` or `approved-to-land`: both are a person's word.
 The server removes the evidence labels itself once evidence on the head proves the fix.
+
+**Stale PRs.** An open agent PR with no commit, review or comment for 5 days is the nightly sweeper's
+(`auditor/stale_prs.py`). It closes one whose packs another commit has fixed on `dev` since, or that would change
+nothing there; tells two PRs for one pack of each other; merges `dev` into one that is behind, unless its head is
+reviewed; and lets the bots take its conflict, red CI or missing review, a draft held only by `touches-*` labels
+included. After 5 more days it says on the PR what it needs from a person. It never closes a PR for its age, lifts a
+hold, or touches one with `approved-to-land`, `human-only`, an `*-in-progress` label or a live lease. So expect a
+merge of `dev` you didn't make on a branch you left: pull before you commit. If you are still on such a PR, claim it
+(`POST /audit/work/unblock/<repo>/<pr>/claim`) or say so in a comment.
 
 Each primary label comes with at least one label that says why.
 

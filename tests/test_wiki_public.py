@@ -326,7 +326,8 @@ def test_publish_refuses_a_symlink_before_touching_the_checkout(wiki: Path, tmp_
     assert not (tmp_path / "co").joinpath("stolen.txt").exists()
 
 
-@pytest.mark.parametrize("entry", [".git/info/planted", "argus-good/.GIT/planted"])
+@pytest.mark.parametrize("entry", [".git/info/planted", ".git/hooks/pre-commit", "argus-good/.git/config",
+                                   "argus-good/.GIT/planted"])
 def test_publish_refuses_git_metadata_in_a_bundle_before_touching_the_checkout(
         wiki: Path, tmp_path: Path, entry: str) -> None:
     from wiki import publish as pub
@@ -340,6 +341,28 @@ def test_publish_refuses_git_metadata_in_a_bundle_before_touching_the_checkout(
     with pytest.raises(RuntimeError, match="git metadata"):
         pub.publish(wiki / "wiki_public", repo=_bare(tmp_path), checkout=co, denylist_path=deny, visibility=VIS.get)
     assert not co.exists()
+
+
+def test_publish_stops_when_the_remote_branch_cannot_be_read(wiki: Path, tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-9e35ff6791: a failed ls-remote read as "no such branch", so publish went on from the
+    local HEAD and answered with a pin the remote may not have."""
+    import subprocess
+
+    from wiki import publish as pub
+
+    deny, remote, co = wiki.parent / "deny.txt", _bare(tmp_path), tmp_path / "co"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    pub.publish(wiki / "wiki_public", repo=remote, checkout=co, push=True, denylist_path=deny, visibility=VIS.get)
+    real = subprocess.run
+
+    def run(cmd, *a, **k):
+        if "ls-remote" in cmd:
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: unable to access")
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="ls-remote.*unable to access"):
+        pub.publish(wiki / "wiki_public", repo=remote, checkout=co, push=True, denylist_path=deny, visibility=VIS.get)
 
 
 def test_publish_publishes_validated_bytes_when_a_file_is_swapped_for_a_symlink(

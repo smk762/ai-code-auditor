@@ -533,6 +533,13 @@ def _build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--json", action="store_true", help="Print the full report as JSON (a dry run of one PR "
                     "includes the body it would write)")
 
+    sp = sub.add_parser("stale-prs", help="The evidence sweeper's other duty: close, update, list for the bots or report "
+                        "each open agent PR idle for nightly.stale_pr_days (auditor/stale_prs.py)")
+    sp.add_argument("--dry-run", action="store_true", help="Say what a night would do; write, push and post nothing")
+    sp.add_argument("--limit", type=int, default=None, help="PRs acted on at most (default: nightly.stale_prs)")
+    sp.add_argument("--days", type=float, default=None, help="Days idle that count (default: nightly.stale_pr_days)")
+    sp.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
     ps = sub.add_parser("pr-state", help="Refresh the labels and status card of each open PR whose state changed since "
                         "the last pass (auditor/pr_state.py); a timer runs it every five minutes")
     ps.add_argument("--dry-run", action="store_true", help="Say what would change; change no PR and keep no state")
@@ -2405,6 +2412,16 @@ def _run_pr_card(args: argparse.Namespace) -> None:
         elif r.get("changed"):
             print(f"  {verb}  {r['url']}")
     print(f"{sum(1 for r in rep['prs'] if r.get('changed'))} of {len(rep['prs'])} PR bodies {verb}")
+
+
+def _run_stale_prs(args: argparse.Namespace) -> None:
+    from auditor import stale_prs
+
+    rep = stale_prs.run(os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", limit=args.limit, days=args.days,
+                        dry_run=args.dry_run)
+    print(json.dumps(rep, indent=2) if args.json else stale_prs.render(rep))
+    if rep.get("skipped"):
+        raise SystemExit(1)
 
 
 def _run_pr_state(args: argparse.Namespace) -> None:
@@ -4784,6 +4801,8 @@ def main() -> None:
         _run_pr_labels(args)
     elif args.command == "pr-card":
         _run_pr_card(args)
+    elif args.command == "stale-prs":
+        _run_stale_prs(args)
     elif args.command == "pr-state":
         _run_pr_state(args)
     elif args.command == "validate-circuit":

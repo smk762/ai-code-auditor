@@ -45,6 +45,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit release-stuck` | Set packs held by a dead claim back to open: stale, no open PR, nobody on them; the nightly run does it |
 | `ai-audit pr-labels` | Label open agent PRs from the facts (#1456): needs-human, needs-evidence and why (house rules §8); the nightly run does every one |
 | `ai-audit pr-card` | Write the status card at the top of open PRs' bodies from the facts (auditor/pr_card.py); the nightly run does every open PR in AI_AUDIT_PR_CARD_REPOS |
+| `ai-audit stale-prs` | The evidence sweeper's other duty: close, update, list for the bots or report each open agent PR idle for nightly.stale_pr_days (auditor/stale_prs.py) |
 | `ai-audit pr-state` | Refresh the labels and status card of each open PR whose state changed since the last pass (auditor/pr_state.py); a timer runs it every five minutes |
 | `ai-audit validate-circuit` | The timeout circuit: repos validate_patch refuses on a base commit whose tests kept timing out; --clear closes a repo's (a person's call) |
 | `ai-audit prompt-gate` | Prompt promotion gate (#224): decide a model_eval --compare run again, waiving MEDIUM+ losses a reviewer accepts |
