@@ -330,7 +330,9 @@ why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
      (`<app-slug>[bot]`) and `OK`, or each repo's reason, and never the token.
 - **Machine account with a fine-grained token**: a separate GitHub user, added as a collaborator on each suite repo,
   with a fine-grained personal access token limited to those repos and the permissions above, as
-  `AI_AUDIT_MERGE_TOKEN`. Rotate it before it expires, as with the agent tokens.
+  `AI_AUDIT_MERGE_TOKEN`. Rotate it before it expires, as with the agent tokens. It sits in this checkout's `.env`, which
+  any process running as your Unix user can read, so the same separation of agent sessions as for the App's key
+  (step 2 above) applies.
 
 **2. A rule on `dev` that only that identity and the owner can merge into it.** In each suite repo, a branch ruleset
 (Settings → Rules → Rulesets) targeting `dev`:
