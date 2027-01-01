@@ -208,7 +208,7 @@ class GhForgeClient:
         self.patient = patient
         self._token: str | None = None
         self._tokens: dict[str, str] = {}  # a repo's own credential, where the first one can't see it
-        self._open: dict[tuple[str, int], PullRequestRecord] = {}
+        self._open: tuple[float, dict[tuple[str, int], PullRequestRecord]] = (float("-inf"), {})
         self._calls = threading.Lock()
         self._until = float("inf")
         self._left: float = float("inf")
@@ -359,7 +359,7 @@ class GhForgeClient:
                 if self._left > 0 and time.monotonic() < self._until:  # else the next load goes on reading
                     _CACHE[key] = hit
         if kind == "open":
-            self._open = {(p.slug.lower(), p.number): p for p in hit[1]}
+            self._open = (hit[0], {(p.slug.lower(), p.number): p for p in hit[1]})
         if hit[2] is not None:
             raise FeedUnread(hit[2].reasons, hit[2].records, nothing_read=hit[2].nothing_read)
         return list(hit[1])
@@ -394,7 +394,8 @@ class GhForgeClient:
     def get_pr(self, slug: str, number: int) -> PullRequestRecord | None:
         """The PR now, None where there is no such PR. One this client just listed as open is not asked for again:
         the listing is the forge's own answer, at most :data:`CACHE_S` old."""
-        if listed := self._open.get((slug.lower(), number)):
+        read_at, open_prs = self._open
+        if time.monotonic() - read_at <= CACHE_S and (listed := open_prs.get((slug.lower(), number))):
             return listed
         self._start()
         try:

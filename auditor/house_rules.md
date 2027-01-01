@@ -318,6 +318,7 @@ Each primary label comes with at least one label that says why.
 | `conflict-in-progress` | A session is working the PR's conflict now; it is a draft until the session ends |
 | `ci-fix-in-progress` | A session is working the PR's red CI now; it is a draft until the session ends |
 | `review-in-progress` | A session is reviewing the PR now; it is a draft until the session ends |
+| `validation-in-progress` | `validate_patch` is running on the PR's fix now; it is a draft until the run ends, then ready again if it was before |
 | `blocked-by-dev` | Red CI from outside this PR: `dev` needs the fix first, then `dev` is merged in here |
 | `waiting-for-pr` | Waits for the PR named in the description (`Waiting for #12`); comes back by itself once that one merges |
 | `needs-evidence` | No `validate_patch` evidence on this head yet: the flag gardener agents look for |

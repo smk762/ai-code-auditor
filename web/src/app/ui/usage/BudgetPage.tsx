@@ -77,7 +77,7 @@ function CreditForm({ done }: { done: () => Promise<void> }) {
     setSaid(null);
     try {
       const a = await send("post", "/audit/usage/credit", undefined,
-        { provider: String(f.get("provider")), usd: Number(f.get("usd")), note: String(f.get("note") ?? "") });
+        { provider: String(f.get("provider")) as keyof typeof PROVIDERS, usd: Number(f.get("usd")), note: String(f.get("note") ?? "") });
       setSaid({ text: `Recorded: ${a.label} credit, ${left(a.credit_left, "overdrawn")}${(a.credit_left ?? 0) < 0 ? "" : " left"}.`, bad: false });
       form.reset();
       void done();

@@ -414,3 +414,14 @@ def test_a_comparison_arm_on_openrouter_is_held_on_a_private_repo(repos, visibil
     assert pack_loop.arm_hold_code(model, pick(OPEN), runtime=False) == ("", "")
     code, why = pack_loop.arm_hold_code(model, pick("argus-secret"), runtime=False)
     assert code == "public" and "argus-secret" in why
+
+
+@pytest.mark.parametrize("endpoint", ["http://", "http://:11434", ":11434", "http:///v1", "/v1", "http://.", "http://a\\@b"])
+@pytest.mark.parametrize("name", ["ollama", "ollama/qwen3"])
+def test_an_ollama_endpoint_that_names_no_host_is_not_local(name, endpoint):
+    """Nothing says such an address stays on the operator's network, so a repo that hasn't opted in isn't sent to it."""
+    assert model_scope.provider_class(name, endpoint) == model_scope.OUTSIDE
+
+
+def test_an_ollama_lease_node_addressed_by_name_stays_local():
+    assert model_scope.provider_class("ollama", "http://gpu-node:11434") == model_scope.LOCAL

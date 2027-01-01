@@ -81,6 +81,7 @@ def test_family_extra_labels_match_the_models_extra_labels() -> None:
     ("Selection is not reset when the job changes", "stale_state"),
     ("Empty list raises ValueError in the summary", "unhandled_error"),
     ("Seed field accepts unbounded values", "missing_validation"),  # not a resource problem
+    ("Internal debug token can be revealed via the telemetry dump", "info_leak"),
 ])
 def test_classify(title: str, cls: str) -> None:
     assert fc.classify(title).cls == cls
