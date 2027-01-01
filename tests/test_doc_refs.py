@@ -76,6 +76,14 @@ def test_a_reference_resolves_until_what_it_names_is_gone(doc: str, loss: dict, 
     assert got["dead"][0]["doc"] == "AGENTS.md" and got["dead"][0]["line"] >= 1
 
 
+@pytest.mark.parametrize("aside", ["(see auditor/work.py.)", "(see auditor/work.py).", "(in auditor/wiki/;)",
+                                   "(from work.handoff().)"])
+def test_the_punctuation_that_closes_an_aside_is_not_part_of_the_reference(aside: str) -> None:
+    """A full stop before the bracket was kept: ``auditor/work.py.`` names no file, so a live path was called dead."""
+    got = _assess(f"```sh\n# {aside}\n```\n")
+    assert got["judged"] == 1 and got["dead"] == [], got
+
+
 NOT_JUDGED = [
     "Branch from `origin/dev`, never `main`.",
     "The repo is `smk762/argus-realms`; it answers `application/json`.",
