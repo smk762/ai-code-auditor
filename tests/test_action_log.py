@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, api_app, api_evidence, validate_client
+from auditor import action_log, agent_tokens, api_app, validate_client
 from auditor.agent_pack import (
     load_pack,
     rebuild_index,

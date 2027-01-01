@@ -153,6 +153,7 @@ NOT_A_DECIDER = {
     "auditor/validate_base_cache.py": "keeps what a repo's tests did on a dev commit",
     "auditor/validate_node.py": "installs and runs node projects, and says whether their tests passed",
     "auditor/validate_result_cache.py": "keeps a patch's passing run for the same caller sending it again",
+    "auditor/validate_slots.py": "says which validation starts now and which waits, never what one finds",
     "auditor/validator.py": "builds the test environments, and says whether a patch's tests passed",
 }
 
