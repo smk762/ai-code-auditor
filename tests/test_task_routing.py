@@ -270,6 +270,35 @@ def test_parse_routing_config_validation_errors() -> None:
         parse_routing_config(bad_trial_tier)
 
 
+def test_parse_routing_config_rejects_non_string_agent_and_model() -> None:
+    """A YAML/JSON list, dict or number where a name belongs must fail at load time, not be str()'d."""
+    for bogus in (["claude-code:claude-opus-5.6"], {"name": "claude"}, 42, True):
+        bad_agent = _base_config()
+        bad_agent["tasks"]["bug_security"]["LOW"]["regular_share"][0]["agent"] = bogus
+        with pytest.raises(RoutingConfigError, match="regular_share\\[0\\]\\.agent: must be a non-empty string"):
+            parse_routing_config(bad_agent)
+
+        bad_model = _base_config()
+        bad_model["tasks"]["bug_security"]["LOW"]["regular_share"][0]["model"] = bogus
+        with pytest.raises(RoutingConfigError, match="regular_share\\[0\\]\\.model: must be a non-empty string"):
+            parse_routing_config(bad_model)
+
+        bad_pinned = _base_config()
+        bad_pinned["pinned"]["chancellor"]["model"] = bogus
+        with pytest.raises(RoutingConfigError, match="pinned\\[chancellor\\]\\.model: must be a non-empty string"):
+            parse_routing_config(bad_pinned)
+
+        bad_trial_name = _base_config()
+        bad_trial_name["trials"][0]["name"] = bogus
+        with pytest.raises(RoutingConfigError, match="trials\\[0\\]\\.name: must be a non-empty string"):
+            parse_routing_config(bad_trial_name)
+
+    bad_role = _base_config()
+    bad_role["pinned"] = {42: {"agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5-6"}}
+    with pytest.raises(RoutingConfigError, match="pinned role: must be a non-empty string"):
+        parse_routing_config(bad_role)
+
+
 # ── Trials, Standby Slice Allocation & Empty-Pool Rollback ───────────────────
 
 def test_trial_dealing_and_dates() -> None:
@@ -919,3 +948,15 @@ def test_zero_weights_do_not_raise_zero_division() -> None:
     )
     tr = route_task(cfg, item_id="pack-zero", task_type="bug_security", tier="HIGH")
     assert tr.model in {"claude-opus-5-6", "claude-sonnet-5-6"}
+
+
+@pytest.mark.parametrize("twice", ["tier", "task"])
+def test_a_cell_given_twice_under_two_spellings_is_refused(twice: str) -> None:
+    raw = _base_config()
+    tasks = raw["tasks"]
+    if twice == "tier":
+        tasks["bug_security"]["low"] = tasks["bug_security"]["LOW"]
+    else:
+        tasks["bug_security "] = tasks["bug_security"]
+    with pytest.raises(RoutingConfigError, match="is given twice"):
+        parse_routing_config(raw)

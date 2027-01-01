@@ -45,7 +45,8 @@ export function BlockedNote({ blocked: b }: { blocked: Blocked }) {
       <p><b>Blocked on another repo</b><InfoTip term="blocked_on_repo" label="About blocked packs" />{" "}
         <span className="muted">{b.agent && <span className="mono">{b.agent} · </span>}<span title={b.at}>{ago(b.at)}</span></span></p>
       <p>{b.message}</p>
-      <p>{b.unblocked_by ? <><b>Unblocked by:</b> <Ref to={b.unblocked_by} /></> : <span className="muted">The report names no PR or issue that unblocks it.</span>}</p>
+      <p>{b.unblocked_by ? <><b>Unblocked by:</b> <Ref to={b.unblocked_by} /></> : <span className="muted">The report names no PR or issue that unblocks it{b.recheck_at && <>, so it is handed out again {b.recheck_at.slice(0, 10)}</>}.</span>}</p>
+      {b.owner_repo && <p><b>Waits on:</b> <span className="mono">{b.owner_repo}</span></p>}
       {!!b.mentioned.length && <p><b>Mentioned in the report:</b> {b.mentioned.map((r, i) => <span key={r.url}>{i > 0 && ", "}<Ref to={r} /></span>)}</p>}
     </div>
   );

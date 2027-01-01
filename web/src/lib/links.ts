@@ -10,6 +10,16 @@ export function safeUrl(url: string | null | undefined): string | null {
   }
 }
 
+/** Whether `url` is a path on this site, read as a browser reads it: "//host" and "/\host" both name another site,
+ *  also with a tab or a line break between the slashes. */
+export function isSitePath(url: string): boolean {
+  try {
+    return url.startsWith("/") && new URL(url, "http://here.invalid").origin === "http://here.invalid";
+  } catch {
+    return false;
+  }
+}
+
 /** Whether the app can open `href` without a page load: one of its own pages, with no id in the path. A detail page
  *  is one placeholder file served for any id, so it loads afresh (its data is what takes the time either way). */
 export function isAppPage(href: string): boolean {

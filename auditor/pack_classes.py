@@ -26,10 +26,12 @@ from typing import Any
 
 from auditor import finding_class_llm as llm
 from auditor.finding_class import UNCLASSIFIED, taxonomy
+from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
 CACHE = "pack_classes.json"
+CONSENSUS_BY = "consensus:cls-"  # ``by`` of a class the models gave, then the prompt version
 NON_FINDING_KINDS = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
     "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe"})
 
@@ -52,16 +54,33 @@ def _row(pack: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_cache(output_dir: Path) -> dict[str, dict[str, Any]]:
+    """The stored answers; {} when there are none, or (for a reader that only looks) none that can be read."""
     try:
-        return json.loads((llm.classes_dir(output_dir) / CACHE).read_text(encoding="utf-8"))
+        return _paid_answers(output_dir)
     except (OSError, ValueError):
         return {}
+
+
+def _paid_answers(output_dir: Path) -> dict[str, dict[str, Any]]:
+    """The stored answers for a run that pays for what is missing: {} only when there is no file. One that is there
+    but can't be read raises, because reading it as empty would pay for every pack again."""
+    p = llm.classes_dir(output_dir) / CACHE
+    try:
+        cache = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError as exc:
+        raise ValueError(f"{p} can't be read, and every answer in it was paid for: restore it, or move it away to "
+                         f"classify every pack again ({exc})") from exc
+    if not isinstance(cache, dict):
+        raise ValueError(f"{p} is not a mapping: restore it, or move it away to classify every pack again")
+    return cache
 
 
 def _save_cache(output_dir: Path, cache: dict[str, dict[str, Any]]) -> None:
     p = llm.classes_dir(output_dir) / CACHE
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(cache, indent=1, sort_keys=True), encoding="utf-8")
+    atomic_write_text(p, json.dumps(cache, indent=1, sort_keys=True))
 
 
 def finding_packs(output_dir: Path) -> list[dict[str, Any]]:
@@ -128,6 +147,15 @@ def _kept(entry: dict[str, Any] | None, sha: str) -> dict[str, str] | None:
     return {"class": str(k["class"]), "v": str(k.get("v") or "v1")} if isinstance(k, dict) and k.get("class") else None
 
 
+def _held(cur: dict[str, Any], sha: str) -> dict[str, str] | None:
+    """The consensus class a pack already carries for this same text, as :func:`_kept` gives it: what is left to hold
+    on to when the cache has lost the pack's answers. A static rule's class isn't kept: the rule gives it again."""
+    by = str(cur.get("by") or "")
+    if cur.get("id") and cur.get("text_sha") == sha and by.startswith(CONSENSUS_BY):
+        return {"class": str(cur["id"]), "v": by.removeprefix(CONSENSUS_BY)}
+    return None
+
+
 def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", runner_factory: Any = None,
         public_base_url: str = "") -> dict[str, Any]:
     from auditor.agent_pack import AgentCodingPack, load_pack, pack_lock, rebuild_index, write_pack
@@ -138,7 +166,7 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
     static = {d["work_item_id"]: static_class(d) for d in packs}
     if system is None and not any(static.values()):
         return {"skipped": "no frozen prompt (run `ai-audit eval classes --llm` once where the gold set is)"}
-    cache = _load_cache(out)
+    cache = _paid_answers(out)
     rows = [_row(p) for p in packs]
     todo = [] if system is None else sorted(
         (r for r in rows if not static[r["id"]]
@@ -194,16 +222,16 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
             if data is None or _row(data)["sha"] != r["sha"]:
                 continue  # gone, or its text changed since: the next run classifies the new text
             hit = cache.get(r["id"]) or {}
-            by = f"consensus:cls-{_version(hit)}"  # a kept earlier answer says which prompt gave it
+            cur = ((data.get("governance") or {}).get("finding_class") or {})
+            by = f"{CONSENSUS_BY}{_version(hit)}"  # a kept earlier answer says which prompt gave it
             if static[r["id"]]:
                 cls, by = static[r["id"]], f"static:{(data.get('provenance') or {}).get('source', '')}"
             elif _votes(hit, r["sha"]) and "class" in hit:  # a complete consensus for the current prompt
                 cls = hit["class"]
-            elif kept := _kept(hit, r["sha"]):  # asked again, not all answers in yet: keep the earlier class
-                cls, by = kept["class"], f"consensus:cls-{kept['v']}"
+            elif kept := _kept(hit, r["sha"]) or _held(cur, r["sha"]):  # asked again, not all answers in yet: keep it
+                cls, by = kept["class"], f"{CONSENSUS_BY}{kept['v']}"
             else:
                 cls = UNCLASSIFIED
-            cur = ((data.get("governance") or {}).get("finding_class") or {})
             want = ({"id": cls, "guard": tax.get(cls).guard, "by": by, "text_sha": r["sha"]}  # type: ignore[union-attr]
                     if cls and tax.get(cls) else None)
             if cls:

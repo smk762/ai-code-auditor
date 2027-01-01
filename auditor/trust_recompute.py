@@ -65,20 +65,22 @@ def dev_tips(out: Path) -> dict[str, tuple[Path, str]]:
 
     paths = trust_metrics.mirror_paths()
     tips: dict[str, tuple[Path, str]] = {}
-    failed: list[str] = []
+    failed: dict[str, str] = {}  # repo → why
     for repo in sorted({str(g["repo"]) for g in tag_grants.live(out)}):
         path = paths.get(repo)
         if path is None:
-            failed.append(f"{repo}: no mirror")
+            failed[repo] = "no mirror"
             continue
         base = resolve_base(path, branch=merge_branch(), output_dir=out, fetch=True, force=True)
         if base.source == "fetched" and base.git_dir is not None and base.sha:
             tips[repo] = (base.git_dir, base.sha)
         else:
-            failed.append(f"{repo}: {base.fetch_error or base.source}")
+            failed[repo] = base.fetch_error or base.source
     if failed:
-        raise RuntimeError("dev couldn't be fetched for a repo with a tag grant, so a revert since the nightly "
-                           f"mirror sync can't be ruled out: {'; '.join(failed)}"[:280])
+        # every name before any reason: the run's report keeps only the first trust_metrics.ERROR_CHARS of this
+        raise RuntimeError(f"dev couldn't be fetched for {len(failed)} repo(s) with a tag grant ({', '.join(failed)}), "
+                           "so a revert since the nightly mirror sync can't be ruled out: "
+                           + "; ".join(f"{repo}: {why}" for repo, why in failed.items()))
     return tips
 
 

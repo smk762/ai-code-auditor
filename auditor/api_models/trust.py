@@ -60,7 +60,7 @@ class GrantView(Shape):
     id: str
     agent: str
     repos: list[str]
-    tier_ceiling: str | None
+    tier_ceiling: Tier | None
     reason: str
     by: str
     at: str
