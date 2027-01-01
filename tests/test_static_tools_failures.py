@@ -21,7 +21,11 @@ def _tools(monkeypatch: pytest.MonkeyPatch, code: int, stdout: str, stderr: str 
 @pytest.mark.parametrize(("code", "stdout", "stderr", "why"), [
     (2, "", "Failed to download configuration from semgrep.dev", "exit 2"),
     (0, "<html>rate limited</html>", "", "not JSON"),
-], ids=["bad_exit", "not_json"])
+    (1, "", "Traceback (most recent call last):\nMemoryError", "no output (exit 1)"),
+    (0, "\n", "", "no output (exit 0)"),
+    (0, "{}", "", "not a report"),
+    (0, "[]", "", "not a report"),
+], ids=["bad_exit", "not_json", "crashed", "silent", "empty_report", "not_an_object"])
 def test_a_failed_run_is_recorded(monkeypatch: pytest.MonkeyPatch, runner: str, code: int, stdout: str,
                                   stderr: str, why: str) -> None:
     _tools(monkeypatch, code, stdout, stderr)
@@ -39,6 +43,18 @@ def test_a_timeout_and_a_missing_tool_are_recorded(monkeypatch: pytest.MonkeyPat
         assert static_tools._run_semgrep("r", ["/x"]) == [] and static_tools._run_bandit("r", ["/x"]) == []
     assert [f.split(":")[0] for f in failed] == ["semgrep", "bandit"]
     assert "timed out" in failed[0] and "not installed" in failed[1]
+
+
+@pytest.mark.parametrize("runner", ["_run_semgrep", "_run_bandit"])
+def test_a_tool_that_cannot_be_started_is_recorded(monkeypatch: pytest.MonkeyPatch, runner: str) -> None:
+    def gone(cmd: list[str], **kw: object) -> None:
+        raise PermissionError(13, "Permission denied", cmd[0])
+
+    monkeypatch.setattr(static_tools.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(static_tools.subprocess, "run", gone)
+    with static_tools.recording_failures() as failed:
+        assert getattr(static_tools, runner)("r", ["/x"]) == []
+    assert len(failed) == 1 and "exit 127" in failed[0] and "Permission denied" in failed[0], failed
 
 
 def test_a_clean_run_records_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

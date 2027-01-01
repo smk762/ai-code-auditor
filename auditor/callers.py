@@ -125,8 +125,8 @@ def _grep(tree: Path, symbol: str) -> list[tuple[str, int, str]] | None:
     """``git grep -w`` for *symbol* under *tree*: tracked files in a git tree, else the files on disk. None on a
     failure or more than :data:`MAX_RAW_HITS` hits."""
     # -z: the path, the line number and the line come back NUL-separated, so a path holding ':' (or a newline) is
-    # not split at the wrong field and a real hit cannot vanish.
-    base = ["git", "-C", str(tree), "grep", "-n", "-z", "-w", "-I", "--full-name", "-e", symbol, "--",
+    # not split at the wrong field and a real hit cannot vanish.  -F: a name may end in $.
+    base = ["git", "-C", str(tree), "grep", "-n", "-z", "-w", "-F", "-I", "--full-name", "-e", symbol, "--",
             *_SOURCE_GLOBS, *_EXCLUDES]
     for cmd in (base, [*base[:4], "--no-index", "--exclude-standard", *base[4:]]):
         try:
@@ -151,8 +151,9 @@ def _grep(tree: Path, symbol: str) -> list[tuple[str, int, str]] | None:
 
 def _def_pattern(symbol: str) -> re.Pattern[str]:
     s = re.escape(symbol)
-    return re.compile(rf"^\s*(?:async\s+)?def\s+{s}\b|^\s*class\s+{s}\b|\bfunction\s*\*?\s*{s}\b"
-                      rf"|\b(?:const|let|var)\s+{s}\b\s*[:=]|^\s*(?:export\s+)?(?:default\s+)?class\s+{s}\b")
+    end = r"(?![\w$])"  # not \b: a JavaScript name may end in $
+    return re.compile(rf"^\s*(?:async\s+)?def\s+{s}{end}|^\s*class\s+{s}{end}|\bfunction\s*\*?\s*{s}{end}"
+                      rf"|\b(?:const|let|var)\s+{s}\s*[:=]|^\s*(?:export\s+)?(?:default\s+)?class\s+{s}{end}")
 
 
 # A line of names and commas only (``    foo,`` / ``  foo as bar,``): what a multi-line import's body looks like.

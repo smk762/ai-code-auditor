@@ -43,3 +43,11 @@ def test_the_check_sees_the_forms_it_is_for() -> None:
     for good in ("curl -H @<(printf 'X-API-Token: %s' \"$AI_AUDIT_AGENT_TOKEN\") u", 'curl -H @"$H" u',
                  "curl -H 'Content-Type: application/json' u"):
         assert not _IN_ARGV.search(good), good
+
+
+def test_the_example_agent_id_is_a_listed_one() -> None:
+    # pack-ai-code-auditor-a22166c819: an agent copying the example would name a model that may not work packs
+    from auditor.agent_tokens import LISTED_MODELS
+
+    shown = re.search(r"`Agent: <tool>:<model>`[^)]*e\.g\. `([^`]+)`", AGENTS.read_text(encoding="utf-8"))
+    assert shown and shown.group(1) in {agent for _, agent, _ in LISTED_MODELS}

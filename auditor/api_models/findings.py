@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from auditor.agent_pack import PackStatus
 from auditor.api_models import Shape
 from auditor.api_models.runs import FindingRef
 
@@ -31,7 +32,7 @@ class RunRef(Shape):
 
 class PackRef(Shape):
     id: str
-    status: str
+    status: PackStatus
     kind: str
 
 

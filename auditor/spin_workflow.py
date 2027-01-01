@@ -329,7 +329,9 @@ def _synthesize_note_and_why(
     why = (
         f"Graph-verified {len(cut)}-edge cut removing {', '.join(edge_labels)} "
         f"({'; '.join(traits)}) breaks every cycle in the {member_count}-module SCC."
-    )[: structure_proposals.NOTE_MAX]
+    )
+    if len(why) > structure_proposals.NOTE_MAX:  # cut the way the note is cut, so a reader can see it was cut
+        why = why[: structure_proposals.NOTE_MAX - 3].rstrip() + "..."
     return note, why
 
 

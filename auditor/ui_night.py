@@ -120,7 +120,7 @@ def _problems(missions: list[dict[str, Any]], rec: dict[str, Any] | None) -> lis
     decisions = (rec or {}).get("decisions_needed") or []
     asked = {str(d.get("id")) for d in decisions}
     for m in missions:
-        if m["status"] == "ESCALATE" and m["id"] in asked:
+        if m["status"] in ("ESCALATE", "ESCALATED") and str(m["id"]) in asked:
             continue  # listed below, as the decision it asks for
         # stripped first, so a whitespace-only reason falls through instead of leaving no first line
         summary = str(m.get("summary") or "").strip()

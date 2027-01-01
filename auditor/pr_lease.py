@@ -152,7 +152,9 @@ def release(output_dir: str | Path, url: str, agent: str, token: str) -> bool:
     with locked(file):
         held = read_map(file)
         cur = held.get(url) or {}
-        if cur.get("agent") != agent or not token or not secrets.compare_digest(str(cur.get("token") or ""), token):
+        # Bytes, not str: compare_digest raises on a non-ASCII str, and a token that isn't ASCII can't match one.
+        held_token = str(cur.get("token") or "").encode("utf-8")
+        if cur.get("agent") != agent or not token or not secrets.compare_digest(held_token, token.encode("utf-8")):
             return False
         del held[url]
         atomic_write_text(file, json.dumps(held, indent=1, sort_keys=True))

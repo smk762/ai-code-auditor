@@ -36,11 +36,16 @@ def _named(glob: str) -> str:
     at, parts = ROOT, []
     for part in glob.split("/"):
         names = {p.name.lower(): p.name for p in at.iterdir()} if at.is_dir() else {}
-        if part not in names:
+        if part.lower() not in names:
             return glob
-        parts.append(names[part])
-        at /= names[part]
+        parts.append(names[part.lower()])
+        at /= names[part.lower()]
     return "/".join(parts)
+
+
+def test_named_spells_a_mixed_case_glob_as_the_file_it_names() -> None:
+    assert _named("WEB/Dockerfile") == "web/Dockerfile"
+    assert _named("web/no-such-file") == "web/no-such-file"
 
 
 @pytest.mark.parametrize("glob", autonomy.POLICY_PATHS)

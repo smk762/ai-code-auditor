@@ -390,7 +390,7 @@ def _confirmed(k: int, n: int, r: int, m: int) -> tuple[float, float]:
 def rate_verdict(k: int, n: int, w: int, t: float, *, mode: str, r: int = 0, m: int = 0) -> str:
     """``short`` (fewer than w/2 packs), ``below`` (upper bound under t: may promote), ``above`` (lower bound over
     t: demotes) or ``unclear`` (neither: holds whatever rank it has)."""
-    if n < w // 2:
+    if 2 * n < w:
         return "short"
     lo, hi = _cp(k, n) if mode == "raw" else _confirmed(k, n, r, m)
     return "below" if hi < t else "above" if lo > t else "unclear"
@@ -479,7 +479,9 @@ def replay(data: dict[str, Any], *, w: int, t: float, mode: str, share: tuple[in
     now = datetime.fromisoformat(data["now"])
     rows = [r for r in data["prs"] if agent is None or r["agent"] == agent]
     first = min((datetime.fromisoformat(r["merged_at"]) for r in rows), default=now)
-    ends = [first + timedelta(days=7 * i) for i in range(1, int((now - first).days / 7) + 1)] + [now]
+    ends = [first + timedelta(days=7 * i) for i in range(1, int((now - first).days / 7) + 1)]
+    if not ends or ends[-1] < now:  # a history of whole weeks already ends now
+        ends.append(now)
     packs = sorted(((datetime.fromisoformat(r["merged_at"]), p) for r in rows for p in r["packs"] if p["proven"]),
                    key=lambda x: x[0])
     out: dict[str, list[str]] = {}
@@ -648,6 +650,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--separated", action="store_const", const="separated", dest="rule", help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    ignored = [f"--{k.replace('_', '-')}" for k in ("confirm", "label_days", "block")
+               if getattr(a, k) != ap.get_default(k)]
+    if ignored and a.rule == "separated":
+        ap.error(f"{', '.join(ignored)} only applies to --rule compare")
     data = gather(a.output_dir, attribution=a.attribution, use_db=not a.no_db)
     if a.rule == "separated":
         sep = separated(data, trials=a.trials)

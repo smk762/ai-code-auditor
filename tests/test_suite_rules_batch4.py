@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from auditor import suite_rules
+from auditor import dropped_findings, suite_rules
+from auditor.scan_failures import recording_failures
 
 
 def _catalogue(tmp_path: Path, stdout: object) -> Path:
@@ -89,3 +90,54 @@ def test_a_cached_hit_counts_as_use(tmp_path: Path) -> None:
     os.utime(a.parent, (old, old))
     assert suite_rules.export_catalogue(m, cache) == a
     assert a.parent.stat().st_mtime > old + 60
+
+
+@pytest.mark.parametrize("exc", [subprocess.TimeoutExpired("git", 60), FileNotFoundError("git")],
+                         ids=["hangs", "missing"])
+@pytest.mark.parametrize("verb", ["rev-parse", "archive"])
+def test_a_git_that_cannot_answer_is_a_recorded_failed_export(tmp_path: Path, monkeypatch, verb: str, exc) -> None:
+    # pack-ai-code-auditor-e7cc2436eb: raw_hits, fixtures and the guard hook ask for the catalogue outside any try
+    m, _run = _mirror(tmp_path)
+    real = subprocess.run
+
+    def run(cmd, **kw):
+        if cmd[1] == verb:
+            raise exc
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(suite_rules.subprocess, "run", run)
+    with recording_failures() as failed:
+        assert suite_rules.export_catalogue(m, tmp_path / "cache") is None
+    assert len(failed) == 1 and failed[0].startswith("suite rules: catalogue export failed: ")
+
+
+def test_a_half_removed_export_is_replaced(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-767dc36320: the leftover folder blocked the rename, so every later run had no rules
+    m, _run = _mirror(tmp_path)
+    cache = tmp_path / "cache"
+    a = suite_rules.export_catalogue(m, cache)
+    assert a is not None
+    (a / "check.py").unlink()
+    (a / "left-over").write_text("x")
+    assert suite_rules.export_catalogue(m, cache) == a
+    assert [p.name for p in a.iterdir()] == ["check.py"]
+    assert [p.name for p in cache.iterdir()] == [a.parent.name]  # no temp folder left
+
+
+def test_an_infinite_line_is_no_line(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-aa0219531c: json.loads reads Infinity as a float, and int() of it is an OverflowError
+    out = {"rules": {"r": {"kind": "guard", "class": "injection", "message": "Bad."}},
+           "hits": [{"rule": "r", "path": "a.py", "line": float("inf")}, {"rule": "r", "path": "b.py", "line": 2}]}
+    got = suite_rules.scan("repo", tmp_path, cdir=_catalogue(tmp_path, out))
+    assert [(Path(f.file_path).name, f.line) for f in got] == [("a.py", 0), ("b.py", 2)]
+
+
+def test_a_dropped_hit_with_an_infinite_line_does_not_stop_the_scan(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-d84da6208b: the record of what was dropped reads the line too
+    out = {"rules": {"r": {"kind": "guard", "class": "injection", "message": "Bad."}},
+           "hits": [{"rule": "gone", "path": "a.py", "line": float("inf")}, {"rule": "r", "path": "b.py", "line": 2}]}
+    with dropped_findings.recording(dropped_findings.Record(run_id="t")) as rec:
+        got = suite_rules.scan("repo", tmp_path, cdir=_catalogue(tmp_path, out))
+    assert [Path(f.file_path).name for f in got] == ["b.py"]
+    [row] = rec.to_dict()["drops"]
+    assert (row["reason"], row["examples"][0]["line"]) == ("unknown_rule", 0)
