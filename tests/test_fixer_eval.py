@@ -352,6 +352,7 @@ def test_the_fixer_reaches_only_the_proxy_and_the_judge_nothing(setup, monkeypat
     assert "ANTHROPIC_API_KEY" in fixer and envs[0]["ANTHROPIC_API_KEY"] == key != "sk-real"
     assert oct(fr.PROXY_KEY.stat().st_mode & 0o777) == "0o600"
     assert judge[judge.index("--network") + 1] == "none"
+    assert not any("API_KEY" in c or "--env-file" in c or "sk-real" in c or key in c for c in judge)  # nor any key
     for cmd in (fixer, judge):
         assert "ALL" in cmd and "no-new-privileges" in cmd and not any(":/home" in c or ".env" in c for c in cmd)
     up = []

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import netns, proc, tripwire, validate_node, validator
+from auditor import netns, proc, tripwire, validate_cache, validate_node, validator
 
 # the go test and cargo test runners, named once for every test of them (tests/test_private_access_guard.py)
 GO_CARGO = {"go test": validator._run_go, "cargo test": validator._run_rust}
@@ -142,11 +142,20 @@ def test_ensure_test_venv_installs_nothing_when_it_cannot_confine(tmp_path, monk
     root.mkdir()
     (root / "requirements.txt").write_text("six\n")
     calls: list[list[str]] = []
-    monkeypatch.setattr(validator, "proc_run", lambda cmd, **kw: calls.append(cmd))
+    built: list[Path] = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if "venv" in cmd:
+            built.append(Path(cmd[-1]))
+            built[-1].mkdir(parents=True)
+
+    monkeypatch.setattr(validator, "proc_run", run)
     python, err = validator.ensure_test_venv(root, tmp_path / "cache")
     assert python is None and "dependencies weren't installed" in err
     assert not any("pip" in c for c in calls)
-    assert not list((tmp_path / "cache").glob("proj-*"))  # the half-built venv is gone
+    assert not [p for p in built if p.exists()]  # a half-built venv is gone
+    assert not [p for p in (tmp_path / "cache").glob(f"{validate_cache.ENV_PREFIX}-*") if p.is_dir()]
 
 
 def test_no_env_is_built_for_tests_that_could_not_run_isolated(tmp_path, monkeypatch):

@@ -68,7 +68,7 @@ def _fixture(t0: datetime = NOW - timedelta(hours=3)) -> dict:
              "model": "claude-sonnet-5-5", "tier": "sonnet", "billing": "api", "cost_usd": 0.9, "duration_s": 600,
              "status_after": "open", "pr_url": "", "result_line": "RESULT: gave_up", "session_id": SID,
              "token_sha": SHA, "tokens": {"in": 10, "out": 2000, "cache_read": 400_000, "cache_write": 30_000}}]
-    for a in actions[:5]:  # the session ran on Sonnet: its requests carry Sonnet's agent id
+    for a in actions[:4]:  # the session ran on Sonnet: its requests carry Sonnet's agent id
         a["caller"] = "agent:claude-code:claude-sonnet-5.5"
     ledger = [{"rowid": 7, "ts": (t0 + timedelta(minutes=10, seconds=5)).timestamp(), "lane": "pack_loop",
                "model": "claude-sonnet-5-5", "input_tokens": 10, "output_tokens": 2000, "cache_write": 30_000,

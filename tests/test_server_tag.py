@@ -510,7 +510,8 @@ def test_version_not_next(world) -> None:
 
 def test_no_aged_nightly(world) -> None:
     _grant(world)
-    world["hub"].refs.pop("nightly-2026-12-05")
+    del world["hub"].refs["nightly-2026-12-05"]
+    assert "nightly-2026-12-08" in world["hub"].refs  # one night old: there is a nightly, and it is too young
     _refused(world, "rc", "no_aged_nightly")
 
 

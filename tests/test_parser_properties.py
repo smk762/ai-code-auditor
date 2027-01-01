@@ -55,11 +55,10 @@ def _climbs_midway(path: str) -> bool:
     return False
 
 
-@given(st.one_of(rel_paths, rel_paths.map(lambda p: "/" + p)))
+@given(rel_paths.map(lambda p: "/" + p))
 def test_normalize_rel_refuses_every_absolute_path(path: str) -> None:
-    if path.startswith("/"):
-        with pytest.raises(ValueError):
-            normalize_rel(path)
+    with pytest.raises(ValueError):
+        normalize_rel(path)
 
 
 @tmp_ok
