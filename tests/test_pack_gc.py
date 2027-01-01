@@ -416,6 +416,22 @@ def test_wontfix_reopens_only_when_the_code_its_reason_rests_on_changed() -> Non
     assert ids(r) == reopened and "own code" not in r["closures"][0].reason  # the cited other file still counts
 
 
+def test_a_named_body_runs_past_a_string_whose_lines_are_at_the_margin() -> None:
+    """The body ended at the string's first line, so a change below it never reopened the decision resting on it."""
+    body = ["def check_value(v):", '    sql = """', "select 1", '"""', "    if v < 0:", "        raise ValueError(v)", "",
+            "def other():", "    pass"]
+
+    def plan_for(old: list[str], now: list[str]) -> dict[str, str]:
+        m = FakeMirror({"app/calc.py": CODE, "app/controls.py": now}, {"app/controls.py": at(5)},
+                       old={"app/controls.py": old})
+        return ids(plan([decided("w", "Not a bug: check_value() in controls.py raises first")], [], {"x": m}, now=NOW))
+
+    assert plan_for(body, [*body[:5], "        return v", *body[6:]]) == {"w": "wontfix_reason_changed"}
+    assert plan_for(body, [*body[:8], "    return 1"]) == {}  # the next def is still not part of it
+    broken = ["def check_value(v):", "    if v < 0:", "        raise ValueError(v)", "", "def other(:", "    pass"]
+    assert plan_for(broken, [*broken[:2], "        return v", *broken[3:]]) == {"w": "wontfix_reason_changed"}
+
+
 def test_wontfix_duplicate_follows_its_keeper() -> None:
     statuses = ("open", "claimed", "wontfix", "resolved", "obsolete")
     packs = [pack(f"k-{st}", status=st, path=f"{st}.py") for st in statuses]

@@ -49,10 +49,11 @@ export const daysAhead = (days: string, now: number) =>
 /** Text as one shell argument. */
 export const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
-/** The line an agent runs with its own token. `$AI_AUDIT_AGENT_TOKEN` is a name, never a value. */
+/** The line an agent runs with its own token. `$AI_AUDIT_AGENT_TOKEN` is a name, never a value,
+ *  and the agent fills in who it is: the API refuses the write when the token is another agent's. */
 export const agentLine = (path: string, body: object) =>
   `curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL${path}" -H 'Content-Type: application/json' ` +
-  `-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -d ${sq(JSON.stringify(body))}`;
+  `-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -H "X-Audit-Agent: <your listed agent id>" -d ${sq(JSON.stringify(body))}`;
 
 /** The request a person's form sends, as a line for a shell. */
 export const personLine = (path: string, body: object, origin: string) =>

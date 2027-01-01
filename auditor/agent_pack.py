@@ -469,7 +469,7 @@ def pack_file_path(output_dir: str | Path, pack_id: str) -> Path:
 def _repo_slug(repo: str) -> str:
     """The repo's name as an id segment: lowercase [a-z0-9] runs joined by '-'. Never empty: a name
     with no such characters ('---', '日本') falls back to 'repo', so ids never read 'pack--<digest>'."""
-    return re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32] or "repo"
+    return re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32].strip("-") or "repo"
 
 
 def stable_pack_id(
@@ -758,6 +758,9 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any],
              if t]
     if first and isinstance(pack.provenance, dict):
         pack.provenance["first_detected_at"] = min(first)
+    first_run = str((prev.provenance or {}).get("first_run_id") or (prev.provenance or {}).get("run_id") or "")
+    if first_run and isinstance(pack.provenance, dict) and first_run != str(pack.provenance.get("run_id") or ""):
+        pack.provenance["first_run_id"] = first_run
     if isinstance(pack.provenance, dict):  # the model that found it first; a later re-report is not a new find
         pack.provenance.pop("found_by", None)
         if by := (prev.provenance or {}).get("found_by"):
@@ -796,6 +799,7 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any],
     if pack.status == "obsolete":
         # Closed because no scan reported it; a scan just did, so it's open work again (#67). The note names
         # GC only when GC closed it: the trust metrics judge GC's rules by these reopenings.
+        pack.governance.pop("duplicate_of", None)  # open again, it is nobody's duplicate: GC skips one that is
         closed_by_gc = re.match(r"gc \((\w+)\)", str(prev.status_note or ""))
         pack.apply_status("open", f"reported again after pack GC closed it ({closed_by_gc.group(1)})" if closed_by_gc
                           else "reported again after it was closed as obsolete (not by pack GC)")
@@ -1276,11 +1280,12 @@ def link_duplicate_notes(output_dir: str | Path, *, apply: bool = False,
                          public_base_url: str = "") -> dict[str, Any]:
     """Backfill ``governance.duplicate_of`` on wontfix packs whose note says "Duplicate of pack-<id>" (#657).
 
-    Read-only unless *apply*. Idempotent: a pack that already carries a link is not a candidate. A note naming a
+    Read-only unless *apply* (a missing INDEX.json is rebuilt first, as every reader does). Idempotent: a pack that
+    already carries a link is not a candidate. A note naming a
     missing keeper, the pack itself, or a pack that leads back to it is skipped and reported. ``keeper_closed`` counts
     the linked packs whose keeper is resolved or obsolete: the ones pack GC's ``keeper_closed`` rule then closes.
     """
-    entries = _index_entries(output_dir) if index_path(output_dir).exists() else []
+    entries = _index_entries(output_dir)  # a missing index is rebuilt first, as every reader does
     status_of = {str(e.get("id")): str(e.get("status") or DEFAULT_PACK_STATUS) for e in entries}
     links = {str(e.get("id")): str(e.get("duplicate_of")) for e in entries if e.get("duplicate_of")}
     planned: list[dict[str, Any]] = []
@@ -1427,6 +1432,9 @@ def update_pack_status(
     if via_validate_patch is not None and not isinstance(via_validate_patch, ValidatedPass):
         raise TypeError("via_validate_patch takes the ValidatedPass validate_patch built, not "
                         f"{type(via_validate_patch).__name__}: a flag is no proof a validation ran")
+    # A lone surrogate (a JSON "\ud800" escape) is not text: UTF-8 refuses it, and libyaml cannot read it back, so the
+    # pack would be stored and then read as missing. Replace it here, in the one writer every route goes through.
+    note = note.encode("utf-8", "surrogatepass").decode("utf-8", "replace") if note else note
     if status == "resolved" and via_validate_patch is None:
         reason = (override_reason or "").strip()
         if len(reason) < MIN_OVERRIDE_CHARS:
@@ -1912,13 +1920,17 @@ def _status_rank(status: str) -> int:
 def _merge_targets(entries: list[dict[str, Any]]) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """Specialist packs a repeat may merge into, grouped by ``(repo, file_path)``.
 
-    Packs closed as a duplicate are left out: the issue lives on in their keeper."""
+    Packs closed as a duplicate are left out: the issue lives on in their keeper. One whose keeper is in another repo
+    (``pack_move``) stays: no pack here would take the repeat, and a scan reports it until the owner's fix arrives."""
     out: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    repo_of = {str(e.get("id")): str(e.get("repo") or "") for e in entries}
     for e in entries:
-        if (e.get("layer") == "world_model" or e.get("kind") in _NO_TITLE_MATCH_KINDS or e.get("duplicate_of")
+        repo = str(e.get("repo") or "")
+        if (e.get("layer") == "world_model" or e.get("kind") in _NO_TITLE_MATCH_KINDS
+                or (e.get("duplicate_of") and repo_of.get(str(e["duplicate_of"]), repo) == repo)
                 or str(e.get("status") or DEFAULT_PACK_STATUS) not in _MERGE_INTO_STATUSES):
             continue
-        out[(str(e.get("repo") or ""), str(e.get("file_path") or ""))].append(e)
+        out[(repo, str(e.get("file_path") or ""))].append(e)
     return out
 
 
@@ -2018,6 +2030,7 @@ def dedupe_packs(
     wontfix pack. Returns ``[{id, duplicate_of, title, keeper_status}]``.
     """
     entries = list(rebuild_index(output_dir, public_base_url=public_base_url).get("packs") or [])
+    links = {str(e.get("id")): str(e.get("duplicate_of") or "") for e in entries}
     dupes: list[dict[str, Any]] = []
     for group in _merge_targets(entries).values():
         group = sorted(group, key=lambda e: str(e.get("detected_at") or ""), reverse=True)
@@ -2027,6 +2040,10 @@ def dedupe_packs(
             best, best_score = None, 0.0
             for k in keepers:
                 if str(k.get("run_id") or "") == str(e.get("run_id") or ""):
+                    continue
+                # A pack moved to another repo and back is a duplicate of a duplicate of this one: closing this one
+                # as the first's would leave the finding on nobody's list
+                if _keeper_problem(str(e["id"]), str(k["id"]), links.__contains__, lambda i: links.get(i, "")):
                     continue
                 sc = reworded_score(str(e.get("title") or ""), str(k.get("title") or ""), e.get("line"), k.get("line"))
                 if sc > best_score:
@@ -2161,6 +2178,8 @@ def finding_from_violation(violation: RuleViolation) -> Finding:
         # Only a repo-relative path names a file in the repo: joined onto its root, "/etc/x.py" would replace
         # the root and "../x.py" leave it.
         file_path, line = "", 0
+    if repo.startswith("/") or {".", ".."} & set(repo.split("/")):  # joined onto the mirrors root in the same way
+        repo, file_path, line = "unknown", "", 0
 
     title = vp if len(vp) <= 120 else f"{violation.rule_name}: {vp[:100]}"
     return Finding(
@@ -2188,7 +2207,13 @@ _LINE_SUFFIX = re.compile(r":\d+\s*$")
 def architecture_issue(rule_name: str, violating_path: str) -> str:
     """What makes two architecture violations the same issue across runs: the rule and the
     violating path without its line, so code moving within a file keeps one pack."""
-    return f"{rule_name}|{_LINE_SUFFIX.sub('', ' '.join((violating_path or '').split()))}"
+    return f"{_issue_part(rule_name)}|{_issue_part(_LINE_SUFFIX.sub('', ' '.join((violating_path or '').split())))}"
+
+
+def _issue_part(text: object) -> str:
+    """One half of an architecture issue key, with its own '\\' and '|' escaped, so the single '|' between the
+    halves is the only unescaped one. A half with neither is unchanged, so existing pack ids keep their digests."""
+    return str(text).replace("\\", "\\\\").replace("|", "\\|")
 
 
 def architecture_pack_id(repo: str, rule_name: str, violating_path: str) -> str:

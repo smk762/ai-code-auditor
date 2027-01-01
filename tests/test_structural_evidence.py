@@ -99,7 +99,7 @@ def test_a_crashed_or_timed_out_scan_is_an_error(tmp_path: Path, monkeypatch) ->
 
 def test_scan_tree_matches_and_never_follows_symlinks(tmp_path: Path) -> None:
     _write(tmp_path / "t", BASE)
-    (tmp_path / "out.py").write_text("def (:\n")
+    (tmp_path / "out.py").write_text("def leaked():\n    pass\n")  # valid: a followed link would be read as code
     (tmp_path / "t/app/link.py").symlink_to(tmp_path / "out.py")
     assert structure.scan_tree_isolated(tmp_path / "t") == {
         **structure.scan_sources(BASE), "unparsed": ["app/link.py"], "complete": False}

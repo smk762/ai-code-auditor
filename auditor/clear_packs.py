@@ -193,7 +193,7 @@ def gave_up(output_dir: str | Path, pack_id: str, agent: str, *, now: datetime |
 
     now = now or datetime.now(UTC)
     return bool(agent) and any(f.get("agent") == agent and f.get("category") in pack_feedback.STOP_CATEGORIES
-                               and _recent(f.get("at"), now) for f in pack_feedback.for_pack(output_dir, pack_id))
+                               and _recent(f.get("at"), now) for f in pack_feedback.standing(output_dir, pack_id, now=now))
 
 
 def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip: list[str] | None = None,
@@ -317,7 +317,7 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "and the pack released or set wontfix. A crash, a timeout or giving up without feedback is not.",
         "- A claim or validate_patch answer's `attribution` carries a `warning`: your connection has no agent token, "
         "so nothing you validate counts toward merge trust. Stop and say so; don't work on under the shared token.",
-        "- A 401, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
+        "- A 401 to your own model's line, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
         "commit): open what you have as the draft that step 5 says (registering it labels it needs-evidence), set the pack back to "
         "open with blocked_by_env feedback, and stop. Don't retry.",
         "",

@@ -1,6 +1,7 @@
 """llm_client: array extraction, secret redaction, prompt-block breakpoints, null content."""
 from __future__ import annotations
 
+import contextlib
 import sys
 from types import SimpleNamespace
 from typing import Any
@@ -95,7 +96,7 @@ def test_anthropic_sdk_uses_the_configured_key_and_endpoint(monkeypatch: pytest.
 
     monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=FakeAnthropic))
     monkeypatch.setenv("GATEWAY_KEY", "k-test")
-    ledger = SimpleNamespace(check=lambda lane: None, record_usage=lambda *a, **k: 0.0,
+    ledger = SimpleNamespace(check=lambda *a: None, hold=lambda *a, **k: contextlib.nullcontext(), record_usage=lambda *a, **k: 0.0,
                              record_usage_or_refuse=lambda *a, **k: 0.0)
     monkeypatch.setattr(lc, "get_ledger", lambda: ledger)
     c = lc.LLMClient(provider_config=ModelProviderConfig(

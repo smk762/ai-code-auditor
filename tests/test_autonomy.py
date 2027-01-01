@@ -608,9 +608,9 @@ def test_a_bad_config_is_refused(raw: dict, match: str) -> None:
         _load(raw)
 
 
-def test_the_checked_in_config_loads_with_the_ceiling_at_pr() -> None:
+def test_the_checked_in_config_loads_with_the_ceiling_at_merge() -> None:
     c = au.load_config()
-    assert (c.floor, c.default, c.ceiling, c.mature_days) == ("pr", "pr", "pr", 7)
+    assert (c.floor, c.default, c.ceiling, c.mature_days) == ("pr", "pr", "merge", 7)
     assert dict(c.earn) == {"LOW": 30, "MEDIUM": 60, "HIGH": 150}
     assert (c.effectiveness_signal, c.effectiveness_window, c.effectiveness_min_sample) == ("linked_undisputed", 300,
                                                                                                150)

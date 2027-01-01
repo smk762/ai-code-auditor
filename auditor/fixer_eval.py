@@ -328,7 +328,7 @@ def diff_trees(base: Path, tree: Path) -> str:
                             "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--",
                             str(a) if rel in before else "/dev/null", str(b) if rel in after else "/dev/null"],
                            capture_output=True, timeout=60, check=False)
-        if r.returncode > 1:
+        if r.returncode not in (0, 1):  # negative: a signal killed it, and what it wrote is cut short
             raise RuntimeError(f"git diff failed on {rel}: {r.stderr[:200]!r}")
         # bytes, no newline translation: CRLF and non-UTF-8 lines round-trip through apply_patch
         text = r.stdout.decode("utf-8", "surrogateescape")

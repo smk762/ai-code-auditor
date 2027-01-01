@@ -85,7 +85,7 @@ def _line(value: object) -> int:
     can't throw away the rest of the run's findings."""
     try:
         return int(value or 0)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # Infinity, which json.loads accepts
         return 0
 
 
@@ -400,7 +400,8 @@ def semgrep_rule_paths(path: Path | None = None) -> dict[str, tuple[str, ...]]:
         rule, globs = _exclude_entry_name(entry, "id", warn=False), _dict(entry).get("globs")
         kept = tuple(g.strip() for g in globs if isinstance(g, str) and g.strip()) if isinstance(globs, list) else ()
         if rule and kept:
-            scopes[rule] = kept
+            # one entry per reason, so a rule may have several
+            scopes[rule] = tuple(dict.fromkeys((*scopes.get(rule, ()), *kept)))
     return scopes
 
 
