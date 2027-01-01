@@ -80,9 +80,22 @@ def _state(out: Path) -> Iterator[dict[str, dict[str, Any]]]:
 
 def _validating(out: Path, repo: str, packs: Iterable[str]) -> bool:
     """Whether a live run on *repo* names one of *packs*."""
-    now, want = datetime.now(UTC).isoformat(), set(packs)
-    return any(r.get("repo") == repo and str(r.get("until") or "") > now and want & set(r.get("packs") or [])
-               for r in _read(out)["runs"].values())
+    now, want = datetime.now(UTC), set(packs)
+    for r in _read(out)["runs"].values():
+        if r.get("repo") != repo or not (want & set(r.get("packs") or [])):
+            continue
+        raw = r.get("until")
+        if not isinstance(raw, str) or not raw:
+            continue
+        try:
+            until = datetime.fromisoformat(raw)
+        except ValueError:
+            continue
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=UTC)
+        if until > now:
+            return True
+    return False
 
 
 def begin(output_dir: str | Path, *, repo: str, packs: Sequence[str]) -> str:

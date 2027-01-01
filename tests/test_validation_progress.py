@@ -173,6 +173,21 @@ def test_a_run_past_its_limit_no_longer_counts(tmp_path: Path, gh: Github) -> No
     assert ON not in pr["labels"] and not pr["draft"]
 
 
+def test_run_expiry_compares_datetimes_not_iso_strings(tmp_path: Path, gh: Github) -> None:
+    from datetime import UTC, datetime, timedelta, timezone
+
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    file = tmp_path / validation_progress.NAME
+    state = json.loads(file.read_text())
+    # 1 hour in the past, formatted in +02:00 so it sorts lexicographically *after* UTC now.
+    expired_ahead = (datetime.now(UTC) - timedelta(hours=1)).astimezone(timezone(timedelta(hours=2))).isoformat()
+    state["runs"][run]["until"] = expired_ahead
+    file.write_text(json.dumps(state))
+    _pass(tmp_path, gh)
+    assert ON not in pr["labels"] and not pr["draft"]
+
+
 @pytest.mark.parametrize(("body", "draft"), [("Fixes it.\n", False), ("Draft: sensitive\n", True)])
 def test_with_the_record_lost_the_body_says_whether_it_was_a_draft(tmp_path: Path, gh: Github, body: str,
                                                                    draft: bool) -> None:
