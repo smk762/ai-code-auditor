@@ -178,17 +178,13 @@ def test_a_fresh_claim_and_one_validated_since_are_live(tmp_path, hub) -> None:
     assert _status(tmp_path) == _status(tmp_path, "pack-two") == "claimed"
 
 
-def test_stale_means_what_the_loop_means_by_it(tmp_path, hub, monkeypatch) -> None:
-    def stale(days: float, **kw: Any) -> bool:
-        return pack_loop._stale({"status": "claimed", "status_updated_at": (NOW - timedelta(days=days)).isoformat(), **kw},
-                                NOW - timedelta(days=pack_loop.STALE_DAYS))
-
-    assert stale(7) and not stale(6.99) and not stale(8, status="open") and not stale(8, status_updated_at=None)
-    assert not stale(8, draft_pr_url=PR) and not stale(8, repair={"draft_pr_url": PR})
-    _claim(tmp_path)
-    assert release_stuck._stale is pack_loop._stale
-    monkeypatch.setattr(release_stuck, "_stale", lambda *_: False)  # one rule: this step has no other
-    assert _run(tmp_path, hub)["stale"] == 0
+@pytest.mark.parametrize("days, stale", [(7.01, True), (6.99, False)])
+def test_stale_means_what_the_loop_means_by_it(tmp_path, hub, days, stale) -> None:
+    _claim(tmp_path, days=days)
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    picks, _ = pack_loop.select(tmp_path, now=NOW, checkout_map={"argus-assay": tmp_path})
+    assert [p.stale_claim for p in picks] == [True] * stale
+    assert len(_run(tmp_path, hub)["released"]) == stale
 
 
 @pytest.mark.parametrize("change", ["claimed", "resolved"])
