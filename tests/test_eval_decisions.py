@@ -371,3 +371,28 @@ def test_an_unreadable_later_decision_has_its_proposal_asked_again(tmp_path: Pat
     with log.open("a") as fh:
         fh.write('{"at": "2026-12\n')  # names no proposal: the others keep theirs
     assert _status(tmp_path)[TRIP["proposal_id"]] == "rejected"
+
+
+def test_superseded_preserves_and_restores_base_status(tmp_path: Path) -> None:
+    empty_cfg = tmp_path / "empty_cfg"
+    empty_cfg.mkdir()
+    proposal = {
+        "proposal_id": "ep-superseded",
+        "kind": "promote_to_regular_share",
+        "task_type": "bug_security",
+        "severity": "HIGH",
+        "status": "pending",
+        "proposed_yaml_snippet": "arms: []",
+        "replaces": [{"task_type": "bug_security", "severity": "HIGH", "arms": ["a"]}],
+    }
+    (saved,) = eval_bot.with_decisions(tmp_path, [proposal], config_dir=empty_cfg)
+    assert saved["status"] == "superseded"
+    assert saved["base_status"] == "pending"
+    assert saved.get("superseded_because")
+
+    # On a subsequent read where the proposal is no longer superseded, original status is restored.
+    saved.pop("proposed_yaml_snippet")
+    (restored,) = eval_bot.with_decisions(tmp_path, [saved], config_dir=empty_cfg)
+    assert restored["status"] == "pending"
+    assert "superseded_because" not in restored
+

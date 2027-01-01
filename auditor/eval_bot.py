@@ -971,7 +971,8 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
     missing = object()
     for p in proposals:
         row = dict(p)
-        if row.pop("superseded_because", None):  # worked out by an earlier read and saved: work it out again
+        was_superseded = bool(row.pop("superseded_because", None))
+        if was_superseded:  # worked out by an earlier read and saved: work it out again
             row.pop("status", None)
         # A decision on the row was put on by an earlier read and saved. ``base_status``, when it was recorded,
         # is what the proposal had before the status written beside that decision. Work both out again here.
@@ -979,8 +980,9 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
         base_status = row.pop("base_status", missing)
         # A missing ``base_status`` was never recorded: the status on the row is the proposal's own, so keep it.
         # A recorded None means it had no status. Those are not the same. Only strip the status written beside a
-        # saved decision when a recorded base_status is there to put back, and never replace a recorded one with None.
-        if saved_decision is not None and base_status is not missing:
+        # saved decision or superseded marker when a recorded base_status is there to put back, and never replace a
+        # recorded one with None.
+        if (saved_decision is not None or was_superseded) and base_status is not missing:
             row.pop("status", None)
             if base_status is not None:
                 row["status"] = base_status
@@ -998,6 +1000,9 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
             if why:
                 row["returned_because"] = why
         if row.get("status") != "rejected" and (stale := _superseded(row, cell_arms)):
+            if base_status is missing:
+                base_status = row.get("status")
+            row["base_status"] = base_status
             row.update(status="superseded", superseded_because=stale)
         out.append(row)
     return out
