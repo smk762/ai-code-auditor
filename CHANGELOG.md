@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`validate_patch` no longer runs a Bombadil package's browser test (#3084):** it drives the real app in Chrome, which
+  the validator doesn't have, so every patch to such a folder failed. Its `.js` files get a syntax check and the patch's
+  other tests decide; a `.ts` or JSON file there with no other check still can't pass. An npm check that fails on `dev` too
+  is now discounted when its output names a file outside the npm project.
 - **PR intel:** a PR with more than 50 checks was read only up to the 50th, so a failing one past it was missed. It now
   reads 100, and past that goes by the state GitHub gives the whole commit.
 - **A failed `ai-audit repair` run now exits non-zero:** an error event, a stream that ends without a final result, or an
