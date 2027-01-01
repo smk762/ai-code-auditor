@@ -32,6 +32,7 @@ from auditor.agent_pack import (
     index_path,
     load_pack,
     merge_into_existing,
+    pack_file_path,
     rebuild_index,
     update_pack_status,
     write_pack,
@@ -549,6 +550,106 @@ def test_a_refused_pack_that_was_moved_waits_for_nobody(suite, monkeypatch) -> N
     assert _status(out, "pack-one") == "wontfix" and _offered(suite) == [False] * 4
     assert _to_decide(out) == [] == _to_decide(out, "argus-mint")
     assert there in work.queue(out, "argus-mint")["next_up"]
+
+
+def test_a_standing_block_wins_over_a_later_report(suite, monkeypatch) -> None:
+    """Another agent's report after the block doesn't make it a person's question: the block still ends by itself."""
+    out, _ = suite
+    monkeypatch.setattr(comparisons, "load", lambda *a, **k: [])
+    pack_feedback.record(out, "pack-one", category="blocked_on_repo", message=MSG, blocked_on=PR, agent="a:1")
+    pack_feedback.record(out, "pack-one", category="unclear", message=MSG, agent="b:2")
+    assert _offered(suite) == [False] * 4
+    assert [t["ids"] for t in triage.listing(out, "argus-assay", base_url="http://h")["tasks"] if "pack-one" in t["ids"]] == []
+    hand = work.handoff(out, "argus-assay", ["pack-one"], base_url="http://h")  # named by somebody: theirs to work
+    assert hand["ids"] == ["pack-one"] and "Needs a decision" not in hand["prompt"]
+    pack_feedback.record(out, "pack-one", category="needs_human", message="drop the old route, or keep both?")
+    assert _to_decide(out) == []
+    later = datetime.now(UTC) + timedelta(days=90)
+    assert blocked_packs.expiry_from(out, now=later)["pack-one"] == later  # the question is still to be asked
+    assert "pack-one (needs_human)" in work.handoff(out, "argus-assay", ["pack-one"], base_url="http://h")["prompt"]
+    now = datetime.now(UTC) + timedelta(minutes=1)
+    blocked_packs.refresh(out, api=_api("closed", now.isoformat()), now=now)
+    assert _to_decide(out) == [(["pack-one"], ["needs_human"])]
+
+
+@pytest.mark.parametrize("category", ["needs_human", "too_big", "blocked_by_env"])
+def test_a_pack_waiting_for_a_person_does_not_expire_until_they_answer(suite, category: str) -> None:
+    out, _ = suite
+    now = datetime.now(UTC)
+    for pid in ("pack-one", "pack-two"):
+        pack = _mk_pack(pid, repo="argus-assay", kind="diff_audit")
+        pack.provenance["detected_at"] = (now - timedelta(days=29)).isoformat()
+        write_pack(pack, out)
+    rebuild_index(out)
+    pack_feedback.record(out, "pack-one", category=category, message="drop the old route, or keep both?")
+
+    def expired(at: datetime) -> list[str]:
+        plan = pack_gc.plan(pack_gc.load_packs(out), [], {}, now=at, expiry_from=blocked_packs.expiry_from(out, now=at))
+        return [c.pack_id for c in plan["closures"] if c.rule == "expired"]
+
+    assert expired(now + timedelta(days=2)) == ["pack-two"] == expired(now + timedelta(days=400))
+    pack_feedback.record(out, "pack-one", category="decided", message="the user: keep both")
+    assert expired(now + timedelta(days=29)) == ["pack-two"]  # its whole time again, from the answer
+    assert expired(now + timedelta(days=31)) == ["pack-one", "pack-two"]
+
+
+def _claim(out: Path, pid: str, days: float) -> None:
+    """Claim *pid*, as if *days* ago."""
+    pack = update_pack_status(out, pid, "claimed", "t")
+    path = pack_file_path(out, pid)
+    old = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+    path.write_text(path.read_text(encoding="utf-8").replace(pack["status_updated_at"], old), encoding="utf-8")
+    rebuild_index(out)
+    assert (load_pack(out, pid) or {})["status_updated_at"] == old
+
+
+class _Api:
+    """The status route's compare-and-set, on the local packs."""
+
+    def __init__(self, out: Path) -> None:
+        self.out, self.released = out, []
+
+    def release(self, pid: str, current: str, note: str) -> None:
+        update_pack_status(self.out, pid, "open", note, expect={current})
+        self.released.append(pid)
+
+
+@pytest.mark.parametrize("said", [["needs_human"], ["already_fixed", "already_fixed"]])
+def test_a_refused_packs_stale_claim_is_released_and_it_reaches_the_person(suite, monkeypatch, said: list[str]) -> None:
+    out, mirrors = suite
+    monkeypatch.setattr(comparisons, "load", lambda *a, **k: [])
+    for i, category in enumerate(said):
+        pack_feedback.record(out, "pack-one", category=category, message=MSG, agent=f"t:{i}")
+        pack_feedback.record(out, "pack-two", category=category, message=MSG, agent=f"t:{i}")
+    _claim(out, "pack-one", 30)
+    _claim(out, "pack-two", 0.1)  # somebody is on it
+    count = lambda: clear_packs.next_pack(out, "argus-assay", mirrors=mirrors)["needs_decision"]
+    assert _to_decide(out) == [] and count() == 0
+    api = _Api(out)
+    pack_loop.run(out, api=api, binary="claude", limit=0, budget_usd=0, per_pack_usd=1, recover_map={},
+                  ci=lambda *a, **k: [], sync=lambda repo: "")
+    assert api.released == ["pack-one"] and _status(out, "pack-two") == "claimed"
+    assert _to_decide(out) == [(["pack-one"], sorted(set(said)))] and count() == 1
+
+
+def test_only_a_claim_still_stale_when_it_is_released_is(suite) -> None:
+    """Claimed again after the index was written, held by a PR, or refused by nobody: not this release's."""
+    out, _ = suite
+    pack_feedback.record(out, "pack-one", category="needs_human", message="drop the old route, or keep both?")
+    for pid in ("pack-one", "pack-two"):
+        _claim(out, pid, 30)
+    index = json.loads(index_path(out).read_text(encoding="utf-8"))
+    old = index_path(out).read_text(encoding="utf-8")
+    _claim(out, "pack-one", 0)
+    index_path(out).write_text(old, encoding="utf-8")
+    assert pack_loop.release_refused(out, _Api(out)) == []
+    _claim(out, "pack-one", 30)
+    for e in index["packs"]:
+        e["draft_pr_url"] = "https://github.com/smk762/argus-assay/pull/3"
+    index_path(out).write_text(json.dumps(index), encoding="utf-8")
+    assert pack_loop.release_refused(out, _Api(out)) == []
+    rebuild_index(out)
+    assert pack_loop.release_refused(out, _Api(out)) == ["pack-one"]  # pack-two: selection releases it with its session
 
 
 def _scan(out: Path, run: str, title: str = "Drafts are readable without a token at all") -> str:

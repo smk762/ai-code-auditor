@@ -41,7 +41,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -196,6 +196,18 @@ def gave_up(output_dir: str | Path, pack_id: str, agent: str, *, now: datetime |
                                and _recent(f.get("at"), now) for f in stops)
 
 
+def to_decide(output_dir: str | Path, repo: str = "", *, sampled: Collection[str] | None = None) -> dict[str, list[dict[str, Any]]]:
+    """The packs of *repo* (every repo's when empty) that wait for a person's decision, each with the refusals it
+    waits on: the ``decide`` tasks, and the ``needs_decision`` count of ``packs_next``. A claimed one isn't among them:
+    somebody holds it, or the pack loop releases the claim once it is stale (``pack_loop.release_refused``)."""
+    out = Path(output_dir)
+    sampled = awaiting_sample(out) if sampled is None else sampled
+    ids = [str(e["id"]) for e in work.work_entries(out)
+           if e.get("id") and (not repo or e["repo"] == repo) and str(e.get("status") or "open") in work.HANDED_OVER]
+    return {pid: stops for pid in ids
+            if pid not in sampled and pack_feedback.for_person(stops := pack_feedback.pack_refusals(out, pid))}
+
+
 def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip: list[str] | None = None,
               mirrors: dict[str, Path] | None = None, agent: str = "") -> dict[str, Any]:
     """The next pack an interactive agent should take in *repo*, or ``none`` with why; never claims it.
@@ -204,7 +216,8 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
     included, *skip* left out), ``held_back`` what was left out on purpose and why (a pack *agent* gave up among
     them, :func:`gave_up`), ``not_eligible`` how many of
     the repo's open packs the nightly loop's own rules skip (feedback said blocked, out of tries, a harness file...), and
-    ``needs_decision`` how many of those agents refused and a person has to decide (the triage list's ``decide`` tasks).
+    ``needs_decision`` how many of the repo's packs, of any severity, agents refused and a person has to decide
+    (:func:`to_decide`: the triage list's ``decide`` tasks).
     Raises ValueError for a bad severity."""
     from auditor import comparisons, pack_loop
     from auditor.repo_paths import mirror_paths
@@ -231,7 +244,6 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
         return {**res, "known": True, "none": f"config/comparisons.yaml can't be read ({exc}): stop and tell a person"}
     picks, skipped = pack_loop.select(out, repos=[repo], severities=sevs, checkout_map={repo: mirror},
                                       interactive=True)
-    undecided = [s for s in skipped if pack_feedback.needs_decision(out, s["id"])]
     held: Counter[str] = Counter()
     eligible = []
     for p in picks:
@@ -247,7 +259,7 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
             eligible.append(p)
     by_sev = Counter(p.severity or "UNKNOWN" for p in eligible)
     res.update({"known": True, "held_back": dict(held), "not_eligible": len(skipped),
-                "needs_decision": len(undecided),
+                "needs_decision": len(to_decide(out, repo, sampled=sampled)),
                 "remaining": {"total": len(eligible), "by_severity": dict(by_sev)}})
     if not eligible:
         return {**res, "none": f"no eligible {res['severity']} pack is left in {repo}"}
@@ -328,8 +340,8 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "End with a short tally: resolved (ids), PRs opened (URLs, and which merged), wontfix (ids), released with "
         "feedback (ids), what packs_next said is left per severity, and why you stopped. If its `needs_decision` isn't 0, "
         "say how many packs agents refused and wait for the user's decision, and offer to go through them: MCP "
-        f"triage_list(repo, kind=\"decide\") or curl -s \"{base}/audit/work/triage?repo={quote(name, safe='<>')}&kind=decide\", "
-        "then each task's `url`.",
+        f"triage_list(repo, kind=\"decide\") or curl -s \"{base}/audit/work/triage?repo={quote(name, safe='<>')}&kind=decide&format=text\", "
+        "then each task's hand-off.",
         "",
         untrusted.NOTE,
     ]

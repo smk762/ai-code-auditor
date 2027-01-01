@@ -289,8 +289,9 @@ SEVERAL_PACKS = (
 LOOP_CHOICE = ("If what to do is a person's choice (a breaking change, a version bump, a design question), the category is "
                "needs_human and the message has the question, the options and what each costs.")
 USER_CHOICE = ("If what to do is the user's choice (a breaking change, a version bump, a design question), ask them: the "
-               "question, two to four options with what each gains, costs and breaks, and the one you recommend. Send "
-               "their answer as feedback with \"category\": \"decided\", then act on it. If they can't answer now, or choose to "
+               "question, two to four options with what each gains, costs and breaks, and the one you recommend. "
+               "Then act on their answer. If agents had refused the pack (it was named as needing a decision), first send the "
+               "answer as feedback with \"category\": \"decided\"; on any other pack the API refuses that. If they can't answer now, or choose to "
                "wait for something, send \"needs_human\" with the same question and options (or what it waits for), and set "
                "the pack back to \"open\": \"decided\" would offer it to agents again at once.")
 
@@ -415,7 +416,9 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                 skipped.append({"id": pid, "why": f"agents refused it ({refusal.get('category')}): it waits for a "
                                                   "person's decision"})
                 continue
-            refused[pid] = str(refusal.get("category"))
+            # only a block still holds it, under another report: no decision lifts that, and somebody named the pack
+            if asks := [f for f in pack_feedback.pack_refusals(output_dir, pid) if f.get("category") != "blocked_on_repo"]:
+                refused[pid] = str(asks[-1].get("category"))
             packs.append(e)
         else:
             packs.append(e)

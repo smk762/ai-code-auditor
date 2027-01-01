@@ -241,6 +241,12 @@ def agent() -> str:
     return (cur or {}).get("agent", "")
 
 
+def token_sha() -> str:
+    """The sha256 prefix of the agent token this request came with, or "" (no agent's token)."""
+    cur = _request.get()
+    return (cur or {}).get("token_sha", "")
+
+
 def scope() -> str:
     cur = _request.get()
     return (cur or {}).get("scope", "")

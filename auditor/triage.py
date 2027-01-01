@@ -7,7 +7,7 @@ those four kinds of task, each pack in at most one:
 * ``urgent``: one CRITICAL or HIGH pack;
 * ``file``: a file with at least :data:`MIN_FILE_PACKS` open packs, worth one PR;
 * ``person``: a file (or a pack with none) whose change needs a person (``person_packs.person_only``), so no night clears it;
-* ``decide``: one pack agents refused (``pack_feedback.needs_decision``), whatever its severity. No selection offers it
+* ``decide``: one pack agents refused (``clear_packs.to_decide``), whatever its severity. No selection offers it
   again until a person decides, so it is in no other task. ``reported`` has the categories it was refused with and
   ``asked`` the latest report; its hand-off has the agent put the options and their costs to the user.
 
@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from auditor import pack_feedback, person_packs, work
+from auditor import pack_feedback, person_packs, untrusted, work
 
 KINDS = ("urgent", "file", "person", "decide")
 MAX_ASKED = 600  # characters of a refusal shown on its task; the brief has it whole
@@ -65,6 +65,7 @@ def tasks(output_dir: str | Path, base_url: str) -> list[dict[str, Any]]:
 
     out = Path(output_dir)
     sampled = clear_packs.awaiting_sample(out)
+    undecided = clear_packs.to_decide(out, sampled=sampled)
     decide: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
     groups: list[tuple[str, str, str, list[dict[str, Any]]]] = []
     files: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -75,8 +76,10 @@ def tasks(output_dir: str | Path, base_url: str) -> list[dict[str, Any]]:
         if pack_feedback.blocked_on_repo(out, pid):
             continue
         repo, why = str(e["repo"]), person_packs.person_only(e)
-        if refusals := pack_feedback.refusals(pack_feedback.standing(out, pid)):
-            decide.append((_task("decide", repo, [e], base_url, why, refusals), [e]))
+        if pid in undecided:
+            decide.append((_task("decide", repo, [e], base_url, why, undecided[pid]), [e]))
+            continue
+        if pack_feedback.refused(out, pid):  # a block still holds it, under a later report
             continue
         if str(e.get("severity") or "").upper() in work.FIRST_SEVERITIES:
             groups.append(("urgent", repo, why, [e]))
@@ -107,3 +110,21 @@ def listing(output_dir: str | Path, repo: str = "", *, kind: str = "", base_url:
     return {"repo": repo, "kind": kind, "tasks": rows[offset:offset + limit], "total": len(rows), "limit": limit,
             "offset": offset, "counts": {k: counts[k] for k in KINDS}, "min_file_packs": MIN_FILE_PACKS,
             "repos": [{"repo": r, **{k: c[k] for k in KINDS}} for r, c in sorted(per_repo.items())]}
+
+
+def as_text(got: dict[str, Any]) -> str:
+    """A :func:`listing` for an agent to read (``format=text``): what the scanned repo or an agent wrote (paths, titles,
+    a refusal's message) only in one untrusted-data block, numbered like the tasks."""
+    tasks_ = got["tasks"]
+    lines = [f"{len(tasks_)} of {got['total']} task(s)" + (f", from number {got['offset'] + 1}" if got["offset"] else "")
+             + ". To pick one up, fetch its hand-off and follow it. This list claims nothing.", ""]
+    for n, t in enumerate(tasks_, start=1):
+        lines += [f"{n}. {t['kind']} | {t['repo']} | {t['severity'] or 'n/a'} | {t['packs']} pack(s): {', '.join(t['ids'])}"
+                  + (f" | refused as {', '.join(t['reported'])}" if t["reported"] else "")
+                  + (f" | needs a person: {t['why']}" if t["why"] else ""),
+                  f"   curl -s \"{t['url']}\""]
+    if tasks_:
+        lines += ["", "What each is about, by number: path | title | why agents refused it.", untrusted.NOTE, "",
+                  untrusted.block("\n".join(f"{n}. " + " | ".join(" ".join(str(t[k]).split()) for k in ("path", "title", "asked"))
+                                            for n, t in enumerate(tasks_, start=1)))]
+    return "\n".join(lines) + "\n"

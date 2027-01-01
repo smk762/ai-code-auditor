@@ -102,8 +102,10 @@ def get_work_triage(
     kind: Literal["", "urgent", "file", "person", "decide"] = Query(default="", description="one kind of task; empty: all"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    format: Literal["json", "text"] = Query(default="json", description="text: for an agent, with the scanned repo's and "
+                                                                        "agents' words in an untrusted block"),
     out_dir: str = Depends(output_dir),
-) -> JSONResponse:
+):
     """The tasks worth a daytime session, per repo (``auditor/triage.py``): each urgent pack, each file with many open
     packs, what only a person may change, and each pack agents refused until a person decides. Read-only, no auth: a task is picked up through the hand-off its ``url``
     names, and an agent claims its packs there."""
@@ -111,10 +113,10 @@ def get_work_triage(
     from conductor.publish import agent_api_base
 
     try:
-        return JSONResponse(triage.listing(out_dir, repo.strip(), kind=kind, base_url=agent_api_base(), limit=limit,
-                                           offset=offset))
+        got = triage.listing(out_dir, repo.strip(), kind=kind, base_url=agent_api_base(), limit=limit, offset=offset)
     except comparisons.ComparisonsError as exc:  # which packs a sample holds is unknown: list none, and say why
         raise HTTPException(status_code=503, detail=f"config/comparisons.yaml can't be read: {exc}") from exc
+    return PlainTextResponse(triage.as_text(got)) if format == "text" else JSONResponse(got)
 
 
 @router.get("/audit/work/unblock", responses=answers(Unblock))

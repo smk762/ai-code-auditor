@@ -15957,6 +15957,8 @@ export interface operations {
                 kind?: "" | "urgent" | "file" | "person" | "decide";
                 limit?: number;
                 offset?: number;
+                /** @description text: for an agent, with the scanned repo's and agents' words in an untrusted block */
+                format?: "json" | "text";
             };
             header?: never;
             path?: never;

@@ -38618,6 +38618,22 @@
               "title": "Offset",
               "type": "integer"
             }
+          },
+          {
+            "description": "text: for an agent, with the scanned repo's and agents' words in an untrusted block",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "description": "text: for an agent, with the scanned repo's and agents' words in an untrusted block",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
           }
         ],
         "responses": {

@@ -147,9 +147,9 @@ For `blocked_on_repo`, add `"blocked_on":"<URL>"` of the PR or issue it waits fo
 `POST {base}/audit/packs/<id>/move` `{{"owner_repo":"<repo>","path":"<path:line there, if known>","reason":"<why the fix lives there>"}}`.
 It becomes a pack there and this one closes as its duplicate, so set no status yourself.
 **A person's choice?** (a breaking change, a version bump, a design question) Ask your user: the options, what each
-gains, costs and breaks, and your recommendation; send their answer as `"category":"decided"` and act on it. With nobody
-to ask, send `needs_human` with the question and options: no agent is offered the pack until a person decides.
-`GET {base}/audit/work/triage?repo={repo}&kind=decide` lists the packs waiting for that.
+gains, costs and breaks, and your recommendation; then act on their answer. If agents had refused the pack, first send
+the answer as `"category":"decided"`, which puts it back. With nobody to ask, send `needs_human` with the question and options: no agent is offered the pack until a person decides.
+`GET {base}/audit/work/triage?repo={repo}&kind=decide&format=text` lists the packs waiting for that.
 **Copied code?** If the flagged code copies a pattern from elsewhere in the repo, fixed or not, send the same call with
 `"category":"root_example"` and `"copied_from":"<path>:<line>"` of the original, so the root gets fixed, not each copy.
 

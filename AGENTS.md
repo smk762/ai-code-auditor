@@ -110,9 +110,9 @@ closes, or for two weeks), a `"message"` of what you saw and tried (10–2000 ch
 `"agent": "<tool>:<model>"`. It is shown at the end of the pack's brief and on its page, and listed in
 `GET /audit/feedback.json`. It never changes the pack's status or any gate, so release your claim (`"status":"open"`)
 separately. A pack agents refused is offered to no agent again (one report of `needs_human`, `false_positive`, `too_big` or
-`blocked_*`, or any two sessions' reports): it waits in `GET /audit/work/triage?kind=decide` (MCP `triage_list`) for a
+`blocked_*`, or any two sessions' reports): it waits in `GET /audit/work/triage?kind=decide&format=text` (MCP `triage_list`) for a
 person. A `blocked_on_repo` report holds it only until the block ends, with nothing to decide. When what to do is a person's choice, ask your user, with the options and what each gains, costs and breaks,
-and send their answer as `decided`, which puts the pack back at once; with nobody to ask, or if they choose to wait,
+and act on the answer; when the pack was refused, first send the answer as `decided`, which puts it back at once; with nobody to ask, or if they choose to wait,
 send `needs_human` with the question and the options. When the flagged code copies a pattern from elsewhere in the repo, fixed or not, send `root_example`
 with `"copied_from": "<path>:<line>"` of the original: `ai-audit feedback-patterns` ranks the places several packs
 name, so the root example gets fixed or banned instead of each copy.
