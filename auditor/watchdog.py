@@ -279,11 +279,11 @@ def check_lanes(*, ledger_path: str | Path | None = None, now: float | None = No
         return [Check("lanes", "fail", f"spend ledger {db} unreadable: {exc}", "Check the file and its mount", unread=True)]
     stamps: dict[str, list[float]] = {}
     for lane, ts in rows:
-        stamps.setdefault(lane, []).append(ts)
+        if lane not in ignore:
+            stamps.setdefault(lane, []).append(ts)
     recent = sum(1 for ts in stamps.values() if max(ts) >= now - 7 * DAY)
     out: list[Check] = []
-    for q in _gone_quiet({k: v for k, v in stamps.items() if k not in ignore}, now, quiet_s=quiet_s,
-                         active_days=active_days, max_s=max_s):
+    for q in _gone_quiet(stamps, now, quiet_s=quiet_s, active_days=active_days, max_s=max_s):
         if q.expired:
             out.append(Check(f"lanes:{q.key}", "ok", f"quiet since {q.since}, over the watch window: no longer "
                              "watched until it spends again"))

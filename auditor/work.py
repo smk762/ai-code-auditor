@@ -300,8 +300,19 @@ GROUPING = (
     "pr-summary with all its packs.",
 )
 
+LOOP_COASSIGN_GROUPING = (
+    "Co-assigned bundle rules (these packs share a blast radius on this single worktree branch):",
+    ("- Validate all packs you fixed together in one validate_patch call with \"pack_ids\": [\"<id>\", ...], naming each "
+     "pack's repro test in \"pack_tests\"."),
+    ("- Unproven-pack quarantine: include in pr-summary (?packs=...) and commit Pack: trailers ONLY the pack ids that "
+     "validate_patch resolved with evidence on your final diff. If any co-assigned pack is wrong, blocked, or could not "
+     "be proven, revert any partial edit specific to it, record feedback if appropriate, set that pack back to \"open\" "
+     "(or \"wontfix\" if wrong), re-validate the remaining diff if changed, and open the PR carrying ONLY the resolved "
+     "packs so an unproven passenger never taints the PR's merge trust."),
+)
 
-def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
+
+def pack_steps(base: str, repo: str, *, loop: bool = False, multi: bool = False) -> list[str]:
     """The steps from claiming one pack to its PR, unnumbered: the one copy every hand-off numbers into its list (the
     work hand-off after reading the brief, ``clear_packs`` after asking for the next pack). *loop* (the pack loop, one
     pack a session) ends at the open PR and leaves out :data:`SEVERAL_PACKS`."""
@@ -326,7 +337,7 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         "\"root_example\" and \"copied_from\": \"<path>:<line>\" of the original, so the root gets fixed, not each copy.",
         f"Validate: POST {base}/audit/validate_patch "
         "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. Name your test with \"pack_tests\": {\"<id>\": [\"tests/test_x.py::test_y\"]} when its "
-        "file isn't named for the cited module. " + ("" if loop else SEVERAL_PACKS) + "A pass with evidence "
+        "file isn't named for the cited module. " + ("" if (loop and not multi) else SEVERAL_PACKS) + "A pass with evidence "
         "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: sleep for "
         "its Retry-After header's seconds, then resend, never sooner. If it times out or can't run the tests, don't retry: open the PR as a draft; registering it labels it "
         "needs-evidence (house rules §2) and a nightly pass re-validates it.",
@@ -404,14 +415,16 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         f"{'It has' if n == 1 else 'Each has'} a brief with the code, what to change and what proves it done.",
         "",
         api_note(base, loop=loop),
-        f"Work on a branch cut from origin/dev of {repo}{'' if n == 1 else ', one per PR'}.",
+        f"Work on a branch cut from origin/dev of {repo}{'' if (n == 1 or loop) else ', one per PR'}.",
         "",
         "For each pack:",
         f"1. Read the brief: curl -s {base}/audit/packs/<id>/brief",
-        *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop), start=2)],
+        *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop, multi=n > 1), start=2)],
     ]
-    if n > 1 and not loop:  # the loop's session works one pack
+    if n > 1 and not loop:
         lines += ["", *GROUPING]
+    elif n > 1 and loop:
+        lines += ["", *LOOP_COASSIGN_GROUPING]
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:
         lines += ["", "By kind:", *[f"- {t}" for t in notes]]

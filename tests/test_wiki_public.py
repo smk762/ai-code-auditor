@@ -681,9 +681,12 @@ def test_export_never_reads_a_wiki_outside_the_wiki_dir(wiki: Path, monkeypatch)
 
     monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
     vis = {"argus-/../../outside": "public"}
+    before = {p: p.read_bytes() for p in outside.rglob("*") if p.is_file()}
     rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=vis.get)
     assert "argus-/../../outside" not in rep.exported
-    assert not (wiki / "wiki_public" / "outside").exists()
+    # where the name leads from either folder: wiki/<name> and wiki_public/<name> are both wiki/outside
+    assert {p: p.read_bytes() for p in outside.rglob("*") if p.is_file()} == before
+    assert not any("Built by `make`" in f.read_text() for f in (wiki / "wiki_public").rglob("*") if f.is_file())
 
 
 @pytest.mark.parametrize("reply", [http.client.IncompleteRead(b'{"vis'), http.client.BadStatusLine("garbage"), b"[]"])

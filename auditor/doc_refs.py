@@ -135,8 +135,12 @@ def _blank(m: re.Match[str]) -> str:
 
 
 def _clean(tok: str) -> str:
-    tok = tok.strip("\"'").rstrip(".,;:").removesuffix("()").rstrip(")")
-    return _LINE_SUFFIX_RE.sub("", tok)
+    """*tok* without its quotes, the punctuation after it, a closing bracket it doesn't open, and a call's ``()``."""
+    tok = tok.strip("\"'")
+    while tok and (tok[-1] in ".,;:" or (tok[-1] == ")" and tok.count(")") > tok.count("("))):
+        tok = tok[:-1]
+    tok = tok.strip("\"'")
+    return _LINE_SUFFIX_RE.sub("", tok.removesuffix("()"))
 
 
 def _pathish(tok: str) -> bool:
@@ -152,7 +156,7 @@ def _pathish(tok: str) -> bool:
 
 
 def _is_file_name(tok: str) -> bool:
-    return tok.rpartition(".")[2] in _EXTS
+    return "." in tok and tok.rpartition(".")[2] in _EXTS  # the word ``json`` names no file
 
 
 def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[Ref]:
@@ -175,7 +179,7 @@ def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[
         comment = code.lstrip().startswith("#")
         verb = next((t for t in toks if t not in ("$", "sudo")), "")
         for i, raw in enumerate(toks):
-            tok = _clean(raw)
+            tok = _clean(raw.rstrip(".,;:\"'"))  # the punctuation may come after the closing quote
             if tok in scripts:
                 # A command only where one starts: "# demo is installed by pip" names no subcommand.
                 starts = i == 0 or toks[i - 1] in _LEADS or "=" in toks[i - 1]

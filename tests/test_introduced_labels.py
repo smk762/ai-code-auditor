@@ -400,3 +400,9 @@ def test_a_failed_git_prefix_is_not_an_empty_offset(tmp_path: Path, monkeypatch)
     (c,) = TestClient(audit_api.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
     assert "WRONG" not in c["code"] and snippet in c["code"]
     assert c["code_from"] == "the pack (read at detection)" and c["pr_number"] is None
+
+
+@pytest.mark.parametrize("repo_root", ["/", "//"])
+def test_shown_file_ignores_root_slash_repo_root(repo_root: str) -> None:
+    assert il.shown_file("/srv/mirrors/demo/a/b.py", "demo", repo_root) == "a/b.py"
+    assert il.shown_file("/srv/other/b.py", "demo", repo_root) == "b.py"

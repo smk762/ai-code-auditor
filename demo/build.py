@@ -53,6 +53,11 @@ def md(text: object) -> str:
     return re.sub(r"`([^`\n]+)`", r"<code>\1</code>", e(text))
 
 
+def _is_javascript_url(value: str) -> bool:
+    """Read as a browser reads a URL: tabs and line breaks dropped wherever they are, then leading controls and spaces."""
+    return re.sub(r"[\t\n\r]", "", value).lstrip("".join(map(chr, range(0x21)))).lower().startswith("javascript:")
+
+
 class _InlineCode(HTMLParser):
     """Collects what the CSP in ``_headers`` blocks. Parsed, not matched: a tag or attribute counts however it is
     cased or quoted, and page text that only shows markup doesn't."""
@@ -66,7 +71,7 @@ class _InlineCode(HTMLParser):
         if tag == "style" or (tag == "script" and "src" not in names):
             self.found.append(f"<{tag}>")
         self.found += [f"{n}= on <{tag}>" for n in names if n == "style" or n.startswith("on")]
-        self.found += [f"{n}=javascript: on <{tag}>" for n, v in attrs if v and v.strip().lower().startswith("javascript:")]
+        self.found += [f"{n}=javascript: on <{tag}>" for n, v in attrs if v and _is_javascript_url(v)]
 
 
 def inline_code(html: str) -> list[str]:

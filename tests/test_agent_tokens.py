@@ -201,6 +201,22 @@ def test_a_session_token_is_work_scoped_kept_0600_reused_and_replaced_once_dead(
         agent_tokens.resolve(fresh)
 
 
+def test_a_session_token_that_cannot_be_stored_is_revoked(monkeypatch) -> None:
+    """pack-ai-code-auditor-63a318b104: each failed write left one more live token that no store named."""
+    write = agent_tokens.atomic_write_text
+
+    def full_disk(path, *a, **kw):
+        if path == agent_tokens.session_store_path():
+            raise OSError("no space left on device")
+        write(path, *a, **kw)
+
+    monkeypatch.setattr(agent_tokens, "atomic_write_text", full_disk)
+    with pytest.raises(OSError, match="no space left"):
+        agent_tokens.session_token("claude-code:claude-haiku-5.5")
+    (row,) = agent_tokens.listing()
+    assert row.get("revoked")
+
+
 def test_agent_tokens_alone_turn_auth_on(tmp_path: Path, monkeypatch) -> None:
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))

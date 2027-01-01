@@ -130,6 +130,11 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     # sessions the nightly loop runs at once, and how many of them one provider may have
     "pack_loop.night_sessions": (COUNT, 1),
     "pack_loop.night_sessions_per_provider": (COUNT, 1),
+    # coupled open packs co-assigned into one session at most (1 = off), % session cap added per extra passenger, and
+    # the reverse-importer count above which a module is dampened as a utility hub in blast-radius coupling
+    "pack_loop.max_coassigned_packs": (Kind(True, 1, 25), 3),
+    "pack_loop.coassign_extra_pack_usd_pct": (Kind(True, 0, 200), 35),
+    "pack_loop.blast_radius_hub_importers": (COUNT, 25),
     "validate.max_concurrent": (COUNT, 3),
     "validate.test_workers": (COUNT, 1),
     "validate.split_repos": (WORDS, ()),
@@ -497,6 +502,21 @@ def shared_share_below_high_pct() -> int:
     """``pack_loop.shared_share_below_high_pct``: the percent of a provider's places in the nightly queue, per severity below
     HIGH, that go to packs another provider could also take (0 = those only it may do first throughout)."""
     return count("pack_loop.shared_share_below_high_pct")
+
+
+def max_coassigned_packs() -> int:
+    """``pack_loop.max_coassigned_packs``: coupled open packs co-assigned into one session at most (1 = off)."""
+    return count("pack_loop.max_coassigned_packs")
+
+
+def coassign_extra_pack_usd_pct() -> int:
+    """``pack_loop.coassign_extra_pack_usd_pct``: % of ``per_pack_usd`` added per extra co-assigned passenger pack."""
+    return count("pack_loop.coassign_extra_pack_usd_pct")
+
+
+def blast_radius_hub_importers() -> int:
+    """``pack_loop.blast_radius_hub_importers``: reverse-importer count above which a module is dampened as a hub."""
+    return count("pack_loop.blast_radius_hub_importers")
 
 
 def lane_caps() -> dict[str, float | None]:

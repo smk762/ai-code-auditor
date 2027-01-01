@@ -71,6 +71,14 @@ def test_two_boxes_for_the_same_pack_in_one_second_get_distinct_dirs(tmp_path, c
     assert "20260102t030405" in first.name and "20260102t030405" in second.name
 
 
+def test_a_box_whose_clone_fails_is_removed(tmp_path, checkout):
+    """pack-ai-code-auditor-79878c2572: a start branch that isn't on origin left a half-made box behind each time."""
+    cfg = agent_box.BoxConfig(root=str(tmp_path / "boxes"))
+    with pytest.raises(Exception, match="no-such-branch"):
+        agent_box.prepare(checkout, "pack-r-abc", "o/r", "b", cfg, identity=("n", "e"), start="no-such-branch")
+    assert list((tmp_path / "boxes").iterdir()) == []
+
+
 def test_a_slug_that_isnt_owner_name_is_refused(tmp_path, checkout):
     cfg = agent_box.BoxConfig(root=str(tmp_path / "boxes"))
     with pytest.raises(agent_box.BoxRefused):
