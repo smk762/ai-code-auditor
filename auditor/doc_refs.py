@@ -127,8 +127,11 @@ def _blank(m: re.Match[str]) -> str:
 
 
 def _clean(tok: str) -> str:
-    tok = tok.strip("\"'").rstrip(".,;:").removesuffix("()").rstrip(")")
-    return _LINE_SUFFIX_RE.sub("", tok)
+    """*tok* without its quotes, the punctuation after it, a closing bracket it doesn't open, and a call's ``()``."""
+    tok = tok.strip("\"'")
+    while tok and (tok[-1] in ".,;:" or (tok[-1] == ")" and tok.count(")") > tok.count("("))):
+        tok = tok[:-1]
+    return _LINE_SUFFIX_RE.sub("", tok.removesuffix("()"))
 
 
 def _pathish(tok: str) -> bool:
