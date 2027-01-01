@@ -144,18 +144,21 @@ def test_ensure_test_venv_installs_nothing_when_it_cannot_confine(tmp_path, monk
     calls: list[list[str]] = []
     built: list[Path] = []
 
-    def run(cmd, **kw):
-        calls.append(cmd)
-        if "venv" in cmd:
-            built.append(Path(cmd[-1]))
-            built[-1].mkdir(parents=True)
+    real = subprocess.run
 
-    monkeypatch.setattr(validator, "proc_run", run)
+    def run(cmd, **kw):
+        out = real(cmd, **kw)
+        if "venv" in cmd and Path(cmd[-1]).is_dir():
+            built.append(Path(cmd[-1]))
+        return out
+
+    monkeypatch.setattr(validator.subprocess, "run", run)
+    monkeypatch.setattr(validator, "proc_run", lambda cmd, **kw: calls.append(cmd))
     python, err = validator.ensure_test_venv(root, tmp_path / "cache")
     assert python is None and "dependencies weren't installed" in err
     assert not any("pip" in c for c in calls)
-    assert not [p for p in built if p.exists()]  # a half-built venv is gone
-    assert not [p for p in (tmp_path / "cache").glob(f"{validate_cache.ENV_PREFIX}-*") if p.is_dir()]
+    assert len(built) == 1 and built[0].name.startswith(f"{validate_cache.ENV_PREFIX}-")
+    assert not built[0].exists()  # the half-built venv is gone
 
 
 def test_no_env_is_built_for_tests_that_could_not_run_isolated(tmp_path, monkeypatch):

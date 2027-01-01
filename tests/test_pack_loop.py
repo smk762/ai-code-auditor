@@ -629,8 +629,8 @@ def test_the_loop_prompt_says_dont_watch_ci_and_nothing_else(tmp_path, monkeypat
         assert "Don't watch CI" in prompt and trailers.LOOP_PR_STEP in prompt
         for contradiction in (trailers.PR_STEP, "GET /audit/house-rules", "overrides"):
             assert contradiction not in prompt
-        told = re.findall(r"(\S+)\s+(?:watch|monitor|follow|poll)\s+(?:the\s+)?CI\b", prompt, re.IGNORECASE)
-        assert told and {w.lower() for w in told} == {"don't"}, told
+        told = list(re.finditer(r"\b(?:watch|monitor|follow|poll)\s+(?:(?:the|its|your)\s+)?CI\b", prompt, re.IGNORECASE))
+        assert told and all(prompt[:m.start()].rstrip().lower().endswith("don't") for m in told), told
 
 
 def test_sessions_get_a_one_hour_prompt_cache_unless_the_host_set_one(tmp_path, monkeypatch):
