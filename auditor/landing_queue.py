@@ -59,13 +59,12 @@ import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from auditor import blast_radius, check_runs, fsutil, landing_entries, limits, pr_labels, server_merge
-from auditor.landing_entries import BLOCKING, NOT_BY_RANK, PARKED, UNPROVEN, Config, load_config, when
+from auditor import blast_radius, check_runs, fsutil, landing_entries, landing_submissions, limits, pr_labels, server_merge
+from auditor.landing_entries import BLOCKING, NOT_BY_RANK, PARKED, UNPROVEN, Config, load_config, owned, when
 from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -158,32 +157,63 @@ class GitHubQueueHub(server_merge.GitHubMergeHub):
         got = self._call("GET", f"/repos/{slug}/git/commits/{quote(sha, safe='')}")
         return str(got["tree"]["sha"]), [str(p["sha"]) for p in got["parents"]]
 
+    def file_at(self, slug: str, path: str, ref: str) -> str | None:
+        """UTF-8 text of *path* at *ref*, or ``None`` when absent."""
+        encoded_path = "/".join(quote(part, safe="") for part in path.split("/"))
+        try:
+            raw = self._call(
+                "GET",
+                f"/repos/{slug}/contents/{encoded_path}?ref={quote(ref, safe='')}",
+                accept="application/vnd.github.raw+json",
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
+        return "" if raw is None else str(raw)
 
-def owned(codeowners: str, path: str) -> bool:
-    """Whether CODEOWNERS text gives *path* an owner. The last matching rule decides, as on GitHub. A pattern of a
-    shape not read here (a wildcard, an unrooted directory) errs towards an owner, so such a file isn't landed: with
-    owners it counts as a match, without any it clears one only where it is a name glob that surely matches."""
-    hit = False
-    for line in codeowners.splitlines():
-        words = line.split("#", 1)[0].split()
-        if not words:
-            continue
-        pattern, owners = words[0], words[1:]
-        if set(pattern) & set("*?[\\") or ("/" in pattern and not pattern.startswith("/")):
-            names_glob = not set(pattern) & set("/[\\")
-            if owners or (names_glob and any(fnmatchcase(part, pattern) for part in path.split("/"))):
-                hit = bool(owners)
-        elif "/" not in pattern:
-            hit = bool(owners) if pattern in path.split("/") else hit
-        elif f"/{path}" == pattern or f"/{path}".startswith(pattern.rstrip("/") + "/"):
-            hit = bool(owners)
-    return hit
+    def create_patch_commit(self, slug: str, parent_sha: str, patch: str, message: str) -> str:
+        """Apply *patch* onto *parent_sha*'s tree as one standalone commit (no branch ref touched yet)."""
+        try:
+            fpatches = landing_submissions.parse_text_patch(patch)
+        except ValueError as exc:
+            raise Conflict(str(exc)) from exc
+        base_tree, _ = self.commit(slug, parent_sha)
+        tree_entries: list[dict[str, Any]] = []
+        for fp in fpatches:
+            cur = None if fp.is_new else self.file_at(slug, fp.path, parent_sha)
+            try:
+                updated = landing_submissions.apply_file_patch(cur, fp)
+            except landing_submissions.PatchConflict as exc:
+                raise Conflict(str(exc)) from exc
+            if updated is None:
+                tree_entries.append({"path": fp.path, "mode": "100644", "type": "blob", "sha": None})
+            else:
+                blob = self._call("POST", f"/repos/{slug}/git/blobs", {"content": updated, "encoding": "utf-8"})
+                tree_entries.append({"path": fp.path, "mode": "100644", "type": "blob", "sha": str(blob["sha"])})
+        new_tree = self._call("POST", f"/repos/{slug}/git/trees", {"base_tree": base_tree, "tree": tree_entries})
+        commit_obj = self._call(
+            "POST",
+            f"/repos/{slug}/git/commits",
+            {"message": message, "tree": str(new_tree["sha"]), "parents": [parent_sha]},
+        )
+        return str(commit_obj["sha"])
+
+    def advance_branch(self, slug: str, branch: str, sha: str) -> None:
+        """Fast-forward *branch* to *sha* (``force: false`` so GitHub refuses 422 if the branch moved)."""
+        self._call("PATCH", f"/repos/{slug}/git/refs/heads/{quote(branch)}", {"sha": sha, "force": False})
+
+    def commit_patch(self, slug: str, branch: str, parent_sha: str, patch: str, message: str) -> str:
+        """Create one standalone commit for *patch* on *parent_sha* and fast-forward *branch* to it."""
+        sha = self.create_patch_commit(slug, parent_sha, patch, message)
+        self.advance_branch(slug, branch, sha)
+        return sha
 
 
 @dataclass
 class _Pr:
-    """An open PR with the label, or one queued by rank (*agent* is whose). *verdict* is "" for one that may land,
-    else ``waits`` or ``leaves`` with *why*."""
+    """An open PR with the label, one queued by rank (*agent* is whose), or a Stage 2 PR-free submission.
+    *verdict* is "" for one that may land, else ``waits`` or ``leaves`` with *why*."""
     number: int
     head: str
     title: str
@@ -195,14 +225,30 @@ class _Pr:
     agent: str = ""
     files: frozenset[str] = frozenset()
     checked: server_merge.Outcome | None = None  # what the merge route's conditions answered, by rank
+    submission: dict[str, Any] | None = None
+
+    @property
+    def is_submission(self) -> bool:
+        return self.submission is not None
+
+    @property
+    def key(self) -> int | str:
+        return str(self.submission["id"]) if self.submission is not None else self.number
 
     @property
     def by_rank(self) -> bool:
         return bool(self.agent)
 
     def row(self) -> dict[str, Any]:
-        return {"pr": self.number, "head": self.head, "title": self.title, "approved_at": self.approved_at, "by": self.by,
-                **({"by_rank": True} if self.by_rank else {})}
+        return {
+            "pr": self.key,
+            "head": self.head,
+            "title": self.title,
+            "approved_at": self.approved_at,
+            "by": self.by,
+            **({"by_rank": True} if self.by_rank else {}),
+            **({"direct": True, "submission": str(self.submission["id"])} if self.submission is not None else {}),
+        }
 
 
 # What gets a PR past a blocking label, for the comment that turns its approval down.
@@ -361,7 +407,7 @@ class _Pass:
         self.began = time.monotonic()
         self.did: list[str] = []
         self.was_read = False
-        self.prs: dict[int, _Pr] = {}
+        self.prs: dict[int | str, _Pr] = {}
         self.owners = ""  # CODEOWNERS, as :meth:`read` read it
         self._br = blast_radius.BlastRadiusTracker(
             out, mirror_dirs=mirror_dirs, hub_importers=limits.blast_radius_hub_importers()
@@ -379,6 +425,14 @@ class _Pass:
     def leave(self, p: _Pr, code: str, why: str) -> None:
         """Take *p* out of the queue: recorded first, so a label that can't be taken off doesn't bring it back."""
         p.verdict, p.code, p.why = _LEAVES, code, why
+        if p.is_submission:
+            sid = str(p.key)
+            landing_submissions.mark_left(
+                sid, code=code, why=why, for_good=code in FOR_GOOD, output_dir=self.out, now=self.now
+            )
+            self.log("left", pr=sid, submission=sid, code=code, why=why, by_rank=True, direct=True)
+            logger.warning("landing queue: %s %s left (%s): %s", self.slug, sid, code, why)
+            return
         if self.cfg.by_rank and (p.by_rank or code in FOR_GOOD):  # or its agent would bring a PR a person queued back
             landing_entries.drop(self.repo, p.number, p.head, output_dir=self.out, now=self.now,
                                  for_good=why if code in FOR_GOOD else "")
@@ -412,31 +466,68 @@ class _Pass:
         self.prs = {p.number: p for p in found if self.st["left"].get(str(p.number)) != p.approved_at or not p.approved_at}
         for p in self.ranked() if self.cfg.by_rank else []:
             self.prs.setdefault(p.number, p)  # a person's approval counts before the entry
-        self.prs = dict(sorted(self.prs.items(), key=lambda x: (x[1].approved_at, x[0])))
+        for p in self.submitted() if self.cfg.direct_enabled else []:
+            self.prs.setdefault(p.key, p)
+        self.prs = dict(
+            sorted(
+                self.prs.items(),
+                key=lambda x: (x[1].approved_at, (1, str(x[0])) if x[1].is_submission else (0, f"{int(x[0]):012d}")),
+            )
+        )
         owners = self.owners = self.hub.code_owners(self.slug)
         waits = self.st["waits"]
         self.st["waits"] = {}
         first = {m["pr"] for m in (self.st["batch"] or {}).get("members", [])} | {n for g in self.st["groups"] for n in g}
         ready = 0
-        for p in sorted(self.prs.values(), key=lambda p: p.number not in first):
+        for p in sorted(self.prs.values(), key=lambda p: p.key not in first):
             if not p.verdict and (p.head, p.approved_at) in waiting:
                 p.verdict, p.code, p.why = _WAITS, "dev_red", "dev fails the same check" if p.by_rank else (
                     "dev fails the same check. If this PR is the fix, merge dev into it and approve it again, which proves it")
-            elif not p.verdict and (p.number in first or ready < self.cfg.max_batch):
-                if p.by_rank:
+            elif not p.verdict and (p.key in first or ready < self.cfg.max_batch):
+                if p.is_submission and p.submission is not None:
+                    ok, code, why = landing_submissions.recheck_submission(
+                        p.submission, owners=owners, output_dir=self.out, cfg=self.cfg, now=self.at()
+                    )
+                    if not ok:
+                        p.verdict = _WAITS if (code == "held" or code in _SOON) else _LEAVES
+                        p.code, p.why = code, why
+                elif p.by_rank:
                     _judge_rank(p, self.repo, self.slug, self.hub, owners, out=self.out, now=self.at())
                 else:
                     _judge(p, self.repo, self.slug, self.hub, owners)
                 ready += not p.verdict
             elif not p.verdict:
                 p.verdict, p.code, p.why = _WAITS, "next", "its turn comes after this batch"
-            if p.by_rank and p.verdict == _WAITS and p.code != "next":
+            if p.by_rank and p.verdict == _WAITS and p.code not in ("next", "held"):
                 since = self.st["waits"][p.head] = waits.get(p.head) or self.now.isoformat(timespec="seconds")
                 if self.now - when(since) > RANK_WAIT:
                     p.verdict = _LEAVES
         for p in list(self.prs.values()):
             if p.verdict == _LEAVES:
                 self.leave(p, p.code, p.why)
+
+    def submitted(self) -> list[_Pr]:
+        """Unheld Stage 2 PR-free submissions queued for this repo (#2660)."""
+        out: list[_Pr] = []
+        for sub in landing_submissions.queued_raw(self.repo, output_dir=self.out):
+            fp = str(sub.get("fingerprint") or "")
+            if fp in self.st["landed"]:
+                continue
+            raw_stages = sub.get("stages")
+            stages: dict[str, Any] = raw_stages if isinstance(raw_stages, dict) else {}
+            out.append(
+                _Pr(
+                    number=0,
+                    head=fp,
+                    title=str(sub.get("title") or ""),
+                    approved_at=str(stages.get("queued") or ""),
+                    by=str(sub.get("agent") or ""),
+                    agent=str(sub.get("agent") or ""),
+                    files=frozenset(str(x) for x in (sub.get("paths") or [])),
+                    submission=sub,
+                )
+            )
+        return out
 
     def ranked(self) -> list[_Pr]:
         """The PRs the merge route queued that this repo's state doesn't say landed."""
@@ -451,6 +542,10 @@ class _Pass:
         """Throw the batch away. *again*: its PRs are the next group, so a half stays a half."""
         batch = self.st["batch"]
         members = [m["pr"] for m in batch["members"]]
+        if event != "batch_landed":
+            for m in batch["members"]:
+                if m.get("submission"):
+                    landing_submissions.reset_queued(str(m["submission"]), output_dir=self.out)
         if again and batch.get("part"):
             self.st["groups"].insert(0, members)
         self.st["batch"] = None
@@ -504,7 +599,7 @@ class _Pass:
         on_dev = server_merge.failing_on_dev(self.hub, self.slug, set(red))
         devs = set(red) <= on_dev.keys()
         if devs and len(members) > 1:
-            fixes = [m["pr"] for m in batch["members"] if self.fixes(m["head"], {c: on_dev[c] for c in red})]
+            fixes = [m["pr"] for m in batch["members"] if not m.get("direct") and self.fixes(m["head"], {c: on_dev[c] for c in red})]
             self.discard("dev_red", again=False, checks=red, fixes=fixes)
             self.park(red, [m for m in batch["members"] if m["pr"] not in fixes])
             self.st["groups"][:0] = [[n] for n in fixes]
@@ -517,9 +612,10 @@ class _Pass:
             self.save()
             return True
         head = batch["members"][0]["head"]
+        is_direct = bool(batch["members"][0].get("direct"))
         if head in self.st["retried"]:
             self.st["retried"].remove(head)
-            if devs and not self.fixes(head, {c: on_dev[c] for c in red}):
+            if devs and (is_direct or not self.fixes(head, {c: on_dev[c] for c in red})):
                 self.discard("dev_red", again=False, checks=red, fixes=[])
                 self.park(red, batch["members"])
                 return True
@@ -546,8 +642,8 @@ class _Pass:
         self.save()
 
     def group(self) -> tuple[list[_Pr], bool]:
-        """The PRs to test next, and whether they are part of a batch that failed."""
-        ready = {n: p for n, p in self.prs.items() if not p.verdict}
+        """The PRs/submissions to test next, and whether they are part of a batch that failed."""
+        ready = {p.key: p for p in self.prs.values() if not p.verdict}
         while self.st["groups"]:
             if any(n in self.prs and self.prs[n].code == "mergeable_unknown" for n in self.st["groups"][0]):
                 return [], True  # GitHub works it out in seconds; without that PR the half would be another one
@@ -560,7 +656,7 @@ class _Pass:
         times = self.st["refused"].pop(p.head, 0) + 1
         self.st["refused"] = dict([*self.st["refused"].items(), (p.head, times)][-100:])
         self.save()
-        self.log("refused", pr=p.number, times=times, why=why)
+        self.log("refused", pr=p.key, times=times, why=why)
         if times >= REFUSALS:
             self.leave(p, "github_refuses", f"GitHub refused to merge it {times} times ({why})")
 
@@ -571,7 +667,7 @@ class _Pass:
         prs, part = self.group()
         if not prs:
             return False
-        bid = f"{self.now:%Y%m%d-%H%M%S}-{prs[0].number}"
+        bid = f"{self.now:%Y%m%d-%H%M%S}-{prs[0].key}"
         work, sha = BUILD_BRANCH + bid, tip
         members: list[dict[str, Any]] = []
         files: set[str] = set()
@@ -583,8 +679,18 @@ class _Pass:
                 p_br = self._br.for_file_lines(self.repo, {f: () for f in p.files})
                 if p.by_rank and (files & p.files or (members and blast_radius.overlaps_open_pr(p_br, batch_br))):
                     continue  # a later batch's: it is compared again with the dev this one makes
+                prev_sha = sha
                 try:
-                    merged = self.hub.merge_into(self.slug, work, p.head, f"Test #{p.number} for landing")
+                    if p.is_submission and p.submission is not None:
+                        merged = self.hub.commit_patch(
+                            self.slug,
+                            work,
+                            sha,
+                            str(p.submission["patch"]),
+                            str(p.submission["commit_message"]),
+                        )
+                    else:
+                        merged = self.hub.merge_into(self.slug, work, p.head, f"Test #{p.number} for landing")
                 except Conflict:
                     if not members:
                         self.leave(p, "conflict", "it conflicts with dev")
@@ -597,7 +703,14 @@ class _Pass:
                     continue
                 if merged:
                     sha = merged
-                    members.append(p.row())
+                    row = p.row()
+                    if p.is_submission:
+                        row["batch_commit"] = merged
+                        row["batch_parent"] = prev_sha
+                        landing_submissions.mark_testing(
+                            str(p.key), batch_id=bid, tested_sha=merged, output_dir=self.out
+                        )
+                    members.append(row)
                     files |= p.files
                     batch_br = batch_br.union(p_br)
                 elif not members:  # else a PR before it holds it: once that one lands, GitHub closes this one
@@ -640,8 +753,17 @@ class _Pass:
         raise AssertionError("unreachable: the last try returns")
 
     def stopped(self, p: _Pr) -> bool:
-        """Whether *p*, queued by rank and about to be merged, may not be any more: a hold, a suspension or a lost rank
+        """Whether *p*, queued by rank/direct and about to be merged, may not be any more: a hold, a suspension or a lost rank
         counts up to its own merge, not only when the batch was read. It leaves, or waits for the next pass."""
+        if p.is_submission and p.submission is not None:
+            ok, code, why = landing_submissions.recheck_submission(
+                p.submission, owners=self.owners, output_dir=self.out, cfg=self.cfg, now=self.at()
+            )
+            p.verdict = "" if ok else (_WAITS if (code == "held" or code in _SOON) else _LEAVES)
+            p.code, p.why = ("" if ok else code), ("" if ok else why)
+            if p.verdict == _LEAVES:
+                self.leave(p, p.code, p.why)
+            return bool(p.verdict)
         _judge_rank(p, self.repo, self.slug, self.hub, self.owners, out=self.out, now=self.at())
         if p.checked is not None and p.checked.codes == ["mergeable_unknown"] and p.verdict == _WAITS:
             # GitHub works that out again after each merge of the batch, and :meth:`merge_one` waits for it
@@ -651,13 +773,35 @@ class _Pass:
             self.leave(p, p.code, p.why)
         return bool(p.verdict)
 
+    def land_submission(self, p: _Pr, m: dict[str, Any], expect: str) -> tuple[str, str, str]:
+        """Fast-forward ``dev`` by one standalone commit for Stage 2 submission *p* on top of *expect*."""
+        assert p.submission is not None
+        try:
+            if m.get("batch_parent") == expect and m.get("batch_commit"):
+                target_sha = str(m["batch_commit"])
+            else:
+                target_sha = self.hub.create_patch_commit(
+                    self.slug,
+                    expect,
+                    str(p.submission["patch"]),
+                    str(p.submission["commit_message"]),
+                )
+            self.hub.advance_branch(self.slug, server_merge.BASE_BRANCH, target_sha)
+            return "merged", target_sha, ""
+        except Conflict as exc:
+            return "refused", "", f"patch conflict on dev ({exc})"
+        except urllib.error.HTTPError as exc:
+            return ("error" if exc.code >= 500 or exc.code in OUTAGE else "refused"), "", f"GitHub answered {exc.code}"
+        except (OSError, ValueError) as exc:
+            return "error", "", f"the ref advance failed ({type(exc).__name__})"
+
     def land(self, batch: dict[str, Any]) -> bool:
-        """Merge the batch's PRs in the tested order. After a pass killed half way ``dev`` has moved, so the next one
+        """Merge the batch's PRs/submissions in the tested order. After a pass killed half way ``dev`` has moved, so the next one
         builds a batch of what is still open. ``dev`` is read once more just before the first merge, and before that of each
         PR queued by rank, once the route's conditions were asked again: GitHub's call can't pin it, so a
         push in the second after isn't seen until that merge is checked."""
         expect, problem, tree, outcome = batch["base"], "", "", ""
-        landed: list[int] = []
+        landed: list[int | str] = []
         tested = self.hub.commit(self.slug, batch["sha"])[0]
         if self.hub.tip(self.slug, server_merge.BASE_BRANCH) != batch["base"]:
             self.discard("dev_moved", again=True)
@@ -669,9 +813,9 @@ class _Pass:
                 if not landed and p.code in _PASSING:
                     return False  # nothing moved: the tested batch is kept until GitHub says
                 if not landed:
-                    self.discard("changed", again=True, gone=[p.number])
+                    self.discard("changed", again=True, gone=[p.key])
                     return True
-                outcome, problem = "stopped", f"#{p.number} may not land any more ({p.code})"
+                outcome, problem = "stopped", f"{p.key} may not land any more ({p.code})"
                 break
             if p.by_rank and self.hub.tip(self.slug, server_merge.BASE_BRANCH) != expect:  # asking again took a while
                 if not landed:
@@ -679,8 +823,21 @@ class _Pass:
                     return True
                 outcome, problem = "stopped", "someone else's change reached dev between two of its PRs"
                 break
-            outcome, sha, problem = self.merge_one(m)
-            o = p.checked or server_merge.Outcome(repo=self.repo, pr=m["pr"], head=m["head"], unit="landing-queue")
+            if p.is_submission and p.submission is not None:
+                landing_submissions.mark_tested(str(p.key), output_dir=self.out, now=self.now)
+                outcome, sha, problem = self.land_submission(p, m, expect)
+                o = server_merge.Outcome(
+                    repo=self.repo,
+                    pr=0,
+                    head=sha or p.head,
+                    agent=str(p.submission.get("agent") or ""),
+                    rank="merge",
+                    unit=str(p.submission.get("unit") or "landing-direct"),
+                    grant=str(p.submission.get("grant") or ""),
+                )
+            else:
+                outcome, sha, problem = self.merge_one(m)
+                o = p.checked or server_merge.Outcome(repo=self.repo, pr=m["pr"], head=m["head"], unit="landing-queue")
             o.outcome, o.merge_sha = outcome, sha
             if problem:
                 o.refuse("merge_error" if outcome == "error" else "merge_refused", f"the landing queue: {problem}")
@@ -691,9 +848,21 @@ class _Pass:
                 break
             self.st["landed"] = [*self.st["landed"], m["head"]][-100:]
             self.save()
-            self.log("landed", batch=batch["id"], pr=m["pr"], merge_sha=sha, approved_at=p.approved_at,
-                     minutes=round((self.now - when(p.approved_at)).total_seconds() / 60, 1), by_rank=p.by_rank)
-            if self.cfg.by_rank:
+            if p.is_submission:
+                landing_submissions.mark_landed(
+                    str(p.key), slug=self.slug, commit_sha=sha, batch_id=batch["id"], output_dir=self.out, now=self.now
+                )
+            self.log(
+                "landed",
+                batch=batch["id"],
+                pr=m["pr"],
+                merge_sha=sha,
+                approved_at=p.approved_at,
+                minutes=round((self.now - when(p.approved_at)).total_seconds() / 60, 1),
+                by_rank=p.by_rank,
+                **({"direct": True, "submission": str(p.key)} if p.is_submission else {}),
+            )
+            if self.cfg.by_rank and not p.is_submission:
                 landing_entries.drop(self.repo, p.number, p.head, output_dir=self.out, now=self.now)
             landed.append(m["pr"])
             tree, parents = self.hub.commit(self.slug, sha)
@@ -813,7 +982,8 @@ def summary(rows: Iterable[dict[str, Any]], *, now: datetime | None = None, days
         return {"landed_prs": len(of), "median_minutes": statistics.median(r["minutes"] for r in of) if of else None}
 
     return {"days": days, **numbers(landed), "by_label": numbers([r for r in landed if not r.get("by_rank")]),
-            "by_rank": numbers([r for r in landed if r.get("by_rank")]),
+            "by_rank": numbers([r for r in landed if r.get("by_rank") and not r.get("direct")]),
+            "by_direct": numbers([r for r in landed if r.get("direct")]),
             "batches": count, "left": left,
             "not_as_tested": [r["batch"] for r in rows if r["event"] == "batch_landed" and not r["as_tested"]]}
 
@@ -821,8 +991,10 @@ def summary(rows: Iterable[dict[str, Any]], *, now: datetime | None = None, days
 def status(output_dir: str | Path | None = None) -> dict[str, Any]:
     """What is queued, what is being tested, and the trial's numbers, as the last pass left them."""
     cfg = load_config()
-    return {"enabled": cfg.enabled, "label": LABEL, "by_rank": cfg.by_rank,
-            "queued_by_rank": landing_entries.read_entries(output_dir), "repos": read_state(output_dir),
+    return {"enabled": cfg.enabled, "label": LABEL, "by_rank": cfg.by_rank, "direct_enabled": cfg.direct_enabled,
+            "queued_by_rank": landing_entries.read_entries(output_dir),
+            "direct_submissions": landing_submissions.list_submissions(output_dir=output_dir),
+            "repos": read_state(output_dir),
             "summary": summary(read_log(output_dir))}
 
 
