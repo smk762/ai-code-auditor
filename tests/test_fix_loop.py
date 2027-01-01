@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import os
 import re
@@ -12,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from auditor import agent_tokens, fix_loop, model_scope, provider_errors, session_archive
+from auditor import agent_tokens, fix_loop, http_open, model_scope, pack_loop, provider_errors, session_archive
 from conductor.hunter_tools import ToolError
 
 GROK = "xai/grok-4.7"
@@ -1363,6 +1364,64 @@ def test_a_label_timeout_still_returns_the_pr_url(monkeypatch, tmp_path: Path) -
     assert url == "https://github.com/o/r/pull/9"
 
 
+@pytest.mark.parametrize("found", ["https://github.com/o/r/pull/9\n", "", None])
+def test_a_pr_opened_before_its_create_timed_out_is_found_again(monkeypatch, tmp_path: Path, found: str | None) -> None:
+    ran: list[list[str]] = []
+
+    def run(cmd, **_kw):
+        ran.append(cmd)
+        if cmd[:3] == ["gh", "pr", "create"] or found is None:
+            raise subprocess.TimeoutExpired(cmd, 120)
+        return subprocess.CompletedProcess(cmd, 0, found, "")
+
+    monkeypatch.setattr(fix_loop.subprocess, "run", run)
+    if found:
+        assert fix_loop.open_pr(tmp_path, "b", "t", "body", draft=False, labels=["test-timeout"]) == found.strip()
+        assert "repos/{owner}/{repo}/issues/9/labels" in ran[-1]
+    else:  # none there, or no answer: still the create's failure
+        with pytest.raises(subprocess.TimeoutExpired) as err:
+            fix_loop.open_pr(tmp_path, "b", "t", "body", draft=False)
+        assert err.value.cmd[:3] == ["gh", "pr", "create"]
+    assert ran[1][:5] == ["gh", "pr", "list", "--head", "b"]
+
+
+@pytest.mark.parametrize("screened", [True, False])
+def test_a_providers_error_that_quotes_a_key_is_stored_without_it(tree, tmp_path, keys, outside_models_allowed,
+                                                                  monkeypatch, screened: bool) -> None:
+    key = "AKIA" + "Q3EGR7ZJ4TNPW2XK"
+    real = fix_loop.secret_screen.redact
+
+    def redact(text, *, where=""):
+        if not screened and "provider error" in where:
+            raise fix_loop.secret_screen.ScreenUnavailable("no detector")
+        return real(text, where=where)
+
+    def post(url, **_kw):
+        raise ValueError(f"bad request signed with {key}")
+
+    monkeypatch.setattr(fix_loop.secret_screen, "redact", redact)
+    res, prs = _run(tree, post, Api(), tmp_path)
+    kept = "".join(p.read_text() for p in (tmp_path / "out" / "pack_loop" / fix_loop.TRACE_DIR).glob("*.json"))
+    assert res["is_error"] and prs == [] and "ValueError" in res["result"] and "ValueError" in kept
+    assert key not in json.dumps(res) + kept
+    assert ("bad request signed with" in res["result"]) is screened
+
+
+@pytest.mark.parametrize("call", [lambda a: a.brief("../../x?y"), lambda a: a.claim("../../x?y"),
+                                  lambda a: a.feedback("../../x?y", "other", "m", "a"),
+                                  lambda a: pack_loop.Api(a.base, "aat_tok").release("../../x?y", "claimed", "n")])
+def test_a_pack_id_stays_one_segment_of_the_audit_apis_path(monkeypatch, call) -> None:
+    sent: list[str] = []
+
+    def urlopen(req, timeout=60):
+        sent.append(req.full_url)
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
+    call(fix_loop.AgentApi("https://audit.example", "aat_tok", "s1"))
+    assert sent[0].rsplit("/", 1)[0] == "https://audit.example/audit/packs/..%2F..%2Fx%3Fy"
+
+
 # ── the pre-merge review ─────────────────────────────────────────────────────
 
 def _pr(tree: Path, text: str = "def pages(n, size):\n    return n // size + 1\n") -> str:
@@ -1544,6 +1603,11 @@ def test_a_reviews_findings_are_kept_against_the_commit_it_read(tree: Path, tmp_
         [_call("reviewed", summary="Round up once.", findings=[{**BUG, "status": "fixed", "lines": "2"}])]))
     assert res["result"].startswith("RESULT: reviewed 1 findings")
     fixed = _git(tree, "rev-parse", "HEAD").strip()
+    # the commit is on the PR: counts, as in the comment, and the model's words stay in the trace
+    said = _git(tree, "log", "-1", "--format=%B")
+    assert "1 findings: 1 fixed, 0 LOW left." in said and "Round up once" not in said
+    (trace,) = (tmp_path / "out" / "pack_loop" / fix_loop.TRACE_DIR).glob("*.json")
+    assert json.loads(trace.read_text())["summary"] == "Round up once."
     low = {"file": "pkg/m.py", "severity": "LOW", "status": "left", "what": "no docstring"}
     _review(tree, tmp_path, Provider([_call("read_diff", path="pkg/m.py")],
                                      [_call("reviewed", summary="", findings=[low])]))

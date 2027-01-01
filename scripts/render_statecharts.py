@@ -40,7 +40,8 @@ MEANING = {
     "obsolete": "The code it was about is gone.",
 }
 
-# (from, to, who does it and how). "CLAIMABLE" expands to every status a claim may take.
+# (from, to, who does it and how). "CLAIMABLE" expands to every status a claim may take; it and "[*]" (the start) are
+# only ever a source.
 EDGES: tuple[tuple[str, str, str], ...] = (
     ("[*]", "open", "a scan reports a finding"),
     ("CLAIMABLE", "claimed", "agent claims"),
@@ -236,8 +237,8 @@ def lifecycle() -> str:
         raise SystemExit(f"MEANING must name exactly {PACK_STATUSES}: update scripts/render_statecharts.py")
     lines = ["stateDiagram-v2", "    direction LR"]
     for frm, to, how in EDGES:
-        for s in (frm, to):
-            if s not in ("[*]", "CLAIMABLE") and s not in PACK_STATUSES:
+        for s in (to,) if frm in ("[*]", "CLAIMABLE") else (frm, to):  # a pseudo-state is only ever a source
+            if s not in PACK_STATUSES:
                 raise SystemExit(f"edge names {s!r}, not a pack status: update scripts/render_statecharts.py")
         sources = [s for s in PACK_STATUSES if s in CLAIMABLE_STATUSES] if frm == "CLAIMABLE" else [frm]
         lines += [f"    {s} --> {to} : {how}" for s in sources]

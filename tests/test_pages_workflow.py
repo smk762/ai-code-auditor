@@ -1,6 +1,7 @@
 """Production tag deploys in .github/workflows/pages.yml are gated on a passing Tests run."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -36,15 +37,25 @@ def _tag_gate_step(doc: dict) -> tuple[int, dict, int]:
     return gate_idx, gate, deploy_idx
 
 
+def _runs(**run: object) -> str:
+    """The Tests runs GitHub lists for a commit: one, a finished push to dev unless *run* says otherwise; none without it."""
+    one = {"id": 11, "event": "push", "head_branch": "dev", "status": "completed", **run}
+    return json.dumps({"workflow_runs": [one] if run else []})
+
+
 @pytest.mark.parametrize(
     ("runs_payload", "watch_rc", "want_ok"),
     [
-        ('{"workflow_runs": []}', 0, False),
-        ('{"workflow_runs": [{"id": 11, "status": "completed", "conclusion": "failure"}]}', 0, False),
-        ('{"workflow_runs": [{"id": 12, "status": "completed", "conclusion": "success"}]}', 0, True),
-        ('{"workflow_runs": [{"id": 13, "status": "in_progress", "conclusion": null}]}', 1, False),
+        (_runs(), 0, False),
+        (_runs(conclusion="failure"), 0, False),
+        (_runs(conclusion="success"), 0, True),
+        (_runs(conclusion="success", head_branch="main"), 0, True),
+        (_runs(conclusion="success", event="pull_request", head_branch="feat/x"), 0, False),
+        (_runs(conclusion="success", head_branch="landing/1"), 0, False),
+        (_runs(status="in_progress", conclusion=None), 1, False),
     ],
-    ids=["no_runs", "failed_run", "passing_run", "in_flight_watch_fails"],
+    ids=["no_runs", "failed_run", "passing_run", "passing_main_run", "only_a_pr_run_passed", "only_a_landing_run_passed",
+         "in_flight_watch_fails"],
 )
 def test_pages_production_tag_deploy_requires_passing_tests_run(
     tmp_path: Path,
@@ -102,3 +113,23 @@ def test_pages_production_tag_deploy_requires_passing_tests_run(
         assert proc.returncode == 0, proc.stderr + proc.stdout
     else:
         assert proc.returncode != 0
+
+
+@pytest.mark.parametrize(("environment", "denylist", "builds"), [
+    ("production", "", False), ("production", "a-name", True), ("staging", "", True)])
+def test_a_production_build_needs_the_denylist(tmp_path: Path, environment: str, denylist: str, builds: bool) -> None:
+    steps = _load_pages_workflow()["jobs"]["deploy"]["steps"]
+    build = next(s for s in steps if "demo/build.py" in str(s.get("run") or ""))
+    names = {"${{ secrets.OPSEC_DENYLIST }}": denylist, "${{ steps.plan.outputs.environment }}": environment}
+    built = tmp_path / "built"
+    fake_python = tmp_path / "python"
+    fake_python.write_text(f"#!/usr/bin/env bash\necho \"${{AI_AUDIT_OPSEC_DENYLIST:-}}\" > '{built}'\n", encoding="utf-8")
+    fake_python.chmod(0o755)
+    env = {**{k: v for k, v in os.environ.items() if k != "AI_AUDIT_OPSEC_DENYLIST"},
+           **{k: names.get(v, "") for k, v in build["env"].items()},
+           "PATH": f"{tmp_path}:{os.environ.get('PATH', '')}", "RUNNER_TEMP": str(tmp_path)}
+    proc = subprocess.run(["bash", "-eo", "pipefail", "-c", build["run"]], env=env, capture_output=True, text=True,
+                          timeout=15, check=False)
+    assert (proc.returncode == 0, built.exists()) == (builds, builds), proc.stdout + proc.stderr
+    if denylist:
+        assert Path(built.read_text(encoding="utf-8").strip()).read_text(encoding="utf-8") == f"{denylist}\n"

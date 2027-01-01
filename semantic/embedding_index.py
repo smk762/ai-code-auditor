@@ -9,7 +9,7 @@ from pathlib import Path
 
 import requests
 
-from auditor import model_scope
+from auditor import http_credential, model_scope
 from auditor.config import EmbedderProviderConfig, get_secret_from_env, load_embedder_provider_config
 from auditor.contracts import CodeUnit
 from auditor.retry import with_retries
@@ -257,9 +257,8 @@ class EmbeddingIndex:
 
     def _remote_openai_embedding(self, text: str) -> list[float]:
         """One embedding request. HTTP and network errors are raised, so the caller can retry them."""
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+        headers = http_credential.with_bearer(self.provider_config.endpoint, self.api_key,
+                                              {"Content-Type": "application/json"}, what="the embedder API key")
         payload = {"model": self.provider_config.model, "input": text}
         resp = requests.post(self.provider_config.endpoint, headers=headers, json=payload, timeout=60)
         resp.raise_for_status()
@@ -281,6 +280,8 @@ class EmbeddingIndex:
             sample = self._remote_openai_embedding("health-check")
         except requests.RequestException:
             sample = []
+        except http_credential.CredentialRefused as exc:  # its words name the host and how to list it
+            return False, str(exc)
         if sample and len(sample) < self.dim:
             return False, f"embedder returns {len(sample)} dims, index configured for {self.dim}"
         if sample:

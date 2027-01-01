@@ -25,7 +25,7 @@
      "MEDIUM"
     ],
     "n": 45,
-    "failure_rate_bound": 0.095,
+    "failure_rate_bound": 0.0644,
     "tolerance": 0.06,
     "meaning": "45 clean merges in a row",
     "source": "config/autonomy.yaml"
@@ -37,7 +37,7 @@
      "CRITICAL"
     ],
     "n": 60,
-    "failure_rate_bound": 0.095,
+    "failure_rate_bound": 0.0487,
     "tolerance": 0.05,
     "meaning": "60 clean merges in a row",
     "source": "config/autonomy.yaml"

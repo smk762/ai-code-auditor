@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -117,6 +118,19 @@ def test_a_paid_run_refuses_a_network_with_a_host_address(monkeypatch: pytest.Mo
     assert {tuple(c[:3]) if c[1:2] == ["network"] else tuple(c[:2]) for c in calls} == {
         ("docker", "version"), ("docker", "network", "inspect")} and not (tmp_path / "o").exists()
     assert loaded == (["env"] if flags else [])  # --up mounts the limits file that .env may name
+
+
+@pytest.mark.parametrize("fixers", ["claude-opus-5-5", "claude-opus-5-5:", ":medium", "a:low:x", "claude-opus-5-5:medium,"])
+def test_a_fixer_without_its_effort_is_refused_at_the_command_line(capsys: pytest.CaptureFixture[str], fixers: str) -> None:
+    """Read later, it would crash the run once the proxy is up and other fixers may have been paid for."""
+    with pytest.raises(SystemExit) as stopped:
+        fr.parse(["--tasks", "t", "--out", "o", "--claude", "c", "--fixers", fixers])
+    assert stopped.value.code == 2 and "is not model:effort" in capsys.readouterr().err
+
+
+def test_several_fixers_are_taken() -> None:
+    pairs = "claude-opus-5-5:medium,claude-haiku-5-5:low"
+    assert fr.parse(["--tasks", "t", "--out", "o", "--claude", "c", "--fixers", pairs]).fixers == pairs
 
 
 def test_a_network_docker_could_not_make_is_reported_with_dockers_reason(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -248,3 +262,23 @@ def test_proxy_key_loses_a_concurrent_create_without_crashing(tmp_path: Path, mo
     monkeypatch.setattr(fr.os, "link", concurrent_link)
     assert fr.proxy_key(path) == "winner"
     monkeypatch.setattr(fr.os, "link", real_link)
+
+
+def test_pilot_per_run_reads_a_ledger_whose_path_has_uri_characters(tmp_path: Path,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    # ? # and % in the path are URI syntax unless the path is percent-encoded first
+    ledger = tmp_path / "led?ger#1%41.db"
+    con = sqlite3.connect(ledger)
+    con.execute("CREATE TABLE spend (lane TEXT, note TEXT, cost_usd REAL)")
+    con.execute("INSERT INTO spend VALUES ('fixer_eval', 'run-1', 0.25)")
+    con.commit()
+    con.close()
+    monkeypatch.setattr(fr.stats, "load", lambda path: [{"run": "run-1"}])
+    assert fr.pilot_per_run(ledger, tmp_path / "pilot.jsonl") == [0.25]
+    assert not (tmp_path / "led").exists()  # the read-only open did not reach for a different file
+
+
+def test_scale_refuses_a_pilot_with_a_zero_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fr, "model_rates", lambda model: (0.0, 0.0) if model == fr.PILOT_MODEL else (1.0, 2.0))
+    with pytest.raises(SystemExit, match="don't scale alike"):
+        fr.scale("claude-sonnet-5-6")

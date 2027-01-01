@@ -39,6 +39,7 @@ class _SDK:
         self.replies: dict[str, str] = {}  # custom_id -> text; a request without one errored
         self.stop = "end_turn"  # why each batched reply ended
         self.create_error: Exception | None = None
+        self.held_at_send = 0.0  # what the audit lane had on hold when a batch was sent
         self.messages = SimpleNamespace(create=self._create, batches=self)
         self.with_options = lambda **kw: self
 
@@ -48,6 +49,7 @@ class _SDK:
                                model=kw["model"], content=[SimpleNamespace(type="text", text="[]")])
 
     def create(self, *, requests: list[dict[str, Any]]) -> Any:
+        self.held_at_send = get_ledger().reserved("audit")
         if self.create_error is not None:
             raise self.create_error
         self.batches_sent.append(requests)
@@ -548,6 +550,7 @@ def test_a_send_that_made_no_batch_frees_its_hold(env: Path, kind: str) -> None:
     c.analyze_code(_unit(), "/m/r")
     with pytest.raises(br.BatchNotSent):
         br.submit_queue(c, q)
+    assert sdk.held_at_send > 0  # there was a hold to free
     assert get_ledger().reserved("audit") == 0
 
 

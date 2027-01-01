@@ -114,6 +114,25 @@ def test_repo_order_is_kept(github: GitHub) -> None:
     assert [p.repo for p in GhForgeClient(repos=("b", "a")).list_open_prs()] == ["b"] + ["a"] * 5
 
 
+def test_a_repo_payload_without_its_pull_requests_is_unread_alone(github: GitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-68f58347d4: a repo whose payload had no pullRequests raised KeyError, and the error path
+    then read a name never set, so the whole open listing died instead of marking that one repo unread."""
+    answer = github.answer
+
+    def without_a_pulls(token: str, query: str, v: dict[str, Any]) -> dict[str, Any]:
+        out = answer(token, query, v)
+        for alias, body in out.items():
+            if v.get(f"n{alias[1:]}") == "a" and isinstance(body, dict):
+                body.pop("pullRequests", None)
+        return out
+
+    monkeypatch.setattr(github, "answer", without_a_pulls)
+    with pytest.raises(FeedUnread) as got:
+        GhForgeClient(repos=("a", "b")).list_open_prs()
+    assert list(got.value.reasons) == ["smk762/a"]
+    assert {p.repo for p in got.value.records} == {"b"}
+
+
 @pytest.mark.parametrize(("exc", "reason"), [
     (urllib.error.HTTPError("https://user:hunter2@api.github.com", 401, "Bearer hunter2", Message(), None),
      "GitHub answered HTTP 401"),
@@ -166,6 +185,40 @@ def test_a_pr_not_listed_is_read_and_a_missing_one_is_none(github: GitHub) -> No
         client.get_pr("smk762/a", 3)
 
 
+def test_a_listed_open_pr_is_re_read_after_the_ttl(github: GitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 100.0
+    monkeypatch.setattr(chancellor_forge.time, "monotonic", lambda: now)
+    client = GhForgeClient(repos=("a",))
+    listed = client.list_open_prs()
+    assert listed and listed[0].number == 1 and listed[0].head_sha == "sha1"
+    github.asked.clear()
+
+    pr = github.repos["smk762/a"][0]
+    pr["headRefOid"] = "sha1-new"
+    pr["state"] = "MERGED"
+    pr["mergedAt"] = _at(0)
+
+    # A second client reading the cached listing keeps the original fetch timestamp (hit[0]).
+    now += chancellor_forge.CACHE_S - 10.0
+    client2 = GhForgeClient(repos=("a",))
+    client2.list_open_prs()
+    assert github.asked == []
+
+    # At exactly CACHE_S old: still served from the listing without asking GitHub.
+    now = 100.0 + chancellor_forge.CACHE_S
+    still_cached = client.get_pr("smk762/a", 1)
+    assert still_cached is not None and still_cached.head_sha == "sha1" and still_cached.state == "open"
+    assert github.asked == []
+
+    # Past CACHE_S: both clients must fall through to the single-PR query.
+    now += 1.0
+    fresh = client.get_pr("smk762/a", 1)
+    fresh2 = client2.get_pr("smk762/a", 1)
+    assert fresh is not None and fresh.head_sha == "sha1-new" and fresh.state == "merged"
+    assert fresh2 is not None and fresh2.head_sha == "sha1-new" and fresh2.state == "merged"
+    assert [what for _, what in github.asked] == ["one", "one"]
+
+
 def test_a_single_pr_respects_repo_visibility(github: GitHub) -> None:
     github.hidden["smk762/a"] = {"tok"}
     with pytest.raises(FeedUnread):
@@ -174,6 +227,12 @@ def test_a_single_pr_respects_repo_visibility(github: GitHub) -> None:
     with pytest.raises(GraphQLError, match="Could not resolve to a Repository"):
         github.answer("tok", "query($number: Int!) { repository { pullRequest { number } } }",
                       {"owner": "smk762", "name": "missing", "number": 3})
+    # the positive half: a token the repo is not hidden from still resolves that same PR
+    query = "query($number: Int!, $owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { number } } }"
+    got = github.answer("other", query, {"owner": "smk762", "name": "a", "number": 3})
+    assert got["repository"]["pullRequest"]["number"] == 3
+    with pytest.raises(GraphQLError, match="Could not resolve to a Repository"):
+        github.answer("tok", query, {"owner": "smk762", "name": "a", "number": 3})
 
 
 def test_the_merged_window_is_read_whole_then_only_what_moved(tmp_path: Path, github: GitHub) -> None:

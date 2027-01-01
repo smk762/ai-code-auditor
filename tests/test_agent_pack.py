@@ -906,6 +906,25 @@ def test_one_wontfix_note_on_many_packs_is_refused_as_a_bulk_close(tmp_path: Pat
     assert len(log.read_text().splitlines()) == 1  # expired lines are dropped on the next write
 
 
+@pytest.mark.parametrize("empty", ["", "  \n "])
+def test_a_wontfix_without_a_note_counts_as_one_shared_note(tmp_path: Path, monkeypatch, empty: str):
+    from auditor import agent_pack as ap
+
+    monkeypatch.setattr(ap, "BULK_WONTFIX_MAX", 2)
+    for i in range(4):
+        write_pack(_mk_pack(f"pack-{i}"), tmp_path)
+    rebuild_index(tmp_path)
+    for i in range(2):
+        assert ap.update_pack_status(tmp_path, f"pack-{i}", "wontfix", empty)["status"] == "wontfix"
+    with pytest.raises(ap.BulkWontfixRefused, match="without a note closed 2 other packs"):
+        ap.update_pack_status(tmp_path, "pack-2", "wontfix", empty)
+    assert load_pack(tmp_path, "pack-2")["status"] == "open"
+    assert ap.update_pack_status(tmp_path, "pack-2", "wontfix", "line 40 already checks the scheme")
+    reason = "checked each of these against dev by hand"
+    got = ap.update_pack_status(tmp_path, "pack-3", "wontfix", empty, override_reason=reason)
+    assert got["status_note"] == ap.OVERRIDE_PREFIX + reason
+
+
 def test_a_naive_wontfix_log_timestamp_counts_as_utc_and_does_not_abort_the_scan(tmp_path: Path, monkeypatch):
     """A stored ``at`` without a UTC offset used to raise TypeError against the aware window, aborting
     every later bulk-wontfix check. The line never aged out, because it could not be compared. Treat
@@ -1113,6 +1132,49 @@ def test_link_duplicate_notes_backfills_only_on_apply_and_only_once(tmp_path: Pa
     assert again["planned"] == 0 and again["linked"] == 0
 
 
+def test_link_duplicate_notes_finds_candidates_when_the_index_is_missing(tmp_path: Path):
+    """pack-ai-code-auditor-3e65d020a6: with no INDEX.json the backfill reported zero links without looking at a pack."""
+    from auditor import agent_pack as ap
+
+    write_pack(_mk_pack("pack-k1", status="resolved"), tmp_path)
+    dup = _mk_pack("pack-d1", status="wontfix")
+    dup.status_note = "Duplicate of pack-k1: same finding"
+    write_pack(dup, tmp_path, preserve_status=False)
+    assert not (tmp_path / "agent_packs" / "INDEX.json").exists()
+
+    dry = ap.link_duplicate_notes(tmp_path)
+    assert [d["id"] for d in dry["links"]] == ["pack-d1"] and dry["planned"] == 1
+
+
+def test_a_wontfix_note_with_a_lone_surrogate_is_recorded(tmp_path: Path):
+    """pack-ai-code-auditor-2efd3a97cc: a note carrying a lone surrogate (a JSON \\ud800 escape) raised UnicodeEncodeError."""
+    from auditor import agent_pack as ap
+
+    write_pack(_mk_pack("pack-s1"), tmp_path)
+    rebuild_index(tmp_path)
+    ap.update_pack_status(tmp_path, "pack-s1", "wontfix", "not a defect: the caller checks it \ud800")
+    stored = load_pack(tmp_path, "pack-s1")
+    assert stored["status"] == "wontfix"
+    # the text is kept and the surrogate, which UTF-8 can't hold, reads back as replacement characters
+    assert stored["status_note"].rstrip("\ufffd") == "not a defect: the caller checks it "
+
+
+def test_architecture_issue_keeps_a_pipe_in_the_rule_apart_from_the_path():
+    """pack-ai-code-auditor-487b8fff40: an unescaped '|' let two different (rule, path) pairs share one key."""
+    from auditor.agent_pack import architecture_issue
+
+    assert architecture_issue("a|b", "c") != architecture_issue("a", "b|c")
+    assert architecture_issue("rule", "pkg/m.py:12") == "rule|pkg/m.py"  # ordinary keys are unchanged
+
+
+def test_a_repo_slug_cut_at_a_hyphen_leaves_no_trailing_hyphen():
+    """pack-ai-code-auditor-139ea8f00f: truncating the slug after stripping left a '-' at its end, so the id read '--'."""
+    from auditor.agent_pack import stable_pack_id
+
+    pid = stable_pack_id(repo="a" * 31 + "-b", file_path="x.py", title="t")
+    assert pid.startswith("pack-" + "a" * 31 + "-") and "--" not in pid
+
+
 def test_the_world_model_is_not_counted_as_open_packs(tmp_path: Path):
     """#657: the world model packs are context every bundle opens with, always "open": the open count isn't them."""
     write_pack(_mk_pack("pack-world-x", kind="world_model"), tmp_path)
@@ -1179,6 +1241,18 @@ def test_finding_from_violation_empty_repo_keeps_absolute_path_rejected():
     f = finding_from_violation(v)
     assert f.file_path == ""
     assert f.line == 0
+
+
+@pytest.mark.parametrize(("path", "entities"), [
+    ("../etc/x.py", []), ("..: etc/x.py:3", []), ("a → b", ["../../etc"]), ("a → b", ["/etc"]), ("/etc/x.py", []),
+])
+def test_a_violation_naming_a_repo_outside_the_mirrors_root_names_no_repo(path: str, entities: list[str]):
+    from auditor.agent_pack import finding_from_violation
+    from auditor.contracts import RuleViolation
+
+    f = finding_from_violation(RuleViolation(rule_name="r", violating_path=path, entities=entities,
+                                             evidence="app/x.py:3", severity="LOW"))
+    assert (f.repo, f.file_path, f.line) == ("unknown", "", 0)
 
 
 @pytest.mark.parametrize("repo", ["---", "/", "日本", "  "])

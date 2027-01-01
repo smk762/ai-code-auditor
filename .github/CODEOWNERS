@@ -26,6 +26,7 @@ guard_seeds.yaml @smk762
 /auditor/authority_log.py @smk762
 /auditor/landing_queue.py @smk762
 /auditor/landing_entries.py @smk762
+/auditor/landing_submissions.py @smk762
 /config/landing_queue.yaml @smk762
 /auditor/fsutil.py @smk762
 /auditor/server_tag.py @smk762
@@ -103,6 +104,7 @@ guard_seeds.yaml @smk762
 /auditor/change_kinds.py @smk762
 /auditor/finding_match.py @smk762
 /config/models.yaml @smk762
+/config/comparisons.yaml @smk762
 /auditor/model_registry.py @smk762
 /config/limits.yaml @smk762
 agents.yaml @smk762

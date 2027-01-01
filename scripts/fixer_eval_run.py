@@ -69,7 +69,7 @@ def load_tasks(path: Path) -> list[Task]:
 def pilot_per_run(ledger_db: Path, pilot: Path) -> list[float]:
     """The pilot's measured USD per fixer run (read-only on the ledger)."""
     runs = {r["run"] for r in stats.load(pilot)}
-    con = sqlite3.connect(f"file:{ledger_db}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{ledger_db.resolve().as_uri()}?mode=ro", uri=True)
     try:
         rows = con.execute("SELECT COALESCE(note,''), cost_usd FROM spend WHERE lane = 'fixer_eval'").fetchall()
     finally:
@@ -80,7 +80,7 @@ def pilot_per_run(ledger_db: Path, pilot: Path) -> list[float]:
 def scale(model: str) -> float:
     """*model*'s list price against the pilot model's; input and output must scale alike for this to hold."""
     (pi, po), (mi, mo) = model_rates(PILOT_MODEL), model_rates(model)
-    if abs(mi / pi - mo / po) > 1e-9:
+    if not pi or not po or abs(mi / pi - mo / po) > 1e-9:
         raise SystemExit(f"{model}: input and output prices don't scale alike, so the pilot can't price it")
     return mo / po
 
@@ -329,6 +329,15 @@ def image_id() -> str:
     return r.stdout.strip()
 
 
+def _fixers(value: str) -> str:
+    """``--fixers``, refused before anything is priced or started when a pair isn't ``model:effort``."""
+    for pair in value.split(","):
+        model, _, effort = pair.partition(":")
+        if not model or not effort or ":" in effort:
+            raise argparse.ArgumentTypeError(f"{pair!r} is not model:effort (such as claude-opus-5-5:medium)")
+    return value
+
+
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tasks", type=lambda s: Path(s).resolve(), required=True, help="admission output dir")
@@ -338,7 +347,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--ledger", type=lambda s: Path(s).resolve(), default=SRC / "index",
                     help="the dir holding llm_spend.db")
     ap.add_argument("--pilot", type=Path, default=PILOT, help="the pilot's results.jsonl, for the per-run price")
-    ap.add_argument("--fixers", default="claude-opus-5-5:medium", help="model:effort, comma-separated")
+    ap.add_argument("--fixers", type=_fixers, default="claude-opus-5-5:medium", help="model:effort, comma-separated")
     ap.add_argument("--n", type=int, default=0, help="tasks to sample (0 = every admitted task)")
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--arms", default=",".join(ARMS))

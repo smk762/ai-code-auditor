@@ -18,6 +18,12 @@ import { ACTIVE, BlockedNote, PackPrs, PackStatus, type Status, STATUS_TERM, STA
 
 type Detail = Json<"/audit/packs/{pack_id}/detail.json">;
 
+export function hashTarget(rawHash: string): string {
+  try { return decodeURIComponent(rawHash); } catch { return rawHash; }
+}
+
+export function statusFormKey(packId: string): string { return packId; }
+
 const PackLink = ({ id, children }: { id: string; children?: React.ReactNode }) => <a href={packUrl(id)}>{children ?? id}</a>;
 
 /** Saves one change at a time; the button is off until the answer is back. */
@@ -213,8 +219,7 @@ export function PackDetail({ id, compact = false, onSaved, gone }: {
     // a link to a heading of the brief: the brief wasn't there when the browser looked for it
     if (location.hash) {
       const rawHash = location.hash.slice(1);
-      let target = rawHash;
-      try { target = decodeURIComponent(rawHash); } catch { /* keep the raw hash */ }
+      const target = hashTarget(rawHash);
       document.getElementById(target)?.scrollIntoView();
     }
   }, [compact, title]);
@@ -230,7 +235,7 @@ export function PackDetail({ id, compact = false, onSaved, gone }: {
         <p><button type="button" className="primary" disabled={handoff.busy} onClick={() => void handOff([pack.id])}>Copy agent instruction</button></p>
       )}
       <HandoffBox state={handoff} close={close} />
-      <StatusForm key={pack.id} pack={pack} onSaved={(s) => { void reload(); onSaved?.(pack.id, s); }} />
+      <StatusForm key={statusFormKey(pack.id)} pack={pack} onSaved={(s) => { void reload(); onSaved?.(pack.id, s); }} />
       <details open={!compact}><summary>History ({int(pack.history.length)})</summary><History rows={pack.history} /></details>
     </Card>
   );

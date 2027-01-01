@@ -54,7 +54,8 @@ def scan_source_paths() -> set[Path]:
     """Every checkout the scans read: ``config/repo_mirrors.yaml`` and ``config/ecosystem.yaml``, and the active
     profile's copies of both (``auditor/profile.py``), resolved, so an alias symlink names the same mirror. Scans,
     validation and the API only read these (CLAUDE.md); repair work happens in a throwaway clone
-    (``conductor.draft_pr``)."""
+    (``conductor.draft_pr``). ScanSourceError when one of the files is there but can't be read: a shorter list would
+    let a write into a mirror through."""
     import yaml
 
     from auditor.profile import config_path
@@ -66,8 +67,12 @@ def scan_source_paths() -> set[Path]:
     for path, key in sorted(files):
         try:
             data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-        except (OSError, yaml.YAMLError):
+        except FileNotFoundError:  # a profile need not have both
             continue
+        except (OSError, ValueError, yaml.YAMLError) as exc:  # ValueError: not UTF-8
+            raise ScanSourceError(f"can't tell which checkouts the scans read: {path}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ScanSourceError(f"can't tell which checkouts the scans read: {path} is not a mapping")
         for item in data.get(key) or []:
             if isinstance(item, dict) and item.get("path"):
                 out.add(Path(host_path(str(item["path"]))).resolve())
@@ -378,7 +383,8 @@ def create_repair_branch(
 
 _SECRET_RE = re.compile(
     r"(\.env$|\.env\.|\.secret|credential|private_key|"
-    r"id_rsa|id_ed25519|id_ecdsa|\.pem$|\.p12$|\.pfx$|"
+    r"id_rsa|id_dsa|id_ed25519|id_ecdsa|\.pem$|\.p12$|\.pfx$|"
+    r"(?:^|/)[._]netrc$|\.npmrc$|\.pypirc$|(?:^|[/.])kubeconfig(?:\.ya?ml)?$|\.kube/config$|"
     r"\.key$|auth\.json|token\.json)",
     re.IGNORECASE,
 )
