@@ -34,7 +34,7 @@ def test_a_judge_is_never_merged_by_the_server_and_is_labelled(path: str, tmp_pa
 
 
 @pytest.mark.parametrize("path", ["auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py",
-                                  "auditor/pr_state.py"])
+                                  "auditor/pr_state.py", "auditor/validation_progress.py"])
 def test_what_writes_a_prs_labels_and_card_is_labelled(path: str) -> None:
     assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up")
 

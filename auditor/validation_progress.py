@@ -256,23 +256,24 @@ def _said(pr: Mapping[str, Any]) -> list[str] | None:
 
 def _give_back_ready(rec: Mapping[str, Any] | None, now: Mapping[str, Any]) -> bool:
     """Whether the PR was ready before it was marked, and its author hasn't said since that it is a draft: the body's
-    ``Draft:`` line is where they can, the PR being one already. With its record lost: unless the body has that line."""
+    ``Draft:`` line is where they can, the PR being one already (``Draft: evidence``, once proven, is ``label_pr``'s). With its record lost: unless the body has that line."""
     said = _said(now)
     if not rec:
         return said is None
-    return bool(rec.get("ready")) and (said in (None, [pr_labels.DRAFT_EVIDENCE]) or said == rec.get("said"))
+    return bool(rec.get("ready")) and (said is None or said == rec.get("said"))
 
 
 def _unmark(out: Path, p: Mapping[str, Any], hub: Any) -> bool:
     repo, slug, number, url = str(p["repo"]), str(p["slug"]), int(p["number"]), str(p["url"])
+    if _validating(out, repo, p["packs"]):  # a run began since the sweep looked
+        return False
     now, labels = _now(p)
     have = {n.lower() for n in labels}
     marked, rec = pr_labels.VALIDATING in have, _read(out)["prs"].get(url)
     if (marked or rec) and str(now.get("state") or "open") == "open":
         others = [n for n in labels if n.lower() != pr_labels.VALIDATING]
+        # a diff it can't read (an empty one, say) leaves the evidence labels as they are; the PR is given back all the same
         got = pr_labeller.label_pr(repo, number, out, hub=hub, current=others, fetch=lambda _r, _n: now)
-        if not got["readable"]:
-            raise RuntimeError(got["problem"] or "the PR couldn't be read")
         # not one a person took meanwhile, nor one a session works now (it makes the PR ready when it ends)
         if (now.get("draft") and not got["ready"] and not have & {*pr_labels.IN_PROGRESS, pr_labels.HUMAN_ONLY}
                 and _give_back_ready(rec, now)):

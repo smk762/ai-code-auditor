@@ -298,6 +298,42 @@ def test_an_unreadable_record_stops_no_other_label(tmp_path: Path, gh: Github) -
     assert set(pr["labels"]) == STALE
 
 
+def test_evidence_declared_during_a_run_that_proves_nothing_keeps_the_draft(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    pr["body"] = "Draft: evidence\n"
+    _end(tmp_path, run)
+    assert pr["draft"] and set(pr["labels"]) == STALE
+
+
+def test_a_pr_whose_diff_became_empty_is_given_back(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    pr["diff"] = ""
+    _end(tmp_path, run)
+    assert ON not in pr["labels"] and not pr["draft"]
+
+
+def test_a_run_that_begins_while_the_last_ones_mark_comes_off_keeps_it(tmp_path: Path, gh: Github,
+                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    _begin(tmp_path)
+    validation_progress.forget_runs(tmp_path)
+    begun: list[str] = []
+
+    def leases(_out: Path) -> dict[str, Any]:  # read just before the mark comes off
+        if not begun:
+            begun.append("")
+            begun.append(validation_progress.begin(tmp_path, repo=REPO, packs=(PACK,)))
+        return {}
+
+    monkeypatch.setattr(validation_progress, "leases", leases)
+    gh.calls.clear()
+    _pass(tmp_path, gh)
+    validation_progress.wait(30)
+    assert ON in pr["labels"] and pr["draft"] and gh.writes() == []
+
+
 def test_switched_off_during_a_run_the_mark_still_comes_off(tmp_path: Path, gh: Github,
                                                             monkeypatch: pytest.MonkeyPatch) -> None:
     pr = gh.add(1, labels=sorted(STALE))
