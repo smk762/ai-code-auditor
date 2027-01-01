@@ -286,6 +286,28 @@ def test_proxy_key_does_not_follow_a_symlink_to_a_key(tmp_path: Path) -> None:
         fr.proxy_key(path)
 
 
+def test_judge_bootstrap_makes_itself_non_dumpable_under_python_O(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # PYTHONOPTIMIZE drops asserts: the bootstrap's guard must run anyway, before the verdict tag is read
+    calls: list[list[str]] = []
+    real_run = subprocess.run  # fr.subprocess is the subprocess module itself: keep the probe below on the real one
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(fr, "venv_copy", lambda args, task, dest: tmp_path)
+    monkeypatch.setattr(fr, "remove_tree", lambda path: None)
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    task = fr.Task(pack_id="p", repo="repo", base_sha="0" * 40, path="x.py", severity="LOW", tests=[])
+    args = argparse.Namespace(tasks=tmp_path / "tasks", mirrors=tmp_path / "mirrors")
+    fr.judge_in_container(task, tmp_path / "cand" / "tree", args)
+    code = calls[0][-1]  # the bootstrap is the python -c argument
+    prelude = code[: code.index("import sys")]
+    probe = prelude + "\nprint(ctypes.CDLL(None, use_errno=True).prctl(3, 0, 0, 0, 0))\n"  # PR_GET_DUMPABLE
+    out = real_run([sys.executable, "-O", "-c", probe], capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "0"
+
+
 def test_pilot_per_run_reads_a_ledger_whose_path_has_uri_characters(tmp_path: Path,
                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
     # ? # and % in the path are URI syntax unless the path is percent-encoded first

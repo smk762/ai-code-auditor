@@ -310,7 +310,9 @@ def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict
     # child of the same uid can read it from /proc/<pid>/mem or reach its stdout through /proc/<pid>/fd: the
     # container drops CAP_SYS_PTRACE, and the host's ptrace_scope may be 0.
     tag = f"@@{secrets.token_hex(16)}:"
-    code = ("import ctypes;assert ctypes.CDLL(None,use_errno=True).prctl(4,0,0,0,0)==0,'PR_SET_DUMPABLE';"
+    # not an assert: -O (PYTHONOPTIMIZE) would drop it, and the guard would silently not run
+    code = ("import ctypes\n"
+            "if ctypes.CDLL(None,use_errno=True).prctl(4,0,0,0,0)!=0: raise SystemExit('PR_SET_DUMPABLE')\n"
             "import sys,json;sys.path.insert(0,'/src');from pathlib import Path;from auditor.fixer_eval import *;"
             "d=json.loads(sys.stdin.read());t=Task(**d['task']);w=Path('/tmp/w');w.mkdir();"
             "r=judge(t,Path('/cand'),Path('/mirror'),w,Path('/out/venvs'));print(d['tag']+json.dumps(r),flush=True)")
