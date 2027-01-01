@@ -12,7 +12,7 @@ reviews them line by line, and a model reads them only if it chooses to, so a PR
 **Stacks.** A PR cut from another PR's branch carries that PR's commits until the parent merges, so its diff
 against ``dev`` holds both. Its own size is the diff from the parent's head to its own, when the parent's head is
 one of its commits (:func:`parent`). Which PRs count as a parent is the caller's: for the review floor only *open*
-ones into ``dev`` whose current head carries a review marker (a merged parent is no longer in the diff; an
+ones into ``dev`` whose current head is reviewed (a merged parent is no longer in the diff; an
 unreviewed one's lines would merge with this PR unreviewed, so they count here); for the cost report any PR not
 opened into or from this PR's own branch (each session is credited with its own lines). A parent whose branch moved on
 after the child was cut has a head the child doesn't hold, so it isn't found and the child counts whole: the error
