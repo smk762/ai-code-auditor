@@ -1027,7 +1027,8 @@ def test_the_work_scope_gains_exactly_the_merge_route() -> None:
     # asking for a cleanup bot's next pass to skip its retry wait, which lifts no cap (pr_scanner.request), and
     # recording a review one gave (#713) or an answer to a pre-merge audit (#617), which nothing that decides reads,
     # and moving a pack to the repo that owns its fix, which resolves nothing (pack_move)
-    assert len(agent_tokens.WORK_ROUTES) == 13
+    assert len(agent_tokens.WORK_ROUTES) == 14
+    assert ("POST", "/audit/landing/submit") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/packs/{pack_id}/move") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/prs/reviewed") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/prs/audit/answers") in agent_tokens.WORK_ROUTES
