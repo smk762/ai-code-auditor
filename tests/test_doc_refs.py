@@ -111,6 +111,11 @@ def test_what_is_not_anchored_in_the_repo_is_skipped_never_failed(doc: str) -> N
     assert got["dead"] == [] and got["judged"] == 0, got
 
 
+def test_a_quoted_link_target_followed_by_punctuation_is_cleaned() -> None:
+    got = _assess('Read [the file]("auditor/work.py".)')
+    assert got["judged"] == 1 and got["dead"] == [], got
+
+
 def test_a_gate_or_key_that_shares_a_modules_name_resolves_where_the_source_writes_it_out() -> None:
     assert _dead("Counted by the `evidence.direct_resolve` gate.") == []
     assert _dead("Counted by the `evidence.gone_gate` gate.") == ["evidence.gone_gate"]
