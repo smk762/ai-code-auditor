@@ -140,7 +140,7 @@ def _runs(route: Route) -> set[str]:
 def _overlap(a: str, b: str) -> bool:
     """Whether one address can match both templates."""
     left, right = a.strip("/").split("/"), b.strip("/").split("/")
-    for x, y in zip(left, right):
+    for x, y in zip(left, right, strict=False):  # one may be longer
         if ":path}" in x or ":path}" in y:
             return True
         if x != y and "{" not in x and "{" not in y:
