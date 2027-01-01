@@ -1381,7 +1381,7 @@
           },
           "held": {
             "items": {
-              "$ref": "#/components/schemas/auditor__api_models__prs__WaitingPr__1"
+              "$ref": "#/components/schemas/UnfinishedPr"
             },
             "title": "Held",
             "type": "array"
@@ -1409,7 +1409,7 @@
           },
           "unheld": {
             "items": {
-              "$ref": "#/components/schemas/auditor__api_models__prs__WaitingPr__1"
+              "$ref": "#/components/schemas/UnfinishedPr"
             },
             "title": "Unheld",
             "type": "array"
@@ -2475,7 +2475,7 @@
           },
           "waiting": {
             "items": {
-              "$ref": "#/components/schemas/auditor__api_models__prs__WaitingPr__2"
+              "$ref": "#/components/schemas/WaitingPr"
             },
             "title": "Waiting",
             "type": "array"
@@ -27759,6 +27759,80 @@
         "title": "UnblockItem",
         "type": "object"
       },
+      "UnfinishedPr": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "ci": {
+            "enum": [
+              "green",
+              "red",
+              "pending",
+              "none"
+            ],
+            "title": "Ci",
+            "type": "string"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "missing": {
+            "items": {
+              "enum": [
+                "conflict",
+                "ci",
+                "review",
+                "evidence",
+                "changes",
+                "waits",
+                "draft",
+                "working",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "number",
+          "title",
+          "url",
+          "days",
+          "author",
+          "ci",
+          "missing",
+          "why"
+        ],
+        "title": "UnfinishedPr",
+        "type": "object"
+      },
       "Unit": {
         "additionalProperties": false,
         "properties": {
@@ -29054,6 +29128,25 @@
           "page"
         ],
         "title": "WaitingLabels",
+        "type": "object"
+      },
+      "WaitingPr": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "why"
+        ],
+        "title": "WaitingPr",
         "type": "object"
       },
       "Waste": {
@@ -31325,99 +31418,6 @@
           "groups"
         ],
         "title": "Split",
-        "type": "object"
-      },
-      "auditor__api_models__prs__WaitingPr__1": {
-        "additionalProperties": false,
-        "properties": {
-          "author": {
-            "title": "Author",
-            "type": "string"
-          },
-          "ci": {
-            "enum": [
-              "green",
-              "red",
-              "pending",
-              "none"
-            ],
-            "title": "Ci",
-            "type": "string"
-          },
-          "days": {
-            "title": "Days",
-            "type": "integer"
-          },
-          "missing": {
-            "items": {
-              "enum": [
-                "conflict",
-                "ci",
-                "review",
-                "evidence",
-                "changes",
-                "waits",
-                "draft",
-                "working",
-                "unknown"
-              ],
-              "type": "string"
-            },
-            "title": "Missing",
-            "type": "array"
-          },
-          "number": {
-            "title": "Number",
-            "type": "integer"
-          },
-          "repo": {
-            "title": "Repo",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          },
-          "url": {
-            "title": "Url",
-            "type": "string"
-          },
-          "why": {
-            "title": "Why",
-            "type": "string"
-          }
-        },
-        "required": [
-          "repo",
-          "number",
-          "title",
-          "url",
-          "days",
-          "author",
-          "ci",
-          "missing",
-          "why"
-        ],
-        "title": "WaitingPr",
-        "type": "object"
-      },
-      "auditor__api_models__prs__WaitingPr__2": {
-        "additionalProperties": false,
-        "properties": {
-          "url": {
-            "title": "Url",
-            "type": "string"
-          },
-          "why": {
-            "title": "Why",
-            "type": "string"
-          }
-        },
-        "required": [
-          "url",
-          "why"
-        ],
-        "title": "WaitingPr",
         "type": "object"
       },
       "auditor__api_models__structure__PackRef": {

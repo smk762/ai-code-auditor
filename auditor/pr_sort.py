@@ -155,7 +155,9 @@ def _settle(call: Call, prs: list[dict[str, Any]]) -> None:
 def read_github(slug: str, *, call: Call | None = None) -> dict[str, Any]:
     """``{dev_red, owners, prs}`` of the repo ``owner/name``: every open PR into ``dev``, as GitHub gives them."""
     owner, name = slug.split("/", 1)
-    call, after, prs, head = call or _caller(slug), None, [], {}
+    call, after = call or _caller(slug), None
+    prs: list[dict[str, Any]] = []
+    head: dict[str, Any] = {}
     until = time.monotonic() + READ_BUDGET_S
     for _ in range(MAX_PAGES):
         repo = (call(QUERY, {"owner": owner, "name": name, "after": after}) or {}).get("repository")
@@ -308,12 +310,13 @@ def snapshot(output_dir: str | Path, repo: str, *, max_age_s: float = MAX_AGE_S,
         stamp = {"at": now.isoformat(timespec="seconds"), "repo": repo}
         try:
             raw = (read or read_github)(slug)
-            new = {**stamp, "dev_red": bool(raw["dev_red"]), "prs": [facts(n, raw["owners"]) for n in raw["prs"]]}
+            prs = [facts(n, raw["owners"]) for n in raw["prs"]]
+            new: dict[str, Any] = {**stamp, "dev_red": bool(raw["dev_red"]), "prs": prs}
         except Exception as exc:  # whatever went wrong, the count is unknown and nobody is blocked by it
-            logger.warning("pr_sort: couldn't read the open PRs of %s: %s: %s", repo, type(exc).__name__, str(exc)[:200])
+            logger.exception("pr_sort: couldn't read the open PRs of %s", repo)
             new = {**stamp, "error": f"GitHub couldn't be read ({type(exc).__name__})", "route": kept.get("route") or {}}
         else:
-            new["route"] = _route_answers(Path(output_dir), repo, new["prs"], kept.get("route") or {}, now, route)
+            new["route"] = _route_answers(Path(output_dir), repo, prs, kept.get("route") or {}, now, route)
         atomic_write_text(file, json.dumps(new, indent=1, sort_keys=True))
     return _answer(new)
 

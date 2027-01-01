@@ -103,8 +103,6 @@ def _allow(gate: Gate, code: str, why: str, prs: Sequence[dict[str, Any]] = ()) 
 
 
 def _unknown(repo: str, exc: Exception) -> Gate:
-    if not isinstance(exc, pr_sort.Unreadable):
-        logger.exception("pr_cap: the open PRs of %s couldn't be counted", repo)
     why = str(exc) if isinstance(exc, pr_sort.Unreadable) else type(exc).__name__
     return Gate(repo, code="unknown", why=f"how many PRs agents could finish in {repo} isn't known ({why}), so no pack is held back")
 
@@ -130,7 +128,10 @@ def check(output_dir: str | Path, repo: str, agent: str, *, severity: str = "", 
                           f"but none that {agent} may take on its own, so this pack isn't held back", listed)
         return Gate(repo, True, "over", gate.count, gate.limit, listed,
                     f"{repo} has {gate.count} open PRs agents can finish (limit {gate.limit})")
+    except pr_sort.Unreadable as exc:
+        return _unknown(repo, exc)
     except Exception as exc:  # unknown is open: a cap that can't be worked out holds nobody back
+        logger.exception("pr_cap: the count for %s failed", repo)
         return _unknown(repo, exc)
 
 
@@ -148,7 +149,10 @@ def for_loop(output_dir: str | Path, repo: str) -> Gate:
                           "but none the loop can run a session on", listed)
         return Gate(repo, True, "over", gate.count, gate.limit, listed,
                     f"{repo} has {gate.count} open PRs agents can finish (limit {gate.limit}): they come first")
+    except pr_sort.Unreadable as exc:
+        return _unknown(repo, exc)
     except Exception as exc:  # the same: an unreadable count stops no run
+        logger.exception("pr_cap: the count for %s failed", repo)
         return _unknown(repo, exc)
 
 

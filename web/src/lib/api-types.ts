@@ -2982,7 +2982,7 @@ export interface components {
         Approvals: {
             groups: components["schemas"]["SortCounts"];
             /** Held */
-            held: components["schemas"]["auditor__api_models__prs__WaitingPr__1"][];
+            held: components["schemas"]["UnfinishedPr"][];
             /** Missing */
             missing: components["schemas"]["MissingCount"][];
             /** Notes */
@@ -2990,7 +2990,7 @@ export interface components {
             /** Ready */
             ready: components["schemas"]["ReadyPr"][];
             /** Unheld */
-            unheld: components["schemas"]["auditor__api_models__prs__WaitingPr__1"][];
+            unheld: components["schemas"]["UnfinishedPr"][];
             /** Unread */
             unread: components["schemas"]["UnreadRepo"][];
         };
@@ -3319,7 +3319,7 @@ export interface components {
             /** Stopped */
             stopped: string;
             /** Waiting */
-            waiting: components["schemas"]["auditor__api_models__prs__WaitingPr__2"][];
+            waiting: components["schemas"]["WaitingPr"][];
         };
         /** Boundary */
         Boundary: {
@@ -11238,6 +11238,30 @@ export interface components {
             /** Why */
             why: string;
         };
+        /** UnfinishedPr */
+        UnfinishedPr: {
+            /** Author */
+            author: string;
+            /**
+             * Ci
+             * @enum {string}
+             */
+            ci: "green" | "red" | "pending" | "none";
+            /** Days */
+            days: number;
+            /** Missing */
+            missing: ("conflict" | "ci" | "review" | "evidence" | "changes" | "waits" | "draft" | "working" | "unknown")[];
+            /** Number */
+            number: number;
+            /** Repo */
+            repo: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
+        };
         /** Unit */
         Unit: {
             /** Agent */
@@ -11652,6 +11676,13 @@ export interface components {
             ids: string[];
             /** Page */
             page: string;
+        };
+        /** WaitingPr */
+        WaitingPr: {
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
         };
         /** Waste */
         Waste: {
@@ -12508,37 +12539,6 @@ export interface components {
             groups: components["schemas"]["SplitGroup"][];
             /** Packs */
             packs: number;
-        };
-        /** WaitingPr */
-        auditor__api_models__prs__WaitingPr__1: {
-            /** Author */
-            author: string;
-            /**
-             * Ci
-             * @enum {string}
-             */
-            ci: "green" | "red" | "pending" | "none";
-            /** Days */
-            days: number;
-            /** Missing */
-            missing: ("conflict" | "ci" | "review" | "evidence" | "changes" | "waits" | "draft" | "working" | "unknown")[];
-            /** Number */
-            number: number;
-            /** Repo */
-            repo: string;
-            /** Title */
-            title: string;
-            /** Url */
-            url: string;
-            /** Why */
-            why: string;
-        };
-        /** WaitingPr */
-        auditor__api_models__prs__WaitingPr__2: {
-            /** Url */
-            url: string;
-            /** Why */
-            why: string;
         };
         /** PackRef */
         auditor__api_models__structure__PackRef: {

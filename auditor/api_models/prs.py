@@ -237,7 +237,7 @@ class ReadyPr(Shape):
     steps: list[str]
 
 
-class WaitingPr(Shape):
+class UnfinishedPr(Shape):
     repo: str
     number: int
     title: str
@@ -272,8 +272,8 @@ class SortCounts(Shape):
 class Approvals(Shape):
     """``auditor/approval_list.py``: what only the owner's word holds up, and what the other held PRs miss."""
     ready: list[ReadyPr]
-    held: list[WaitingPr]
-    unheld: list[WaitingPr]
+    held: list[UnfinishedPr]
+    unheld: list[UnfinishedPr]
     unread: list[UnreadRepo]
     missing: list[MissingCount]
     groups: SortCounts
