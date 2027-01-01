@@ -21,7 +21,8 @@ from conductor.scanners import ScannerResult
 REASON = "a reason of at least twenty characters"
 
 
-def _night(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: list[str], *, missing: set[str]) -> dict[str, Any]:
+def _night(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: list[str], *, missing: set[str],
+           scan: Any = None) -> dict[str, Any]:
     """One session over *names*, with the mirror dirs of *missing* not created; returns the status."""
     repos = [SimpleNamespace(name=n, path=str(tmp_path / "m" / n)) for n in names]
     for r in repos:
@@ -45,7 +46,7 @@ def _night(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: list[str], *,
     monkeypatch.setattr(cs, "load_dispositions", dict)
     monkeypatch.setattr(cs, "fetch_repo_awareness", lambda _p, repo_slug="": RepoAwareness(repo="x"))
     monkeypatch.setattr(cs, "run_scanners",
-                        lambda p, o: ScannerResult(Path(o), {}, [], "", {}))
+                        scan or (lambda p, o: ScannerResult(Path(o), {}, [], "", {})))
     monkeypatch.setattr(cs, "filter_by_dispositions", lambda f, _d: f)
     monkeypatch.setattr(cs, "filter_findings_against_awareness", lambda f, _a: (f, []))
     monkeypatch.setattr(cs, "build_tasks_from_scanners", _tasks)
@@ -71,3 +72,20 @@ def test_a_suspended_repo_is_not_reported_as_scanned(monkeypatch: pytest.MonkeyP
     status = _night(monkeypatch, tmp_path, ["r0", "r1"], missing=set())
     assert status["repos"] == ["r0"]
     assert any(d["id"] == "suspended-r1" for d in status["decisions_needed"])
+
+
+def test_a_refused_scanner_output_path_costs_that_repo_its_scan_not_the_night(monkeypatch: pytest.MonkeyPatch,
+                                                                              tmp_path: Path):
+    linked = tmp_path / "out" / "security-out" / "r0"
+    linked.mkdir(parents=True)
+    (linked / "run-scanners.log").symlink_to(tmp_path / "elsewhere.log")
+    real = cs.run_scanners
+
+    def _scan(path: Path, out: Path) -> ScannerResult:
+        return real(path, out) if out.name == "r0" else ScannerResult(Path(out), {}, [], "", {})
+
+    status = _night(monkeypatch, tmp_path, ["r0", "r1"], missing=set(), scan=_scan)
+    assert status["repos"] == ["r0", "r1"]
+    errors = status["worker_stats"]["scanner_errors"]
+    assert len(errors) == 1 and errors[0].startswith("r0: run-scanners output refused")
+    assert not (tmp_path / "elsewhere.log").exists()

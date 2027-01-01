@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused
+
 from auditor.agent_pack import (
     emit_packs_from_worker_results,
     pack_rag_ingest_enabled,
@@ -39,7 +41,7 @@ from conductor.rest_window import (
     should_freeze_launches,
 )
 from conductor.scanner_failures import previous_night_errors
-from conductor.scanners import filter_by_dispositions, load_dispositions, run_scanners
+from conductor.scanners import ScannerResult, filter_by_dispositions, load_dispositions, run_scanners
 from conductor.schemas import (
     DecisionNeeded,
     DraftPr,
@@ -208,7 +210,12 @@ def run_rest_session(
         awareness_by_repo[repo.name] = awareness
 
         scan_out = out / "security-out" / repo.name
-        scan = run_scanners(repo_path, scan_out)
+        try:
+            scan = run_scanners(repo_path, scan_out)
+        except PathRefused as exc:  # a link where a scanner's output goes: this repo's scan failed, not the night
+            logger.error("%s: scanner output refused: %s", repo.name, exc)
+            scan = ScannerResult(output_dir=scan_out, counts={}, findings=[], tool_versions="", exit_codes={},
+                                 error=f"run-scanners output refused ({exc})")
         for k, v in scan.counts.items():
             state.scanner_counts[k] = state.scanner_counts.get(k, 0) + v
         if scan.error:
