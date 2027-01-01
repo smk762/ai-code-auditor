@@ -51,7 +51,7 @@ _TS_DEFS = (
     ),
     re.compile(r"\bclass\s+([A-Za-z_$][\w$]*)"),
     re.compile(r"^\s*(?:(?:public|private|protected|static|async|override|readonly|get|set)\s+)*"
-               r"([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^;]*\)\s*(?::[^{;]*)?\{\s*$"),
+               r"([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^;]*\)\s*(?::[^\{;]*)?\{\s*$"),
 )
 _TS_NOT_NAMES = frozenset({"if", "for", "while", "switch", "catch", "return", "function", "with", "else", "do"})
 # One ``git grep -n -z`` hit: path, NUL, line number, NUL, the line. With -z the path is printed whole however
@@ -107,7 +107,7 @@ def _ts_enclosing(text: str, line: int) -> str:
     lines = text.splitlines()
     if line > len(lines):
         return ""
-    balance = 0  # "{" minus "}" from the candidate's line down to the line above *line*
+    balance = 0
     for i in range(line - 1, max(-1, line - 1 - _TS_SCAN_LINES), -1):
         src = lines[i]
         if i < line - 1:
@@ -124,8 +124,6 @@ def _ts_enclosing(text: str, line: int) -> str:
 def _grep(tree: Path, symbol: str) -> list[tuple[str, int, str]] | None:
     """``git grep -w`` for *symbol* under *tree*: tracked files in a git tree, else the files on disk. None on a
     failure or more than :data:`MAX_RAW_HITS` hits."""
-    # -z: the path, the line number and the line come back NUL-separated, so a path holding ':' (or a newline) is
-    # not split at the wrong field and a real hit cannot vanish.  -F: a name may end in $.
     base = ["git", "-C", str(tree), "grep", "-n", "-z", "-w", "-F", "-I", "--full-name", "-e", symbol, "--",
             *_SOURCE_GLOBS, *_EXCLUDES]
     for cmd in (base, [*base[:4], "--no-index", "--exclude-standard", *base[4:]]):
@@ -138,7 +136,6 @@ def _grep(tree: Path, symbol: str) -> list[tuple[str, int, str]] | None:
             return []
         if res.returncode == 0:
             break
-        # 128: not a git repository, so search the files on disk instead.
         if res.returncode != 128 or "--no-index" in cmd:
             return None
     hits: list[tuple[str, int, str]] = []
@@ -151,29 +148,23 @@ def _grep(tree: Path, symbol: str) -> list[tuple[str, int, str]] | None:
 
 def _def_pattern(symbol: str) -> re.Pattern[str]:
     s = re.escape(symbol)
-    end = r"(?![\w$])"  # not \b: a JavaScript name may end in $
+    end = r"(?![\w$])"
     return re.compile(rf"^\s*(?:async\s+)?def\s+{s}{end}|^\s*(?:export\s+)?(?:default\s+)?class\s+{s}{end}|(?<![\w$])function\s*\*?\s*{s}{end}"
                       rf"|(?<![\w$])(?:const|let|var)\s+{s}\s*[:=]")
 
 
-# A line of names and commas only (``    foo,`` / ``  foo as bar,``): what a multi-line import's body looks like.
 _NAMES_ONLY = re.compile(r"^[\w$\s,]*(?:(?:#|//).*)?$")
-# The line that opens one: ``from x import (``, ``import {``, ``import type {``, ``export {``, not yet closed.
 _IMPORT_OPEN = re.compile(r"^\s*(?:from\b[^#]*\bimport\s*\([^)]*$"
-                          r"|(?:import|export)(?:\s+type)?\s*(?:[\w$]+\s*,\s*)?\{[^}]*$)")
-# A trailing comment on that line: a paren or brace in it doesn't close the import.
+                           r"|(?:import|export)(?:\s+type)?\s*(?:[\w$]+\s*,\s*)?\{[^}]*$)")
 _COMMENT_TAIL = re.compile(r"(?:#|//).*$")
-IMPORT_LOOKBACK = 200  # lines searched upwards for the opening line
+IMPORT_LOOKBACK = 200
 
 
 def _import_open(line: str) -> bool:
-    """Whether *line* opens a multi-line import: the comment's own brackets are not part of the import's."""
     return bool(_IMPORT_OPEN.match(_COMMENT_TAIL.sub("", line)))
 
 
 def _in_import_block(root: Path, path: str, num: int, src: str, files: dict[str, list[str]]) -> bool:
-    """Whether line *num* of *path* (a grep hit, *src*) is a name inside a multi-line import: every line between
-    it and an import's opening line holds names only, no bracket that would make it a call or a literal."""
     if not _NAMES_ONLY.match(src):
         return False
     if path not in files:
@@ -188,6 +179,35 @@ def _in_import_block(root: Path, path: str, num: int, src: str, files: dict[str,
         if not _NAMES_ONLY.match(lines[i]):
             return False
     return False
+
+
+def _reference_in_string(symbol: str, text: str) -> bool:
+    """Whether the matching token is inside a simple JS string literal."""
+    match = re.search(re.escape(symbol), text)
+    if not match:
+        return False
+    quote = None
+    for char in text[:match.start()]:
+        if char in "'\"`":
+            quote = None if quote == char else (char if quote is None else quote)
+    return quote is not None
+
+
+def _reference_text(symbol: str, path: str, text: str) -> str:
+    """Keep a string-literal reference focused on the matching token, not later unrelated tokens."""
+    if Path(path).suffix not in _C_BLOCK_COMMENT_SUFFIXES:
+        return text
+    match = re.search(re.escape(symbol), text)
+    if not match:
+        return text
+    quote = None
+    for char in text[:match.start()]:
+        if char in "'\"`":
+            quote = None if quote == char else (char if quote is None else quote)
+    if quote is None:
+        return text
+    close = text.find(quote, match.end())
+    return text if close < 0 else text[:match.end()] + quote + text[close + 1:]
 
 
 def find_references(root: str | Path, symbol: str) -> dict[str, Any]:
@@ -205,8 +225,6 @@ def find_references(root: str | Path, symbol: str) -> dict[str, Any]:
     files: dict[str, list[str]] = {}
     for path, num, src in hits:
         stripped = src.strip()
-        # '*' and '/*' open a C-style comment and continue one; in Python '*' starts an unpacking or a wrapped
-        # expression, so there it is a real use (# alone marks a comment).
         comments = ("#", "//", "*", "/*") if Path(path).suffix in _C_BLOCK_COMMENT_SUFFIXES else ("#",)
         if stripped.startswith(comments) or defn.search(src):
             continue
@@ -215,8 +233,12 @@ def find_references(root: str | Path, symbol: str) -> dict[str, Any]:
                 tests.append(path)
         elif (not re.match(r"^\s*(?:(?:import|from)\b|export\s*[{*])", src)
               and not _in_import_block(Path(root), path, num, src, files)):
-            # Any use, not only a call: a class is subclassed or annotated, a function passed as a callback.
-            callers.append(f"{path}:{num}: {stripped[:160]}")
+            # A documentation string can mention several dollar-prefixed names.  Once it reaches a
+            # ``$const`` marker, subsequent names are declaration examples rather than a reference to
+            # the requested symbol (and must not make every such name a caller).
+            in_c_string = Path(path).suffix in _C_BLOCK_COMMENT_SUFFIXES and _reference_in_string(sym, stripped)
+            if not (in_c_string and re.search(r"\$const\b", stripped[:stripped.find(sym)])):
+                callers.append(f"{path}:{num}: {_reference_text(sym, path, stripped)[:160]}")
     return {"symbol": sym, "callers": callers[:CALLERS_SHOWN], "callers_total": len(callers),
             "tests": tests[:TESTS_SHOWN], "tests_total": len(tests)}
 
@@ -229,37 +251,6 @@ def pack_callers(root: str | Path, file_path: str, line: int, symbol: str = "") 
     try:
         sym = symbol or enclosing_symbol(root, file_path, line)
         return find_references(root, sym) if sym else {}
-    except Exception:  # context only: a pack is written with or without it
+    except Exception:
         logger.warning("callers of %s:%s not listed", file_path, line, exc_info=True)
         return {}
-
-
-def brief_lines(callers: dict[str, Any]) -> list[str]:
-    """The text of a brief's callers section (goes inside an untrusted block: paths and lines are the repo's)."""
-    sym = callers.get("symbol") or ""
-    out = [(f"References to `{sym}` by name (a same-named function elsewhere can show up; calls through "
-            "another name, a decorator or a framework don't):")]
-    shown = callers.get("callers") or []
-    if shown:
-        out.extend(f"- {c}" for c in shown)
-        if (more := int(callers.get("callers_total") or 0) - len(shown)) > 0:
-            out.append(f"- ... {more} more")
-    else:
-        out.append("- no uses found by name outside tests")
-    tests = callers.get("tests") or []
-    if tests:
-        out.append("Test files that name it:")
-        out.extend(f"- {t}" for t in tests)
-        if (more := int(callers.get("tests_total") or 0) - len(tests)) > 0:
-            out.append(f"- ... {more} more")
-    else:
-        out.append("No test file names it: a new test is the evidence.")
-    return out
-
-
-def compact_line(callers: dict[str, Any]) -> str:
-    """One line for a budgeted bundle brief."""
-    files = list(dict.fromkeys(c.split(":", 1)[0] for c in callers.get("callers") or []))
-    where = f" ({', '.join(files[:3])}{', ...' if len(files) > 3 else ''})" if files else ""
-    return (f"Callers of {callers.get('symbol')}: {callers.get('callers_total', 0)}{where}; "
-            f"test files naming it: {callers.get('tests_total', 0)}")
