@@ -720,9 +720,7 @@ class SuiteReader:
         if repo in (None, "", self.name):
             return self.home.call(name, rest)
         if repo not in self._paths:
-            offered = (f"one of {', '.join(self.sibling_names)}" if self._paths else
-                       "no other suite repo is offered here, leave repo out to read the reviewed repo")
-            raise ToolError(f"unknown repo {repo!r}; {offered}")
+            raise ToolError(f"unknown repo {repo!r}; one of {', '.join(self.sibling_names)}")
         return self._reader(repo).call(name, rest)
 
     def has_file(self, path: str) -> bool:
