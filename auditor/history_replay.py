@@ -336,18 +336,127 @@ def _write_seeds(scratch: Path, seeds: list[dict[str, Any]]) -> None:
         upsert_index_entries(scratch, packs)
 
 
-def replay(runs: list[ReplayRun], real: list[dict[str, Any]], scratch: Path) -> dict[str, Any]:
+def _load_merge_audits(output_dir: Path | None) -> dict[str, list[tuple[str, datetime]]]:
+    """``{repo: [(run_id, at), ...]}`` from ``merge_audits.jsonl`` when *output_dir* holds one."""
+    out: dict[str, list[tuple[str, datetime]]] = defaultdict(list)
+    if output_dir is None:
+        return out
+    path = output_dir / "merge_audits.jsonl"
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("repo") and row.get("run_id") and (t := _ts(row.get("at"))):
+            out[str(row["repo"])].append((str(row["run_id"]), t))
+    return out
+
+
+def _outside_seed_birth(
+    p: dict[str, Any],
+    *,
+    replayed_by_id: dict[str, ReplayRun],
+    born_ids: set[str],
+    run_ats: set[datetime],
+    merge_audits: dict[str, list[tuple[str, datetime]]],
+    real_by_id: dict[str, dict[str, Any]],
+) -> datetime | None:
+    """Birth timestamp of a real pack born outside *replayed_by_id*, even if a later replayed run merged into it."""
+    from auditor.agent_pack import stable_pack_id
+
+    rid = _run_of(p)
+    if rid not in replayed_by_id:
+        return birth(p)
+    pid = str(p["work_item_id"])
+    if pid in born_ids:
+        return None
+    prov = p.get("provenance") or {}
+    r_at = replayed_by_id[rid].at
+    before_last = r_at - timedelta(microseconds=1)
+    frid = str(prov.get("first_run_id") or "")
+    if frid and frid not in replayed_by_id:
+        if b := birth({**p, "provenance": {**prov, "run_id": frid}}):
+            return min(b, before_last)
+    fdt = _ts(prov.get("first_detected_at"))
+    if fdt is not None and fdt not in run_ats:
+        return min(fdt, before_last)
+    ver = p.get("verification") if isinstance(p.get("verification"), dict) else {}
+    recorded = [
+        *(t for h in (p.get("status_history") or []) if isinstance(h, dict) and (t := _ts(h.get("at")))),
+        *(t for a in (ver.get("attempts") or []) if isinstance(a, dict) and (t := _ts(a.get("at")))),
+    ]
+    if isinstance(ev := ver.get("evidence"), dict) and (ev_at := _ts(ev.get("at"))):
+        recorded.append(ev_at)
+    earlier = [t for t in recorded if t < r_at]
+    if earlier:
+        return min(earlier)
+    repo = str((p.get("repo") or {}).get("name") or "")
+    fp = str((p.get("location") or {}).get("file_path") or "")
+    rel = rel_path(repo, fp)
+    title = _title(p)
+    src = str(prov.get("source") or "")
+    cand_paths = {fp, rel}
+    for mrid, mat in merge_audits.get(repo, ()):
+        if mat < r_at and any(
+            stable_pack_id(repo=repo, file_path=cfp, title=title, source=src, run_id=mrid) == pid
+            for cfp in cand_paths
+        ):
+            return mat
+    rec_id = str((p.get("governance") or {}).get("recurrence_of") or "")
+    if rec_id and (rec := real_by_id.get(rec_id)):
+        res_ts = max(
+            [
+                t
+                for h in (rec.get("status_history") or [])
+                if isinstance(h, dict) and h.get("status") == "resolved" and (t := _ts(h.get("at")))
+            ],
+            default=None,
+        )
+        if res_ts is not None and res_ts < r_at:
+            return min(res_ts + timedelta(microseconds=1), before_last)
+    return None
+
+
+def replay(runs: list[ReplayRun], real: list[dict[str, Any]], scratch: Path,
+           *, output_dir: Path | None = None) -> dict[str, Any]:
     """Emit every run's findings into *scratch*, applying the real lifecycle and seeds between runs.
 
     Returns ``{"final": {(run_id, i): pack id}, "events": stats, "seeds": n}``."""
     from auditor.agent_pack import emit_packs_from_findings
 
-    replayed = {r.run_id for r in runs}
+    replayed_by_id = {r.run_id: r for r in runs}
+    born_ids = {hash_id(row, r.run_id) for r in runs for row in r.findings}
+    run_ats = {r.at for r in runs} | {
+        t for r in runs for row in r.findings if isinstance(t := row.get("created_at"), datetime)
+    }
+    merge_audits = _load_merge_audits(output_dir)
+    real_by_id = {str(p["work_item_id"]): p for p in real if p.get("work_item_id")}
     events, skipped = lifecycle_events(real)
-    seeds = sorted(((b, p) for p in real
-                    if _run_of(p) not in replayed and str(p.get("kind") or "") not in _NOT_FINDING
-                    and (b := birth(p)) is not None),
-                   key=lambda x: (x[0], str(x[1]["work_item_id"])))
+    seeds = sorted(
+        (
+            (b, p)
+            for p in real
+            if str(p.get("kind") or "") not in _NOT_FINDING
+            and (
+                b := _outside_seed_birth(
+                    p,
+                    replayed_by_id=replayed_by_id,
+                    born_ids=born_ids,
+                    run_ats=run_ats,
+                    merge_audits=merge_audits,
+                    real_by_id=real_by_id,
+                )
+            )
+            is not None
+        ),
+        key=lambda x: (x[0], str(x[1]["work_item_id"])),
+    )
     stats: Counter = Counter()
     final: dict[tuple[str, int], str] = {}
     ei = si = 0
@@ -636,7 +745,7 @@ def run(output_dir: str | Path, *, session=None, since: datetime | None = None, 
     skipped, runs = [r.run_id for r in runs[:first]], runs[first:]
     scratch = Path(tempfile.mkdtemp(prefix="history-replay-"))
     try:
-        result = replay(runs, real, scratch)
+        result = replay(runs, real, scratch, output_dir=out)
         replayed = load_real_packs(scratch)
         landed = mirror_landings(real, out, runs[0].at) if landings and runs else None
         report = {
