@@ -255,6 +255,49 @@ def test_a_draft_github_refused_is_made_by_the_next_pass_and_one_a_person_readie
     assert not pr["draft"]
 
 
+@pytest.mark.parametrize(("before", "after", "draft"), [
+    ("Fixes it.\n", "Draft: blocked\n", True), ("Fixes it.\n", "Draft: evidence\n", False),
+    ("Draft: sensitive\n", "Draft: sensitive\n", False),  # a line left over on a PR that was ready all the same
+])
+def test_an_author_who_declares_a_draft_during_the_run_keeps_it(tmp_path: Path, gh: Github, before: str, after: str,
+                                                                draft: bool) -> None:
+    pr = gh.add(1, labels=sorted(STALE), body=before)
+    run = _begin(tmp_path)
+    pr["body"] = after
+    _validated(tmp_path, pr["diff"])
+    _end(tmp_path, run)
+    assert pr["draft"] is draft and pr["labels"] == []
+
+
+@pytest.mark.parametrize("went_on", [True, False])
+def test_a_label_call_that_timed_out_is_recovered(tmp_path: Path, gh: Github, monkeypatch: pytest.MonkeyPatch,
+                                                  went_on: bool) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    real = pr_labels.apply
+
+    def times_out(*a: Any, **kw: Any) -> None:
+        if ON in kw["add"]:
+            if went_on:
+                real(*a, **kw)
+            raise TimeoutError
+        real(*a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(pr_labels, "apply", times_out)
+        run = _begin(tmp_path)
+    _pass(tmp_path, gh)
+    assert ON in pr["labels"] and pr["draft"]
+    _end(tmp_path, run)
+    assert ON not in pr["labels"] and not pr["draft"]
+
+
+def test_an_unreadable_record_stops_no_other_label(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1)
+    (tmp_path / validation_progress.NAME).mkdir()  # an OSError to read, whoever runs the tests
+    _pass(tmp_path, gh)
+    assert set(pr["labels"]) == STALE
+
+
 def test_switched_off_during_a_run_the_mark_still_comes_off(tmp_path: Path, gh: Github,
                                                             monkeypatch: pytest.MonkeyPatch) -> None:
     pr = gh.add(1, labels=sorted(STALE))
@@ -290,7 +333,7 @@ def test_the_route_marks_while_it_runs_whatever_github_does(tmp_path: Path, monk
     monkeypatch.setattr(merge_trust, "github_slug", lambda repo: f"acme/{repo}")
     monkeypatch.setattr(merge_trust, "fetch_pr", f.fetch)
     monkeypatch.setattr("auditor.awaiting_evidence.GitHubHub", lambda *_a: f)
-    pr = f.add(1, repo="mono", slug="acme/mono", url=URL + "1", labels=sorted(STALE), 
+    pr = f.add(1, repo="mono", slug="acme/mono", url=URL + "1", labels=sorted(STALE),
                messages=["x\n\nPack: pack-a\nAgent: claude-code:claude-opus-5.5\n"])
     seen: list[bool] = []
     from auditor import validator

@@ -155,7 +155,12 @@ def _run(out: Path, hub: Any, owner: str, repos: set[str], dry_run: bool, *,
     rows: list[dict[str, Any]] = []
     known, runs = _load(out / NAME), _runs(out)
     found = hub.open_prs(owner, "", query="base:dev", repos=repos, tolerate_errors=True)
-    marked = set() if dry_run else validation_progress.sweep(out, found, hub=hub)  # written just now: the next pass's
+    marked: set[str] = set()  # written just now: the next pass's
+    try:
+        if not dry_run:
+            marked = validation_progress.sweep(out, found, hub=hub)
+    except Exception:  # its own file unreadable: the labels and cards don't wait for that
+        logger.warning("pr state: the running validations weren't shown", exc_info=True)
     cut_off = [p for p in found if p.get("error")]
     rows += [{"url": str(p.get("url") or ""), "error": str(p["error"])[:300]} for p in cut_off]
     # a PR a cut-off search left out may still be open: its row stays

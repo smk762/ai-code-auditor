@@ -60,7 +60,7 @@ def enabled() -> bool:
 def _read(out: Path) -> dict[str, dict[str, Any]]:
     try:
         got = json.loads((out / NAME).read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):  # lost: a marked PR is still found by its label (``_was_ready``)
+    except (FileNotFoundError, ValueError):  # lost: a marked PR is still found by its label (``_give_back_ready``)
         got = {}
     got = got if isinstance(got, dict) else {}
     return {k: {str(i): r for i, r in (got.get(k) or {}).items() if isinstance(r, dict)}
@@ -110,8 +110,9 @@ def end(output_dir: str | Path, run: str) -> None:
     out = Path(output_dir)
     try:
         with _state(out) as state:
-            state["runs"].pop(run, None)
-            marked = bool(state["prs"])
+            was = state["runs"].pop(run, None) or {}
+            marked = any(p.get("repo") == was.get("repo") and set(p.get("packs") or []) & set(was.get("packs") or [])
+                         for p in state["prs"].values())
         done = _later(lambda: _unmark_known(out))
         if marked:
             done.result(END_WAIT_S)
@@ -216,12 +217,14 @@ def _mark(out: Path, p: Mapping[str, Any], hub: Any) -> bool:
     ready = not now.get("draft")
     with _state(out) as state:  # before the PR changes: what it was can't be read off it afterwards
         state["prs"][url] = {"url": url, "repo": repo, "slug": slug, "number": number, "packs": p["packs"],
-                             "ready": ready, "drafted": False}
+                             "ready": ready, "drafted": False, "said": _said(now)}
     try:
         pr_labels.apply(hub, slug, number, add=[pr_labels.VALIDATING])
     except Exception:
-        with _state(out) as state:  # unmarked still: the next pass marks it
-            state["prs"].pop(url, None)
+        # a timeout may hide a label that went on: the record goes only once the PR is seen without it
+        if pr_labels.VALIDATING not in {n.lower() for n in _now(p)[1]}:
+            with _state(out) as state:  # unmarked still: the next pass marks it
+                state["prs"].pop(url, None)
         raise
     if ready:
         _make_draft(out, url, now, hub)
@@ -245,9 +248,19 @@ def _draft(out: Path, p: Mapping[str, Any], hub: Any) -> bool:
     return True
 
 
-def _was_ready(rec: Mapping[str, Any] | None, body: str) -> bool:
-    """Whether the PR was ready before it was marked. With its record lost: unless its body says why it is a draft."""
-    return bool(rec.get("ready")) if rec else pr_labels.draft_reasons(body) is None
+def _said(pr: Mapping[str, Any]) -> list[str] | None:
+    """The reasons the PR's body gives for being a draft; None without a ``Draft:`` line."""
+    reasons = pr_labels.draft_reasons(str(pr.get("body") or ""))
+    return None if reasons is None else sorted(reasons)
+
+
+def _give_back_ready(rec: Mapping[str, Any] | None, now: Mapping[str, Any]) -> bool:
+    """Whether the PR was ready before it was marked, and its author hasn't said since that it is a draft: the body's
+    ``Draft:`` line is where they can, the PR being one already. With its record lost: unless the body has that line."""
+    said = _said(now)
+    if not rec:
+        return said is None
+    return bool(rec.get("ready")) and (said in (None, [pr_labels.DRAFT_EVIDENCE]) or said == rec.get("said"))
 
 
 def _unmark(out: Path, p: Mapping[str, Any], hub: Any) -> bool:
@@ -262,7 +275,7 @@ def _unmark(out: Path, p: Mapping[str, Any], hub: Any) -> bool:
             raise RuntimeError(got["problem"] or "the PR couldn't be read")
         # not one a person took meanwhile, nor one a session works now (it makes the PR ready when it ends)
         if (now.get("draft") and not got["ready"] and not have & {*pr_labels.IN_PROGRESS, pr_labels.HUMAN_ONLY}
-                and _was_ready(rec, str(now.get("body") or ""))):
+                and _give_back_ready(rec, now)):
             hub.mark_ready(str(now.get("node_id") or ""))
     if marked:  # last: a step that failed above leaves it on, so the next pass tries again
         pr_labels.apply(hub, slug, number, add=[], remove=[pr_labels.VALIDATING])
