@@ -2,7 +2,7 @@
 
 An archive is unpacked only through :func:`auditor.safe_paths.extract_tar` (tarfile's ``data`` filter
 on every member: no absolute names, no ``..`` out of the root, no links out of it). Any other
-``.extractall(...)`` or ``unpack_archive(...)`` call is a hit, reported as ``S202`` so one reasoned
+``.extract(...)``, ``.extractall(...)`` or ``unpack_archive(...)`` call is a hit, reported as ``S202`` so one reasoned
 ``# noqa: S202 <why>`` waives it here and in ruff. CI also runs ruff ``S202`` (``lint.yml``), the
 static rule recorded on the class pack; it only sees an ``extractall`` without ``filter="data"``,
 so this test is the stricter half.
@@ -42,6 +42,7 @@ SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "fixtures",
              ".claude", "reports", "alembic"}
 MIN_REASON = 10
 _CALLS = {"extractall", "unpack_archive"}
+_ARCHIVE_CLASSES = {"TarFile", "ZipFile"}
 JOIN_RULES = {"cortex-fs-copy", "data-path-join", "predictable-tmp", "request-path-to-fs"}
 
 
@@ -57,12 +58,29 @@ def findings(path: Path) -> list[str]:
     """``file:line S202`` for each archive unpacked outside the helper without a reasoned noqa."""
     source = path.read_text(encoding="utf-8")
     lines = source.splitlines()
+    tree_ast = ast.parse(source, filename=str(path))
+    imported: set[str] = set()
+    for node in ast.walk(tree_ast):
+        if isinstance(node, ast.Import):
+            imported |= {(a.asname or a.name).split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imported |= {
+                a.asname or a.name
+                for a in node.names
+                if not ((node.module or "") in ("tarfile", "zipfile") and a.name in _ARCHIVE_CLASSES)
+            }
     out = []
-    for node in ast.walk(ast.parse(source, filename=str(path))):
+    for node in ast.walk(tree_ast):
         if not isinstance(node, ast.Call):
             continue
         name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-        if name in _CALLS and not _reasoned_noqa(lines[node.lineno - 1]):
+        is_member_extract = (
+            name == "extract"
+            and isinstance(node.func, ast.Attribute)
+            and bool(node.args or node.keywords)
+            and not (isinstance(node.func.value, ast.Name) and node.func.value.id in imported)
+        )
+        if (name in _CALLS or is_member_extract) and not _reasoned_noqa(lines[node.lineno - 1]):
             out.append(f"{path.relative_to(REPO)}:{node.lineno} S202")
     return out
 
@@ -79,7 +97,7 @@ def _expected(name: str, marker: str) -> list[int]:
 
 def test_fires_on_the_positive_fixture() -> None:
     got = sorted(int(h.split(":")[1].split()[0]) for h in findings(FIXTURES / "unguarded.py"))
-    assert got == _expected("unguarded.py", "# expect: S202") and len(got) == 6, got
+    assert got == _expected("unguarded.py", "# expect: S202") and len(got) == 7, got
 
 
 def test_silent_on_the_negative_fixture() -> None:

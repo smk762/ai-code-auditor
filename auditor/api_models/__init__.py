@@ -30,11 +30,14 @@ class ForgeRef(Shape):
 
 
 class Blocked(Shape):
-    """Why a pack is left out of hand-offs: an agent reported that its fix lives in another repo."""
+    """Why a pack is left out of hand-offs: an agent reported that its fix waits on something elsewhere. ``recheck_at``
+    is when a block that names no PR or issue ends, "" for one that ends when that closes."""
 
     agent: str
     at: str
     message: str
+    owner_repo: str
+    recheck_at: str
     unblocked_by: ForgeRef | None
     mentioned: list[ForgeRef]
 

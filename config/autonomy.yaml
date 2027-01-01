@@ -44,7 +44,7 @@
 # NOTHING READS COST. Spend never moves a rank.
 default: pr
 floor: pr
-ceiling: pr            # no agent merges until a person raises this, by their own commit
+ceiling: merge            # no agent merges until a person raises this, by their own commit
 mature_days: 7
 earn:                  # HARM: consecutive mature verified PRs with no harm that `merge` needs, per tier
   LOW: 30

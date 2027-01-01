@@ -129,3 +129,18 @@ def test_only_the_labels_and_the_sweeper_read_it() -> None:
                if "readiness_shown" in f.read_text(encoding="utf-8")} - {"readiness_shown.py"}
     # pr_state only sees that a record changed, and has pr_labeller work the labels out again
     assert readers == {"audit_api.py", "pr_labeller.py", "pr_labels.py", "awaiting_evidence.py", "pr_state.py"}
+
+
+def test_a_damaged_record_whose_packs_is_not_a_map_shows_nothing_and_breaks_nothing(patched, tmp_path: Path) -> None:
+    """A damaged record shows nothing: a packs value that is a number, a flag or a list used to raise (or count a
+    word of the list as a pack) and abort the audit run that asked."""
+    import json
+
+    tree, index, applied = patched(RULES)
+    got = readiness_shown.on_patch("demo", {PID: "branch_rules"}, tree, index)
+    assert readiness_shown.record(tmp_path, repo="demo", applied=applied, got=got)
+    path = tmp_path / readiness_shown.RECORD_NAME
+    good = path.read_text(encoding="utf-8").splitlines()[-1]
+    damaged = [json.dumps({**json.loads(good), "packs": value}) for value in (5, True, ["x"])]
+    path.write_text("\n".join([good, *damaged]) + "\n", encoding="utf-8")
+    assert readiness_shown.shown(tmp_path, "demo", RULES) == {PID}

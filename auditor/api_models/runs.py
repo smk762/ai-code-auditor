@@ -63,7 +63,7 @@ class FindingRef(Shape):
     path: str
     line: int
     type: str
-    severity: str
+    severity: Severity
     title: str
     source: str
 
