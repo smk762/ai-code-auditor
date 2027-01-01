@@ -311,11 +311,23 @@ def test_a_name_that_only_starts_like_ollama_is_not_local(model: str) -> None:
     ("ollama/qwen", "http://8.8.8.8:11434", "outside"), ("ollama", "http://[2001:4860::8888]:11434", "outside"),
     ("ollama", "http://gpu-node:11434/api/generate", "local"), ("ollama", "http://127.0.0.1:11434", "local"),
     ("ollama", "http://10.0.0.7:11434", "local"), ("ollama", "", "local"),
+    # the same places, spelled another way
+    ("ollama", "https://ollama.com./api/chat", "outside"), ("ollama", "https://api.ollama.com.", "outside"),
+    ("ollama", "http://134744072:11434", "outside"), ("ollama", "http://0x8.8.8.8:11434", "outside"),
+    ("ollama", "http://2130706433:11434", "local"), ("ollama", "http://gpu-node.:11434", "local"),
+    # a backslash: the HTTP clients don't agree on the host
+    ("ollama", "http://api.example\\@127.0.0.1:11434", "outside"),
+    ("openai-compatible", "http://api.example\\@127.0.0.1:11434/v1", "outside"),
 ])
 def test_ollama_on_a_public_address_or_ollamas_cloud_is_outside(name: str, endpoint: str, cls: str) -> None:
     """pack-ai-code-auditor-b30e23a497: lease-node hostnames stay local; a public IP literal or Ollama's own
     hosted API is off the operator's network."""
     assert model_scope.provider_class(name, endpoint) == cls
+
+
+def test_a_private_endpoint_must_name_its_host_clearly() -> None:
+    assert model_scope.private_endpoint("http://127.0.0.1:11434") and model_scope.private_endpoint("http://localhost.:1")
+    assert not model_scope.private_endpoint("http://api.example\\@127.0.0.1:11434")
 
 
 @pytest.fixture
@@ -402,3 +414,14 @@ def test_a_comparison_arm_on_openrouter_is_held_on_a_private_repo(repos, visibil
     assert pack_loop.arm_hold_code(model, pick(OPEN), runtime=False) == ("", "")
     code, why = pack_loop.arm_hold_code(model, pick("argus-secret"), runtime=False)
     assert code == "public" and "argus-secret" in why
+
+
+@pytest.mark.parametrize("endpoint", ["http://", "http://:11434", ":11434", "http:///v1", "/v1", "http://.", "http://a\\@b"])
+@pytest.mark.parametrize("name", ["ollama", "ollama/qwen3"])
+def test_an_ollama_endpoint_that_names_no_host_is_not_local(name, endpoint):
+    """Nothing says such an address stays on the operator's network, so a repo that hasn't opted in isn't sent to it."""
+    assert model_scope.provider_class(name, endpoint) == model_scope.OUTSIDE
+
+
+def test_an_ollama_lease_node_addressed_by_name_stays_local():
+    assert model_scope.provider_class("ollama", "http://gpu-node:11434") == model_scope.LOCAL

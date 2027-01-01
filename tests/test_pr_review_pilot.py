@@ -305,6 +305,48 @@ def test_score_counts_a_recorded_skip_apart_from_errors(tmp_path, capsys):
     assert summary["reviewed"] == 1 and summary["errors"] == 0
 
 
+def test_score_prefers_success_over_later_error_or_skip(tmp_path, capsys):
+    import argparse
+    import json
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "plan.json").write_text(json.dumps({"prs": [{"number": 1, "oracle": []}]}))
+    rows = [
+        {"number": 1, "is_error": False, "findings": [], "cost_usd": 0.1},
+        {"number": 1, "is_error": True, "findings": None, "cost_usd": None},
+        {"number": 1, "skipped": True, "is_error": False, "findings": None, "cost_usd": None},
+    ]
+    (out / "results-high.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    args = argparse.Namespace(out=str(out), level="high", min_severity="MEDIUM")
+    assert pilot.cmd_score(args) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["reviewed"] == 1
+    assert summary["errors"] == 0
+    assert summary["skipped"] == 0
+
+
+def test_score_reports_a_row_for_a_pr_the_plan_lacks_instead_of_crashing(tmp_path, capsys):
+    """pack-ai-code-auditor-41fe5cd2e1: stale results are reported, not scored."""
+    import json
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "plan.json").write_text(json.dumps({"prs": [{"number": 1, "oracle": []}]}))
+    rows = [
+        {"number": 1, "is_error": False, "findings": [], "cost_usd": 0.1},
+        {"number": 9, "is_error": False, "findings": [{"file": "a.py", "line": 3, "severity": "HIGH",
+                                                       "summary": "stale"}], "cost_usd": 0.2},
+    ]
+    (out / "results-high.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert pilot.main(["--out", str(out), "score", "--level", "high", "--min-severity", "MEDIUM"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["reviewed"] == 1
+    assert summary["not_in_plan"] == [9]
+    assert summary["findings_per_pr"] == 0.0
+
+
 def test_load_diff_packs_reads_a_pack_however_its_yaml_is_written(tmp_path: Path) -> None:
     """pack-ai-code-auditor-02293457bf: CRLF line endings, a quoted name or the name on the last line are the same
     pack to the parsed YAML, so the raw-text skip must not drop them; another repo's pack still drops."""
@@ -564,6 +606,31 @@ def test_sh_passes_a_subprocess_timeout(monkeypatch) -> None:
     monkeypatch.setattr(pilot.subprocess, "run", fake_run)
     assert pilot._sh("git", "rev-parse", "HEAD") == "abc\n"
     assert seen and all(t is not None and t > 0 for t in seen)
+
+
+def test_a_stalled_pull_ref_fetch_is_a_failed_fetch_not_a_crash(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-d09adfa33d: the fetch of ``refs/pull/<n>/head`` can hit its timeout. That must be
+    a failed fetch with a skip reason, not a TimeoutExpired that ends the whole run."""
+    import subprocess
+
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    _git(clone, "init", "-q", "-b", "dev")
+    (clone / "a").write_text("1\n")
+    _git(clone, "add", "a")
+    _git(clone, "commit", "-q", "-m", "base")
+    real_run = subprocess.run
+
+    def stalled_fetch(cmd, **kw):
+        if "fetch" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(pilot.subprocess, "run", stalled_fetch)
+    pr = {"number": 7, "head": "a" * 40, "merge": "b" * 40}
+    commit, reason = pilot.review_commit(pr, clone)
+    assert commit is None
+    assert "could not be fetched" in reason
 
 
 def test_added_lines_strips_trailing_tab_for_paths_with_spaces(tmp_path: Path) -> None:

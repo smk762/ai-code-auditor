@@ -435,7 +435,7 @@ def _minutes(duration: Any) -> int:
     m = re.fullmatch(r"\s*(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+)m)?\s*", str(duration))
     if not m or not (m.group(1) or m.group(2)):
         raise ProfileError(f"config/gpu_lease.yaml: duration {duration!r} is not like 5h, 90m or 1h30m")
-    return int(float(m.group(1) or 0) * 60) + int(m.group(2) or 0)
+    return round(float(m.group(1) or 0) * 60) + int(m.group(2) or 0)
 
 
 def _hhmm(s: str) -> int:

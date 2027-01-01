@@ -358,6 +358,20 @@ def test_sampled_packs_that_can_never_run_are_named_and_taken_off_the_arms_n(fou
     assert "NEVER RUNS" in text and "this arm's n is at most 1 of 3" in text
 
 
+def test_comparison_is_complete_when_every_left_pack_is_never_workable(four_way, tmp_path):
+    """Packs reclassified to Opus are left in the sample but cannot be worked by any comparison arm."""
+    doc, picks, _ = four_way()
+    sampled = [pid for ids in doc["arms"].values() for pid in ids]
+    for pid in sampled:
+        picks[pid].finding_class = "path_traversal"
+
+    pl = comparison_sample.plan(tmp_path, NAME, now=NOW)
+
+    assert pl["runnable"] == []
+    assert pl["complete"]
+    assert all(a["left"] == sum(a["never"].values()) for a in pl["arms"].values())
+
+
 def test_lane_logs_from_threads_stay_whole_lines(tmp_path):
     """The run log's appends from several lanes at once: every line is one whole JSON row."""
     pick = pack_loop.Pick(id="pack-x", repo="r", severity="LOW", score=0, status="open", checkout="",

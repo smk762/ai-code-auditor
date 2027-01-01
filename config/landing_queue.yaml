@@ -13,3 +13,9 @@ max_batch: 10
 ci_timeout_minutes: 60
 # The workflows that must each pass on a batch. They are the ones that run on a push to landing/** (a test checks it).
 workflows: [Lint, Migrations, Pinned refs, Suite rules, Tests, Trust evals, Web app]
+# Stage 2 (#2660): PR-free direct submissions for LOW pack fixes (<= direct_max_added_lines, exact-diff validate_patch
+# evidence, non-sensitive, earned merge rank). Stays off until Stage 1 clears its 7-day / 200-PR / <30-min wait bar.
+direct_enabled: false
+direct_max_added_lines: 100
+direct_trial_salt: stage2-2660
+direct_trial_share: 0.5

@@ -29,6 +29,8 @@ from tests.test_fix_loop import Api as AuditApi
 from tests.test_pack_loop import _e, _index
 from tests.test_pack_loop_hand_over import PLAIN, Night
 
+pytestmark = pytest.mark.usefixtures("crew_since_2026_12_19")
+
 MODEL = "ollama/qwen3.6:35b-a3b"
 URL = "http://10.0.0.5:11434"
 PR = "https://github.com/o/r/pull/9"

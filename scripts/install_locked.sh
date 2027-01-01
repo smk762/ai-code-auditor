@@ -27,7 +27,18 @@ extras=""
 for e in "$@"; do extras="$extras --extra $e"; done
 req="$(mktemp)"
 trap 'rm -f "$req"' EXIT
-python -m pip install --no-cache-dir "uv==0.11.9"
+# uv checks every other hash, so its own wheel is checked first. The hashes are PyPI's for this version, for Linux
+# (glibc x86_64, musl x86_64, two for aarch64) and macOS (x86_64, arm64): a new pin needs new ones.
+cat > "$req" <<'EOF'
+uv==0.11.9 \
+  --hash=sha256:a712094efd1304d6b3657b1b6211ba1bfd11563a7a44b3ec3965bcb48b0f182b \
+  --hash=sha256:64eb69a88fe1c6c21b2bebf69a7cfd25b1fd02346f0c1213cef49a61375761cf \
+  --hash=sha256:76fece22e397eae133397a5dd322418d007253ff6a01e070cb4ab660a21b4f84 \
+  --hash=sha256:9b3bf17f6e33fd74078437e01dbfbd3c08623ff4b9f16f34be2c5b5f2682ce16 \
+  --hash=sha256:cdc6970be26c02f4f4e4d126f8938f118f1068d6e20533af8b360e4aaa07eca7 \
+  --hash=sha256:9fb549e1de544596e840e076a7f09a40e50303ba5d70d4ead12f866638d9a1b0
+EOF
+python -m pip install --no-cache-dir --only-binary uv --require-hashes -r "$req"
 # shellcheck disable=SC2086  # one word per --extra
 uv export --frozen --no-emit-project --no-header --format requirements-txt $extras -o "$req"
 # uv installs the same hashed set several times faster than pip. --compile-bytecode: pip compiles on install, uv
