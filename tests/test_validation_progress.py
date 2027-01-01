@@ -181,6 +181,27 @@ def test_with_the_record_lost_the_body_says_whether_it_was_a_draft(tmp_path: Pat
     assert ON not in pr["labels"] and pr["draft"] is draft
 
 
+def test_a_state_write_failure_does_not_leave_the_run_counting(tmp_path: Path, gh: Github,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    real_write = validation_progress.atomic_write_text
+    failed = True
+
+    def write_once(*args: Any, **kwargs: Any) -> None:
+        nonlocal failed
+        if failed:
+            failed = False
+            raise OSError("temporary state write failure")
+        real_write(*args, **kwargs)
+
+    monkeypatch.setattr(validation_progress, "atomic_write_text", write_once)
+    validation_progress.end(tmp_path, run)
+    validation_progress.wait(30)
+    assert json.loads((tmp_path / validation_progress.NAME).read_text())["runs"] == {}
+    assert ON not in pr["labels"] and not pr["draft"]
+
+
 def test_a_failed_write_keeps_the_label_and_the_next_pass_finishes(tmp_path: Path, gh: Github) -> None:
     pr = gh.add(1, labels=sorted(STALE))
     run = _begin(tmp_path)
