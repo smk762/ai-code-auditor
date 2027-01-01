@@ -1064,7 +1064,9 @@ def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
     for line in lines:
         try:
             row = json.loads(line)
-        except ValueError:
+        # a pathologically nested row raises RecursionError, which is not a ValueError: one such line must not
+        # abort every other row's load.
+        except (ValueError, RecursionError):
             continue
         if isinstance(row, dict):
             out.append(row)

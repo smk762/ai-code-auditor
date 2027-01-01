@@ -222,6 +222,12 @@ nightly:
   # (TimeoutStartSec) and the trust and autonomy steps come after this pass, so it must not take the rest of the night.
   # It also starts none once the night's run is 6.5 h old (awaiting_evidence.NIGHT_LAST_START_S), however few it did.
   awaiting_evidence_minutes: 90
+  # Stale agent PRs the evidence sweeper acts on a night at most (auditor/stale_prs.py), the oldest first: closed,
+  # commented on, `dev` merged in (one CI run each) or listed for the cleanup crew. 0: that duty is off. Default 10.
+  stale_prs: 10
+  # Days without a commit, a review or a comment after which an agent PR is stale, and how long it then has before the
+  # sweeper says what it needs from a person. Default 5.
+  stale_pr_days: 5
   # Refresh attempts per unaudited merge, the first included (so this minus 1 retries, an hour apart).
   merge_retry_max: 3
 

@@ -48,6 +48,7 @@ MERGE_POLICY: tuple[str, ...] = (
     # whether CI is green on a head, and the one check in that rollup this repo decides itself, with how it counts a PR's
     # size (the floor it compares with is in config/limits.yaml, held below)
     "auditor/check_runs.py", "auditor/pre_merge_review.py", "auditor/diff_size.py",
+    "auditor/review_carry.py",  # when a review of an earlier commit still counts for that check
     # which host the merge credential is sent to, first and after a redirect; pr_intel's github_graphql sends it to read
     # the CI rollup and a person's holds
     "auditor/http_credential.py", "auditor/http_open.py", "auditor/pr_intel.py",
