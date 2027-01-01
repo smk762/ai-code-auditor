@@ -152,8 +152,8 @@ def _grep(tree: Path, symbol: str) -> list[tuple[str, int, str]] | None:
 def _def_pattern(symbol: str) -> re.Pattern[str]:
     s = re.escape(symbol)
     end = r"(?![\w$])"  # not \b: a JavaScript name may end in $
-    return re.compile(rf"^\s*(?:async\s+)?def\s+{s}{end}|^\s*class\s+{s}{end}|\bfunction\s*\*?\s*{s}{end}"
-                      rf"|\b(?:const|let|var)\s+{s}\s*[:=]|^\s*(?:export\s+)?(?:default\s+)?class\s+{s}{end}")
+    return re.compile(rf"^\s*(?:async\s+)?def\s+{s}{end}|^\s*(?:export\s+)?(?:default\s+)?class\s+{s}{end}|(?<![\w$])function\s*\*?\s*{s}{end}"
+                      rf"|(?<![\w$])(?:const|let|var)\s+{s}\s*[:=]")
 
 
 # A line of names and commas only (``    foo,`` / ``  foo as bar,``): what a multi-line import's body looks like.
