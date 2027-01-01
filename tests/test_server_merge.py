@@ -328,9 +328,9 @@ def test_with_the_ceiling_at_pr_and_no_grant_every_merge_is_refused(world, monke
     assert body["rank"] == "pr"
 
 
-def test_the_checked_in_ceiling_is_pr() -> None:
-    """Raising it is a person's later commit: on this PR nothing merges without a grant."""
-    assert autonomy.load_config("config/autonomy.yaml").ceiling == "pr"
+def test_the_checked_in_ceiling_is_merge() -> None:
+    """Changing it is a person's later commit: on this PR nothing merges without a grant, unless earned the rank."""
+    assert autonomy.load_config("config/autonomy.yaml").ceiling == "merge"
 
 
 def test_a_sensitive_change_is_refused(world) -> None:
