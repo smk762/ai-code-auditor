@@ -1085,3 +1085,15 @@ def test_an_infinite_level_counts_as_unknown_instead_of_raising() -> None:
     unknown = next(g for g in cmp["by_level"] if g["level"] == "unknown")
     assert unknown["repos"] == ["a", "b"] and unknown["name"] == "unknown"
     assert next(g for g in cmp["by_level"] if g["level"] == "2")["repos"] == ["c"]
+
+
+@pytest.mark.parametrize(("cmd", "runs"), [
+    ("uv run --python 3.12 python suite-rules/check.py", True),
+    ("uv run --extra dev --frozen suite-rules/check.py", True),
+    ("poetry run -C sub python suite-rules/check.py", True),
+    ("uv run --with=pyyaml python suite-rules/check.py", True),
+    ("uv run --python 3.12 echo suite-rules/check.py", False),
+])
+def test_a_runners_option_values_are_not_the_command_it_runs(cmd: str, runs: bool) -> None:
+    files = {".github/workflows/ci.yml": f"on: [push]\njobs:\n  j:\n    steps:\n      - run: {cmd}\n"}
+    assert rr.check_suite_rules_ci(DictTree(files), ctx()).status == (rr.PASS if runs else rr.FAIL)

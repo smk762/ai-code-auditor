@@ -1071,6 +1071,11 @@ def check_test_command(tree: Tree, ctx: Ctx) -> Result:
 _PYTHON_EXE_RE = re.compile(r"^(?:.*/)?python(?:3(?:\.\d+)?)?$")
 _SHELL_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELL_SEP = frozenset({"&&", "||", ";", "|", "&"})
+# `uv|poetry|pdm run` options that take the next word as their value
+_RUN_VALUE_OPTS = frozenset({
+    "--python", "-p", "--directory", "-C", "--project", "-P", "--with", "--with-requirements", "--with-editable", "--extra",
+    "--group", "--only-group", "--no-group", "--package", "--env-file", "--index", "--default-index", "--index-url",
+    "-i", "--extra-index-url", "--find-links", "-f", "--cache-dir", "--config-file"})
 _SHELL_PREFIX = frozenset({"env", "exec", "then", "else", "do", "elif", "!", "time", "command"})
 
 
@@ -1114,7 +1119,7 @@ def _runs_suite_rules_check(cmd: str) -> bool:
             if exe in {"uv", "poetry", "pdm"} and len(rest) >= 2 and rest[0] == "run":
                 j = 1
                 while j < len(rest) and rest[j].startswith("-"):
-                    j += 1
+                    j += 2 if rest[j] in _RUN_VALUE_OPTS else 1
                 if j < len(rest):
                     exe, rest = rest[j], rest[j + 1:]
                     if _is_suite_rules_script(exe):

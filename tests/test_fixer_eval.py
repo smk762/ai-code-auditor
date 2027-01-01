@@ -660,3 +660,13 @@ def test_judge_venvs_a_container_leaves_behind_are_removed_through_docker(setup,
     assert cleanup, seen
     assert "--user" in cleanup[0] and "0:0" in cleanup[0]
     assert "left behind" in capsys.readouterr().err
+
+
+def test_a_diff_cut_short_by_a_signal_is_an_error_not_a_patch(tmp_path, monkeypatch):
+    base, tree = tmp_path / "b", tmp_path / "t"
+    for d, text in ((base, "a = 1\n"), (tree, "a = 2\n")):
+        d.mkdir()
+        (d / "a.py").write_text(text)
+    monkeypatch.setattr(fe.subprocess, "run", lambda cmd, **_kw: subprocess.CompletedProcess(cmd, -9, b"", b""))
+    with pytest.raises(RuntimeError, match=r"git diff failed on a\.py"):
+        fe.diff_trees(base, tree)
