@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Stale agent PRs are the nightly sweeper's (`ai-audit stale-prs`):** an agent PR with no commit, review or comment for
+  5 days (`nightly.stale_pr_days`) is closed when `dev` already has its work, gets `dev` merged in when it is behind, or is
+  listed for the cleanup bots, which until now passed over every draft. 5 days later it says what it needs from a person. At
+  most 10 a night (`nightly.stale_prs`; 0 turns it off). The bots' caps are unchanged: they take these last, and only in
+  the first half of the day's budget.
 - **`validation-in-progress`:** while `validate_patch` runs on a PR that lacks evidence, the PR carries this blue label and is a
   draft. When the run ends its evidence labels are worked out again, it is made ready if it was ready before, and the label
   comes off. Its other labels stay. Off with `AI_AUDIT_VALIDATION_LABEL=0`.

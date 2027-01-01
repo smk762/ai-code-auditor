@@ -296,6 +296,15 @@ To **take a PR away from agents** (including a sensitive PR that already carries
 person adds `human-only`. Agents never add or remove `hold-lifted` or `approved-to-land`: both are a person's word.
 The server removes the evidence labels itself once evidence on the head proves the fix.
 
+**Stale PRs.** An open agent PR with no commit, review or comment for 5 days is the nightly sweeper's
+(`auditor/stale_prs.py`). It closes one whose packs another commit has fixed on `dev` since, or that would change
+nothing there; tells two PRs for one pack of each other; merges `dev` into one that is behind, unless its head is
+reviewed; and lets the bots take its conflict, red CI or missing review, a draft held only by `touches-*` labels
+included. After 5 more days it says on the PR what it needs from a person. It never closes a PR for its age, lifts a
+hold, or touches one with `approved-to-land`, `human-only`, an `*-in-progress` label or a live lease. So expect a
+merge of `dev` you didn't make on a branch you left: pull before you commit. If you are still on such a PR, claim it
+(`POST /audit/work/unblock/<repo>/<pr>/claim`) or say so in a comment.
+
 Each primary label comes with at least one label that says why.
 
 | Label | Means |

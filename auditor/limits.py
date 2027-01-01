@@ -149,6 +149,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "nightly.revalidate_packs": (COUNT0, 20),
     "nightly.awaiting_evidence_prs": (COUNT0, 15),
     "nightly.awaiting_evidence_minutes": (COUNT, 90),
+    "nightly.stale_prs": (COUNT0, 10),
+    "nightly.stale_pr_days": (DAYS, 5.0),
     "nightly.merge_retry_max": (COUNT, 3),
     "wiki.min_interval_days": (DAYS0, 7.0),
     "wiki.internal_min_interval_days": (Kind(False, 0.0, nullable=True), None),
