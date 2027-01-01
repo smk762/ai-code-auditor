@@ -241,6 +241,22 @@ def test_a_label_a_person_took_off_stays_off_and_the_pr_is_ready_at_the_end(tmp_
     assert not pr["draft"] and ON not in pr["labels"]
 
 
+def test_a_pr_whose_label_a_person_took_off_is_not_acted_on_while_running(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    gh.refuse_draft = True
+    run = _begin(tmp_path)
+    assert ON in pr["labels"] and not pr["draft"]
+    pr["labels"].remove(ON)  # a person took it off
+    gh.refuse_draft = False
+    _pass(tmp_path, gh)
+    gh.read.clear()
+    gh.calls.clear()
+    _pass(tmp_path, gh)
+    assert gh.read == [] and gh.writes() == [] and not pr["draft"] and ON not in pr["labels"]
+    _end(tmp_path, run)
+    assert not pr["draft"] and ON not in pr["labels"]
+
+
 def test_a_draft_github_refused_is_made_by_the_next_pass_and_one_a_person_readied_is_not(tmp_path: Path,
                                                                                          gh: Github) -> None:
     pr = gh.add(1, labels=sorted(STALE))
