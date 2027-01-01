@@ -496,3 +496,179 @@ def test_high_pressure_proactively_pre_escalates_non_trial_packs_without_confoun
     cmp_trial = pack_loop.route(pick_trial, output_dir=out)
     assert cmp_trial.model == "claude-haiku-5-5"
     assert "stigmergic_pre_escalation" not in cmp_trial.deal
+
+
+def test_stigmergy_handles_repo_path_hint_naive_datetimes_odd_lines_and_keeps_last_resort_off_medium(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _make_git_mirror(tmp_path)
+    out = tmp_path / "out"
+    # mirror_paths() has NO entry for "demo": StigmergyField must register repo.path onto BlastRadiusTracker!
+    monkeypatch.setattr("auditor.repo_paths.mirror_paths", dict)
+    recent = datetime.now(UTC).isoformat()
+    pack = _make_pack(
+        "pack-med-hot",
+        repo="demo",
+        repo_path=str(mirror),
+        file_path="pkg/service.py",
+        line=4,
+        severity="MEDIUM",
+        recurrence_of="pack-prev",
+        detected_at=recent,
+        attempts=[{"at": recent, "outcome": "failed", "agent": "fix-loop:gemini-helium"}],
+    )
+    pack.location["line"] = "4-8"  # string range line value
+    agent_pack.write_pack(pack, out)
+    agent_pack.rebuild_index(out)
+    (out / "pack_loop").mkdir(parents=True)
+    (out / "pack_loop" / "prs.json").write_text(
+        json.dumps(
+            {
+                "https://github.com/smk762/demo/pull/55": {
+                    "repo": "demo",
+                    "branch": "feat/neighbor",
+                    "state": "open",
+                    "pack_id": "pack-other",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    field = stigmergy.StigmergyField(out)
+    env = field.for_pack("pack-med-hot")
+    assert env.covering_tests == ("tests/test_service.py",)
+    assert [n.pr_number for n in env.active_neighbors] == [55]
+
+    # Timezone-naive `now` in decay_weight and invalid half_life_days validation in compute_pressure
+    naive_now = datetime(2027, 1, 2, 12, 0, 0)
+    assert 0.49 < stigmergy.decay_weight("2026-12-26T12:00:00Z", now=naive_now, half_life_days=7.0) < 0.51
+    with pytest.raises(ValueError, match="half_life_days"):
+        stigmergy.compute_pressure(pack_id="p", repo="demo", file_path="a.py", pack_data={}, index_entries=[], half_life_days=0.0)
+
+    # Odd line values in handoff_lines ('4-8', True, NaN) never crash
+    h_lines = stigmergy.handoff_lines(
+        out,
+        "demo",
+        [
+            {"id": "pack-med-hot", "repo": "demo", "file_path": "pkg/service.py", "line": "4-8"},
+            {"id": "pack-bool", "repo": "demo", "file_path": "pkg/service.py", "line": True},
+            {"id": "pack-nan", "repo": "demo", "file_path": "pkg/service.py", "line": float("nan")},
+        ],
+    )
+    assert any("#55" in ln for ln in h_lines)
+
+    # Stigmergically pre-escalated MEDIUM -> HIGH pack must NEVER deal regular share to last_resort models (Carbon/Fable)
+    routing_with_lr = {
+        "version": 1,
+        "tasks": {
+            "bug_security": {
+                "LOW": {
+                    "salt": "bs-low",
+                    "standby_pct": 0,
+                    "regular_share": [{"agent": "claude-code:claude-haiku-5.5", "model": "claude-haiku-5-5", "share_pct": 100}],
+                },
+                "MEDIUM": {
+                    "salt": "bs-med",
+                    "standby_pct": 0,
+                    "regular_share": [{"agent": "fix-loop:gemini-helium", "model": "gemini/gemini-helium", "share_pct": 100}],
+                },
+                "HIGH": {
+                    "salt": "bs-high",
+                    "standby_pct": 0,
+                    "regular_share": [
+                        {"agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5-6", "share_pct": 10},
+                        {"agent": "fix-loop:gemini-4-carbon", "model": "gemini/gemini-4-carbon", "share_pct": 90},
+                    ],
+                },
+            }
+        },
+        "last_resort": [
+            {"agent": "fix-loop:gemini-4-carbon", "model": "gemini/gemini-4-carbon"},
+        ],
+    }
+    for idx in range(40):
+        hot_med_pick = pack_loop.Pick(
+            id="pack-med-hot",
+            repo="demo",
+            severity="MEDIUM",
+            score=0.6,
+            status="open",
+            checkout=str(tmp_path),
+            title=f"Hot med {idx}",
+            kind="nightly",
+            file_path="pkg/service.py",
+        )
+        cfg_varied = {
+            **routing_with_lr,
+            "tasks": {
+                "bug_security": {
+                    **routing_with_lr["tasks"]["bug_security"],
+                    "HIGH": {
+                        **routing_with_lr["tasks"]["bug_security"]["HIGH"],
+                        "salt": f"bs-high-{idx}",
+                    },
+                }
+            },
+        }
+        routed_med = pack_loop.route_with_task_policy(
+            hot_med_pick,
+            routing_cfg=cfg_varied,
+            output_dir=out,
+            public_repo=True,
+            allow_outside_models=True,
+        )
+        assert routed_med.deal["tier"] == "HIGH"
+        assert routed_med.model == "claude-opus-5-6"
+        assert pack_loop.exclusive(hot_med_pick, routed_med, routing_cfg=cfg_varied, output_dir=out) is True
+
+    # Verify reserving() holds on Anthropic monthly ledger when stigmergy raises an outside LOW pick to Anthropic MEDIUM
+    held_amounts: list[float] = []
+
+    class _DummyHold:
+        def __init__(self, amount: float) -> None:
+            self.amount = amount
+
+        def __enter__(self) -> None:
+            held_amounts.append(self.amount)
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    monkeypatch.setattr(
+        comparisons,
+        "load",
+        lambda *a, **k: [
+            comparisons.Comparison(
+                name="low-outside",
+                tier="LOW",
+                salt="s",
+                arms=(comparisons.Arm("fix-loop:grok-4.7", "xai/grok-4.7", share_pct=100.0),),
+            )
+        ],
+    )
+    hot_low_pack = _make_pack(
+        "pack-hot-low-2",
+        repo="demo",
+        severity="LOW",
+        recurrence_of="pack-prev",
+        detected_at=recent,
+        attempts=[{"at": recent, "outcome": "failed", "agent": "fix-loop:grok-4.7"}],
+    )
+    agent_pack.write_pack(hot_low_pack, out)
+    agent_pack.rebuild_index(out)
+    low_pick = pack_loop.Pick(
+        id="pack-hot-low-2",
+        repo="demo",
+        severity="LOW",
+        score=0.3,
+        status="open",
+        checkout=str(tmp_path),
+        title="Hot low",
+        kind="nightly",
+        file_path="pkg/service.py",
+    )
+    wrapped = pack_loop.reserving(lambda p, **kw: kw["budget_usd"], hold=_DummyHold)
+    wrapped(low_pick, budget_usd=1.25, output_dir=out)
+    assert held_amounts == [1.25]
+

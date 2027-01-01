@@ -93,6 +93,23 @@ def _clean_safe_rel(repo: str, raw_path: Any) -> str:
     return norm
 
 
+def _coerce_line(raw: Any) -> int:
+    """Coerce *raw* pack line metadata (int, finite float, ``'42'``, ``'42-50'``, ``'L42'``) to an int >= 0."""
+    if raw is None or isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return max(0, raw)
+    if isinstance(raw, float):
+        return max(0, int(raw)) if math.isfinite(raw) else 0
+    m = re.match(r"\D*(\d+)", str(raw))
+    return int(m.group(1)) if m is not None else 0
+
+
+def _validate_half_life(half_life_days: float) -> None:
+    if isinstance(half_life_days, bool) or half_life_days <= 0 or not math.isfinite(half_life_days):
+        raise ValueError(f"half_life_days must be finite and > 0, got {half_life_days!r}")
+
+
 def decay_weight(
     event_at: datetime | str | None,
     *,
@@ -103,14 +120,13 @@ def decay_weight(
 
     Undated legacy events receive one half-life (``0.5``) so they neither dominate forever nor vanish.
     """
-    if half_life_days <= 0 or not math.isfinite(half_life_days):
-        raise ValueError(f"half_life_days must be finite and > 0, got {half_life_days!r}")
+    _validate_half_life(half_life_days)
     dt = event_at if isinstance(event_at, datetime) else _parse_ts(event_at)
     if dt is None:
         return 0.5
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    age_days = max(0.0, (now - dt).total_seconds() / 86_400.0)
+    dt_utc = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    now_utc = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    age_days = max(0.0, (now_utc - dt_utc).total_seconds() / 86_400.0)
     return float(0.5 ** (age_days / half_life_days))
 
 
@@ -395,6 +411,7 @@ def compute_pressure(
     half_life_days: float = DEFAULT_HALF_LIFE_DAYS,
 ) -> PressureSignal:
     """Compute the deterministic time-decayed :class:`PressureSignal` for *pack_id*."""
+    _validate_half_life(half_life_days)
     ref_now = now or datetime.now(UTC)
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=UTC)
@@ -510,8 +527,8 @@ class StigmergyField:
         if repo_path_hint:
             hint = Path(repo_path_hint)
             if hint.is_dir() and (hint / ".git").exists():
-                if repo not in self.mirrors:
-                    self.mirrors[repo] = hint
+                self.mirrors[repo] = hint
+                self.tracker.register_mirror(repo, hint)
                 return hint
             cand = self.mirrors.get(repo)
             return cand if cand is not None and cand.is_dir() else None
@@ -654,8 +671,7 @@ class StigmergyField:
         loc: Mapping[str, Any] = raw_loc if isinstance(raw_loc, Mapping) else {}
         raw_fp = file_path or str(loc.get("file_path") or "")
         rel_fp = _clean_safe_rel(repo_name, raw_fp)
-        raw_ln = line or loc.get("line") or 0
-        ln = int(raw_ln) if isinstance(raw_ln, (int, float)) else 0
+        ln = _coerce_line(line if line else loc.get("line"))
 
         mirror = self._mirror_usable_for(repo_name, raw_file_path=raw_fp, repo_path_hint=repo_path_hint) if repo_name else None
         use_mirror = mirror is not None
@@ -783,7 +799,7 @@ def handoff_lines(
             str(e.get("id") or ""),
             repo=repo,
             file_path=str(e.get("file_path") or ""),
-            line=int(e.get("line") or 0),
+            line=_coerce_line(e.get("line")),
         )
         for e in pack_entries
     ]

@@ -1119,7 +1119,8 @@ def _task_routing_cell_models(
     loaded = _load_task_routing_config(routing_cfg)
     day = today or datetime.now(UTC).date()
     task_type = task_routing.classify_task_type(kind=pick.kind, finding_class=pick.finding_class)
-    tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
+    raw_tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
+    tier = raw_tier
     escalation = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
     pinned_to_top = not tier
     if escalation is not None and tier and tier != "CRITICAL":
@@ -1138,6 +1139,8 @@ def _task_routing_cell_models(
 
             if stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path).pre_escalate:
                 tier = "MEDIUM" if tier == "LOW" else "HIGH"
+    keep_last_resort_out = escalation is not None or raw_tier in ("LOW", "MEDIUM")
+    last_models = {a.model for a in loaded.last_resort} if keep_last_resort_out else set()
     sub_cls = risk.classify_bug_security_subclass(pick.finding_class) if task_type == "bug_security" else ""
     cell = (
         None
@@ -1152,6 +1155,7 @@ def _task_routing_cell_models(
     allow_outside = model_scope.opted_in(pick.repo)
     store = task_routing.CircuitBreakerStore(output_dir) if output_dir is not None else None
     models: list[str] = []
+    fallback_last: list[str] = []
     seen: set[str] = set()
     if cell is None:
         arms: list[tuple[str, str, bool]] = [(session_agent(MODEL), MODEL, False)]
@@ -1179,8 +1183,11 @@ def _task_routing_cell_models(
         if hold is not None and hold(model, pick)[1]:
             continue
         seen.add(model)
-        models.append(model)
-    return models
+        if model in last_models:
+            fallback_last.append(model)
+        else:
+            models.append(model)
+    return models or (fallback_last if escalation is not None else [])
 
 
 # ── the work only one provider may do goes first ─────────────────────────────
@@ -4409,7 +4416,7 @@ def reserving(worker: Callable[..., Any], hold: Callable[[float], Any] | None = 
         elif (
             kw.get("routing_cfg") is not None
             or use_task_routing()
-            or (kw.get("output_dir") is not None and pre_escalation.is_pack_escalated(kw.get("output_dir"), pick.id))
+            or (kw.get("output_dir") is not None and _needs_escalated_route(kw["output_dir"], pick))
         ):
             routed_model = route(pick, routing_cfg=kw.get("routing_cfg"), output_dir=kw.get("output_dir")).model
         else:
@@ -4595,7 +4602,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         return model or assign.get(pick.id)
 
     def _route_pick(pick: Pick) -> Route:
-        if routing_cfg is not None or use_task_routing() or pre_escalation.is_pack_escalated(out, pick.id):
+        if routing_cfg is not None or use_task_routing() or _needs_escalated_route(out, pick):
             return route(pick, routing_cfg=routing_cfg, output_dir=out)
         return route(pick)
 
@@ -4620,7 +4627,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         try:
             if routing_cfg is not None or use_task_routing():
                 rep.picks = exclusive_first(rep.picks, routing_cfg=routing_cfg, output_dir=out)
-            elif any(pre_escalation.is_pack_escalated(out, p.id) for p in rep.picks):
+            elif any(_needs_escalated_route(out, p) for p in rep.picks):
                 rep.picks = exclusive_first(rep.picks, output_dir=out)
             else:
                 rep.picks = exclusive_first(rep.picks)
@@ -5024,9 +5031,14 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             """Guardrails 1 & 2: non-RCT/non-trial/non-standby, non-raised, non-CRITICAL, non-sensitive, standard fix kind."""
             if p.severity == "CRITICAL" or p.kind in _SOLO_COASSIGN_KINDS:
                 return False
-            if p.raised or pre_escalation.is_pack_escalated(out, p.id):
+            if p.raised or _needs_escalated_route(out, p):
                 return False
-            if r_p is not None and (r_p.comparison or r_p.handed or r_p.deal.get("pool") in ("trial", "standby")):
+            if r_p is not None and (
+                r_p.comparison
+                or r_p.handed
+                or r_p.deal.get("pool") in ("trial", "standby")
+                or r_p.deal.get("stigmergic_pre_escalation")
+            ):
                 return False
             if security_reason(p, cfg=cfg_sec):
                 return False

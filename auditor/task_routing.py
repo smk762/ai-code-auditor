@@ -1173,9 +1173,10 @@ def route_task(
 
         effective_provider_usable = _excluding_escalated
 
-    # The last-resort models are kept from a pack below HIGH, and from one a lower model failed (which comes here raised
-    # to HIGH, its own severity too) until no other model of its cell may have it.
-    kept = escalation is not None or requested_tier in BELOW_HIGH_TIERS
+    # The last-resort models are kept from a pack below HIGH (including one stigmergically raised from LOW/MEDIUM),
+    # and from one a lower model failed (Option A escalation) until no other model of its cell may have it.
+    raw_tier = risk.tier_of(raw_sev) if raw_sev else requested_tier
+    kept = escalation is not None or requested_tier in BELOW_HIGH_TIERS or raw_tier in BELOW_HIGH_TIERS
     last_models = {a.model for a in cfg.last_resort} if kept else set()
     may_have = effective_provider_usable
     if last_models:

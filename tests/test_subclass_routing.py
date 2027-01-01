@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 import yaml
 
-from auditor import agents_config, eval_bot, lifecycle_cost, pack_loop, rankings, risk, task_routing
+from auditor import agents_config, eval_bot, lifecycle_cost, pack_loop, pre_escalation, rankings, risk, task_routing
 from auditor.profile import REPO_ROOT
 
 
@@ -97,10 +97,12 @@ def test_routing_loaders_support_optional_subclasses_and_enforce_last_resort_bar
     cfg_path = tmp_path / "routing.yaml"
     cfg_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
-    # 1. Both loaders accept valid subclass overrides
+    # 1. Both loaders accept valid subclass overrides, and a MEDIUM subclass override to Opus never expels Opus from frontier_models
     ac_cfg = agents_config.load_routing_config(cfg_path)
     assert ac_cfg.policy_for("bug_security", "MEDIUM", subclass="concurrency_async").salt == "bs-concurrency-med-v1"
     assert ac_cfg.policy_for("bug_security", "MEDIUM", subclass="resource_lifecycle").salt == "bug-security-medium-v1"
+    assert "claude-opus-5-6" in pre_escalation.frontier_models(cfg_path)
+    assert pre_escalation.is_frontier_agent("claude-code:claude-opus-5.6", cfg_path) is True
 
     pick_race = pack_loop.Pick(
         id="pack-race-1",

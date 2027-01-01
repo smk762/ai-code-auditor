@@ -195,8 +195,16 @@ def frontier_models(routing_cfg: Any = None) -> frozenset[str]:
         tasks = raw.get("tasks") if isinstance(raw, Mapping) else None
     if not isinstance(tasks, Mapping):
         return frozenset()
-    high = _pool_shares(tasks, ("HIGH",), ("regular_share", "standby"), subclasses=subclasses if isinstance(subclasses, Mapping) else None)
-    lower = _pool_shares(tasks, ("LOW", "MEDIUM"), ("regular_share",), subclasses=subclasses if isinstance(subclasses, Mapping) else None)
+    high = _pool_shares(
+        tasks,
+        ("HIGH",),
+        ("regular_share", "standby"),
+        subclasses=subclasses if isinstance(subclasses, Mapping) else None,
+    )
+    # Only top-level LOW/MEDIUM cells identify models on general lower-tier duty: routing a specialized LOW/MEDIUM
+    # bug_security subclass (e.g. concurrency_async) to a frontier HIGH model never demotes that model from frontier.
+    top_only = {k: {tk: tv for tk, tv in v.items() if tk != "subclasses"} if isinstance(v, Mapping) else v for k, v in tasks.items()}
+    lower = _pool_shares(top_only, ("LOW", "MEDIUM"), ("regular_share",), subclasses=None)
     return frozenset(t for t, share in high.items() if t not in lower or share > lower[t])
 
 
