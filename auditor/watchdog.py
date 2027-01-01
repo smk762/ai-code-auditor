@@ -411,7 +411,8 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
 
     margin = limits.number("watchdog.cap_margin_pct")
     caps = {"anthropic": limits.usd("spend.total_usd"), **limits.provider_caps()}
-    days_left = max(0, (reset - today).days)
+    # What today has spent is in the month already, so only the rest of today is still to burn, not a whole day.
+    days_left = max(0.0, (datetime(reset.year, reset.month, reset.day).timestamp() - now) / DAY)
     for acc, cap in caps.items():
         spent, per_day = month.get(acc, 0.0), burn.get(acc, 0.0) / provider_credit.BURN_DAYS
         key = "spend.total_usd" if acc == "anthropic" else f"spend.providers.{acc}_usd"

@@ -112,7 +112,8 @@ pack_loop:
                     # comparisons.yaml). It lets Gemini do more MEDIUM too; its night budget above still binds
     openai: 20      # OpenAI
     openrouter: 80  # OpenRouter: low-openrouter-1's sample and, from 2026-12-26, low-luna-1's Luna packs; was 40, raised
-                    # 2026-12-25 (owner) so the 80 left fit one night, about $1.20 of its $3 night budget above;
+                    # 2026-12-25 (owner) so the 80 left fit one night, about $1.20 of the $3 night budget the host's own
+                    # limits.yaml gives it (above it is null, so a host that sets none runs none);
                     # a run by hand (--model, --assign) has no such cap
   # Packs of each severity a provider may work on top of that cap on a night another provider or model is really down,
   # and only packs handed over from it. Down is what the provider says outright: its credit is spent or its key refused
@@ -201,7 +202,11 @@ nightly:
   revalidate_packs: 20
   # Evidence-drafted PRs the nightly awaiting-evidence pass re-checks at most (one validation can take three test runs
   # of validate.test_timeout_s; ai-code-auditor's suite runs about 5 min).
-  awaiting_evidence_prs: 5
+  awaiting_evidence_prs: 15
+  # Minutes after which that pass starts no further PR; the one running finishes. The nightly service is stopped at 8 h
+  # (TimeoutStartSec) and the trust and autonomy steps come after this pass, so it must not take the rest of the night.
+  # It also starts none once the night's run is 6.5 h old (awaiting_evidence.NIGHT_LAST_START_S), however few it did.
+  awaiting_evidence_minutes: 90
   # Refresh attempts per unaudited merge, the first included (so this minus 1 retries, an hour apart).
   merge_retry_max: 3
 

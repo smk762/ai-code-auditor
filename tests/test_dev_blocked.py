@@ -369,6 +369,17 @@ def test_a_pr_parked_again_at_the_same_head_spends_its_attempts(out: Path, monke
     assert [fixes("h1"), fixes("h1"), fixes("h2")] == [0, 1, 1]
 
 
+def test_a_hand_over_that_must_label_refuses_a_url_it_cannot_label(tmp_path: Path, monkeypatch) -> None:
+    """The caller keeps the PR and tries again: no comment may say a person has it."""
+    ran: list = []
+    monkeypatch.setattr(pack_loop.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    with pytest.raises(OSError, match="not a GitHub PR URL"):
+        pack_loop.needs_human("https://git.example/o/r/pulls/7", tmp_path, "red on dev too", must_label=True)
+    assert ran == []
+    pack_loop.needs_human("https://git.example/o/r/pulls/7", tmp_path, "red on dev too")
+    assert [c[:3] for c in ran] == [["gh", "pr", "comment"]]
+
+
 def test_parking_labels_and_comments_and_never_hands_over(tmp_path: Path, monkeypatch) -> None:
     ran: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", lambda cmd, **_k: ran.append(cmd))
