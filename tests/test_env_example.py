@@ -55,8 +55,8 @@ def test_a_copied_file_sets_no_placeholder_over_the_suite_files_value(tmp_path: 
 
     from auditor.env_loader import load_env_file
 
-    assert [k for k, v in _assignments() if re.search(r"<[A-Z0-9_]+>", v)] == []
-    names = ("DATABASE_URL", "S3_SECRET_ACCESS_KEY", "LORA_API_BASE_URL")
+    assert [k for k, v in _assignments() if re.search(r"<[^<>]+>", v)] == []
+    names = ("DATABASE_URL", "S3_SECRET_ACCESS_KEY", "S3_BUCKET", "S3_REGION", "LORA_API_BASE_URL")
     (tmp_path / ".env").write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
     suite = tmp_path / "suite.env"
     suite.write_text("".join(f"{n}=from-suite\n" for n in names), encoding="utf-8")
