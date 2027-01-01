@@ -163,16 +163,30 @@ def test_ts_references_ignore_node_modules(repo: Path) -> None:
 
 
 def test_js_dollar_prefixed_definitions_are_not_counted_as_callers(tmp_path: Path) -> None:
+    # A dollar-prefixed word before the declaration keyword is not JavaScript syntax.  The old
+    # word-boundary pattern nevertheless treated ``$function`` and ``$const`` as keywords and
+    # discarded these documentation references as if they were definitions.
     root = _git_repo(tmp_path, {
-        "web/docs.js": 'const documentation = "$function $helper $const $value";\n',
+        "web/docs.js": ('const helperDocumentation = "$function $helper";\n'
+                        'const valueDocumentation = "$const $value";\n'),
         "web/helpers.js": "function $helper() {}\nconst $value = 2;\n",
         "web/use.js": "export function use() { return $helper() + $value; }\n",
     })
-    assert callers.find_references(root, "$helper")["callers"] == [
-        'web/docs.js:1: const documentation = "$function $helper";',
+
+    helper_refs = callers.find_references(root, "$helper")
+    assert helper_refs["callers"] == [
+        'web/docs.js:1: const helperDocumentation = "$function $helper";',
         "web/use.js:1: export function use() { return $helper() + $value; }",
     ]
-    assert callers.find_references(root, "$value")["callers"] == ["web/use.js:1: export function use() { return $helper() + $value; }"]
+    assert helper_refs["callers_total"] == 2
+
+    value_refs = callers.find_references(root, "$value")
+    assert value_refs["callers"] == [
+        'web/docs.js:2: const valueDocumentation = "$const $value";',
+        "web/use.js:1: export function use() { return $helper() + $value; }",
+    ]
+    assert value_refs["callers_total"] == 2
+
 
 
 @pytest.mark.parametrize("name", ["run", "__init__", "ab", "a-b", "-e", "x; rm"])
