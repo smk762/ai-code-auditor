@@ -116,6 +116,28 @@ def test_blast_radius_reads_mirror_without_writing_and_dampens_hubs(tmp_path: Pa
     assert _git(mirror, "status", "--porcelain") == before_status == ""
 
 
+def test_newline_in_a_tracked_path_does_not_shift_other_files_imports(tmp_path: Path) -> None:
+    """A path with a newline would be two ``cat-file --batch`` requests, so every later blob would be misread."""
+    mirror = tmp_path / "mirror-newline"
+    mirror.mkdir()
+    _git(mirror, "init", "-q", "-b", "dev")
+    for idx in range(4):
+        (mirror / f"base_{idx}.py").write_text(f"VALUE = {idx}\n", encoding="utf-8")
+        (mirror / f"user_{idx}.py").write_text(f"import base_{idx}\n", encoding="utf-8")
+    # The tree is read into a set: many bad paths, so some come before a good one whatever the hash seed.
+    for idx in range(30):
+        (mirror / f"bad\n{idx}.py").write_text("X = 1\n", encoding="utf-8")
+    _git(mirror, "add", ".")
+    _git(mirror, "commit", "-q", "-m", "paths with newlines")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    tracker = blast_radius.BlastRadiusTracker(out, mirror_dirs={"demo": mirror})
+    neighbors = {idx: tracker.for_pack("demo", f"user_{idx}.py", line=1).non_hub_neighbors for idx in range(4)}
+
+    assert neighbors == {idx: frozenset({f"base_{idx}.py"}) for idx in range(4)}
+
+
 def test_open_pr_horizon_defers_overlapping_picks_and_ignores_merged_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
