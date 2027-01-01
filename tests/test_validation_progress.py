@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from auditor import merge_trust, pr_labels, pr_state, validation_progress
+from auditor import merge_trust, pr_labels, pr_lease, pr_state, validation_progress
 from tests.test_pack_attempts import BREAKS, _endpoint
 from tests.test_pr_labels import PACK, REPO, _pack, _validated
 from tests.test_pr_state import STALE, URL, Forge
@@ -18,12 +18,14 @@ ON = pr_labels.VALIDATING
 class Github(Forge):
     """The forge, its draft flag too."""
 
-    refuse_ready = False
+    refuse_ready = refuse_draft = False
 
     def _by(self, node_id: str) -> dict[str, Any]:
         return next(p for p in self.prs.values() if p["node_id"] == node_id)
 
     def mark_draft(self, node_id: str) -> None:
+        if self.refuse_draft:
+            raise OSError("GitHub: 502")
         self._by(node_id)["draft"] = True
 
     def mark_ready(self, node_id: str) -> None:
@@ -115,7 +117,8 @@ def test_the_last_of_two_runs_unmarks(tmp_path: Path, gh: Github) -> None:
     assert ON not in pr["labels"] and not pr["draft"]
 
 
-@pytest.mark.parametrize("label", [pr_labels.HUMAN_ONLY, pr_labels.APPROVED_TO_LAND, *sorted(pr_labels.IN_PROGRESS)])
+@pytest.mark.parametrize("label", [pr_labels.HUMAN_ONLY, pr_labels.APPROVED_TO_LAND, pr_labels.WAITING_FOR_PR,
+                                   *sorted(pr_labels.IN_PROGRESS)])
 def test_a_pr_someone_else_has_is_left_alone(tmp_path: Path, gh: Github, label: str) -> None:
     pr = gh.add(1, labels=[label, *sorted(STALE)])
     _end(tmp_path, _begin(tmp_path))
@@ -197,6 +200,78 @@ def test_a_merged_pr_only_loses_the_label(tmp_path: Path, gh: Github) -> None:
     assert set(pr["labels"]) == STALE and pr["draft"]
 
 
+@pytest.mark.parametrize("body", ["Fixes it.\n", "Draft: evidence\n"])
+def test_a_pr_a_session_took_meanwhile_is_given_back_once_its_lease_ends(tmp_path: Path, gh: Github, body: str) -> None:
+    pr = gh.add(1, labels=sorted(STALE), draft=body.startswith("Draft"), body=body)
+    run = _begin(tmp_path)
+    lease = pr_lease.claim(tmp_path, pr["url"], "claude-code:x")
+    _validated(tmp_path, pr["diff"])
+    _end(tmp_path, run)
+    _pass(tmp_path, gh)
+    assert pr["draft"] and ON in pr["labels"]
+    pr_lease.release(tmp_path, pr["url"], "claude-code:x", lease["token"])
+    _pass(tmp_path, gh)
+    assert not pr["draft"] and pr["labels"] == []
+
+
+def test_a_pr_a_session_holds_is_not_marked(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    pr_lease.claim(tmp_path, pr["url"], "claude-code:x")
+    _begin(tmp_path)
+    assert gh.writes() == [] and not pr["draft"]
+
+
+def test_a_persons_pr_that_mentions_the_pack_is_left_alone(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, messages=["mine\n"], body=f"A follow-up to {PACK}.\n")
+    _begin(tmp_path)
+    _pass(tmp_path, gh)
+    assert pr["labels"] == [] and not pr["draft"]
+
+
+@pytest.mark.parametrize("passes", [0, 2])
+def test_a_label_a_person_took_off_stays_off_and_the_pr_is_ready_at_the_end(tmp_path: Path, gh: Github,
+                                                                            passes: int) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    pr["labels"].remove(ON)
+    for _ in range(passes):
+        _pass(tmp_path, gh)
+    assert ON not in pr["labels"]
+    _end(tmp_path, run)
+    assert not pr["draft"] and ON not in pr["labels"]
+
+
+def test_a_draft_github_refused_is_made_by_the_next_pass_and_one_a_person_readied_is_not(tmp_path: Path,
+                                                                                         gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    gh.refuse_draft = True
+    _begin(tmp_path)
+    assert ON in pr["labels"] and not pr["draft"]
+    gh.refuse_draft = False
+    _pass(tmp_path, gh)
+    assert pr["draft"]
+    pr["draft"] = False  # a person's
+    _pass(tmp_path, gh)
+    assert not pr["draft"]
+
+
+def test_switched_off_during_a_run_the_mark_still_comes_off(tmp_path: Path, gh: Github,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    _begin(tmp_path)
+    monkeypatch.setenv("AI_AUDIT_VALIDATION_LABEL", "0")
+    validation_progress.forget_runs(tmp_path)
+    _pass(tmp_path, gh)
+    assert ON not in pr["labels"] and not pr["draft"]
+
+
+def test_the_pr_is_ready_again_before_the_answer_goes_out(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    validation_progress.end(tmp_path, run)
+    assert not pr["draft"]
+
+
 def test_off_marks_nothing(tmp_path: Path, gh: Github, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_AUDIT_VALIDATION_LABEL", "0")
     pr = gh.add(1, labels=sorted(STALE))
@@ -215,7 +290,8 @@ def test_the_route_marks_while_it_runs_whatever_github_does(tmp_path: Path, monk
     monkeypatch.setattr(merge_trust, "github_slug", lambda repo: f"acme/{repo}")
     monkeypatch.setattr(merge_trust, "fetch_pr", f.fetch)
     monkeypatch.setattr("auditor.awaiting_evidence.GitHubHub", lambda *_a: f)
-    pr = f.add(1, repo="mono", slug="acme/mono", url=URL + "1", labels=sorted(STALE), messages=["x\n\nPack: pack-a\n"])
+    pr = f.add(1, repo="mono", slug="acme/mono", url=URL + "1", labels=sorted(STALE), 
+               messages=["x\n\nPack: pack-a\nAgent: claude-code:claude-opus-5.5\n"])
     seen: list[bool] = []
     from auditor import validator
     real = validator.validate_patch_tree

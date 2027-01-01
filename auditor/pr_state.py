@@ -170,7 +170,7 @@ def _run(out: Path, hub: Any, owner: str, repos: set[str], dry_run: bool, *,
         old = known.get(url) or {}
         if old:
             keep[url] = old
-        agent_pr = pr_labeller._agent_pr(p, tracked)
+        agent_pr = pr_labeller.is_agent_pr(p, tracked)
         if not agent_pr and p["repo"] not in pr_card.enabled_repos():
             continue
         if url in leased or url in marked or pr_labels.UNDER_WAY & {str(n).lower() for n in p.get("labels") or []}:

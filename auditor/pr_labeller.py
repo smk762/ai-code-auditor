@@ -206,7 +206,16 @@ def _loop_prs(out: Path) -> set[str]:
     return {str(u) for u in got} if isinstance(got, dict) else set()
 
 
-def _agent_pr(pr: Mapping[str, Any], tracked: set[str]) -> bool:
+def tracked_urls(output_dir: str | Path, owner: str) -> set[str]:
+    """The URLs of the PRs the pack loop follows or an agent registered, for :func:`is_agent_pr`."""
+    from auditor import opened_prs
+
+    out = Path(output_dir)
+    return _loop_prs(out) | {f"https://github.com/{owner}/{r.get('repo')}/pull/{r.get('pr')}"
+                             for r in opened_prs.records(out)}
+
+
+def is_agent_pr(pr: Mapping[str, Any], tracked: set[str]) -> bool:
     """An agent's PR: one the loop or a registration tracks, one a pack produced, or one whose commits name an
     agent. A person's own PR is never labelled."""
     from auditor import pre_merge_review, trailers
@@ -218,8 +227,6 @@ def _agent_pr(pr: Mapping[str, Any], tracked: set[str]) -> bool:
 def sweep(output_dir: str | Path, *, hub: Any = None, owner: str = "smk762", repos: set[str] | None = None,
           dry_run: bool = False) -> dict[str, Any]:
     """Label every open agent PR into ``dev`` in the suite's repos. One PR's failure is recorded and the rest go on."""
-    from auditor import opened_prs
-
     if hub is None:
         from auditor.awaiting_evidence import GitHubHub
 
@@ -232,8 +239,7 @@ def sweep(output_dir: str | Path, *, hub: Any = None, owner: str = "smk762", rep
         except MirrorsUnreadable as exc:  # never every repo under the owner (#921)
             return {"skipped": str(exc), "prs": []}
     out = Path(output_dir)
-    tracked = _loop_prs(out)
-    tracked |= {f"https://github.com/{owner}/{r.get('repo')}/pull/{r.get('pr')}" for r in opened_prs.records(out)}
+    tracked = tracked_urls(out, owner)
     import inspect
 
     rows: list[dict[str, Any]] = []
@@ -253,7 +259,7 @@ def sweep(output_dir: str | Path, *, hub: Any = None, owner: str = "smk762", rep
         if p.get("error"):
             rows.append({"url": str(p.get("url") or ""), "error": str(p["error"])[:300]})
             continue
-        if p.get("repo") not in repos or not _agent_pr(p, tracked):
+        if p.get("repo") not in repos or not is_agent_pr(p, tracked):
             continue
         url = str(p.get("url") or "")
         if not url and p.get("repo") is not None and p.get("number") is not None:

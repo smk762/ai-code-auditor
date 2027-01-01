@@ -7,16 +7,19 @@ exact diff, else they say what is missing), it is made ready again if it was rea
 last. Every other label stays. A PR that was a draft of its own accord is labelled too, and stays a draft.
 
 ``POST /audit/validate_patch`` calls :func:`begin` once it takes a run and :func:`end` when it is over; GitHub is
-written from one background thread, so a validation never waits for it or fails with it. :func:`sweep`, in the
+written from one background thread: a validation never fails with it, and waits only at its end, :data:`END_WAIT_S` at
+most, so the agent that asks to merge next doesn't find its PR still a draft. :func:`sweep`, in the
 five-minute ``ai-audit pr-state`` pass, does the same for what those missed: a PR opened or pushed during a run, a
 GitHub error, and a run the API's restart cut (:func:`forget_runs`, at startup).
 
-Left alone: a PR a session works (it has its own label), one a person took (``human-only``) or approved for the landing
-queue, which merges no draft. ``revalidate`` and ``replay`` runs mark nothing: the first is about merged fixes, the
+Left alone: a person's own PR, one a session works (its label or its lease; one marked before the lease is unmarked once
+the lease ends), one a person took (``human-only``) or approved for the landing queue, which merges no draft, and one
+that waits for another PR (``auditor/waiting_pr.py`` gives a draft to a person). ``revalidate`` and ``replay`` runs mark nothing: the first is about merged fixes, the
 second comes from the merge bot, which merges right after.
 
-``validating_prs.json`` in the output dir: ``{runs: {id: {repo, packs, until}}, prs: {url: {..., ready}}}``, where
-``ready`` is what the PR was before. Off with ``AI_AUDIT_VALIDATION_LABEL=0``.
+``validating_prs.json`` in the output dir: ``{runs: {id: {repo, packs, until}}, prs: {url: {..., ready, drafted}}}``,
+where ``ready`` is what the PR was before and ``drafted`` whether it was made a draft since. ``AI_AUDIT_VALIDATION_LABEL=0``
+stops new marks; those on still come off.
 """
 from __future__ import annotations
 
@@ -33,14 +36,16 @@ from typing import Any
 
 from auditor import merge_trust, pr_labeller, pr_labels
 from auditor.fsutil import atomic_write_text
-from auditor.pr_lease import locked
+from auditor.pr_lease import leases, locked
 
 logger = logging.getLogger(__name__)
 
 NAME = "validating_prs.json"
 SYNC = "validating_prs.sync"  # one writer of these PRs at a time, the API's thread or the host's pass
 RUN_S = 3 * 3600  # longer than any run: one that never ended stops counting
-LEFT_ALONE = frozenset({*pr_labels.IN_PROGRESS, pr_labels.HUMAN_ONLY, pr_labels.APPROVED_TO_LAND})
+END_WAIT_S = 20
+LEFT_ALONE = frozenset({*pr_labels.IN_PROGRESS, pr_labels.HUMAN_ONLY, pr_labels.APPROVED_TO_LAND,
+                        pr_labels.WAITING_FOR_PR})
 
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="validation-label")  # one: a start before its end
 
@@ -55,7 +60,7 @@ def enabled() -> bool:
 def _read(out: Path) -> dict[str, dict[str, Any]]:
     try:
         got = json.loads((out / NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):  # lost: a marked PR is still found by its label (``_was_ready``)
+    except (FileNotFoundError, ValueError):  # lost: a marked PR is still found by its label (``_was_ready``)
         got = {}
     got = got if isinstance(got, dict) else {}
     return {k: {str(i): r for i, r in (got.get(k) or {}).items() if isinstance(r, dict)}
@@ -106,7 +111,12 @@ def end(output_dir: str | Path, run: str) -> None:
     try:
         with _state(out) as state:
             state["runs"].pop(run, None)
-        _later(lambda: _unmark_known(out))
+            marked = bool(state["prs"])
+        done = _later(lambda: _unmark_known(out))
+        if marked:
+            done.result(END_WAIT_S)
+    except TimeoutError:  # the thread goes on with it
+        logger.info("validation label: GitHub is slow; the answer goes out before the PR is unmarked")
     except Exception:  # the run then counts until RUN_S, and the pass unmarks its PR
         logger.warning("validation label: the end of a run wasn't noted", exc_info=True)
 
@@ -155,23 +165,32 @@ def _unmark_known(out: Path) -> None:
 
 def sweep(output_dir: str | Path, prs: Iterable[Mapping[str, Any]], *, hub: Any) -> set[str]:
     """Mark each of the open *prs* a run is on, and unmark each marked one no run is on. The URLs written to. One
-    PR's failure is logged and leaves the rest; its label or its run is still there for the next pass."""
+    PR's failure is logged and leaves the rest; its label or its run is still there for the next pass. One with a
+    record but no label had it taken off by a person: not marked again, and given back as it was when the run ends."""
     from auditor.awaiting_evidence import pack_ids
 
     out = Path(output_dir)
     did: set[str] = set()
-    if not enabled():
-        return did
+    known = _read(out)["prs"]
     for p in prs:
         if p.get("error") or not p.get("url") or not p.get("slug"):
             continue
         packs = list(p.get("packs") or pack_ids(dict(p)))
-        on = pr_labels.VALIDATING in {str(n).lower() for n in p.get("labels") or []}
-        if on == _validating(out, str(p.get("repo")), packs):
+        rec = known.get(str(p["url"])) or {}
+        on = bool(rec) or pr_labels.VALIDATING in {str(n).lower() for n in p.get("labels") or []}
+        running = _validating(out, str(p.get("repo")), packs)
+        if running and on:
+            todo = _draft if rec.get("ready") and not rec.get("drafted") else None
+        elif running:
+            todo = _mark if enabled() and pr_labeller.is_agent_pr(
+                p, pr_labeller.tracked_urls(out, str(p["slug"]).split("/")[0])) else None
+        else:
+            todo = _unmark if on else None
+        if todo is None:
             continue
         try:
             with locked(out / SYNC):
-                if (_unmark if on else _mark)(out, {**p, "packs": packs}, hub):
+                if str(p["url"]) not in leases(out) and todo(out, {**p, "packs": packs}, hub):
                     did.add(str(p["url"]))
         except Exception:
             logger.warning("validation label: %s wasn't updated", p["url"], exc_info=True)
@@ -197,16 +216,37 @@ def _mark(out: Path, p: Mapping[str, Any], hub: Any) -> bool:
     ready = not now.get("draft")
     with _state(out) as state:  # before the PR changes: what it was can't be read off it afterwards
         state["prs"][url] = {"url": url, "repo": repo, "slug": slug, "number": number, "packs": p["packs"],
-                             "ready": ready}
-    pr_labels.apply(hub, slug, number, add=[pr_labels.VALIDATING])
+                             "ready": ready, "drafted": False}
+    try:
+        pr_labels.apply(hub, slug, number, add=[pr_labels.VALIDATING])
+    except Exception:
+        with _state(out) as state:  # unmarked still: the next pass marks it
+            state["prs"].pop(url, None)
+        raise
     if ready:
-        hub.mark_draft(str(now.get("node_id") or ""))
+        _make_draft(out, url, now, hub)
     return True
 
 
-def _was_ready(out: Path, url: str, body: str) -> bool:
+def _make_draft(out: Path, url: str, now: Mapping[str, Any], hub: Any) -> None:
+    hub.mark_draft(str(now.get("node_id") or ""))
+    with _state(out) as state:
+        if url in state["prs"]:
+            state["prs"][url]["drafted"] = True
+
+
+def _draft(out: Path, p: Mapping[str, Any], hub: Any) -> bool:
+    """Make a marked PR the draft GitHub refused to make it. Never one that was a draft since: a person readied it."""
+    now, labels = _now(p)
+    have = {n.lower() for n in labels}
+    if str(now.get("state") or "open") != "open" or pr_labels.VALIDATING not in have or have & LEFT_ALONE:
+        return False
+    _make_draft(out, str(p["url"]), now, hub)
+    return True
+
+
+def _was_ready(rec: Mapping[str, Any] | None, body: str) -> bool:
     """Whether the PR was ready before it was marked. With its record lost: unless its body says why it is a draft."""
-    rec = _read(out)["prs"].get(url)
     return bool(rec.get("ready")) if rec else pr_labels.draft_reasons(body) is None
 
 
@@ -214,18 +254,18 @@ def _unmark(out: Path, p: Mapping[str, Any], hub: Any) -> bool:
     repo, slug, number, url = str(p["repo"]), str(p["slug"]), int(p["number"]), str(p["url"])
     now, labels = _now(p)
     have = {n.lower() for n in labels}
-    marked = pr_labels.VALIDATING in have
-    if marked and str(now.get("state") or "open") == "open":
+    marked, rec = pr_labels.VALIDATING in have, _read(out)["prs"].get(url)
+    if (marked or rec) and str(now.get("state") or "open") == "open":
         others = [n for n in labels if n.lower() != pr_labels.VALIDATING]
         got = pr_labeller.label_pr(repo, number, out, hub=hub, current=others, fetch=lambda _r, _n: now)
         if not got["readable"]:
             raise RuntimeError(got["problem"] or "the PR couldn't be read")
         # not one a person took meanwhile, nor one a session works now (it makes the PR ready when it ends)
         if (now.get("draft") and not got["ready"] and not have & {*pr_labels.IN_PROGRESS, pr_labels.HUMAN_ONLY}
-                and _was_ready(out, url, str(now.get("body") or ""))):
+                and _was_ready(rec, str(now.get("body") or ""))):
             hub.mark_ready(str(now.get("node_id") or ""))
     if marked:  # last: a step that failed above leaves it on, so the next pass tries again
         pr_labels.apply(hub, slug, number, add=[], remove=[pr_labels.VALIDATING])
     with _state(out) as state:
         state["prs"].pop(url, None)
-    return marked
+    return marked or rec is not None
