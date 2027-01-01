@@ -35,6 +35,13 @@ def _api(pr: list[dict], dev: list[dict], behind: int = 27):
     return api
 
 
+def test_a_record_holding_a_unicode_line_break_is_read_whole(monkeypatch):
+    rows = [{"name": "build\x85docs\u2028x"}, {"name": "web"}]
+    out = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout=out))
+    assert dev_blocked.gh_api("repos/acme/demo/commits/dev/check-runs", ".check_runs[]") == rows
+
+
 FAILED = [_run("bake", "failure", "06:46"), _run("web", "success", "06:46")]
 
 
