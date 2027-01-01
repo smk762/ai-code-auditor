@@ -149,8 +149,8 @@ export function ClassReviewPage() {
           hint="One class falling into separate tight groups.">
           {r.split.map((s) => (
             <div className="item" key={s.finding_class}>
-              <p><b>{s.finding_class}</b> ({int(s.packs)} packs) falls into groups of {s.groups.map((g) => int(g.size)).join(", ")}</p>
-              {s.groups.map((g) => <Packs key={g.packs[0]?.pack_id} packs={g.packs} />)}
+              <p><b>{s.finding_class}</b> ({int(s.packs)} packs) falls into groups of {together(s).map((g) => int(g.size)).join(", ")}{alone(s) > 0 && `, with ${int(alone(s))} on their own`}</p>
+              {together(s).map((g) => <Packs key={g.packs[0]?.pack_id} packs={g.packs} />)}
             </div>
           ))}
         </Section>

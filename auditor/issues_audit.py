@@ -23,7 +23,7 @@ beside what merged into dev since each was opened and the code each names, and a
   agent's term cap. An issue whose call might not fit waits for the next run, longest unread first.
 * **The kill switch stops it** (:mod:`auditor.suspension`), as it stops the rest of the crew.
 
-With ``comment: false`` in ``config/cleanup_crew.yaml`` (or ``--list-only``) it only lists its verdicts. They are in
+With ``comment: false`` in ``config/agents.yaml`` (or ``--list-only``) it only lists its verdicts. They are in
 ``pack_loop/issues_audit.json``.
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor import (agents_config, github_schema, pack_loop, pr_lease, pr_scanner, proc, secret_screen, spend_ledger,
-                     standing_agents, suspension, untrusted, yamlio)
+                     standing_agents, suspension, untrusted)
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -78,8 +78,6 @@ _NAME = re.compile(r"`([A-Za-z_][\w.:]{4,60})(?:\(\))?`")
 _HIT = re.compile(r"[0-9a-f]{40,64}:([^\0]+)\0(\d+)\0[^\n]*(?:\n|\Z)|Binary file [0-9a-f]{40,64}:(.+) matches\n")
 _BOX_LINE = re.compile(r"^\s*(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\](.*)$", re.MULTILINE)
 _ISSUE_REF = re.compile(r"(?<![\w/])#([1-9]\d*)(?!\d)")
-_FENCE_OPEN = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _NONE_TOKENS = frozenset({"", "none", "no", "n/a", "-", "—"})
 
 Call = Callable[..., Any]  # (method, path, body=None) -> the decoded JSON reply
@@ -132,63 +130,34 @@ class Settings:
     stale_days: int = DEFAULT_STALE_DAYS
 
 
-def _settings_from_entry(entry: Any, source: str) -> Settings:
+def settings(path: Path | None = None) -> Settings:
+    """The bot's own keys in ``config/agents.yaml`` (or *path*), and its run cap. ValueError for a bad one."""
     from auditor import limits
 
-    if not isinstance(entry, dict):
-        raise ValueError(f"{NAME}: {source} must have a mapping for {NAME}")
-    model, comment = entry.get("model"), entry.get("comment")
-    least, days = entry.get("min_merged_prs"), entry.get("recheck_days")
-    stale_days = entry.get("stale_days", DEFAULT_STALE_DAYS)
-    if stale_days is None:
-        stale_days = DEFAULT_STALE_DAYS
-    if not isinstance(model, str) or not spend_ledger.is_priced(model):
-        raise ValueError(f"{NAME}: model must be one with a price in config/models.yaml")
-    if not isinstance(comment, bool) or type(least) is not int or least < 0 or type(days) is not int or days < 1:
-        raise ValueError(f"{NAME}: comment must be true or false, min_merged_prs a whole number from 0, recheck_days from 1")
-    if type(stale_days) is not int or stale_days < 1:
-        raise ValueError(f"{NAME}: stale_days must be a whole number from 1")
-    return Settings(model, comment, least, timedelta(days=days), limits.usd("spend.issues_audit_run_usd") or 0.0,
-                    stale_days=stale_days)
-
-
-def _settings_from_agents_cfg(cfg_path: Path) -> Settings:
+    cfg_path = path or agents_config.agents_config_file()
     cfg = agents_config.load_agents_config(cfg_path)
     try:
-        agent = cfg.resolve(NAME)
+        rt = cfg.resolve(NAME).runtime
     except KeyError as exc:
         raise ValueError(f"{NAME}: missing from {cfg_path.name}") from exc
-    rt = agent.runtime
     if rt is None:
         raise ValueError(f"{NAME}: {cfg_path.name} must define a runtime mapping")
-    return _settings_from_entry(
-        {
-            "model": rt.model or None,
-            "comment": rt.comment,
-            "min_merged_prs": rt.min_merged_prs,
-            "recheck_days": rt.recheck_days,
-            "stale_days": getattr(rt, "stale_days", None),
-        },
-        cfg_path.name,
-    )
-
-
-def settings(path: Path | None = None) -> Settings:
-    """The bot's own keys in ``config/agents.yaml`` (or fallback ``config/cleanup_crew.yaml``), and its run cap.
-    ValueError for a bad one."""
-    if path is None:
-        agents_path = agents_config.agents_config_file()
-        if agents_path.exists():
-            return _settings_from_agents_cfg(agents_path)
-        target = pr_scanner.CONFIG
-    else:
-        target = Path(path)
-    data = yamlio.safe_load(target.read_text(encoding="utf-8"))
-    if isinstance(data, dict) and isinstance(data.get("agents"), dict):
-        return _settings_from_agents_cfg(target)
-    bots = data.get("bots") if isinstance(data, dict) else None
-    entry = bots.get(NAME) if isinstance(bots, dict) else None
-    return _settings_from_entry(entry, "config/cleanup_crew.yaml")
+    if not spend_ledger.is_priced(rt.model):
+        raise ValueError(f"{NAME}: model must be one with a price in config/models.yaml")
+    if (
+        rt.comment is None
+        or rt.min_merged_prs is None
+        or rt.recheck_days is None
+        or rt.stale_days is not None
+        and (isinstance(rt.stale_days, bool) or not isinstance(rt.stale_days, int) or rt.stale_days < 1)
+    ):
+        raise ValueError(
+            f"{NAME}: comment must be true or false, min_merged_prs a whole number from 0, "
+            "recheck_days and stale_days from 1"
+        )
+    return Settings(rt.model, rt.comment, rt.min_merged_prs, timedelta(days=rt.recheck_days),
+                    limits.usd("spend.issues_audit_run_usd") or 0.0,
+                    stale_days=DEFAULT_STALE_DAYS if rt.stale_days is None else rt.stale_days)
 
 
 # ── what GitHub and dev say ──────────────────────────────────────────────────
@@ -231,14 +200,15 @@ def open_issues(call: Call, slug: str) -> list[dict[str, Any]]:
 
 
 def merged_prs(call: Call, slug: str, since: datetime) -> list[dict[str, Any]]:
-    """Every PR merged into dev after *since*, newest first. The pages are by last update, which a merge is."""
-    out: list[dict[str, Any]] = []
+    """Every PR merged into dev after *since*, newest first. The pages are by last update, which a merge is.
+    A PR updated between two calls moves the rows after it down, so a page can repeat one: each counts once."""
+    out: dict[int, dict[str, Any]] = {}
     for page in range(1, PAGES + 1):
         got = call("GET", f"/repos/{slug}/pulls?state=closed&base=dev&sort=updated&direction=desc"
                           f"&per_page=100&page={page}") or []
-        out += [p for p in got if p.get("merged_at") and _when(p["merged_at"]) > since]
+        out.update({int(p["number"]): p for p in got if p.get("merged_at") and _when(p["merged_at"]) > since})
         if len(got) < 100 or _when(got[-1]["updated_at"]) <= since:
-            return sorted(out, key=lambda p: str(p["merged_at"]), reverse=True)
+            return sorted(out.values(), key=lambda p: str(p["merged_at"]), reverse=True)
     raise RuntimeError(f"more than {PAGES} pages of PRs since {since.date()}")
 
 
@@ -477,31 +447,6 @@ class Case:
         return int(self.issue["number"])
 
 
-def _strip_fences_and_comments(text: str) -> str:
-    """Strip CommonMark fenced code blocks and HTML comments before parsing checklist items or issue refs."""
-    out: list[str] = []
-    fence_char = ""
-    fence_len = 0
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if fence_char:
-            stripped = line.lstrip(" ")
-            body = stripped.rstrip(" \t")
-            indent = len(line) - len(stripped)
-            if not line.startswith("\t") and indent <= 3 and len(body) >= fence_len and set(body) == {fence_char}:
-                fence_char = ""
-                fence_len = 0
-            continue
-        m = _FENCE_OPEN.match(line)
-        if m:
-            tok = m.group(1)
-            if tok[0] != "`" or "`" not in line[m.end():]:
-                fence_char = tok[0]
-                fence_len = len(tok)
-                continue
-        out.append(line)
-    return _HTML_COMMENT.sub("", "\n".join(out))
-
-
 def is_epic_issue(issue: dict[str, Any], parsed: github_schema.ParsedIssue | None = None) -> bool:
     """Whether *issue* is an epic by label, title prefix, or structured ``<!-- issue-schema:v1 -->`` Type."""
     if "epic" in {lb.lower() for lb in _labels(issue)}:
@@ -531,7 +476,7 @@ def child_issue_numbers(issue: dict[str, Any], parsed: github_schema.ParsedIssue
     linked_raw = parsed.fields.get("Linked", "")
     if linked_raw and linked_raw.strip().strip("`").lower() not in _NONE_TOKENS:
         add_refs(linked_raw)
-    visible = _strip_fences_and_comments(body)
+    visible = github_schema.strip_comments_and_fences(body)
     for match in _BOX_LINE.finditer(visible):
         add_refs(match.group(2))
     return tuple(found)
@@ -599,7 +544,7 @@ def epic_progress(
         return EpicProgress(is_epic=False)
 
     self_num = int(issue.get("number") or 0)
-    visible = _strip_fences_and_comments(body)
+    visible = github_schema.strip_comments_and_fences(body)
     boxes_total = 0
     boxes_done = 0
     non_child_boxes_open = 0
@@ -700,10 +645,9 @@ def last_activity_at(
 ) -> datetime | None:
     """Most recent activity timestamp across *issue* metadata, trusted comments, and merged PRs mentioning it."""
     stamps: list[datetime] = []
-    for key in ("created_at", "updated_at"):
-        ts = _parse_timestamp(issue.get(key))
-        if ts is not None:
-            stamps.append(ts)
+    ts = _parse_timestamp(issue.get("created_at"))
+    if ts is not None:
+        stamps.append(ts)
     for c in _people(list(comments)):
         ts = _parse_timestamp(c.get("updated_at") or c.get("created_at"))
         if ts is not None:
@@ -1207,7 +1151,7 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
          available_labels: Collection[str] | None = None,
          lookup_issue: IssueStateLookup | None = None) -> None:
     if not who.enabled:
-        rep.stopped = f"{NAME} is off in config/cleanup_crew.yaml"
+        rep.stopped = f"{NAME} is off (runtime.enabled in config/agents.yaml)"
         return
     if halted := suspension.covering(output_dir=out):
         rep.stopped = f"autonomy suspended ({halted['id']}): {halted['reason']}"

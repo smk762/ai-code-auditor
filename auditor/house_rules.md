@@ -15,6 +15,9 @@ git fetch origin && git worktree add ../<repo>-<topic> -b <type>/<topic> origin/
 Cut it only after a fetch that worked: if `git fetch` fails, `origin/dev` is as old as your last fetch, so stop
 and say so rather than branch from it.
 
+A `git push` refused by a `pre-push` hook found what CI would fail on: fix it and push again, not with
+`--no-verify`. The one exception is a failure `dev` has too: push past it, and label the PR as §3 says.
+
 Never work in a shared checkout (other sessions switch its branch and carry your changes into their
 commits), and never branch from `main`.
 
@@ -162,14 +165,28 @@ curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H "X-API-Token
   -H "Content-Type: application/json" -d '{"repo": "<repo>", "pr": <pr>}'
 ```
 
+If it answers `"outcome": "queued"`, the landing queue has your PR: the server tests that commit on `dev` with other
+PRs and merges it. You're done. Don't push to it (a new commit loses its place) and don't ask again, unless a comment
+on the PR says it left the queue: then fix what it says, validate, and ask the route again.
+
 Otherwise, or when the route refuses, leave the PR open (ready for review unless it is a draft for a reason in §2)
 and comment one line on it saying why it waits (`route.reasons`, or the refusal's reasons). You're done. A refusal is the answer, not an
 obstacle: ask again only where its reason says to (CI still running, GitHub still working out whether it merges).
+
+The route merges nothing while `dev` is red (`dev_red`), except the fix. Ask again once `dev` passes. If your PR is
+the fix, merge `origin/dev` into it first: green CI with the broken commit in the branch is what proves it.
 
 The route also refuses while a person holds the PR: the `needs-human` label, a review requesting changes, or an
 unresolved review thread a person started. If `human-only` is on the PR (§8), stop and touch nothing (do not fix,
 rerun, comment or push). Otherwise do the work the hold asks for, push it and say so on the PR, but leave
 lifting the hold to a person: never remove the label, dismiss the review or resolve the thread to get a merge.
+
+A person may approve a PR with the `approved-to-land` label instead of merging it: the server then tests it on `dev`
+with other approved PRs and merges it (`GET /audit/landing.json` says where it stands). Never put that label on or take
+it off, even where your GitHub login would allow it. Don't push to a PR that has it unless it conflicts, its CI is red or
+a person asks: a push takes the approval away. So does a validation that fails, can't be finished or is refused.
+An approval of a PR that still carries `needs-human`, `human-only`, `waiting-for-pr`, `blocked-by-dev`, `needs-evidence`
+or a `test-*`/`evidence-*` label is turned down: the server takes `approved-to-land` off and says which label is in the way.
 
 Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypass, no push to `dev` or `main`, no
 change to a ruleset or the merge App's settings, even where your GitHub login would allow it.
@@ -276,8 +293,8 @@ don't show (with the REST call in §3). Never add a label that isn't listed, and
 `hold-lifted`, `human-only` or a `touches-*` label: a person controls overrides. To **lift a hold** so the server
 won't re-add `needs-human` or `touches-*` on the next sweep, a person removes those labels and adds `hold-lifted`.
 To **take a PR away from agents** (including a sensitive PR that already carries `needs-human` + `touches-*`), a
-person adds `human-only`. Agents never add or remove `hold-lifted`. The server removes the evidence labels itself
-once evidence on the head proves the fix.
+person adds `human-only`. Agents never add or remove `hold-lifted` or `approved-to-land`: both are a person's word.
+The server removes the evidence labels itself once evidence on the head proves the fix.
 
 Each primary label comes with at least one label that says why.
 
@@ -297,9 +314,11 @@ Each primary label comes with at least one label that says why.
 | `agent-unavailable` | No agent that may work this PR can run unattended |
 | `human-only` | A person is handling this PR; agents must not push, fix or review it |
 | `hold-lifted` | A person lifted the hold; server will not re-add `needs-human` or `touches-*` |
+| `approved-to-land` | A person approved this commit: the landing queue tests it on `dev` with others and merges it |
 | `conflict-in-progress` | A session is working the PR's conflict now; it is a draft until the session ends |
 | `ci-fix-in-progress` | A session is working the PR's red CI now; it is a draft until the session ends |
 | `review-in-progress` | A session is reviewing the PR now; it is a draft until the session ends |
+| `validation-in-progress` | `validate_patch` is running on the PR's fix now; it is a draft until the run ends, then ready again if it was before |
 | `blocked-by-dev` | Red CI from outside this PR: `dev` needs the fix first, then `dev` is merged in here |
 | `waiting-for-pr` | Waits for the PR named in the description (`Waiting for #12`); comes back by itself once that one merges |
 | `needs-evidence` | No `validate_patch` evidence on this head yet: the flag gardener agents look for |

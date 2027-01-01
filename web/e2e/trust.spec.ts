@@ -386,7 +386,7 @@ test.describe("harness changes", () => {
     const data = page.getByRole("dialog");
     await expect(data).toContainText("Only the 25 of 32 changes loaded on this page");
     await expect(data.locator("tbody tr")).toHaveCount(25);
-    await expect(data.locator("tbody tr").nth(1).locator("td")).toHaveText(["hc-20260109-000001", "Refuse a patch that edits its own test only", "guard", "2026-01-09", "as expected", "gate:recurrence", "lower", "12%", "80", "8%", "75", "-0.03", "-0.04", /./, "$1.25", "$31.25"]);
+    await expect(data.locator("tbody tr").nth(1).locator("td")).toHaveText(["hc-20260109-000001", "Refuse a patch that edits its own test only", "guard", "2026-01-09", "as expected", "gate:recurrence", "lower", "12%", "80", "8%", "75", "-0.03", "-0.04", /./, "$1.75", "$31.25"]);
   });
 });
 
@@ -466,6 +466,24 @@ test("comparisons name no winner, and look a pack up", async ({ page, api }) => 
   await page.getByLabel("Pack id").fill("x");
   await page.getByRole("button", { name: "Look it up" }).click();
   await expect(page.getByText("no pack 'x' in the pack index")).toBeVisible();
+});
+
+test("with task routing on, only fixed samples run and the loop's own route is where a pack falls", async ({ page, api }) => {
+  const d = fixture<{ comparisons: object[] }>("trust/comparisons.json");
+  const [low] = d.comparisons;
+  api.answer("/audit/trust/comparisons.json", { json: { ...d, task_routing: true, comparisons: [
+    { ...low, name: "low-sample", in_use: true }, { ...low, in_use: false }] } });
+  const arm = fixture<{ loop_route: object }>("trust/pack-arm.json");
+  const route = { model: "luna-demo", agent: "fix-loop:luna-demo", tier: "regular_share", why: "LOW, regular_share (12.50/100): fix-loop:luna-demo", comparison: null };
+  api.answer("/audit/trust/comparisons/assign", { json: { ...arm, task_routing: true, comparison: null, agent: route.agent, model: route.model, loop_route: route } });
+  await page.goto("/ui/trust/comparisons?pack=pack-forge-0123456789");
+  const cards = page.locator("section.card");
+  await expect(cards.filter({ hasText: "low-winter" }).first()).toContainText("not in use since task routing");
+  await expect(cards.filter({ hasText: "low-sample" }).first()).not.toContainText("not in use");
+  await expect(page.getByText("Task routing is on")).toBeVisible();
+  const fall = page.locator(".detail[role=status]");
+  await expect(fall).toContainText("fix-loop:luna-demo (LOW, regular_share (12.50/100)");
+  await expect(fall).not.toContainText("The pack loop now");
 });
 
 test("the policy names every rule's source and sends grants to their pages", async ({ page }) => {
@@ -566,7 +584,7 @@ test.describe("merge grants", () => {
     const form = page.locator("#merge-line");
     await form.getByLabel("Repo").fill("forge");
     await form.getByLabel("PR").fill("12");
-    await expect(line).toHaveValue(`curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -d '{"repo":"forge","pr":12}'`);
+    await expect(line).toHaveValue(`curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -H "X-Audit-Agent: <your listed agent id>" -d '{"repo":"forge","pr":12}'`);
     await page.getByRole("button", { name: "Copy the agent's line" }).click();
     await expect(form.getByRole("status")).toHaveText("Copied");
     await fill(page);

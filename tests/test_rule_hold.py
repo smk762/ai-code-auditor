@@ -123,6 +123,19 @@ def test_a_rule_fix_pack_id_is_unambiguous_so_two_rules_never_share_one_pack():
             rule_hold.fix_pack_id(source, rule)
 
 
+def test_the_judged_list_is_one_untrusted_block_in_the_rule_fix_description(loop):
+    """why, repo and pack id in the list come from pack-loop session records (LLM output): the agent that reads the
+    fix pack must see them as data in one block, the way every other agent-facing pack text is written (#272)."""
+    out, night = loop
+    night(NIGHT1, ["a"], judged=("a",))
+    desc = yaml.safe_load((out / "agent_packs" / f"{FIX}.yaml").read_text())["narrative"]["description"]
+    after = desc.split("**Judged false positive:**\n", 1)[1]
+    assert after.startswith("```untrusted-repo-data\n")
+    body, rest = after[len("```untrusted-repo-data\n"):].split("\n```", 1)
+    assert "`a`" in body and "/audit/packs/a" in body
+    assert "**Judged" not in body and "Fix the rule" in rest  # the block closes before the instructions
+
+
 def test_the_rule_fix_pack_is_created_once_and_names_every_false_positive(loop):
     out, night = loop
     night(NIGHT1, ["a"], judged=("a",))

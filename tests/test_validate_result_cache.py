@@ -129,15 +129,43 @@ def test_a_change_in_how_a_listed_repos_suite_is_split_is_a_miss(tmp_path, set_l
 
 @pytest.mark.parametrize("module", ["netns.py", "merge_trust.py"])
 def test_the_validator_version_follows_the_validators_code(monkeypatch, module: str) -> None:
-    validate_result_cache.validator_version.cache_clear()
-    before = validate_result_cache.validator_version()
-    validate_result_cache.validator_version.cache_clear()
+    before = validate_result_cache.hash_validator_sources()
     real = Path.read_bytes
     monkeypatch.setattr(Path, "read_bytes", lambda self: real(self) + (b"#" if self.name == module else b""))
+    assert validate_result_cache.hash_validator_sources() != before
+
+
+def test_validator_version_is_the_code_loaded_not_what_is_on_disk_later(tmp_path) -> None:
+    # pack-ai-code-auditor-9d1a5609f4: the process loaded the validator at import; an edit before the first
+    # call must not label this process's runs with the edited code's hash.
+    import hashlib
+    import importlib.util
+    src_dir = Path(validate_result_cache.__file__).parent
+    names = ("validator.py", "netns.py", "validate_node.py", "validate_base_cache.py", "contracts.py", "tripwire.py",
+             "validate_result_cache.py", "validate_base.py", "validate_cache.py", "proc.py", "safe_paths.py",
+             "merge_trust.py")
+    for name in names:
+        (tmp_path / name).write_bytes((src_dir / name).read_bytes())
+    loaded = hashlib.sha256()
+    for name in names:
+        loaded.update(name.encode() + b"\0" + (tmp_path / name).read_bytes())
+    expected = loaded.hexdigest()[:16]
+
+    mod_name = "validate_result_cache_loaded_copy"
+    spec = importlib.util.spec_from_file_location(mod_name, tmp_path / "validate_result_cache.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
     try:
-        assert validate_result_cache.validator_version() != before
+        spec.loader.exec_module(mod)
+        (tmp_path / "validator.py").write_bytes(b"# edited after this process loaded it\n")
+        assert mod.validator_version() == expected
+        edited = hashlib.sha256()
+        for name in names:
+            edited.update(name.encode() + b"\0" + (tmp_path / name).read_bytes())
+        assert edited.hexdigest()[:16] != expected
     finally:
-        validate_result_cache.validator_version.cache_clear()
+        sys.modules.pop(mod_name, None)
 
 
 def test_an_env_rebuilt_with_other_versions_or_evicted_is_a_miss(tmp_path) -> None:
@@ -156,6 +184,7 @@ def test_an_env_rebuilt_with_other_versions_or_evicted_is_a_miss(tmp_path) -> No
     (_passed(tool="lint_only"), None),
     (_passed(tool="pytest+npm_checks"), None),
     (_passed(errors=["something"]), None),
+    (_passed(timed_out=True), None),
     (_passed(tests={"passed": 0, "failed": 0}), None),
     (_passed(tests={}), None),
     (_passed(tests={"passed": 4, "failed": 1}), None),
@@ -164,12 +193,21 @@ def test_an_env_rebuilt_with_other_versions_or_evicted_is_a_miss(tmp_path) -> No
     (_passed(base_failures={".": {"failed": [], "errored": [], "flaky": ["t::flaky"]}}), None),
     (_passed(), []),
     (_passed(), ["no-identity"]),
-], ids=["failed", "skipped", "lint-only-part", "lint-only", "npm-part", "errors", "no-tests", "no-count",
+], ids=["failed", "skipped", "lint-only-part", "lint-only", "npm-part", "errors", "timed-out", "no-tests", "no-count",
         "a-failure", "a-partial-count", "more-failures-than-the-base-confirmed", "a-flake-set-aside", "no-envs", "env-without-identity"])
 def test_a_run_that_is_not_a_clean_complete_pass_is_never_kept(tmp_path, result, envs) -> None:
     used = [_env()] if envs is None else [Path("/cache/nobody/bin/python")] if envs == ["no-identity"] else []
     assert not _kept(tmp_path).put(result, used)
     assert not list((tmp_path / "out").glob(f"{validate_result_cache.DIR_NAME}/*.json"))
+
+
+def test_an_entry_that_does_not_say_whether_its_run_timed_out_is_a_miss(tmp_path) -> None:
+    assert _kept(tmp_path).put(_passed(), [_env()])
+    [entry] = (tmp_path / "out" / validate_result_cache.DIR_NAME).glob("*.json")
+    data = json.loads(entry.read_text(encoding="utf-8"))
+    del data["result"]["timed_out"]
+    entry.write_text(json.dumps(data), encoding="utf-8")
+    assert _kept(tmp_path).get() is None
 
 
 def test_a_failure_confirmed_on_the_base_is_kept_with_the_pass(tmp_path) -> None:

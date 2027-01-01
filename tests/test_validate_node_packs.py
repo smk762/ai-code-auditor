@@ -146,7 +146,7 @@ def test_drain_after_kill_is_bounded(tmp_path: Path, monkeypatch) -> None:  # 9f
     monkeypatch.setattr(validate_node.subprocess, "Popen", lambda *a, **k: Proc())
     monkeypatch.setattr(validate_node.os, "killpg", lambda *a: None)
     r = validate_node._run(["npm", "test"], tmp_path, 1)
-    assert not r.passed and "timed out" in r.errors[0]
+    assert not r.passed and r.timed_out and "timed out" in r.errors[0]
 
 
 def test_error_ids_do_not_depend_on_hash_seed(tmp_path: Path) -> None:  # b8b8e513ac
@@ -224,9 +224,9 @@ def test_the_new_errors_header_survives_a_full_length_output(tmp_path: Path, mon
     full = "x" * validate_node._OUTPUT_LIMIT
     res = ValidationResult(passed=False, tool=validate_node.TOOL, duration_ms=1, errors=["lint"], raw_output=full)
     base = ValidationResult(passed=False, tool=validate_node.TOOL, duration_ms=1, errors=["lint"], raw_output="b")
-    monkeypatch.setattr(validate_node, "_run_on_base", lambda *a: (tmp_path, base))
+    monkeypatch.setattr(validate_node, "_run_on_base", lambda *a: (tmp_path, tmp_path, base))
     monkeypatch.setattr(validate_node, "error_ids",
-                        lambda _s, out, _r: Counter({"a.ts TS2322": 1} if out == full else {}))
+                        lambda _s, out, *_: Counter({"a.ts TS2322": 1} if out == full else {}))
     got = validate_node._against_base("lint", ["npm", "run", "lint"], tmp_path, tmp_path, lambda: tmp_path,
                                       tmp_path, 30, res, ".", [])
     assert got.raw_output.startswith("new lint errors from this patch: a.ts TS2322\n")

@@ -221,6 +221,29 @@ def test_a_merged_blocker_sends_the_pr_to_the_conflict_bot(out: Path, monkeypatc
     assert dev_moved.problem(out, URL, "h1") == dev_moved.FIXED_PROBLEM
 
 
+@pytest.mark.parametrize(("forge", "want", "off"), [
+    (_api({FIX: MERGED}, behind=0), "clear: #1590 merged", [URL]),  # red on its own account: its own CI's again
+    (_api({}, body="Red for no reason of mine."), "clear: its description names no PR it waits for", [URL]),
+    (_api({FIX: OPEN}, behind=0), "wait: #1590 hasn't merged into dev yet", []),
+    (_api({}, behind=0), "wait: #1590 hasn't merged into dev yet", []),  # the blocker can't be read
+])
+def test_a_red_pr_is_let_go_once_its_blocker_is_gone_and_not_before(out: Path, forge, want, off) -> None:
+    did: list[str] = []
+    got = waiting_pr.release(out, [{"url": URL, "head": "h1"}], now=NOW, api=forge, hand_over=_never, unlabel=did.append)
+    assert got == {URL: want} and did == off and dev_moved.load(out) == {}
+
+
+@pytest.mark.parametrize("broken", ["/check-runs", "/compare/dev...h1", "/pulls/1592"])
+def test_a_pr_whose_own_state_cant_be_read_stays_parked(out: Path, broken) -> None:
+    def api(path: str, jq: str) -> list[dict]:
+        if broken in path:
+            raise subprocess.CalledProcessError(1, "gh")
+        return _api({FIX: MERGED}, behind=0)(path, jq)
+
+    got = waiting_pr.release(out, [{"url": URL, "head": "h1"}], now=NOW, api=api, hand_over=_never, unlabel=_never)
+    assert got == {URL: "wait: CalledProcessError"}
+
+
 def test_a_closed_blocker_reaches_a_person_before_the_label_comes_off(out: Path) -> None:
     did: list[str] = []
     waiting_pr.release(out, [{"url": URL, "head": "h1"}], now=NOW, api=_api({FIX: CLOSED}),
@@ -231,7 +254,9 @@ def test_a_closed_blocker_reaches_a_person_before_the_label_comes_off(out: Path)
 def test_no_session_runs_on_a_waiting_pr_and_both_passes_ask_about_it(out: Path, monkeypatch) -> None:
     assert unblock.state_of(PARKED) == waiting_pr.STATE and waiting_pr.STATE not in unblock.STATES
     assert unblock.state_of({**PARKED, "labels": [{"name": n} for n in ("waiting-for-pr", "human-only")]}) == "needs_human"
-    monkeypatch.setattr(dev_blocked, "gh_api", _api({FIX: OPEN}))
+    # ci_pass reads the real clock, so the label's age is counted from it: a fixed date turns 7 days old and fails
+    labelled = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    monkeypatch.setattr(dev_blocked, "gh_api", _api({FIX: OPEN}, labelled=labelled))
     r = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_a: 10.0, view=lambda _u: PARKED,
                           fixer=_never, sync=lambda _r: "")[0]
     assert (r.action, r.error) == ("left", "waiting-for-pr: wait: #1590 hasn't merged into dev yet")
@@ -245,3 +270,9 @@ def test_an_agent_is_told_to_name_the_pr_before_it_labels() -> None:
                                                             "state": "red"}))
     assert text.index("Waiting for #<that PR>") < text.index("then add waiting-for-pr")
     assert "waiting-for-pr or blocked-by-dev, only release" in text
+
+
+def test_a_reference_the_line_cap_cuts_is_read_whole_not_as_another_pr() -> None:
+    """The read is capped at a fixed length: a ``#123`` that straddled the cap was read as ``#1``, another PR."""
+    body = "We are waiting for " + "a " * 249 + "#123 to land."
+    assert waiting_pr.waits_for(body, owner="o", repo="r") == [("o/r", 123)]

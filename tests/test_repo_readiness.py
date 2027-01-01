@@ -255,6 +255,11 @@ def test_type_check_and_coverage_need_code_to_guard_and_a_ci_step_that_runs() ->
     zero = {"a.py": "", "pyproject.toml": "[tool.coverage.report]\nfail_under = 0\n",
             ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: pytest --cov\n"}
     assert run("coverage_threshold", zero).status == FAIL
+    for other, status in (("coverage: { thresholds: { lines: 80 }, enabled: true }", PASS),
+                          ("coverage: { thresholds: { lines: 80 } }, typecheck: { enabled: true }", FAIL)):
+        vitest = {"a.ts": "", "vitest.config.ts": f"export default {{ test: {{ {other} }} }}\n",
+                  ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: npx vitest run\n"}
+        assert run("coverage_threshold", vitest).status == status, other
     # an unreadable config or workflow with no hit is unknown
     assert run("coverage_threshold", {"a.py": "", "pyproject.toml": None,
                                       ".github/workflows/ci.yml": PY_CI}).status == UNKNOWN
@@ -695,6 +700,45 @@ def test_each_terraform_root_needs_its_own_lock(files: dict, status: str) -> Non
     assert r.status == status, r.detail
 
 
+@pytest.mark.parametrize("lock, status", [
+    ({"uv.lock": '[[package]]\nname = "demo"\nsource = { editable = "." }\n'}, FAIL),   # the root's own packages
+    ({"uv.lock": '[[package]]\nname = "fn"\nsource = { editable = "deploy/fn" }\n'}, PASS),   # a workspace member
+    ({"pdm.lock": '[[package]]\nname = "fn"\npath = "./deploy/fn"\n'}, PASS),
+    ({"uv.lock": '[[package]]\nname = "x"\nsource = { editable = "deploy/fn2" }\n'}, FAIL),
+    ({"uv.lock": "", "deploy/fn/uv.lock": ""}, PASS),
+    ({"uv.lock": None}, UNKNOWN),   # can't be read, so it can't be said whether it names the project
+])
+def test_a_python_lock_above_a_project_covers_only_what_it_names(lock: dict, status: str) -> None:
+    files = {"pyproject.toml": "", "uv.lock": "", "deploy/fn/requirements.txt": "functions-framework>=3.8,<4\n", **lock}
+    r = rr.check_deps_pinned(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == status, r.detail
+    pinned = {**files, "deploy/fn/requirements.txt": "functions-framework==3.8.0\n"}
+    if status == FAIL:
+        assert "deploy/fn/ (python)" in r.detail
+        assert rr.check_deps_pinned(DictTree(pinned), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY)).status == PASS
+
+
+@pytest.mark.parametrize("lock", [
+    '[package.metadata]\nprovides-extras = ["docs"]\n',
+    '[[package]]\nname = "docs"\nsource = { registry = "https://pypi.org/simple" }\n',
+    '[[package]]\nname = "x"\ngroups = ["main", "docs"]\n',
+])
+def test_a_lock_that_uses_a_folders_name_for_something_else_does_not_cover_it(lock: str) -> None:
+    files = {"pyproject.toml": "", "uv.lock": lock, "docs/requirements.txt": "sphinx>=7\n"}
+    r = rr.check_deps_pinned(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == FAIL and "docs/ (python)" in r.detail
+
+
+@pytest.mark.parametrize("files", [
+    {"fn/requirements.txt": "a==1\n"},
+    {"fn/requirements.txt": "a>=1\n", "poetry.lock": '[package.source]\ntype = "directory"\nurl = "fn"\n'},
+])
+def test_an_unread_lock_above_does_not_hide_that_a_project_is_pinned(files: dict) -> None:
+    files = {"pyproject.toml": "", "uv.lock": None, **files}
+    r = rr.check_deps_pinned(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == PASS, r.detail
+
+
 # ── false failures fixed before they open packs (#545) ───────────────────────
 
 def test_ruff_run_by_ci_with_no_config_file_is_a_linter() -> None:
@@ -704,6 +748,13 @@ def test_ruff_run_by_ci_with_no_config_file_is_a_linter() -> None:
     assert got.status == PASS and "ruff" in got.detail
     only_installed = {"a.py": "", ".github/workflows/lint.yml": "jobs:\n  r:\n    steps:\n      - run: pip install ruff\n"}
     assert _run_one("linter", only_installed, TEST_ENV_READY).status == FAIL
+
+
+def test_typecheck_test_name_does_not_match_type_substrings() -> None:
+    ci = {".github/workflows/t.yml": "jobs:\n  t:\n    steps:\n      - run: python -m pytest tests/ -q\n"}
+    for name in ("test_typical.py", "test_typed.py", "test_types_serialize.py", "test_prototype.py"):
+        files = {**ci, "a.py": "", "pyproject.toml": "[tool.mypy]\n", f"tests/{name}": 'api = pytest.importorskip("mypy.api")\n'}
+        assert rr.check_ci_type_check(DictTree(files), ctx()).status == UNKNOWN
 
 
 def test_a_type_checker_the_test_suite_runs_counts_and_an_unfound_one_is_unknown() -> None:
@@ -806,6 +857,26 @@ def _read_script(script: str) -> str:
 ])
 def test_a_shell_branch_on_known_values_is_cut_to_the_one_that_runs(script: str, want: list[str]) -> None:
     assert [x.strip() for x in _read_script(script).split("\n")] == want
+
+
+def test_fi_inside_an_echo_string_does_not_end_the_if_early() -> None:
+    """A ``fi`` in an echo string is not a closer. An unanchored search for ``; fi`` used to drop the depth, so the
+    next bare ``fi`` (an inner block's) passed the closing-line check and the branch was cut short."""
+    live = (
+        'if [ "1" != 0 ]; then\n'
+        '  echo "hello fi"\n'
+        '  if x; then\n'
+        '    echo "x; fi"\n'
+        '  fi\n'
+        '  b\n'
+        'fi\n'
+        'c'
+    )
+    assert [x.strip() for x in _read_script(live).split("\n")] == [
+        'echo "hello fi"', "if x; then", 'echo "x; fi"', "fi", "b", "c",
+    ]
+    dead = 'if [ "0" != 0 ]; then\n  echo "note; fi"\n  kept-out\nelse\n  c\nfi\nd'
+    assert [x.strip() for x in _read_script(dead).split("\n")] == ["c", "d"]
 
 
 @pytest.mark.parametrize("script", [
@@ -1019,3 +1090,15 @@ def test_an_infinite_level_counts_as_unknown_instead_of_raising() -> None:
     unknown = next(g for g in cmp["by_level"] if g["level"] == "unknown")
     assert unknown["repos"] == ["a", "b"] and unknown["name"] == "unknown"
     assert next(g for g in cmp["by_level"] if g["level"] == "2")["repos"] == ["c"]
+
+
+@pytest.mark.parametrize(("cmd", "runs"), [
+    ("uv run --python 3.12 python suite-rules/check.py", True),
+    ("uv run --extra dev --frozen suite-rules/check.py", True),
+    ("poetry run -C sub python suite-rules/check.py", True),
+    ("uv run --with=pyyaml python suite-rules/check.py", True),
+    ("uv run --python 3.12 echo suite-rules/check.py", False),
+])
+def test_a_runners_option_values_are_not_the_command_it_runs(cmd: str, runs: bool) -> None:
+    files = {".github/workflows/ci.yml": f"on: [push]\njobs:\n  j:\n    steps:\n      - run: {cmd}\n"}
+    assert rr.check_suite_rules_ci(DictTree(files), ctx()).status == (rr.PASS if runs else rr.FAIL)

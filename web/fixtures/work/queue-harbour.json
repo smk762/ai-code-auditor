@@ -38,7 +38,8 @@
    "class_parent": "pack-guard-resource-leak",
    "class_exception": false,
    "repo": "harbour",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-harbour-0003",
@@ -57,7 +58,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "harbour",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-harbour-0001",
@@ -76,7 +78,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "harbour",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-harbour-0002",
@@ -95,7 +98,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "harbour",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-harbour-0009",
@@ -114,7 +118,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "harbour",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-harbour-0004",
@@ -133,7 +138,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "harbour",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-harbour-0006",
@@ -152,7 +158,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "harbour",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   },
   {
    "id": "pack-harbour-0008",
@@ -171,7 +178,8 @@
    "class_parent": "",
    "class_exception": false,
    "repo": "harbour",
-   "detected_at": "2026-01-09T03:00:00+00:00"
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "blocked": null
   }
  ],
  "total": 8,
@@ -198,6 +206,7 @@
   "unbounded_retry"
  ],
  "open": 6,
+ "blocked": 0,
  "next_up": [
   "pack-harbour-0000",
   "pack-harbour-0003",

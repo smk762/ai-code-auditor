@@ -1,7 +1,7 @@
 "use client";
 import "./packs.css";
 import { type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AppLink } from "@/components/AppLink";
+import { AppLink, ExtLink } from "@/components/AppLink";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { Markdown } from "@/components/Markdown";
 import { Badge, Card, Grid, InfoTip, Severity, StaleNote, Waiting } from "@/components/ui";
@@ -14,9 +14,15 @@ import { useUrlState } from "@/lib/location";
 import { css, neutral } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { GROUP_TOKEN, groupOf } from "../work/show";
-import { ACTIVE, PackPrs, PackStatus, type Status, STATUS_TERM, STATUSES, WikiLinks } from "./parts";
+import { ACTIVE, BlockedNote, PackPrs, PackStatus, type Status, STATUS_TERM, STATUSES, WikiLinks } from "./parts";
 
 type Detail = Json<"/audit/packs/{pack_id}/detail.json">;
+
+export function hashTarget(rawHash: string): string {
+  try { return decodeURIComponent(rawHash); } catch { return rawHash; }
+}
+
+export function statusFormKey(packId: string): string { return packId; }
 
 const PackLink = ({ id, children }: { id: string; children?: React.ReactNode }) => <a href={packUrl(id)}>{children ?? id}</a>;
 
@@ -39,7 +45,7 @@ function StatusForm({ pack, onSaved }: { pack: Detail; onSaved: (status: string)
     setSaid(null);
     try {
       const out = await send("post", "/audit/packs/{pack_id}/status", { path: { pack_id: pack.id } },
-        { status, force: false, note: status === "resolved" ? "" : why, override_reason: status === "resolved" ? why : "" });
+        { status, force: false, take_reserved: false, note: status === "resolved" ? "" : why, override_reason: status === "resolved" ? why : "" });
       setNote("");
       setChoice(null);
       setSaid({ ok: true, text: `Saved: ${words(out.status)}` });
@@ -213,8 +219,7 @@ export function PackDetail({ id, compact = false, onSaved, gone }: {
     // a link to a heading of the brief: the brief wasn't there when the browser looked for it
     if (location.hash) {
       const rawHash = location.hash.slice(1);
-      let target = rawHash;
-      try { target = decodeURIComponent(rawHash); } catch { /* keep the raw hash */ }
+      const target = hashTarget(rawHash);
       document.getElementById(target)?.scrollIntoView();
     }
   }, [compact, title]);
@@ -225,11 +230,12 @@ export function PackDetail({ id, compact = false, onSaved, gone }: {
 
   const work = (
     <Card title={<>Status: <PackStatus value={pack.status} /></>} term={STATUS_TERM[pack.status as Status]}>
-      {pack.status === "open" && pack.layer !== "world_model" && (
+      {pack.blocked && <BlockedNote blocked={pack.blocked} />}
+      {pack.status === "open" && !pack.blocked && pack.layer !== "world_model" && (
         <p><button type="button" className="primary" disabled={handoff.busy} onClick={() => void handOff([pack.id])}>Copy agent instruction</button></p>
       )}
       <HandoffBox state={handoff} close={close} />
-      <StatusForm key={pack.id} pack={pack} onSaved={(s) => { void reload(); onSaved?.(pack.id, s); }} />
+      <StatusForm key={statusFormKey(pack.id)} pack={pack} onSaved={(s) => { void reload(); onSaved?.(pack.id, s); }} />
       <details open={!compact}><summary>History ({int(pack.history.length)})</summary><History rows={pack.history} /></details>
     </Card>
   );
@@ -260,7 +266,8 @@ export function PackDetail({ id, compact = false, onSaved, gone }: {
     <Card title="Agent feedback" hint="What agents reported when they couldn't fix this pack. It never changes the status.">
       <ul className="plain">{[...pack.feedback].reverse().map((f, i) => (
         <li key={`${f.at}:${i}`}><b>{words(f.category || "other")}</b> {f.agent && <span className="mono">{f.agent}</span>} <span className="muted" title={f.at}>{ago(f.at)}</span>
-          {f.copied_from && <> · copies <span className="mono">{f.copied_from}</span></>}<div>{f.message}</div></li>
+          {f.copied_from && <> · copies <span className="mono">{f.copied_from}</span></>}
+          {f.blocked_on && <> · unblocked by <ExtLink href={f.blocked_on}>{f.blocked_on}</ExtLink></>}<div>{f.message}</div></li>
       ))}</ul>
     </Card>
   );

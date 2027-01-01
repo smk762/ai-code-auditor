@@ -207,24 +207,27 @@ def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, 
         if not runs:
             out[lane] = Estimate(lane, None, basis="no history: no finished run in the journal window")
             continue
+        # A budgeted provider's key is always there (None/0: it runs no session, so $0); an account the budgets
+        # don't name (a hosted platform: vertex, bedrock) has no night budget to bound it, so it stays whole.
+        nights = limits.pack_loop_night_usd() if lane == "pack_loop" else {}
         per: list[tuple[float, dict[str, float], float]] = []
+        over: set[float] = set()  # the runs a night budget cuts, by start
         for a, b in runs:
             acc: dict[str, float] = {}
             for ts, ln, model, usd, prof in rows:
                 if ln == lane and a <= ts < b and prof == profile:
                     acc[account_of(model)] = acc.get(account_of(model), 0.0) + usd
-            per.append((sum(acc.values()), acc, a))
+            # cut before the most is picked: a run over today's budgets may cost less under them than another
+            capped = {k: min(v, nights[k] or 0.0) if k in nights else v for k, v in acc.items()}
+            if capped != acc:
+                over.add(a)
+            per.append((sum(capped.values()), capped, a))
         top, acc, at = max(per, key=lambda x: (x[0], x[2]))
         day = datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%d")
         basis = (f"the most of its last {len(runs)} run(s): ${top:.2f} on {day}" if len(runs) > 1
                  else f"its only run in the journal window: ${top:.2f} on {day}")
         if lane == "pack_loop":
-            # A budgeted provider's key is always there (None/0: it runs no session, so $0); an account the budgets
-            # don't name (a hosted platform: vertex, bedrock) has no night budget to bound it, so it stays whole.
-            nights = limits.pack_loop_night_usd()
-            capped = {k: min(v, nights[k] or 0.0) if k in nights else v for k, v in acc.items()}
-            if capped != acc:
-                acc, top = capped, sum(capped.values())
+            if at in over:
                 basis += ", capped at each provider's spend.pack_loop_night_usd"
             # whole, on top of the runs before it: its first nights are in no history yet
             if (job.unit == "ai-audit-pack-loop" and nights["anthropic"] is not None
@@ -239,7 +242,7 @@ def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, 
 
 @dataclass(slots=True)
 class Cap:
-    key: str  # the config/limits.yaml key (or "credit:<provider>")
+    key: str  # the limits key, auditor/limits.py (or "credit:<provider>")
     label: str
     cap: float | None
     spent: float
@@ -598,7 +601,7 @@ def _morning_checks(b: Basis) -> list[dict[str, str]]:
                   f"due by {MORNING_HOUR:02d}:00 on {day}, with the {b.margin * 100:g}% margin ({', '.join(parts)})"
                   + (f"; no history to size the {', the '.join(m['no_history'])}" if m["no_history"] else ""))
         step = topup if cap.startswith("credit:") else (
-            f"Raise {c.key} in config/limits.yaml to at least "
+            f"Raise {c.key} in {limits.spend_file()} to at least "
             f"{_usd(math.ceil((c.cap or 0) + m['need'] - m['left']))}, and the Console workspace limit it mirrors")
         out.append(_check(f"forecast:morning:{c.key}", "warn", detail, step, alert_key=day))
     # Within a day (and an hour, for a clock change), not before morning: once the night's runs are done nothing is due
@@ -644,7 +647,7 @@ def checks(output_dir: str | Path, **kw: Any) -> list[dict[str, str]]:
                 detail = (f"{r['job']}: {s['stage']} ({lane} lane) is due {r['when']}, but {h['key']} is spent "
                           f"({_usd(h['spent'])} of {_usd(h['cap_usd'] or 0)} this budget month, "
                           f"{_usd(h['left'])} left), so it will be refused at once; no history to size it")
-                step = (f"Raise {h['key']} in config/limits.yaml (applies on the next read); if not, "
+                step = (f"Raise {h['key']} in {limits.spend_file()} (applies on the next read); if not, "
                         f"{ON_SHORT.get(lane, 'the stage is refused at the cap')}")
             else:
                 stages = [s for s in r["stages"] if s["expected_usd"] is not None
@@ -662,12 +665,12 @@ def checks(output_dir: str | Path, **kw: Any) -> list[dict[str, str]]:
                     step = (f"Top up the account, then record the balance: ai-audit credit set "
                             f"{h['key'].split(':', 1)[1]} <usd>")
                 elif lane:
-                    step = (f"Raise {h['key']} in config/limits.yaml to at least "
+                    step = (f"Raise {h['key']} in {limits.spend_file()} to at least "
                             f"{_usd(math.ceil((h['cap_usd'] or 0) + gap))} (applies on the next read, no restart); "
                             f"if not, {ON_SHORT.get(lane, 'the stage is refused at the cap')}")
                 else:
                     burning = _top_lanes(f)
-                    step = (f"Raise {h['key']} in config/limits.yaml to at least "
+                    step = (f"Raise {h['key']} in {limits.spend_file()} to at least "
                             f"{_usd(math.ceil((h['cap_usd'] or 0) + gap))}"
                             + (" (and the Console workspace limit it mirrors)" if h["key"] == "spend.total_usd" else "")
                             + (f", or cut the lane that is burning (this month: {burning})" if burning else ""))

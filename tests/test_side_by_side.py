@@ -8,7 +8,8 @@ import json
 import subprocess
 import threading
 from collections import Counter
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -94,7 +95,7 @@ def test_one_run_works_each_pack_on_its_named_model_three_at_once_under_one_lock
             passes.append((free, len(seats.caps)))
         return []
 
-    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b: "https://github.com/o/r/pull/1")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b, **_k: "https://github.com/o/r/pull/1")
     rep = _assigned(night, assign, seats, ci=ci)
     assert seats.peak == 3 and dict(night.ran) == assign and len(night.ran) == 5
     assert passes == [(False, 0), (False, 5)]  # before the first and after the last, in the lock another run can't get
@@ -381,15 +382,28 @@ def test_three_sessions_fetch_commit_push_and_clean_up_in_one_checkout_at_once(t
         return next((s for s in ("fetch", "worktree add", "worktree remove", "push", "update-ref")
                      if " ".join(args).startswith(s)), "")
 
+    @contextmanager
+    def owned(key: Any, *, real: Any = pack_loop.repo_git_lock) -> Iterator[None]:
+        """The real lock, noting which thread holds it: a flock tried from outside says only that some thread does."""
+        with real(key):
+            turn.holds = True
+            try:
+                yield
+            finally:
+                turn.holds = False
+
     def watched(real: Any) -> Any:
         def git(cwd: Any, *args: str, **kw: Any) -> str:
             if step := shared(args):
                 [path] = (tmp_path / "locks").iterdir()
                 with path.open("a") as fh, seen:
                     steps[step] += 1
-                    with suppress(BlockingIOError):
-                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    # this thread is inside the lock until git returns, and the lock keeps everyone else out
+                    if not getattr(turn, "holds", False):
                         unlocked.append(step)
+                    else:
+                        with pytest.raises(BlockingIOError):
+                            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return real(cwd, *args, **kw)
         return git
 
@@ -412,7 +426,8 @@ def test_three_sessions_fetch_commit_push_and_clean_up_in_one_checkout_at_once(t
     monkeypatch.setattr(requests, "post", post)
     monkeypatch.setattr(fix_loop, "AgentApi", lambda *_a: Server(RESOLVED))
     monkeypatch.setattr(fix_loop, "run_pack", partial(fix_loop.run_pack, pr=open_pr))
-    monkeypatch.setattr(pack_loop, "pr_for", lambda _wt, branch: prs.get(branch, ""))
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _wt, branch, **_k: prs.get(branch, ""))
+    monkeypatch.setattr(pack_loop, "repo_git_lock", owned)
     monkeypatch.setattr(pack_loop, "_git", watched(pack_loop._git))
     monkeypatch.setattr(fix_loop, "_git", watched(fix_loop._git))
 
@@ -442,7 +457,7 @@ def test_three_sessions_fetch_commit_push_and_clean_up_in_one_checkout_at_once(t
 def command(monkeypatch, set_limits, tmp_path):
     set_limits({"pack_loop.night_sessions": 3, "pack_loop.night_sessions_per_provider": 2,
                 "spend.pack_loop_night_usd.anthropic": 10, "spend.pack_loop_night_usd.openrouter": 3})
-    monkeypatch.setattr("conductor.publish.public_base_url", lambda: "http://audit.invalid")
+    monkeypatch.setattr("conductor.publish.public_base_url", lambda: "https://audit.invalid")
     monkeypatch.setattr(agent_tokens, "job_token", lambda: "t")
     monkeypatch.setattr(pack_loop, "preflight", lambda _b: "1")
     monkeypatch.setattr("auditor.night_start.mark_worked", lambda _o: None)

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from auditor import lifecycle_cost as lc
+from auditor import rankings
 
 
 def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -160,7 +161,7 @@ def test_join_ignores_ci_run_without_matching_lifecycle_record() -> None:
     assert [record.pack_id for record in records] == ["pack-existing"]
 
 
-def test_pick_ci_target_returns_none_for_empty_candidates() -> None:
+def test_join_of_no_loop_rows_ignores_a_fix_loop_ci_run() -> None:
     records = lc.join_lifecycle_records(
         [],
         [_ci_row(
@@ -839,3 +840,62 @@ def test_preflight_rows_with_cost_or_turns_are_not_skipped(tmp_path: Path) -> No
     assert rep["records"]["total_usd"] == pytest.approx(0.12)
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+def test_a_session_its_provider_turned_away_is_no_failure_of_the_model(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fallback: bool) -> None:
+    """A 402 or a 429 on the first turn: one turn, no token, no cost. The model never saw the pack."""
+    http = "session ended on error: HTTPError: "
+    paid = http + "402 Client Error: Payment Required for url: https://x/v1"
+    busy = http + "429 Client Error: Too Many Requests for url: https://x/v1"
+    away = {"is_error": True, "tokens": {}, "status_after": "open"}
+    rows = [
+        {**_loop_row("pack-ok", turns=8), "tokens": {"in": 10, "out": 5}},
+        {**_loop_row("pack-old", cost_usd=0.0, turns=1), **away, "error": paid},  # before the loop kept the answer
+        {**_loop_row("pack-credit", cost_usd=0.0, turns=1), **away, "error": paid, "refused": True, "outage": "no_credit"},
+        {**_loop_row("pack-busy", cost_usd=0.0, turns=1), **away, "error": busy, "refused": True, "outage": "rate_limited"},
+        # these worked: a failure, one of them refused only after it had begun, and one that spent nothing by its own fault
+        {**_loop_row("pack-late", cost_usd=0.03, turns=4), **away, "error": busy, "refused": True,
+         "outage": "rate_limited", "tokens": {"in": 9, "out": 2}},
+        {**_loop_row("pack-silent", cost_usd=0.0, turns=1), **away, "error": "session ended on silent: no tool call"},
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    assert {r.pack_id for r in lc.join_lifecycle_records(rows, [])} == {"pack-ok", "pack-late", "pack-silent"}
+    if fallback:  # the reader rankings uses when this join fails must agree
+        def broken(*a: Any, **k: Any) -> Any:
+            raise ValueError("no join")
+        monkeypatch.setattr(lc, "join_lifecycle_records", broken)
+    (group,) = rankings.compute_rankings(tmp_path)["groups"]
+    (model,) = group["ranked_models"]
+    assert (model["n_total"], model["n_resolved"]) == (3, 1)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_a_session_never_answered_is_spend_but_no_attempt(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fallback: bool) -> None:
+    """Its tries are charged at their worst case, though the provider said nothing: a pack session and a CI fix."""
+    lost = {"is_error": True, "tokens": {}, "unanswered": True}
+    pr = "https://github.com/smk762/demo/pull/1"
+    loop = [
+        {**_loop_row("pack-a", cost_usd=0.5, turns=1, status_after="open"), **lost},  # then the same model worked it
+        _loop_row("pack-a", cost_usd=0.02, started_at="2026-12-25T02:00:00+00:00", pr_url=pr),
+        {**_loop_row("pack-b", cost_usd=0.7, turns=1, status_after="open"), **lost},
+    ]
+    ci = [{**_ci_row(url=pr, pack_id="pack-a", cost_usd=0.3, turns=1, started_at="2026-12-25T03:00:00+00:00"), **lost}]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", loop)
+    _write_jsonl(tmp_path / "pack_loop" / "ci-2026-12-25.jsonl", ci)
+
+    report = lc.build_lifecycle_report(tmp_path)
+    (cell,) = report["cells"]
+    for got in (report["records"], cell, report["by_task_severity"]["bug_security:MEDIUM"]):
+        assert (got["initial_usd"], got["followup_usd"], got["total_usd"]) == pytest.approx((1.22, 0.3, 1.52))
+    assert (cell["n_total"], cell["n_resolved"], cell["n_nothing"], cell["n_followup_prs"]) == (1, 1, 0, 0)
+    assert cell["usd_per_resolved"] == cell["mean_lifecycle_usd"] == pytest.approx(0.02)
+    assert report["records"]["total"] == sum(report["records"]["by_pool"].values()) == 1
+
+    if fallback:
+        def broken(*a: Any, **k: Any) -> Any:
+            raise ValueError("no join")
+        monkeypatch.setattr(lc, "join_lifecycle_records", broken)
+    (group,) = rankings.compute_rankings(tmp_path)["groups"]
+    (model,) = group["ranked_models"]
+    assert (model["n_total"], model["n_resolved"], model["usd_per_resolved"]) == (1, 1, pytest.approx(0.02))

@@ -18,9 +18,11 @@
 # Leave a finding unclassified rather than guess.
 
 # Families: classes whose boundaries the gold labellers themselves call a coin toss. The precision gate
-# (classes.precision) counts exact precision on the current set; family precision is informational
-# until a blind set has been labelled under the rule (decision date 2026-12-10, data source: evaluation set).
-# A family member is a class id or an extra model label (finding_class_llm.EXTRA_LABELS).
+# (classes.precision) counts an answer in the same family as right; packs keep the exact class, and the
+# eval still reports exact precision beside it. A family member is a class id or an extra model label
+# (finding_class_llm.EXTRA_LABELS). Decided 2026-12-10 (#651) from the held-out set of the time (exact 54%,
+# family 77%), which therefore couldn't confirm it. The next blind set (test3), labelled after that, did:
+# 97.1% by family, 88.2% exact, over 68 classed findings, against the 95% bar (#724, settled 2026-12-13).
 families:
   correctness: [logic_error, missing_validation, unhandled_error, data_integrity, stale_state, race_condition]
 
@@ -126,7 +128,7 @@ classes:
       - '\btrusted without\b'
       - '\b(unverified|untrusted)\b.*\bheader\b'
       - '\b(endpoints?|routes?|admin\w*)\b.*\b(is|are) open when\b'
-      - '\bcan be revealed\b'
+# Removed '\bcan be revealed\b' from fail_open to prevent misrouting info-disclosure findings (#001b052bc1)
       - '\bgate only rejects\b'
       - '\bbinds? to all interfaces\b'
       - '\b(listens|published) on (all interfaces|LAN)\b'
@@ -140,7 +142,8 @@ classes:
     cwe: 209
     guard: semgrep
     title:
-      - '\b(raw|internal|upstream)\b.*\b(exception|error)\b.*\b(text|body|detail)\b'
+      - '\b(raw|internal|upstream|debug)\b.*\b(exception|error|token|secret|key|credential)\b.*\b(text|body|detail|dump|revealed)\b'
+      - '\bcan be revealed\b'
       - '\b(exception|error) (text|body|detail)\b.*\b(returned|reflected|echoe?s?d?|client|caller)\b'
       - '\bechoes raw exception\b'
       - '\bleaks? (absolute )?(file ?system )?paths?\b'

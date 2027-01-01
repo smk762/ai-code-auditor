@@ -1,9 +1,9 @@
 """Tests for the Spin structural workflow: cycle-cut proposal generator and private_import pack emitter (#2327)."""
 from __future__ import annotations
 
+import cProfile
 import json
 import os
-import time
 from pathlib import Path
 from typing import Any
 
@@ -606,23 +606,41 @@ def test_run_spin_workflow_end_to_end_cycles_and_private_imports(env: Path) -> N
     assert (agent_pack.load_pack(env, pid) or {})["status"] == "obsolete"
 
 
-def test_solve_dense_k20_scc_bounded_time_and_valid_cut() -> None:
+def test_solve_dense_k20_scc_bounded_work_and_valid_cut() -> None:
+    """The bound is on function calls, not seconds: a busy CI runner took 0.8 s over a 0.5 s limit and turned dev red.
+    The edge-by-edge search walks the graph at least once per edge."""
     nodes = [f"dense/m{i:02d}.py" for i in range(20)]
     edges = [
         {"from": a, "to": b, "names": [f"sym_{i}"], "lazy": False, "implicit": False, "sites": [f"{a}:1"]}
         for i, (a, b) in enumerate((u, v) for u in nodes for v in nodes if u != v)
     ]
-    t0 = time.monotonic()
-    proposal = spin_workflow.solve_cycle_cut(edges, members=nodes)
-    elapsed = time.monotonic() - t0
+    def solve(given: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, int]:
+        profile = cProfile.Profile()
+        got = profile.runcall(spin_workflow.solve_cycle_cut, given, members=nodes)
+        return got, sum(entry.callcount for entry in profile.getstats())
+
+    proposal, calls = solve(edges)
+    _, searched = solve(edges[1:])  # one edge short of complete: the search the closed form avoids
     assert proposal is not None
-    assert elapsed < 0.5, f"K20 solve took {elapsed:.3f}s (expected < 0.5s)"
+    assert calls * 10 < searched, f"K20 solve made {calls} calls, the edge-by-edge search {searched}"
     assert proposal["cut_size"] == 190  # minimum feedback arc set of K_20 is C(20, 2) = 190
     checked = structure_proposals.check(proposal, edges, structure_packs.NOTE_MIN)
     have = _edge_pairs(edges)
     rem = _edge_pairs(checked["remove"])
     add = _edge_pairs(checked["add"])
     assert structure.breaks_every_circle((have - rem) | add) is True
+
+
+def test_a_rationale_too_long_for_the_limit_ends_with_an_ellipsis() -> None:
+    # 190 cut edges make a rationale far past NOTE_MAX; cut short, it must say so, as the note does.
+    nodes = [f"dense/m{i:02d}.py" for i in range(20)]
+    edges = [
+        {"from": a, "to": b, "names": [f"sym_{i}"], "lazy": False, "implicit": False, "sites": [f"{a}:1"]}
+        for i, (a, b) in enumerate((u, v) for u in nodes for v in nodes if u != v)
+    ]
+    proposal = spin_workflow.solve_cycle_cut(edges, members=nodes)
+    assert proposal is not None and proposal["cut_size"] == 190
+    assert len(proposal["why"]) == structure_proposals.NOTE_MAX and proposal["why"].endswith("...")
 
 
 def test_sync_private_import_dry_run_acquires_no_lock_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

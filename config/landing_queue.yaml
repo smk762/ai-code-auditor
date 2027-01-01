@@ -1,0 +1,21 @@
+# The landing queue (auditor/landing_queue.py, #2660): a person approves a PR with the `approved-to-land` label, and the
+# server lands approved PRs in batches, each batch tested together on current dev first. A merge-policy path: a change
+# here waits for a person.
+enabled: true
+repos: [ai-code-auditor]
+# Whose label counts: GitHub logins, people only. A bot's never does.
+approvers: [smk762]
+# The merge route hands a PR it would merge to the queue, for the repos above. It would merge one only where the agent's
+# rank is merge or a person's grant covers it (config/autonomy.yaml): with the ceiling at pr and no grant this does nothing.
+by_rank: true
+max_batch: 10
+# A batch whose CI hasn't finished after this long is thrown away and built again.
+ci_timeout_minutes: 60
+# The workflows that must each pass on a batch. They are the ones that run on a push to landing/** (a test checks it).
+workflows: [Lint, Migrations, Pinned refs, Suite rules, Tests, Trust evals, Web app]
+# Stage 2 (#2660): PR-free direct submissions for LOW pack fixes (<= direct_max_added_lines, exact-diff validate_patch
+# evidence, non-sensitive, earned merge rank). Stays off until Stage 1 clears its 7-day / 200-PR / <30-min wait bar.
+direct_enabled: false
+direct_max_added_lines: 100
+direct_trial_salt: stage2-2660
+direct_trial_share: 0.5

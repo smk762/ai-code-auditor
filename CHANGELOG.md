@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`validation-in-progress`:** while `validate_patch` runs on a PR that lacks evidence, the PR carries this blue label and is a
+  draft. When the run ends its evidence labels are worked out again, it is made ready if it was ready before, and the label
+  comes off. Its other labels stay. Off with `AI_AUDIT_VALIDATION_LABEL=0`.
+- **A write can say which agent makes it (`X-Audit-Agent`):** the API refuses it when the token is another agent's, instead
+  of crediting that agent. The hand-offs send it, and tell agents to load their token in the same command as every write.
+- **PRs merged on an agent's rank go through the landing queue (#2660):** where the queue takes a repo's PRs (`by_rank` in
+  `config/landing_queue.yaml`, on for this repo), `POST /audit/autonomy/merge` no longer merges a PR that meets every
+  condition: it answers 202 with `outcome: queued`, and the queue tests the PR with the others on current `dev`, asks the
+  same conditions again just before each merge, and merges it. The merge log still credits the agent. Decide's `route` block
+  says `lands: queue` or `merge`. Nothing changes while the ceiling is `pr` and no grant is live.
+- **A landing queue, on trial (#2660):** a person approves a PR with the `approved-to-land` label instead of merging it.
+  The server tests up to 10 approved PRs together on current `dev`, merges them when CI passes, and halves a failed batch
+  to find the bad one. A push after the label, or a validation that fails, can't be finished or is refused, takes the approval away. An
+  approval of a PR that already carries a blocking label (`needs-human`, `waiting-for-pr`, `needs-evidence` and the like) is
+  turned down: the label comes off, with a comment and a log line. PRs that change a code-owned file are still merged by hand. `config/landing_queue.yaml`, `ai-audit landing-queue`, `GET /audit/landing.json`.
+- **A pre-push hook** (`python scripts/pre_push.py --install`, once per clone): the lint workflow's ruff checks and the
+  quick static tests run before a push, in about ten seconds. CI still runs everything.
 - **A harm label can name one commit of the PR** (`/ui/harm-labels`, `harm-label add --fix`). Recorded only: ranks
   still count harm per PR.
 - **A fourth harm label, `deferred`:** what the follow-up fixes was known before the merge and left on purpose.
@@ -16,16 +33,173 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Trust ranks read every merged agent PR again:** the list came from a GitHub search per repo and month, and a search
+  returns at most 1000 results without saying so. This repo passed that in December, so about 600 merged PRs fell off
+  their agents' records. A range over the cap is now split by date, and a listing that can't be whole,
+  or is shorter than GitHub's own count, keeps the saved one.
+- **`validate_patch` no longer runs a Bombadil package's browser test (#3084):** it drives the real app in Chrome, which
+  the validator doesn't have, so every patch to such a folder failed. Its `.js` files get a syntax check and the patch's
+  other tests decide; a `.ts` or JSON file there with no other check still can't pass. An npm check that fails on `dev` too
+  is now discounted when its output names a file outside the npm project.
+- **The evidence sweeper no longer passes old PRs over:** it took 5 PRs a night, newest first, so a PR could wait on
+  stale evidence for good. It now takes the PRs no person holds first, then the longest-waiting, up to 15 a night
+  (`nightly.awaiting_evidence_prs`), and starts none after 90 minutes (`nightly.awaiting_evidence_minutes`) or
+  6.5 hours into the night's run, which is stopped at 8. Its result says how many it did not reach.
+- **Landing queue:** a CODEOWNERS line with no owner no longer clears the owner of a file it does not match.
+- **PR intel:** a PR with more than 50 checks was read only up to the 50th, so a failing one past it was missed. It now
+  reads 100, and past that goes by the state GitHub gives the whole commit.
+- **A failed `ai-audit repair` run now exits non-zero:** an error event, a stream that ends without a final result, or an
+  `--apply`, `--commit` or `--push` that did not happen used to be printed and exit 0.
+- **Night briefing:** when the rest of the briefing leaves no room for a pending decision, it now says decisions are
+  waiting instead of leaving them out.
+- **Verification targets:** a C++ function with a trailing return type (`auto f() -> State`) is read by that type,
+  so one that returns the next state is found.
+- **A validation now treats the agents' work tokens as this host's secrets:** the check that a patch's code printed no
+  credential of the API's own went by words in a variable's name, and `AUDIT_WORK_<MODEL>` has none of them.
+- **`validate_patch`:** a confined run may open only the standard devices (null, zero, full, random, urandom, terminals,
+  shared memory), no longer everything under `/dev`. A test that needs the GPU now finds none, as on a CI runner.
+- **The PR review pilot** cleans its clone before each review, so one session's files are not in the next one's tree.
+- **A skip reason no longer stops `validate_patch`'s one-process rerun:** where pytest's workers collect different
+  tests, a skip whose reason names an import error is not read as a missing module, so the suite runs again.
+- **Stranded work:** a `git` command pointed at another checkout after other global options (`git --no-pager -C …`),
+  or through `GIT_DIR` / `GIT_WORK_TREE`, is no longer read as touching the shared checkout's files.
+- **Red `dev` rerun:** a failed `dev` run is no longer rerun while a scheduled or hand-started run of the same
+  workflow on `dev` is unfinished. A rerun could cancel it.
+- **Publishing the docs bundle** refuses a bundle that holds a `.git` entry, before the checkout is touched.
+- **`verification-targets` reads the return type past a brace in type parameters:** a Go or TypeScript function with a
+  `{ ... }` in its type parameters is no longer read as having no return type.
+- **A PR parked on a broken `dev`** goes to a person after 48 hours also when `dev` has passed its red checks and another check of its own never finishes.
+- **Chancellor digest:** an open pack whose file path is blank or only `./` is no longer listed as covering a
+  proposed ADR's cited files.
+- **`validate_patch` no longer fails a docs, config or workflow patch for the repo's old test failures:** a patch with no
+  Python or JS file ran the repo's whole suite (pytest, `go test`, `cargo test`) and was charged with every failure. A
+  failing run is now compared with the same run on the base commit, and only what the patch broke counts.
+- **Security scanners:** a scanner that stops with an error but still leaves a report (semgrep on a broken rule) now
+  makes the night's scan incomplete and is named in it. It used to read as clean. What it did find is kept.
+- **Merge bot token:** the merge bot no longer sends an agent's token over plain http to another host. Use an https
+  audit API URL, or list the host in `ARGUS_PLAIN_HTTP_KEY_HOSTS`.
+- **Pack loop token:** `ai-audit pack-loop` and `ai-audit compare run` no longer send the audit API's token over plain http
+  to another host.
+- **Remote embedder key:** the API key is no longer sent over plain http to another host. Use an https endpoint, or list
+  the host in `ARGUS_PLAIN_HTTP_KEY_HOSTS`.
+- **Re-validation's GitHub token:** it is no longer sent over plain http to another host.
+- **Stranded work:** a command that moved elsewhere with `pushd`, `git --git-dir`/`--work-tree` or `git -c … -C` no
+  longer counts as one run in the main checkout.
+- **The fix loop can edit large files:** `replace_in_file` refused any file over 200,000 bytes, so outside models gave up on
+  real findings in `cli.py` and `auditor/audit_api.py`. The limit now applies to the text one call writes, not to the file
+  an edit lands in.
+- **A merge grant that ends while the landing queue is at work stops counting then (#2660):** the queue compared it with the
+  time its run began, so it counted for the minutes that were left of the run.
+- **A blank `CLAUDE_CODE_PROMPT_CACHE_TTL` counts as unset:** a session in the agent box lost the one-hour prompt cache.
+  A value other than `5m` or `1h` now refuses the boxed session.
+- **`docker compose up`:** both services create and migrate the audit database as they start. Now one does it while the
+  other waits. Before, one could exit with an error, and on SQLite the version table could be left with two rows, which
+  stops every later `alembic upgrade head`. On a file that has them, delete the older row (`ai_audit_alembic_version`).
+- **Pack loop:** packs another session claimed or closed while the loop ran no longer end a provider's night. The
+  hand-off's refusal counted as a session without a decision, and a few in a row stopped a provider that was working.
+  Such a pack no longer uses up a place under the run's caps either.
+- **validate_patch:** a failing test's message was read as a run timeout when it said "timed out". A run is now timed
+  out only when it was killed at its limit. The timeout circuit and the fix loop still go by the text.
+- **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
+  branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
+  that has merged, or closes a PR an interactive agent opened.
+- **The nightly trust refresh recovers when a repo leaves the mirror config:** a removed or renamed mirror refused every
+  refresh, so ranks, gates and tags stayed on an old report. A mirror that git can't read now refuses it, where it used
+  to count as one with no commits.
+- **The `classes.precision` gate counts a same-family answer as right again** (#651, #724; the bar stays 95%). #2008 had
+  switched it to exact matches on 2026-12-25. A harness change is judged on it only where its baseline and the later
+  reading count the same way.
+- **A parked PR whose blocker is gone no longer waits forever when its own checks are red:** `blocked-by-dev` and
+  `waiting-for-pr` come off and the PR gets its CI fix session. `blocked-by-dev` also comes off when a person is asked.
+- **Fix loop:** a request to an outside model that gets no answer (a read timeout, a connection lost after it was made)
+  is charged its worst case, in the session and the ledger, and is sent again only if both caps still have room. Until
+  now it was sent up to twice more with nothing charged. A connection that was never made is still retried free.
+  A session no turn of which was answered counts as money spent, but not as an attempt on its pack.
+- **Pack loop:** a review session that can't fix a finding now gets a fixed sentence on its PR, which says where the
+  session's record is on the audit host, as the fix loop's reviews already did. The session's own line stays in the
+  run log. CI-fix and conflict sessions still give their reason on the PR.
+- **The merge route no longer merges onto a red `dev`:** it refuses (`dev_red`) while a check the PR passed fails in
+  its newest finished run on `dev`. The fix still merges, once `origin/dev` is merged into it. The merge bot reruns the
+  failed run once, and the watchdog says so when a hold lasts an hour.
+- **Comparisons and trust policy with task routing on** show what the pack loop does: only fixed samples count as running,
+  the other comparisons read "not in use since task routing", the policy page's model rules come from
+  `config/routing.yaml`, and "where does a pack fall" answers with the loop's own route.
+- **Weekly hunt:** a finding an open pack already covers is counted as known, also when the pack carries the mirror's
+  absolute path. Until now all were counted new, so `new_per_usd` read too high.
+- **Google usage:** a failed Cloud Monitoring read always shows "Not up to date"; a stale Antigravity quota no longer
+  hides it.
+- **Findings over time:** "left to do" takes off the resolved and obsolete packs of every repo it counts, also after a
+  run that scanned only some of them.
+- **Night summary:** "every mission completed" shows only when every mission did. Partial missions and ones with no
+  result are counted, and scanners and decisions are mentioned only when the night left a record.
+- **A test that failed on a busy CI runner** (`test_solve_dense_k20_scc…`, a 0.5 s limit) now bounds the work, not the
+  time.
+- **Routing proposals** no longer drop a cell's other models: the snippet is the cell's current shares with points moved
+  between the two models it compares. One made before this, or whose cell has changed since, is marked `superseded` and
+  leaves the digest until the next run makes it again.
+- **Model rankings** no longer count a session the provider turned away before any work (no credit, a rate limit, an
+  outage) as the model failing the pack. What a session its provider never answered was charged stays in the spend
+  totals, in no attempt count or price.
+- **Status events expire:** each one sent to mithrandir or an `AI_AUDIT_STATUS_WEBHOOKS` target carries an
+  `expires_at` (48 hours; 7 days for a new error signature), so old watchdog notices no longer pile up in an inbox.
+  An event that needs an acknowledgement and an autonomy suspension still stay open.
+- **Standing agents:** the nightly pack loop and the evidence sweeper record their runs, so the watchdog doesn't report
+  both as missing from January. Their `term`, spend cap and failure stop in `config/agents.yaml` still stop nothing:
+  after failed runs in a row they show as `failing`, not `stopped`, until a run goes well.
+- **Watchdog:** an alert, notice or "cleared" line that no status webhook took is sent again by the next hourly run
+  instead of counting as sent for a day. One that some target took isn't repeated to it, and with no target configured
+  nothing is retried.
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
+- **`alembic upgrade head` works on SQLite:** on a new file, on one an earlier version made (its rows stay; a file
+  from before v0.2.0 also gets the unique run-state keys, which keep the newest of duplicate rows) and when run again.
+  It failed with "table audit_runs already exists", so `docker compose` never started the API on SQLite. There,
+  set `DATABASE_URL=sqlite:///./index/audit.db`, which the containers and the host both open, and move an existing
+  `audit.db` into `index/` first. With `DATABASE_URL` unset, alembic now uses the app's own SQLite file, not the
+  Postgres placeholder in `alembic.ini`. Nothing changes on Postgres.
+- **Shared-helper copy packs resolve only when the copy is gone:** `validate_patch` runs the rule that reported the
+  copy on dev and on the patched tree, and a renamed, moved or exempted copy stays `unverified`. A resolved pack
+  reopens when its PR merged and `dev` still holds the copy, or its PR was closed unmerged; while that isn't known it
+  stays resolved and the emit names it.
+- **Chancellor:** the API reads GitHub itself instead of through `gh`, which its image doesn't have, so PRs that need
+  the owner show there. A feed that couldn't be read is named in `unread_feeds` with the reason and its count is null,
+  not 0. "Defer until it changes" now holds until the item changes, and is refused when its state couldn't be read;
+  one stored earlier without a state comes back. A merged PR listed only for the harness paths it touched ranks below
+  the PRs that wait for a person.
 
 ### Changed
 
+- **The cleanup crew's three PR bots run every 15 minutes, not hourly:** a blocked agent PR waits less for its fix or
+  review session. The 30 minutes between two sessions on one PR, the two sessions a pass and the $10 a day are
+  unchanged. On the host: `scripts/install_overnight_timers.sh --cleanup-crew`.
+- **Spend caps moved out of git:** `config/limits.yaml` now holds only the default `spend` values. Before upgrading, put
+  your own in `~/.config/ai-code-auditor/limits/limits.yaml` ([docs/cost-control.md](docs/cost-control.md)). Without
+  that file the default caps apply, and the nightly pack loop skips its run, since its default night budget is null.
+- **Each standing agent's spend cap too:** `config/agents.yaml` now holds $10 for an agent that may spend and 0 for one
+  that may not. Put your own in `~/.config/ai-code-auditor/limits/agent_caps.yaml`.
+- **`config/limits.yaml` waits for a person's merge:** it holds the highest token scope each model may have.
+- **The conflict, red-CI and review bots run until 31 January 2027** (was 31 December). A bot stops
+  earlier if it reaches its spend cap.
+- **Pack briefs for this repo state the private-access rule:** tests must not add access to private names. Agents met the rule only when `validate_patch` failed on it (107 of 945 cheaper models' first patches here, 2026-12-21 to 30).
+- **More files wait for a person's merge:** the list was missing modules the merge decision reads (whether CI is green,
+  the pre-merge review check, the merge credential's host and what a patch's tests can read, who is a person, which
+  GitHub repo a merge or tag acts on, which file the policy is read from, whether `dev` was just fetched, which
+  directory and commit a repo is read at, whose token the evidence sweep sends, which model an
+  agent is, what counts as code or as a finding that came back). A test now fails when a gate imports a module
+  that is neither protected nor reviewed. A repo's `Dockerfile` and compose files wait too: this repo's say what the API
+  runs with. So do the seccomp profile, install script and semgrep files those two use,
+  `uv.lock`, the geo files, the web image with its packages, routes and build scripts, and the agent box with its
+  images, proxy, config and checks. Each path is matched in every repo.
+- **Box or host is decided in one file that waits for a person:** `auditor/agent_box.py` now also sets up each session's
+  box and gives the pack loop the command to start, and it refuses a Claude session on the host while the box is on.
 - **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
   one validation per PR.
 
 ### Removed
 
+- **`config/cleanup_crew.yaml` and `config/standing_agents.yaml`:** `config/agents.yaml` replaced both, so a switch set
+  in them did nothing, though messages still named them. Set a bot's `enabled`, its timing and its term in
+  `config/agents.yaml`. A profile's own `standing_agents.yaml` isn't read any more either: name it `agents.yaml`.
 - **BREAKING: the agent PR label `awaiting-evidence` is renamed `needs-evidence`:** the old name is gone from what the
   server writes, so anything that filters on it — dashboards, MCP clients, the merge bot's own checks, external
   automation — must switch to `needs-evidence`. The nightly sweeper (`ai-audit awaiting-evidence`, `ai-audit
@@ -41,6 +215,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: the calls below no longer send a credential over plain `http://` to another host** unless
+  `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it. The other commands don't check the address yet (#1148), so prefer `https://`.
+  v0.3.0's `.env.example` set `AI_AUDIT_PUBLIC_BASE_URL=http://<AGENT_HOST>:8765`, so an install that kept that line is
+  affected. At an unlisted plain-http address these stop: the merge refreshes `ai-audit merge-poll` and `merge-refresh`
+  schedule and the calls of `ai-audit revalidate` (a token set), `ai-audit pack-loop` and `ai-audit compare run` (they
+  refuse to start with a token set), a status webhook with a token (skipped), search and
+  repair with a `RAG_CHAT_API_KEY`, and an LLM endpoint on the LAN with an API key. This machine (`localhost`,
+  `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or, if you trust that network, list
+  its `host:port` (comma-separated) in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, in the suite file or `.env`. `merge-poll` now exits
+  1 when it could send none of the merges it found for this reason; it keeps them, and the next poll after the fix
+  sends them.
 - **OpenRouter may work 80 packs of a severity a night, up from 40:** the 80 sessions left in the `low-openrouter-1`
   sample can fit one night. Its $3 night budget and its month cap are unchanged.
 - **`ai-audit prompt-gate` counts only the waivers given on that run:** one kept in the gate file from an earlier run is
@@ -158,8 +343,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now starts at 00:45 (was 01:30), which gives the loop 45 more minutes.
 - **merge_bot:** asks the server every 5 minutes to merge the green pack-loop PRs whose agent may merge them, by rank
   or a person's grant. Every other green PR shows the server's reason on `/ui/prs/fixes`.
-- **Cleanup crew:** the PR scanner is now three bots, each on its own 5-minute timer and switch
-  (`config/cleanup_crew.yaml`): `conflict_resolution_bot`, `red_ci_bot` and `review_bot`. They share one day cap, and
+- **Cleanup crew:** the PR scanner is now three bots, each on its own timer and switch
+  (`config/agents.yaml`): `conflict_resolution_bot`, `red_ci_bot` and `review_bot`. They share one day cap, and
   MCP `cleanup_status` and `cleanup_run` show and prompt them. The fix loop can now review its own models' PRs.
 - **PR fixes page and tracking:** `/ui/prs/fixes` (`GET /audit/prs/fixes.json`) shows each session sent to a blocked
   agent PR and whether it unblocked it. The result feeds the cost report and the trust report's history.

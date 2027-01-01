@@ -348,9 +348,32 @@ def test_chancellor_fallback_reads_proposed_adrs_and_skips_symlinks(
     assert adr_ids == ["adr:repo:docs/adr/0001-real.md"]
 
 
+def test_chancellor_fallback_with_llm_requested_reports_no_llm_use(
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
+    """The fallback makes no LLM call, so a live-requested run must not report llm_used or a spend lane."""
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=UTC)
+    cfg = _write_standing_agents_cfg(tmp_path / "agents.yaml", chancellor_cap=25.0)
+
+    digest = governance_surfaces.get_chancellor_digest(
+        tmp_path / "out",
+        llm=True,
+        dry_run=False,
+        now=now,
+        standing_config_path=cfg,
+    )
+    assert digest.get("llm_used") is not True
+    assert "actual_cost_usd" not in digest
+    assert "spend_lane" not in digest
+
+
 def test_http_chancellor_defer_enforces_person_auth(
     auth_client: TestClient,
     standalone_mode: None,
+    set_limits,
 ) -> None:
     body = {"item_id": "pr:repo#42", "duration": "3d", "note": "later"}
 
@@ -363,6 +386,7 @@ def test_http_chancellor_defer_enforces_person_auth(
     assert r_work.status_code == 403
 
     # Admin agent token -> 403 (person-only decision)
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.5": "admin"}})  # an unlisted model gets no admin token
     admin_tok = agent_tokens.add("claude-code:claude-opus-5.5", "admin")
     r_admin = auth_client.post("/audit/chancellor/defer", json=body, headers={"X-API-Token": admin_tok})
     assert r_admin.status_code == 403
@@ -1757,6 +1781,63 @@ def test_check_standing_agent_runnable_fails_closed_when_llm_budget_required(tmp
     ) == (None, None)
 
 
+def test_chancellor_injected_completion_preserves_other_bucket_spend_against_cap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=UTC)
+    cfg_cap = _write_standing_agents_cfg(tmp_path / "agents_cap.yaml", chancellor_cap=0.005)
+
+    seeded_costs: dict[str, float] = {
+        "prescreen_usd": 0.0,
+        "counsel_usd": 0.0,
+        "other_usd": 0.004,
+        "total_usd": 0.004,
+    }
+    monkeypatch.setattr(
+        governance_surfaces,
+        "build_chancellor_llm_callbacks",
+        lambda **kwargs: (lambda _m, _p: "", lambda _m, _p: "", seeded_costs),
+    )
+
+    counsel_calls: list[str] = []
+
+    def prescreen(model: str, prompt_text: str) -> tuple[str, float]:
+        return "ok", 0.002
+
+    def counsel(model: str, prompt_text: str) -> tuple[str, float]:
+        counsel_calls.append(model)
+        return "should not run", 0.001
+
+    fake_chancellor = types.ModuleType("auditor.chancellor")
+
+    def fake_build_digest(output_dir: Any, **kwargs: Any) -> dict[str, Any]:
+        kwargs["prescreen_complete"](kwargs["prescreen_model"], "prescreen prompt")
+        kwargs["llm_complete"](kwargs["counsel_model"], "counsel prompt")
+        return {"cards": [], "deferred_count": 0}
+
+    setattr(fake_chancellor, "build_digest", fake_build_digest)
+    monkeypatch.setitem(sys.modules, "auditor.chancellor", fake_chancellor)
+
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="counsel refused"):
+        governance_surfaces.get_chancellor_digest(
+            tmp_path / "out",
+            llm=True,
+            dry_run=False,
+            record_run=True,
+            now=now,
+            standing_config_path=cfg_cap,
+            prescreen_complete=prescreen,
+            llm_complete=counsel,
+        )
+
+    assert counsel_calls == []
+    assert seeded_costs["prescreen_usd"] == pytest.approx(0.002, abs=1e-6)
+    assert seeded_costs["total_usd"] == pytest.approx(0.006, abs=1e-6)
+
+
 def test_classify_task_type_snake_case_boundaries(
     open_client: TestClient,
     tmp_path: Path,
@@ -1850,3 +1931,33 @@ def test_classify_task_type_snake_case_boundaries(
         "architecture|HIGH",
         "bug_security|HIGH",
     }
+    assert {
+        key: sum(model["n_total"] for model in group["ranked_models"])
+        for key, group in groups.items()
+    } == {
+        "module_cycle|HIGH": 2,
+        "cortex_dedupe|HIGH": 2,
+        "architecture|HIGH": 2,
+        "bug_security|HIGH": 1,
+    }
+
+
+@pytest.mark.parametrize("require_llm_budget", [False, True])
+def test_check_standing_agent_runnable_refuses_registered_agent_with_unresolved_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    require_llm_budget: bool,
+) -> None:
+    from auditor import standing_agents
+
+    cfg_path = _write_standing_agents_cfg(tmp_path / "agents.yaml", chancellor_cap=5.0)
+    monkeypatch.setattr(standing_agents, "state", lambda *a, **kw: None)
+
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="state could not be resolved") as exc_info:
+        governance_surfaces.check_standing_agent_runnable(
+            "chancellor",
+            tmp_path,
+            require_llm_budget=require_llm_budget,
+            config_path=cfg_path,
+        )
+    assert "not registered" not in str(exc_info.value)

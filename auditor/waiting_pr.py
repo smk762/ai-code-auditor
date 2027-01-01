@@ -43,6 +43,7 @@ WAIT = timedelta(days=7)  # longer than dev_blocked.WAIT: the other PR may itsel
 _WAITING_RE = re.compile(r"\bwaiting (?:for|on)\b", re.I)
 _SENTENCE_END = re.compile(r"[.!?](?:\s|$)")
 _LINE_CAP = 500  # characters read after "waiting for": a list of PRs fits, and the time stays linear
+_WORD_REST = re.compile(r"\S{0,100}")  # the rest of the word a cap falls in
 
 
 def waits_for(body: str, *, owner: str, repo: str) -> list[tuple[str, int]]:
@@ -53,7 +54,11 @@ def waits_for(body: str, *, owner: str, repo: str) -> list[tuple[str, int]]:
     for m in _WAITING_RE.finditer(body):
         if m.start() < read_to:  # inside what the last one read
             continue
-        line = body[m.end():m.end() + _LINE_CAP].split("\n", 1)[0]
+        window = body[m.end():m.end() + _LINE_CAP]
+        if len(window) == _LINE_CAP:  # the cap may fall inside a word: finish it, or a reference cut there names another PR
+            if rest := _WORD_REST.match(body, m.end() + _LINE_CAP):
+                window += rest.group(0)
+        line = window.split("\n", 1)[0]
         sentence = _SENTENCE_END.split(line, maxsplit=1)[0]
         found += refs_in(sentence, owner=owner, repo=repo)
         read_to = m.end() + len(sentence)

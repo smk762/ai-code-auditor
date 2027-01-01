@@ -3,6 +3,10 @@ came to, and per pair of arms, the gap in resolve rate with what the sample can 
 ``GET /audit/trust/comparisons.json``, page ``/ui/trust/comparisons``, ``ai-audit compare report``; where one pack
 falls and why: :func:`assign` (``GET /audit/trust/comparisons/assign``, ``ai-audit compare assign``).
 
+With task routing on (``pack_loop.use_task_routing``) the loop deals from ``config/routing.yaml``: only the fixed samples
+it has as trials still run (``pack_loop.running_comparisons``). Any other comparison is ``in_use`` False: it deals no
+pack now, and its report is what its sessions came to while it did.
+
 **A comparison informs a person; it never moves a rank.** Nothing in autonomy, the merge gate or the trust metrics
 imports this module (``test_comparisons::test_no_trust_or_autonomy_code_reads_a_comparison``), and no verdict here
 names a winner: a pair is ``not_enough_data``, ``no_gap_shown`` or ``gap_shown`` with its interval.
@@ -51,6 +55,7 @@ from __future__ import annotations
 import glob
 import json
 import math
+import re
 import statistics
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, timedelta
@@ -59,6 +64,7 @@ from typing import Any
 
 from auditor import comparisons
 from auditor.comparisons import Arm, Comparison
+from auditor.model_outage import worked_usd
 from auditor.providers import LOCAL, provider_of
 
 MIN_PER_ARM = 10  # attempted packs on each arm before a pair's interval is read
@@ -83,6 +89,11 @@ SKIP_TEXT = {
 BUDGET_SKIPS = frozenset({"no_budget", "night_budget", "month_budget", "severity_cap"})
 
 
+NOT_IN_USE = "Not in use since task routing (config/routing.yaml)"
+ROUTED_BY_HASH = ("config/routing.yaml deals by sha256(<salt>:<pack id>): the same pack goes to the same model every "
+                  "night while the shares, and which of its models may take it, stay the same")
+
+
 # ── which packs a comparison deals ───────────────────────────────────────────
 
 def _pick(e: dict[str, Any]) -> Any:
@@ -92,7 +103,8 @@ def _pick(e: dict[str, Any]) -> Any:
     return Pick(id=str(e.get("id") or ""), repo=str(e.get("repo") or ""),
                 severity=str(e.get("severity") or "").upper(), score=float(e.get("score") or 0),
                 status=str(e.get("status") or "open"), checkout="", title=work._one_line(e.get("title"))[:160],
-                finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or ""))
+                finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or ""),
+                kind=str(e.get("kind") or ""))
 
 
 def excluded(e: dict[str, Any], cfg: Any = None) -> str:
@@ -131,22 +143,36 @@ def _config_hold(arm: Arm, e: dict[str, Any]) -> str:
     return arm_hold(arm.model, _pick(e), runtime=False)
 
 
+class NotFound(KeyError):
+    """The pack or comparison asked for isn't there. Its own type, so a KeyError from a bug isn't read as one."""
+
+
 def assign(output_dir: str | Path, pack_id: str, *, today: date | None = None,
            comps: list[Comparison] | None = None) -> dict[str, Any]:
-    """Which arm *pack_id* falls in and why: every comparison of its tier in order, the hash each one computed, and
-    the route the pack loop would give it now (with the loop's own holds, so a key missing here shows). Read-only.
-    Raises KeyError for a pack the index doesn't hold."""
-    from auditor import autonomy, work
-    from auditor.pack_loop import TIER_MODEL, route, session_agent
+    """Which arm *pack_id* falls in and why: every running comparison of its tier in order, the hash each one computed,
+    and the route the pack loop would give it now (with the loop's own holds, so a key missing here shows). With task
+    routing on that route is the answer (``agent``, ``model``, ``comparison``), since ``config/routing.yaml`` deals every
+    pack no fixed sample does. The route doesn't count sessions the pack already had. Read-only. Raises NotFound for a
+    pack the index doesn't hold."""
+    from auditor import autonomy, task_routing, work
+    from auditor.pack_loop import (
+        TIER_MODEL,
+        route,
+        running_comparisons,
+        session_agent,
+        use_task_routing,
+    )
 
     entry = next((e for e in work._index_entries(Path(output_dir)) if str(e.get("id")) == pack_id), None)
     if entry is None:
-        raise KeyError(pack_id)
-    comps = comparisons.load() if comps is None else comps
+        raise NotFound(pack_id)
+    routed = use_task_routing()
+    comps = running_comparisons(comps)
     out: dict[str, Any] = {"pack_id": pack_id, "repo": entry.get("repo"), "severity": entry.get("severity"),
                            "status": entry.get("status"), "tier": tier_of(entry), "excluded": None,
-                           "comparison": None, "agent": None, "model": None, "steps": [],
-                           "deterministic": "sha256(<salt>:<pack id>) alone decides each comparison's deal: the "
+                           "comparison": None, "agent": None, "model": None, "steps": [], "task_routing": routed,
+                           "deterministic": ROUTED_BY_HASH if routed else
+                                            "sha256(<salt>:<pack id>) alone decides each comparison's deal: the "
                                             "same pack falls in the same arm every night until its salt changes"}
     why = excluded(entry, autonomy.load_config())
     if why:
@@ -162,15 +188,22 @@ def assign(output_dir: str | Path, pack_id: str, *, today: date | None = None,
             out.update(model=m, agent=session_agent(m))
         if not out["steps"]:
             out["steps"] = [{"comparison": None, "outcome": "none", "why": f"no comparison for {out['tier']}"}]
-    r = route(_pick(entry))
-    out["loop_route"] = {"model": r.model, "agent": session_agent(r.model), "tier": r.tier, "why": r.why,
-                         "comparison": r.comparison or None}
+    try:
+        r = route(_pick(entry), output_dir=output_dir if routed else None)
+    except task_routing.NoEligibleModelError as exc:
+        out["loop_route"] = {"model": None, "agent": None, "tier": out["tier"], "why": str(exc), "comparison": None}
+    else:
+        out["loop_route"] = {"model": r.model, "agent": session_agent(r.model), "tier": r.tier, "why": r.why,
+                             "comparison": r.comparison or None}
+    if routed:
+        out.update({k: out["loop_route"][k] for k in ("agent", "model", "comparison")})
     return out
 
 
 def dealt(index: list[dict[str, Any]], comps: list[Comparison], *, today: date | None = None,
           cfg: Any = None) -> dict[str, Any]:
-    """Every eligible pack of a split tier, walked once: ``{"arm": {(comparison, agent): [entry]}, "held":
+    """Every eligible pack of a split tier, walked once through *comps* (``pack_loop.running_comparisons`` for what
+    the loop deals now): ``{"arm": {(comparison, agent): [entry]}, "held":
     {(comparison, agent): Counter(why)}, "tier_model": {tier: n}, "eligible": {tier: n}}``."""
     from auditor import autonomy
 
@@ -296,11 +329,16 @@ def _prs_by_pack(trust: dict[str, Any], agent: str, tier: str) -> dict[str, list
 
 # ── per arm ──────────────────────────────────────────────────────────────────
 
+# whole words, "_" counted as a break: "error_max_turns" is one, "capacity" and "returns" are not
+_CAP_RE = re.compile(r"budget|(?<![a-z])cap(?![a-z])")
+_TIMEOUT_RE = re.compile(r"timeout|timed out|(?<![a-z])turns(?![a-z])")
+
+
 def _error_cause(row: dict[str, Any]) -> str:
     text = f"{row.get('subtype') or ''} {row.get('error') or ''}".lower()
-    if "budget" in text or "cap" in text:
+    if _CAP_RE.search(text):
         return "cap"
-    if "timeout" in text or "timed out" in text or "max_turns" in text or "turns" in text:
+    if _TIMEOUT_RE.search(text):
         return "timeout"
     return "error"
 
@@ -328,11 +366,16 @@ def _tokens(row: dict[str, Any]) -> int:
 def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held: Counter[str],
                sessions: list[dict[str, Any]], ci: list[dict[str, Any]], skips: list[dict[str, Any]],
                credits: dict[str, list[tuple[str, str]]], status_now: dict[str, str], output_dir: Path,
-               trust: dict[str, Any], labels: dict[str, str], cfg: Any, now: datetime) -> dict[str, Any]:
+               trust: dict[str, Any], labels: dict[str, str], cfg: Any, now: datetime,
+               in_use: bool = True) -> dict[str, Any]:
+    """*in_use* False: *assigned* is what the comparison dealt before task routing. It says which past sessions and
+    skips were the arm's; the arm has no pack assigned or held now."""
     from auditor import autonomy, cost_efficiency
     from auditor.pack_loop import refused_outright
 
     mine = {str(e.get("id")) for e in assigned}
+    if not in_use:
+        assigned, held = [], Counter()
     rows = [r for r in sessions if not r.get("preflight") and r.get("tier") != "forced"
             and r.get("comparison") == c.name
             and r.get("model") == arm.model and (comparisons.deal(c, pid := str((r.get("pick") or {}).get("id") or ""))
@@ -345,7 +388,7 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
               and r.get("model") == arm.model and str((r.get("pick") or {}).get("id") or "") in mine]
     # the arm's packs another model worked while the arm's was down: their lines name no comparison, so they are in no count
     # (nor is a session its taker's provider refused: that one worked nothing)
-    moved = [r for r in sessions if r.get("cost_usd") and isinstance(h := r.get("handed"), dict)
+    moved = [r for r in sessions if worked_usd(r) and isinstance(h := r.get("handed"), dict)
              and h.get("comparison") == c.name and h.get("from") == arm.model]
     by_pack: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in sorted(rows, key=lambda r: str(r.get("started_at") or "")):
@@ -529,7 +572,7 @@ def no_sessions_why(c: Comparison, arms: list[dict[str, Any]], sessions: list[di
         return None
     # not a session handed over from another model, nor one refused before any work: neither ran by a deal
     routed = [r for r in sessions if not r.get("preflight") and r.get("tier") not in (None, "", "forced", "handed")
-              and not (r.get("outage") and not r.get("cost_usd"))]
+              and not (r.get("unanswered") or r.get("outage") and not r.get("cost_usd"))]
     by_tier = Counter(tier_of({"severity": (r.get("pick") or {}).get("severity")}) or "unknown" for r in routed)
     if not routed:
         line = "The pack loop hasn't routed a session yet"
@@ -549,13 +592,17 @@ def build(output_dir: str | Path, *, now: datetime | None = None, comps: list[Co
           trust: dict[str, Any] | None = None, labels: dict[str, str] | None = None) -> dict[str, Any]:
     """The report, built from the records under *output_dir*. Read-only; seconds at most (one pass over the index)."""
     from auditor import autonomy, harm_labels, work
+    from auditor.pack_loop import running_comparisons, use_task_routing
 
     out = Path(output_dir)
     now = now or datetime.now(UTC)
     comps = comparisons.load() if comps is None else comps
     cfg = autonomy.load_config()
     index = work._index_entries(out)
-    d = dealt(index, comps, today=now.date(), cfg=cfg)
+    routed, running = use_task_routing(), running_comparisons(comps)
+    names = {c.name for c in running}
+    d = dealt(index, running, today=now.date(), cfg=cfg)
+    was = d if len(running) == len(comps) else dealt(index, comps, today=now.date(), cfg=cfg)
     sessions, ci, skips = load_runs(out)
     credits = load_credits(out)
     status_now = {str(e.get("id")): str(e.get("status") or "") for e in index}
@@ -568,22 +615,26 @@ def build(output_dir: str | Path, *, now: datetime | None = None, comps: list[Co
     last_stop = _last_stop(out)
     rows = []
     for c in comps:
-        arms = [arm_report(c, a, assigned=d["arm"].get((c.name, a.agent), []), held=d["held"].get((c.name, a.agent),
-                           Counter()), sessions=sessions, ci=ci, skips=skips, credits=credits,
-                           status_now=status_now, output_dir=out, trust=trust if isinstance(trust, dict) else {},
-                           labels=labels, cfg=cfg, now=now) for a in c.arms]
+        in_use = c.name in names
+        split = d if in_use else was
+        arms = [arm_report(c, a, assigned=split["arm"].get((c.name, a.agent), []),
+                           held=split["held"].get((c.name, a.agent), Counter()), sessions=sessions, ci=ci, skips=skips,
+                           credits=credits, status_now=status_now, output_dir=out,
+                           trust=trust if isinstance(trust, dict) else {}, labels=labels, cfg=cfg, now=now,
+                           in_use=in_use) for a in c.arms]
         pairs = [pair(arms[i], arms[j]) for i in range(len(arms)) for j in range(i + 1, len(arms))]
         assigned = sum(a["assigned"] for a in arms)
         for a in arms:
             a["assigned_share"] = round(a["assigned"] / assigned, 4) if assigned else None
-        rows.append({**c.as_dict(), "started": c.started(now.date()), "arms": arms, "pairs": pairs,
+        rows.append({**c.as_dict(), "started": c.started(now.date()), "in_use": in_use, "arms": arms, "pairs": pairs,
                      "eligible_in_tier": d["eligible"].get(c.tier, 0),
                      "no_sessions_why": no_sessions_why(c, arms, sessions, last_stop) if assigned else None})
     return {
         "generated_at": now.isoformat(timespec="seconds"),
         "config": str(comparisons.config_file()),
+        "task_routing": routed,
         "comparisons": rows,
-        "tier_model": dict(d["tier_model"]),
+        "tier_model": {} if routed else dict(d["tier_model"]),  # routed: config/routing.yaml deals them
         "eligible": dict(d["eligible"]),
         "min_per_arm": MIN_PER_ARM,
         "rule": "A comparison informs a person: no rank moves on it. Only resolutions validate_patch credited to "
@@ -693,7 +744,7 @@ def session_estimate(model: str, sessions: list[dict[str, Any]]) -> dict[str, An
     cap = float(limits.number("spend.pack_loop_session_usd"))
     costs: dict[str, list[float]] = defaultdict(list)
     for r in sessions:
-        if r.get("preflight") or (r.get("billing") or "api") != "api" or not r.get("cost_usd"):
+        if r.get("preflight") or (r.get("billing") or "api") != "api" or not worked_usd(r):
             continue
         costs[_price_key(str(r.get("model") or ""))].append(float(r["cost_usd"]))
     own = costs.get(_price_key(model), [])
@@ -726,14 +777,15 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
     comps = comparisons.load() if comps is None else comps
     c = comparisons.by_name(name, comps)
     if c is None:
-        raise KeyError(name)
-    from auditor.pack_loop import refused_outright, select
+        raise NotFound(name)
+    from auditor.pack_loop import refused_outright, running_comparisons, select
 
     # Only what the loop itself would pick (open, a checkout, not stale-claimed by another, tries left), so the
     # ``--ids`` line below runs every pack it names.
     pickable = {p.id for p in select(out, now=now, severities=list(comparisons.TIER_SEVERITIES[c.tier]))[0]}
     index = [e for e in work._index_entries(out) if str(e.get("id")) in pickable]
-    d = dealt(index, comps, today=now.date(), cfg=autonomy.load_config())
+    running = running_comparisons(comps)
+    d = dealt(index, running, today=now.date(), cfg=autonomy.load_config())
     sessions, _ci, _skips = load_runs(out)
     budgets, per_sev = limits.pack_loop_night_usd(), limits.night_packs_per_severity()
     sample_n = {a.agent: sum(1 for _, g in c.sample_ids if g == a.agent) for a in c.arms} if c.sample else {}
@@ -769,8 +821,9 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
             "detectable_gap_at_per_arm": detectable_gap(per_arm, per_arm),
             "run": (f"ai-audit compare run {c.name} --budget-usd <dollars>" if c.sample else
                     f"ai-audit pack-loop --ids {','.join(ids)} --budget-usd <dollars>") if ids else "",
-            "note": "Dry run: nothing was spent. A provider's night budget and per-severity cap still bind when it "
-                    "runs (config/limits.yaml), so a large sample takes several nights; Claude arms share "
+            "note": ("" if c in running else f"{NOT_IN_USE}: the loop deals none of these packs by it. ")
+                    + "Dry run: nothing was spent. A provider's night budget and per-severity cap still bind when it "
+                    "runs (auditor/limits.py), so a large sample takes several nights; Claude arms share "
                     "Anthropic's."}
 
 
@@ -789,6 +842,8 @@ def render(rep: dict[str, Any]) -> str:
     for c in rep["comparisons"]:
         lines += ["", f"{c['name']} · {c['tier']} · {c['rule']}" + (f" · from {c['start']}" if c["start"] else "")
                   + ("" if c["started"] else " · not started")]
+        if not c["in_use"]:
+            lines.append(f"  {NOT_IN_USE}: what its sessions came to while it dealt packs")
         if c.get("note"):
             lines.append(f"  {c['note']}")
         lines.append(f"  {'agent':32} {'assigned':>8} {'open':>5} {'held':>5} {'tried':>5} {'resolved':>8} "
@@ -837,11 +892,14 @@ def render_assign(a: dict[str, Any]) -> str:
         lines.append(f"  never split: {a['excluded']}")
     for s in a["steps"]:
         lines.append(f"  {s.get('comparison') or '-'}: {s['outcome']}" + (f" ({s['why']})" if s.get("why") else ""))
-    if not a["excluded"]:
-        lines.append(f"  -> {a['agent']} ({a['model']})" + (f" by {a['comparison']}" if a["comparison"] else
-                                                             ", the tier's model: no comparison dealt it"))
     r = a["loop_route"]
-    lines.append(f"  the pack loop now: {r['agent']} ({r['why']})")
+    if a["task_routing"]:
+        lines.insert(1, f"  -> {a['agent'] or 'no model'}" + (f" ({a['model']})" if a["model"] else "") + f": {r['why']}")
+    else:
+        if not a["excluded"]:
+            lines.append(f"  -> {a['agent']} ({a['model']})" + (f" by {a['comparison']}" if a["comparison"] else
+                                                                 ", the tier's model: no comparison dealt it"))
+        lines.append(f"  the pack loop now: {r['agent']} ({r['why']})")
     lines.append(f"  {a['deterministic']}")
     return "\n".join(lines)
 

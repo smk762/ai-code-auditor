@@ -94,7 +94,12 @@ def test_install_overnight_timers_governance_crew_no_enable_and_exclusivity(tmp_
         assert svc.is_file(), svc
         assert tmr.is_file(), tmr
         # %h/ai-code-auditor was rewritten to point at this checkout
-        assert "%h/ai-code-auditor" not in svc.read_text(encoding="utf-8") or str(ROOT) == f"{os.environ['HOME']}/ai-code-auditor"
+        text = svc.read_text(encoding="utf-8")
+        home = Path(os.environ["HOME"])
+        expected_dest = f"%h/{ROOT.relative_to(home)}" if ROOT.is_relative_to(home) else str(ROOT)
+        assert expected_dest in text
+        if expected_dest != "%h/ai-code-auditor":
+            assert "%h/ai-code-auditor" not in text
 
     log_lines = systemctl_log.read_text(encoding="utf-8").splitlines()
     assert "--user daemon-reload" in log_lines

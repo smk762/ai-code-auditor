@@ -29,6 +29,8 @@ from tests.test_fix_loop import Api as AuditApi
 from tests.test_pack_loop import _e, _index
 from tests.test_pack_loop_hand_over import PLAIN, Night
 
+pytestmark = pytest.mark.usefixtures("crew_since_2026_12_19")
+
 MODEL = "ollama/qwen3.6:35b-a3b"
 URL = "http://10.0.0.5:11434"
 PR = "https://github.com/o/r/pull/9"
@@ -36,6 +38,9 @@ RED = {"state": "OPEN", "headRefName": "fix/p1", "headRefOid": "a" * 40,
        "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "FAILURE"}]}
 checkout = test_openrouter_packs.checkout  # the fixture
 TOOLS = [{"type": "function", "function": {"name": "look", "description": "", "parameters": {"type": "object"}}}]
+
+
+CUT = "cut off while thinking"  # a turn that hit the output cap with nothing but thinking
 
 
 class Ollama:
@@ -58,8 +63,11 @@ class Ollama:
             said = {"role": "assistant", "content": turn if isinstance(turn, str) else "", "thinking": "hmm " * 50}
             if isinstance(turn, dict):
                 said["tool_calls"] = [{"function": {"name": n, "arguments": a}} for n, a in turn.items()]
-            resp.json = lambda **_: {"model": "qwen3.6:35b-a3b", "message": said, "done_reason": "stop",
-                                     "prompt_eval_count": self.prompt, "eval_count": 40}
+            cut = turn is CUT
+            if cut:
+                said["content"] = ""
+            resp.json = lambda **_: {"model": "qwen3.6:35b-a3b", "message": said, "done_reason": "length" if cut else "stop",
+                                     "prompt_eval_count": self.prompt, "eval_count": 8000 if cut else 40}
         return resp
 
 
@@ -107,6 +115,34 @@ def test_a_session_talks_to_ollama_with_its_context_set_and_costs_nothing(monkey
     assert "hmm" not in json.dumps(second)  # its thinking isn't sent back
     assert (chat.spent, chat.tokens_in, chat.tokens_out) == (0.0, 1800, 80)
     assert get_ledger().spent("pack_loop") == 0
+
+
+def _thinks(server: Ollama) -> list[bool]:
+    return ["think" not in s["body"] for s in server.sent]
+
+
+def test_a_reply_cut_off_while_thinking_is_asked_again_without_thinking():
+    server = Ollama(CUT, {"look": {"at": "m.py"}}, {"done": {}})
+    chat = _chat(server)
+    assert _run(chat).outcome == "done"
+    first, again, after = (s["body"] for s in server.sent)
+    assert again == {**first, "think": False}  # the same turn: no nudge, nothing of the lost reply
+    assert "think" not in after  # one runaway doesn't stop the session's thinking
+    assert (chat.turns, chat.tokens_out) == (2, 8080)  # one turn, both replies counted
+    assert [r.get("runaway") for r in chat.trace if "out" in r] == [1, None, None]
+
+
+def test_after_a_second_runaway_the_session_stops_thinking():
+    server = Ollama(CUT, {"look": {"at": "a"}}, CUT, {"look": {"at": "b"}}, {"look": {"at": "c"}}, {"done": {}})
+    assert _run(_chat(server)).outcome == "done"
+    assert _thinks(server) == [True, False, True, False, False, False]
+
+
+def test_a_model_cut_off_without_thinking_still_ends_silent():
+    server = Ollama(*[CUT] * 9)
+    assert _run(_chat(server)).outcome == "silent"
+    # two turns sent twice, then one without thinking: no turn is sent a third time
+    assert _thinks(server) == [True, False, True, False, False]
 
 
 def test_a_spent_month_does_not_stop_a_free_model(monkeypatch):
@@ -312,7 +348,7 @@ def test_a_pack_named_for_a_local_model_goes_from_the_brief_to_its_pr(tmp_path, 
     monkeypatch.setattr(fix_loop, "AgentApi", lambda *_a: AuditApi(RESOLVED))
     monkeypatch.setattr(pack_loop, "checkouts", lambda: {"r": checkout})
     monkeypatch.setattr(pack_loop, "make_worktree", worktree)
-    monkeypatch.setattr(pack_loop, "pr_for", lambda _wt, branch: prs.get(branch, ""))
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _wt, branch, **_k: prs.get(branch, ""))
     monkeypatch.setattr(pack_loop, "run_session", lambda *_a, **_k: pytest.fail("Claude Code ran a local model"))
     server = Ollama({"replace_in_file": {"path": "pkg/m.py", "old": "n // size", "new": "-(-n // size)"}},
                     {"validate": {"summary": "Round up.", "pack_tests": ["tests/test_m.py::t"]}})
@@ -353,7 +389,7 @@ def test_no_share_deals_to_a_local_model():
 @pytest.mark.parametrize("on", [True, False])
 def test_its_red_pr_gets_a_session_with_no_budget_left_anywhere_but_not_with_no_address(tmp_path, monkeypatch, on):
     if not on:
-        monkeypatch.delenv(local_models.URL_VAR)
+        monkeypatch.delenv(local_models.URL_VAR, raising=False)
     out, sent = tmp_path / "out", []
     (out / "pack_loop").mkdir(parents=True)
     (out / "pack_loop" / "prs.json").write_text(json.dumps({
@@ -381,13 +417,13 @@ def test_the_cli_says_when_no_local_model_can_run(monkeypatch):
 
     args = argparse.Namespace(assign=[("p", MODEL)], model=None, ids=None, nightly=False, ci_only=False, claude_only=False)
     assert cli._assigned(args, {}) == {"p": MODEL}
-    monkeypatch.delenv(local_models.URL_VAR)
+    monkeypatch.delenv(local_models.URL_VAR, raising=False)
     with pytest.raises(SystemExit, match=local_models.URL_VAR):
         cli._assigned(args, {})
 
 
 def test_the_suites_ollama_is_used_when_the_fix_loop_has_none_and_is_vetted_the_same(monkeypatch):
-    monkeypatch.delenv(local_models.URL_VAR)
+    monkeypatch.delenv(local_models.URL_VAR, raising=False)
     monkeypatch.setenv("ARGUS_OLLAMA_URL", "http://10.0.0.7:11434")
     server = Ollama({"done": {}})
     assert _run(_chat(server)).outcome == "done" and server.sent[0]["url"] == "http://10.0.0.7:11434/api/chat"

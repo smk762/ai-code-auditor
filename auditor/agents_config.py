@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from auditor import profile, yamlio
+from auditor import limits, profile, yamlio
 
 ARCHETYPES: tuple[str, ...] = (
     "deterministic_sweeper",
@@ -68,6 +68,7 @@ _RUNTIME_KEYS = frozenset({
     "comment",
     "min_merged_prs",
     "recheck_days",
+    "stale_days",
 })
 _DEFAULT_GRACE_HOURS = 6.0
 _ROUTING_TOP_KEYS = frozenset({"version", "defaults", "tasks", "trials", "pinned", "last_resort"})
@@ -94,6 +95,7 @@ class AgentRuntime:
     comment: bool | None = None
     min_merged_prs: int | None = None
     recheck_days: int | None = None
+    stale_days: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,6 +346,11 @@ def _parse_runtime(raw: Any, aid: str) -> AgentRuntime | None:
         if "min_merged_prs" in raw and raw["min_merged_prs"] is not None
         else None
     )
+    stale_days = (
+        _whole_int(raw["stale_days"], f"{aid}.runtime.stale_days", lo=1)
+        if "stale_days" in raw and raw["stale_days"] is not None
+        else None
+    )
     recheck_days = (
         _whole_int(raw["recheck_days"], f"{aid}.runtime.recheck_days", lo=1)
         if "recheck_days" in raw and raw["recheck_days"] is not None
@@ -359,6 +366,7 @@ def _parse_runtime(raw: Any, aid: str) -> AgentRuntime | None:
         comment=comment,
         min_merged_prs=min_merged_prs,
         recheck_days=recheck_days,
+        stale_days=stale_days,
     )
 
 
@@ -438,7 +446,8 @@ def _parse_agent(aid: Any, raw: Any) -> AgentEntry:
 
 
 def load_agents_config(path: str | Path | None = None) -> AgentsConfig:
-    """Load and validate ``config/agents.yaml``."""
+    """Load and validate ``config/agents.yaml``, with this host's own spend caps over its
+    (:func:`limits.agent_spend_caps`)."""
     cfg = Path(path) if path is not None else agents_config_file()
     raw = _read_yaml(cfg)
     if not isinstance(raw, dict):
@@ -454,6 +463,11 @@ def load_agents_config(path: str | Path | None = None) -> AgentsConfig:
     for aid, body in raw_agents.items():
         entry = _parse_agent(aid, body)
         agents[entry.id] = entry
+    try:
+        caps = limits.agent_spend_caps({aid: a.spend_cap_usd for aid, a in agents.items()})
+    except limits.LimitsError as exc:
+        raise AgentsConfigError(str(exc)) from exc
+    agents = {aid: replace(a, spend_cap_usd=caps[aid]) for aid, a in agents.items()}
 
     for entry in agents.values():
         for alias in entry.aliases:

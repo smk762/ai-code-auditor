@@ -71,7 +71,8 @@ def gh_api(path: str, jq: str) -> list[dict[str, Any]]:
     """``gh api`` with every page read. The loop's services have a gh login and no token in their env."""
     text = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], capture_output=True, encoding="utf-8",
                           errors="replace", timeout=60, check=True).stdout
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
+    # "\n" only: splitlines() also breaks on \x85 and its kind, which gh leaves raw inside a JSON string
+    return [json.loads(line) for line in text.split("\n") if line.strip()]
 
 
 def when(value: Any) -> datetime | None:
@@ -231,9 +232,11 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     since = min((t for t in failed.values() if t), default=None)
     overdue = since is not None and now - since >= WAIT
     hours = int(WAIT.total_seconds() // 3600)
-    if not red:  # a rerun that never ends (no runner, an approval nobody gives) must not hold the PR for good
-        why = f"{', '.join(running)} still running"
-        return ("person", f"{why} {hours} hours after its checks failed") if overdue else ("wait", why)
+    # a run that never ends (no runner, an approval nobody gives) must not hold the PR for good
+    why = f"{', '.join(running)} still running"
+    stuck = ("person", f"{why} {hours} hours after its checks failed") if overdue else ("wait", why)
+    if not red:
+        return stuck
     devs = _newest(_checks(slug, "dev", api))
     unmet = []
     for name in red:
@@ -245,7 +248,7 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     if not unmet:
         # a check still running may fail; don't merge, or clear, until it finishes
         if running:
-            return "wait", f"{', '.join(running)} still running"
+            return stuck
         # only now: while dev itself is still broken, a branch that holds all of it is red for dev's reason
         behind = api(f"repos/{slug}/compare/dev...{head}", "{behind_by}")
         if behind and behind[0].get("behind_by") == 0:
@@ -305,8 +308,7 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
         if item.get("lease") or not (m and head):
             continue
         try:
-            forge = forge_api
-            what, why = ask(m.group(1), int(m.group(2)), head, forge, now)
+            what, why = ask(m.group(1), int(m.group(2)), head, forge_api, now)
             # The event API is occasionally unavailable (and callers such as the pack loop already have a
             # trustworthy local timestamp for when they first observed the parking label).  Do not hand a PR to a
             # person before that local parking interval has elapsed merely because the forge could not report the
@@ -314,32 +316,19 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
             parked_at = when(item.get("parked_at"))
             if what == "person" and parked_at and now - parked_at < WAIT:
                 what, why = "wait", f"{why}, but parked only since {parked_at.isoformat(timespec='minutes')}"
-            # Recheck before removing a blocked-by-dev label: the forge can change while the verdict is assembled.
-            # A waiting-for-pr release has a different cause and must not be reclassified here.
-            if label == pr_labels.BLOCKED_BY_DEV and what in ("merge", "clear"):
-                still_external = red_on_dev(url, head, api=forge)
-                if still_external:
-                    behind = forge(f"repos/{m.group(1)}/compare/dev...{head}", "{behind_by}")
-                    if not behind or behind[0].get("behind_by") != 0:
-                        what, why = "wait", f"{', '.join(still_external)} still fails on dev"
-            # A clear verdict is only safe when the branch has no red checks left.  Keep this separate from the
-            # dev comparison above: the latter answers whether a red check is external, while this protects callers
-            # supplying a custom asker from releasing a still-red PR.
-            if what == "clear" and red_checks(m.group(1), head, forge):
-                what, why = "wait", "its checks are still red"
+            # dev can break again while the verdict is read. Only this label's cause is asked about: a PR let go by
+            # waiting-for-pr is parked for dev by the CI pass. A red check that is the PR's own holds nothing: let go,
+            # it gets its session, while kept parked it would be nobody's.
+            if label == pr_labels.BLOCKED_BY_DEV and what in ("merge", "clear") and (
+                    still := red_on_dev(url, head, api=forge_api)):
+                what, why = "wait", f"{', '.join(still)} still fails on dev"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
                 hand_over(url, why)
-            # Only a terminal verdict releases the parking label.  Keep it for ``wait`` or any unfamiliar status;
-            # a parked PR must never become eligible for a paid session while dev is unresolved.  The earlier guard
-            # rechecked blocked-by-dev merge and clear verdicts; this final check also protects a person handoff if
-            # the forge changed while it was being read.
-            if what in {"merge", "clear", "person"}:
-                if label == pr_labels.BLOCKED_BY_DEV and red_on_dev(url, head, api=forge):
-                    what, why = "wait", "dev is still broken while releasing the parked PR"
-                else:
-                    (unlabel or partial(_unlabel, label=label))(url)
+            # not for ``wait`` or a word it doesn't know. For ``person`` whatever dev says: that it is broken is why
+            if what in ("merge", "clear", "person"):
+                (unlabel or partial(_unlabel, label=label))(url)
             done[url] = f"{what}: {why}"
         except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:
             logger.warning("%s: %s stays parked: %s", label, url, exc, exc_info=True)

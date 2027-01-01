@@ -240,6 +240,7 @@ def _exec(
             duration_ms=elapsed,
             errors=[f"Validation timed out after {timeout_s}s"],
             raw_output="",
+            timed_out=True,
         )
     except OSError as exc:
         return ValidationResult(
@@ -288,7 +289,8 @@ def suggest_test_commands(repo_path: Path, file_path: str = "") -> tuple[str, li
     if lang == "python":
         cmds = ["pytest -x --tb=short -q"]
         if rel.endswith(".py"):
-            cmds.insert(0, f"pytest {shlex.quote(rel)} -q --tb=short")
+            path = f"./{rel}" if rel.startswith("-") else rel  # else pytest reads it as an option
+            cmds.insert(0, f"pytest {shlex.quote(path)} -q --tb=short")
         return "pytest", cmds
     if lang == "node":
         return "npm_test", ["npm test -- --passWithNoTests"]
@@ -721,7 +723,7 @@ def _pip_requirement_args(toks: list[str]) -> list[str]:
                     break
                 if t[j] == "r":
                     if j + 1 < len(t):
-                        out.append(t[j + 1:].lstrip("="))
+                        out.append(t[j + 1:])  # ``-r=f`` is the file ``=f``, as optparse reads it
                     else:
                         out += toks[i + 1:i + 2]
                         step = 2
@@ -1445,6 +1447,16 @@ def ephemeral_venv_cache() -> Iterator[Path]:
         validate_cache.remove_scratch(tmp)  # whatever modes build code left: nothing evicts it later
 
 
+@contextlib.contextmanager
+def _removed_on_failure(venv: Path) -> Iterator[None]:
+    """Remove *venv* when its build fails, before whatever lock the caller holds on it is let go."""
+    try:
+        yield
+    except (subprocess.SubprocessError, OSError):
+        shutil.rmtree(venv, ignore_errors=True)
+        raise
+
+
 def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None) -> tuple[Path | None, str]:
     """Python of a venv holding *root*'s declared deps plus pytest; built once per deps hash.
 
@@ -1538,6 +1550,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                                        UV_CACHE_DIR=str(scratch / "uv-cache"),
                                        UV_PYTHON_DOWNLOADS="automatic", UV_NO_CONFIG="1", **own))
 
+        locked = venv  # the env this lock is for: the fallback below names another, and removes that one itself
         wire_token = tripwire.set_active(build_wire)
         try:
             new_venv()
@@ -1580,16 +1593,15 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 # import beside a CPU torch. The env is built again as it was before the CPU step existed.
                 logger.warning("%s: %s came from the usual index beside a CPU torch; building with the default "
                                "builds instead", venv.name, ", ".join(cuda_built))
-                cpu_venv = venv
                 shutil.rmtree(venv)
                 # That rebuild has no CPU step, so it is the env the same lines build with no torch-cpu line.
                 # Marking the CPU-keyed directory ready would hand a CUDA torch to every later caller of that key.
-                validate_cache._building(cpu_venv).unlink(missing_ok=True)
+                validate_cache._building(venv).unlink(missing_ok=True)
                 key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
                 venv = cache_dir / f"{validate_cache.ENV_PREFIX}-{key}"
                 python = venv / "bin" / "python"
                 # cpu_pins is non-empty on this path, so this lock is not the one already held.
-                with open(cache_dir / f".{venv.name}.lock", "w") as plain_lock:
+                with open(cache_dir / f".{venv.name}.lock", "w") as plain_lock, _removed_on_failure(venv):
                     fcntl.flock(plain_lock, fcntl.LOCK_EX)
                     starts = _interpreter_starts(python) if validate_cache.is_ready(venv) else False
                     if starts:
@@ -1626,10 +1638,10 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
             else:
                 validate_cache.mark_ready(venv, key)
         except subprocess.CalledProcessError as exc:
-            shutil.rmtree(venv, ignore_errors=True)
+            shutil.rmtree(locked, ignore_errors=True)
             return None, (without_passed_retries(exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
         except (subprocess.TimeoutExpired, OSError) as exc:
-            shutil.rmtree(venv, ignore_errors=True)
+            shutil.rmtree(locked, ignore_errors=True)
             return None, str(exc)
         finally:
             tripwire.reset_active(wire_token)
@@ -1734,11 +1746,11 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
     try:
         proc = suite([*in_one, "--", *only] if only else split or in_one, timeout_s)
         if (split and _WORKERS_DISAGREE_RE.search(proc.stdout)  # both within the one run's limit
-                and not _ENV_GAP_RE.search(proc.stdout + proc.stderr)):
+                and not _ENV_GAP_RE.search(_SKIP_RE.sub("", proc.stdout) + proc.stderr)):
             proc = suite(in_one, max(1.0, timeout_s - (time.monotonic() - t0)))
     except subprocess.TimeoutExpired:
         return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=int((time.monotonic() - t0) * 1000),
-                                       errors=[f"tests timed out after {timeout_s}s"], raw_output="")
+                                       errors=[f"tests timed out after {timeout_s}s"], raw_output="", timed_out=True)
     except OSError as exc:  # the env's interpreter is gone or broken: an env problem, not the patch's
         return "env_gap", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[str(exc)],
                                            raw_output=f"ImportError: cannot run tests: {exc}")
@@ -1888,10 +1900,17 @@ _SKIP_RE = re.compile(r"^SKIPPED \[(\d+)\] (\S+?)(?::\d+)?: (.*)\n?", re.M)
 _TOP_SKIPS = 10
 
 
+def _summary_line(output: str) -> str:
+    """pytest's final summary line (``3 failed, 1 passed in 2.01s``) in *output*, or "". A line without a count is not
+    it: what a run prints after the summary, its stderr included, can say ``in 0.2s`` too."""
+    return next((ln for ln in reversed(output.splitlines())
+                 if re.search(r"\bin [\d.]+s\b", ln) and _COUNT_RE.search(ln)), "")
+
+
 def pytest_counts(output: str) -> dict[str, Any]:
     """What pytest's final summary line counts, and what the run skipped, by reason and by test file
     (``-rs``). {} when the output has no summary line: unknown, never zero."""
-    last = next((ln for ln in reversed(output.splitlines()) if re.search(r"\bin [\d.]+s\b", ln) and _COUNT_RE.search(ln)), "")
+    last = _summary_line(output)
     if not last:
         return {}
     out: dict[str, Any] = {k: 0 for k in ("passed", "failed", "skipped", "xfailed", "xpassed", "errors")}
@@ -1921,7 +1940,7 @@ def merge_counts(parts: list[dict[str, Any]]) -> dict[str, Any]:
         for p in known:
             total.update(p[k])
         out[k] = dict(total.most_common(_TOP_SKIPS))
-    if len(known) < len(parts):
+    if len(known) < len(parts) or any(p.get("partial") for p in known):
         out["partial"] = True
     return out
 
@@ -1940,8 +1959,7 @@ _SUMMARY_COUNT_RE = re.compile(r"\b(\d+) (failed|errors?)\b")
 
 def _reported_failures(output: str) -> int:
     """Failed plus errored tests on pytest's final summary line (``3 failed, 1 error in 2s``), 0 if none."""
-    last = next((ln for ln in reversed(output.splitlines()) if re.search(r"\bin [\d.]+s\b", ln)), "")
-    return sum(int(n) for n, _ in _SUMMARY_COUNT_RE.findall(last))
+    return sum(int(n) for n, _ in _SUMMARY_COUNT_RE.findall(_summary_line(output)))
 
 
 def _has_project(root: Path) -> bool:
@@ -2015,7 +2033,8 @@ def validate_patch_tree(
     pack isn't resolved on the strength of checks that never looked at it.
 
     ``tool`` names what ran, joined with ``+`` for a mixed patch (``pytest+npm_checks``).
-    Patches with neither go to :func:`validate_repo` for the repo's own language.
+    Patches with neither go to :func:`validate_repo` for the repo's own language, and a failure there is
+    judged against the base tree too (:func:`_whole_against_base`).
 
     *base_tree* returns the same tree without the patch (built on demand). When a test or check
     fails, it runs there too, and only failures the patch introduced count. *base_runs* keeps a Python
@@ -2055,6 +2074,8 @@ def validate_patch_tree(
             return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
                                     raw_output="no tests to run and the patch changes no Python file: a lint "
                                                "of the repo's untouched code says nothing about it")
+        if not whole.passed and base_tree is not None:
+            return _whole_against_base(tree, base_tree, timeout_s, whole)
         return whole
     if cache_dir is None:
         configured = os.getenv("AI_AUDIT_OUTPUT_DIR")
@@ -2123,11 +2144,17 @@ def validate_patch_tree(
             skipped_reason=reason[:1000], tests=tests, base_failures=base_failures,
         )
     if failed:
+        labels = [f"== {lbl}\n" for lbl, _ in failed]
+        shares = _shares([len(r.raw_output) for _, r in failed],
+                         max(_OUTPUT_LIMIT - sum(map(len, labels)) - len(failed), 0))
         return ValidationResult(
             passed=False, tool=tool, duration_ms=duration,
             errors=[e for _, r in failed for e in r.errors],
-            raw_output="\n".join(f"== {lbl}\n{r.raw_output}" for lbl, r in failed)[-_OUTPUT_LIMIT:], tests=tests,
+            raw_output="\n".join(f"{lbl}{_fit(r.raw_output, n) if n else ''}"
+                                 for lbl, (_, r), n in zip(labels, failed, shares, strict=True))[-_OUTPUT_LIMIT:],
+            tests=tests,
             base_failures=base_failures, stopped_first=any(r.stopped_first for _, r in failed),
+            timed_out=any(r.timed_out for _, r in failed),
         )
     parts = []
     if py_labels := [lbl for lbl, r in ran if r.tool == "pytest"]:
@@ -2404,6 +2431,36 @@ def _test_files(root: Path, ids: list[str] | set[str]) -> list[str]:
 _NEW_FAILURES = "new failures from this patch: "
 
 
+# The lines a failing run opens with that say what the patch broke: pytest's, and npm's ("-- web npm run typecheck",
+# then "new typecheck errors from this patch: ...").
+_VERDICT_RE = re.compile(r"(?:(?:-- .* npm run .*|new [\w:.-]+(?: errors)? from this patch: .*)\n)+")
+
+
+def _fit(text: str, limit: int) -> str:
+    """The end of *text* in *limit* characters. The opening lines that name what the patch broke stay, in at most half
+    of them: they are the verdict, and :func:`_refused_first` reads pytest's."""
+    if len(text) <= limit:
+        return text
+    if limit <= 0:
+        return ""
+    m = _VERDICT_RE.match(text)
+    if m is None or limit < 3:
+        return text[-limit:]
+    head = m[0][:-1][:limit // 2] + "\n"
+    return head + text[m.end():][-(limit - len(head)):]
+
+
+def _shares(lengths: list[int], limit: int) -> list[int]:
+    """How much of *limit* each text of these *lengths* gets: all it needs, or an equal part of what the shorter ones
+    leave."""
+    out = [0] * len(lengths)
+    left = limit
+    for done, i in enumerate(sorted(range(len(lengths)), key=lengths.__getitem__)):
+        out[i] = min(lengths[i], left // (len(lengths) - done))
+        left -= out[i]
+    return out
+
+
 def _against_base(
     root: Path, tree: Path, base_tree: "Callable[[], Path | None]", python: Path, timeout_s: int,
     res: ValidationResult, label: str, notes: list[str], only: list[str] | None = None,
@@ -2476,18 +2533,20 @@ def _against_base(
     def run(where: Path, **how: Any) -> tuple[str, ValidationResult]:
         return _run_project_tests(where, python, time_left(), **how)
 
+    def says_timed_out(ran: ValidationResult) -> bool:
+        """Whether the words are in *ran*'s error, a test's own message included. No sign of a timeout
+        (``ran.timed_out`` is), so only ever a reason to excuse less: such a run is not kept and clears nothing."""
+        return any("timed out" in e for e in ran.errors)
+
     def keep(key: str, ran: ValidationResult) -> dict[str, list[str]]:
         """What a whole base run failed and errored, kept under *key* when the run is complete."""
         failed = _failed_ids(ran.raw_output)
         errored = failed & set(_ERRORED_ID_RE.findall(ran.raw_output))
-        if kept is not None and key and _complete_run(ran) and not tripwire.tripped():
+        if kept is not None and key and _complete_run(ran) and not says_timed_out(ran) and not tripwire.tripped():
             kept.put(key, failed=failed - errored, errored=errored, duration_ms=ran.duration_ms)
         return {"failed": sorted(failed - errored), "errored": sorted(errored)}
 
     cut_short = False  # the base tree's failures could not be run again in one process in the time there is
-
-    def timed_out(ran: ValidationResult) -> bool:
-        return any("timed out" in e for e in ran.errors)
 
     def passed_there(ids: set[str], failed: set[str]) -> set[str]:
         """Those of *ids* a complete run cleared: it neither failed them nor, after a split run, failed the same test
@@ -2521,7 +2580,7 @@ def _against_base(
             outcome, base_res = run(base_root, only=alone(base_root, suspects))
             if outcome not in settled:
                 return res
-        cut_short = split and timed_out(base_res)
+        cut_short = split and base_res.timed_out
         already = set(suspects) if cut_short else _failed_ids(base_res.raw_output) & set(suspects)
         notes.append(f"{label}: compared with a kept complete run of the base commit in this test env; "
                      f"{len(suspects)} of the patch's failure(s) it listed were re-run on the base tree, "
@@ -2541,7 +2600,7 @@ def _against_base(
             if outcome not in settled:
                 return res
             base_res.duration_ms += spent
-            cut_short = timed_out(base_res)
+            cut_short = base_res.timed_out
             already = shared if cut_short else _failed_ids(base_res.raw_output) & shared
             if cut_short:
                 notes.append(f"{label}: {len(shared)} failure(s) on both trees didn't finish in one process on the base "
@@ -2559,8 +2618,7 @@ def _against_base(
             if outcome not in settled:
                 return res
             whole = keep(whole_key, base_whole) if _complete_run(base_whole) else None
-            # a run that finished has output, and a test's own "timed out" in it is no timeout of the run
-            if kept is not None and timed_out(base_whole) and not base_whole.raw_output and not tripwire.tripped():
+            if kept is not None and base_whole.timed_out and not tripwire.tripped():
                 kept.timed_out(whole_key, limit, took_s=time.monotonic() - began)
         if whole is not None:
             already &= {*whole["failed"], *whole["errored"]}
@@ -2595,12 +2653,12 @@ def _against_base(
                 break
             outcome, again = run(root, **how)
             duration += again.duration_ms
-            if outcome == "ran" and _complete_run(again):
+            if outcome == "ran" and _complete_run(again) and not says_timed_out(again):
                 cleared = passed_there(leaning, _failed_ids(again.raw_output))
                 leaning -= cleared
                 flaky, new = sorted({*flaky, *cleared}), sorted(set(new) - cleared)
     if new:
-        res.raw_output = (f"{_NEW_FAILURES}{', '.join(new)}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
+        res.raw_output = _fit(f"{_NEW_FAILURES}{', '.join(new)}\n{res.raw_output}", _OUTPUT_LIMIT)
         return res
     both = patched & already
     errored = sorted(both & set(_ERRORED_ID_RE.findall(res.raw_output)) & set(_ERRORED_ID_RE.findall(base_res.raw_output)))
@@ -2618,17 +2676,86 @@ def _against_base(
                             tests=res.tests, base_failures={label: lists} if lists else {})
 
 
-_SUMMARY_TOTALS_RE = re.compile(r"\b\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)\b")
+# What names a failure in the output of a whole-repo run that isn't pytest's. Go: a test, and its package (``[build
+# failed]`` kept: it is another failure than a failed test there). Cargo: a test, and the target it is in.
+_WHOLE_RUN_FAILURE_RE = {
+    "go_test": re.compile(r"^\s*--- FAIL: (\S+)|^FAIL[ \t]+(\S+(?: \[[^\]\n]+\])?)", re.M),
+    "cargo_test": re.compile(r"^test (.+?) \.\.\. FAILED|^\s+`(-[^`\n]+)`$", re.M),
+}
+
+
+def _whole_run_failures(res: ValidationResult) -> set[str] | None:
+    """What a whole-repo run failed, or None when its output can't say: it didn't finish, its list may be cut off,
+    or it failed without naming a test."""
+    if res.passed:
+        return set()
+    if res.timed_out or res.tool == "skipped":
+        return None
+    if res.tool == "pytest":
+        return (_failed_ids(res.raw_output) or None) if _complete_run(res) else None
+    named = _WHOLE_RUN_FAILURE_RE.get(res.tool)
+    # a panic ends a Go package's run, and output at the limit is a tail: either can hide a failure
+    if named is None or len(res.raw_output) >= _OUTPUT_LIMIT or re.search(r"^panic: ", res.raw_output, re.M):
+        return None
+    return {a or b for a, b in named.findall(res.raw_output)} or None
+
+
+def _whole_against_base(tree: Path, base_tree: "Callable[[], Path | None]", timeout_s: int,
+                        whole: ValidationResult) -> ValidationResult:
+    """Re-judge *whole*, a failed :func:`validate_repo` run of the patched *tree*, by the rule of :func:`_against_base`:
+    a failure the base tree has too doesn't count, nor one that is gone when the patched tree runs again.
+
+    :func:`validate_repo` stops at the first failure (pytest's ``-x``, cargo's first failing target), and an old one
+    there would hide the patch's own, so both trees run to the end, with the same command. Where a run can't be
+    compared, *whole* stands. The runs here get the time of two together, as in :func:`_against_base`."""
+    commands = {"go_test": ["go", "test", "./..."], "cargo_test": ["cargo", "test", "--no-fail-fast"]}
+    if whole.tool == "pytest" and (runner := _find_python_runner(tree)):
+        commands["pytest"] = [*runner, "--maxfail=0", "--continue-on-collection-errors", "--tb=short", "-q", "-rsfE"]
+    if whole.timed_out or whole.tool not in commands:
+        return whole
+    until = time.monotonic() + 2 * timeout_s
+    spent = whole.duration_ms
+
+    def run(where: Path) -> tuple[ValidationResult, set[str] | None]:
+        nonlocal spent
+        left = max(1, min(timeout_s, int(until - time.monotonic())))
+        res = _exec_confined(commands[whole.tool], cwd=where, tool=whole.tool, timeout_s=left)
+        spent += res.duration_ms
+        return res, _whole_run_failures(res)
+
+    res, patched = run(tree)
+    if patched is None:
+        return whole
+    already: set[str] = set()
+    if patched:
+        base = base_tree()
+        if base is None or _detect_language(base) != _detect_language(tree):
+            return whole
+        if (there := run(base)[1]) is None:
+            return whole
+        already = there
+    new, flaky = patched - already, set()
+    if new and (again := run(tree)[1]) is not None:
+        new, flaky = new & again, new - again
+    res.duration_ms = spent
+    if res.tool == "pytest":
+        res.tests = pytest_counts(res.raw_output)
+    if new:
+        res.raw_output = _fit(f"{_NEW_FAILURES}{', '.join(sorted(new))}\n{res.raw_output}", _OUTPUT_LIMIT)
+        return res
+    lists = {k: sorted(v) for k, v in (("failed", patched & already), ("flaky", flaky)) if v}
+    why = {"failed": "fail on the base branch too", "flaky": "failed only with the patch but passed on a rerun (flaky)"}
+    notes = [f"{len(v)} failure(s) {why[k]}, not counted: {_abbreviated(v)}" for k, v in lists.items()]
+    return ValidationResult(passed=True, tool=res.tool, duration_ms=spent, errors=[], tests=res.tests,
+                            raw_output="\n".join(notes) or "the first run failed, and a run of every test passed",
+                            base_failures={".": lists} if lists else {})
 
 
 def _complete_run(res: ValidationResult) -> bool:
     """Whether *res* is a whole pytest run worth keeping: it finished with pytest's summary line, and its
     output lists every failure that line counts. A timeout, a crash or a cut-off tail is not."""
     out = res.raw_output
-    last = next((ln for ln in reversed(out.splitlines()) if re.search(r"\bin [\d.]+s\b", ln)), "")
-    if not last or not _SUMMARY_TOTALS_RE.search(last):
-        return False
-    if any("timed out" in e for e in res.errors):
+    if res.timed_out or not _summary_line(out):
         return False
     return _reported_failures(out) <= len(_failure_lines(out))
 

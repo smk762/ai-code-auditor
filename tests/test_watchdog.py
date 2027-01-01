@@ -101,7 +101,8 @@ def test_campaign_lanes_and_lanes_active_on_too_few_days_are_not_flagged(tmp_pat
     monkeypatch.setenv("AI_AUDIT_WATCHDOG_QUIET_IGNORE", "eval")
     rows = [(T0 + d * DAY, "eval") for d in range(5)] + [(T0 + d * DAY, "ask") for d in (0, 1)]
     db = _ledger(tmp_path, rows)
-    assert [c.status for c in watchdog.check_lanes(ledger_path=db, now=T0 + 8 * DAY)] == ["ok"]
+    (ok,) = watchdog.check_lanes(ledger_path=db, now=T0 + 7.5 * DAY)
+    assert ok.status == "ok" and ok.detail.startswith("1 lane(s) spent")  # eval isn't watched, so isn't counted
 
 
 def test_a_cleanup_crew_lane_with_nothing_to_do_is_not_flagged(tmp_path: Path, monkeypatch) -> None:
@@ -393,6 +394,30 @@ def test_a_webhook_that_fails_leaves_the_alert_to_be_sent_next_run(tmp_path: Pat
     assert watchdog.alert([fail], tmp_path, notify=lambda s: None, now=T0 + 60)["sent"] == ["poll"]
 
 
+def test_an_alert_no_target_took_is_sent_again_and_one_some_took_is_not(tmp_path: Path) -> None:
+    """``notify_extra_targets`` never raises: it answers one result per target, and none without a target."""
+    down, took = {"sent": False, "status_code": 503}, {"sent": True, "status_code": 200}
+    fail, ok = watchdog.Check("poll", "fail", "dragonhound-site 404"), watchdog.Check("poll", "ok", "fine")
+    note = watchdog.Check("keys:gemini", "warn", "shared key", alert_key="shared")
+    nothing = {"sent": [], "recovered": [], "notices": []}
+
+    def alert(checks: list[watchdog.Check], at: float, *results: dict) -> dict[str, list[str]]:
+        return watchdog.alert(checks, tmp_path, notify=lambda s: list(results), now=T0 + at)
+
+    assert alert([fail, note], 0, down, down) == nothing
+    assert alert([fail, note], 60, took, down) == {"sent": ["poll"], "recovered": [], "notices": ["keys:gemini"]}
+    assert alert([fail, note], 120, took, took) == nothing  # one target has it: not sent to that one again
+    assert alert([ok, note], 180, down) == nothing
+    assert alert([ok, note], 240, took)["recovered"] == ["poll"]
+
+
+def test_an_alert_with_no_target_configured_is_not_retried(tmp_path: Path) -> None:
+    fail, asked = watchdog.Check("poll", "fail", "dragonhound-site 404"), []
+    for at in (0, 60):
+        watchdog.alert([fail], tmp_path, notify=lambda s: asked.append(s) or [], now=T0 + at)
+    assert len(asked) == 1
+
+
 def test_a_crashing_check_is_reported_and_the_rest_still_run(monkeypatch) -> None:
     def boom() -> list:
         raise ValueError("bad state")
@@ -543,6 +568,20 @@ def test_a_provider_heading_for_its_cap_fails_and_one_well_under_it_does_not(tmp
     assert "spend:gemini:cap" not in _fails(watchdog.check_spend(ledger_path=db, now=NOW))
     over = _spend(tmp_path, [(_at(20), "council", "gemini/gemini-3.8-flash", 120.0)], "over.db")
     assert _fails(watchdog.check_spend(ledger_path=over, now=NOW))["spend:gemini:cap"].alert_key == "over"
+
+
+def test_the_cap_forecast_does_not_count_today_twice(tmp_path: Path, lim) -> None:
+    """At noon the month holds today's spend already: half a day and six whole ones are left to the Dec 1 reset."""
+    rows = [(_at(d), "council", "gemini/gemini-3.8-flash", 1.0) for d in range(1, 25)]
+    db = _spend(tmp_path, rows)
+    noon = _at(24) + 60
+    left = (datetime(2026, 12, 1).timestamp() - noon) / 86400
+    assert 6 < left < 7
+    lim(gemini_usd=24 + 7, cap_margin_pct=0)  # $24 and a full day for the 24th again would reach it
+    assert "spend:gemini:cap" not in _fails(watchdog.check_spend(ledger_path=db, now=noon))
+    lim(gemini_usd=24 + 6, cap_margin_pct=0)
+    cap = _fails(watchdog.check_spend(ledger_path=db, now=noon))["spend:gemini:cap"]
+    assert f"it heads for ${24 + left:.2f} by the 2026-12-01 reset" in cap.detail
 
 
 def test_recorded_credit_that_runs_out_before_the_reset_fails(tmp_path: Path, lim) -> None:
@@ -727,6 +766,25 @@ def test_an_agent_box_refusing_sessions_is_one_alert_until_one_runs_there(tmp_pa
     assert add("05:00", "a", cost_usd=0.2) != []  # a session on the host says nothing of the box
     assert add("06:00", "a", box="n", cost_usd=0.2) != []  # b's are refused still
     assert add("07:00", "b", box="n", refused=True) == []  # the provider turned it away, so the box had started it
+
+
+def test_a_boxed_local_session_clears_the_box_alert_by_its_tokens(tmp_path: Path) -> None:
+    """A local model's session costs nothing, so its tokens are what says the box started it."""
+    d = tmp_path / "pack_loop"
+    d.mkdir()
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+
+    def add(at: str, **kw) -> list[str]:
+        row = {"started_at": f"2026-12-20T{at}:00+00:00", "repo": "a", "model": "ollama/qwen3.6:35b", "cost_usd": 0.0, **kw}
+        with (d / "ci-2026-12-20.jsonl").open("a") as fh:
+            fh.write(json.dumps(row) + "\n")
+        return list(_fails(watchdog.check_refusals(output_dir=tmp_path, now=now)))
+
+    no = {"box_refused": True, "error": "BoxRefused: docker network"}
+    add("01:00", **no)
+    assert add("02:00", **no) == ["refusals:box"]
+    assert add("03:00", box="n", tokens={"input": 0, "output": 0}) == ["refusals:box"]  # nothing says it started
+    assert add("04:00", box="n", tokens={"input": 900, "output": 40}) == []
 
 
 @pytest.mark.parametrize("last", [

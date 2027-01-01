@@ -124,8 +124,14 @@ class Workflow:
 
     @property
     def spec_for_replay(self) -> str:
-        """The spec path the replay is run with, from the workflow's working directory."""
-        return posixpath.relpath(self.spec or "bombadil/spec.ts", self.workdir or ".")
+        """The spec path the replay is run with, from the workflow's working directory.
+
+        ``spec`` is repo-relative, so one outside ``workdir`` gets its ``..`` segments. The default is Bombadil's
+        own, which is already relative to the working directory.
+        """
+        if not self.spec:
+            return "bombadil/spec.ts"
+        return posixpath.relpath(self.spec, self.workdir or ".")
 
 
 @dataclass
@@ -192,9 +198,13 @@ def replay_command(wf: Workflow, trace: str = DEFAULT_ARTIFACT) -> str:
     ])
 
 
+def _from_workdir(wf: Workflow) -> str:
+    return f"from `{wf.workdir}`" if wf.workdir and wf.workdir != "." else ""
+
+
 def _brief(wf: Workflow, *, artifact_url: str, replay: str) -> str:
     """The three things the pack brief has to carry: replay, artifact, build and serve."""
-    where = f" from `{wf.workdir}`" if wf.workdir and wf.workdir != "." else ""
+    where = f" {_from_workdir(wf)}" if _from_workdir(wf) else ""
     steps = [*wf.build_steps, *([wf.serve] if wf.serve else [])]
     lines = [f"Replay: {replay}", ""]
     if artifact_url:
@@ -230,15 +240,16 @@ def _join_workdir(workdir: str, rel: str, *, relative: bool = False) -> str:
     An action's input (the specification) is written either way in real workflows, from the repo root or from the
     working directory, so one that already starts with the working directory is taken as rooted. A path from a
     ``run`` step's command is always *relative* to the step's working directory: it is joined whatever it starts
-    with (``app/check.mjs`` under ``app`` is ``app/app/check.mjs``).
+    with (``app/check.mjs`` under ``app`` is ``app/app/check.mjs``). ``..`` is resolved, and a path that leaves the
+    repo is empty.
     """
-    rel = _safe_rel(rel)
-    if not rel:
+    rel = rel.strip().removeprefix("./")
+    if not rel or rel.startswith(("/", "$")):
         return ""
     wd = _safe_rel(workdir) if workdir and workdir != "." else ""
-    if not wd or (not relative and (rel == wd or rel.startswith(wd + "/"))):
-        return rel
-    return f"{wd}/{rel}"
+    rooted = not wd or (not relative and (rel == wd or rel.startswith(wd + "/")))
+    joined = rel if rooted else f"{wd}/{rel}"
+    return _safe_rel(posixpath.normpath(joined)) if ".." in Path(rel).parts else joined
 
 
 def _as_dict(value: Any) -> dict[Any, Any]:
@@ -343,32 +354,49 @@ def _mirror_text(mirror: Path, rel: str) -> str:
     return "" if len(raw) > MAX_SCRIPT_BYTES else raw.decode("utf-8", errors="replace")
 
 
+# One redirection operator with the file descriptor written against it, if any (``2>``, ``&>>``, ``>|``, ``<<<``).
+_SHELL_REDIR = re.compile(r"&>>?|\d*(?:<<<|<<-?|<>|<&|>&|>>|>\||[<>])")
+# One word: escapes, quoted parts and plain characters, up to a blank or an unquoted operator.
+_SHELL_WORD = re.compile(r"""(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s\\'";&|<>()])+""", re.S)
+
+
 def _split_shell_commands(line: str) -> Iterator[tuple[str, list[str]]]:
-    """Tokenised commands and subshell markers (``"("``, ``")"``) in one logical shell line."""
-    lex = shlex.shlex(line, posix=True, punctuation_chars=";&|><()")
-    lex.whitespace_split = True
-    lex.commenters = "#"
-    tokens = list(lex)
+    """Tokenised commands and subshell markers (``"("``, ``")"``) in one logical shell line, without redirections.
+
+    Operators are read one at a time, as the shell does: ``shlex`` joins neighbours into one token (``)>``, ``;>``) and
+    splits a file descriptor from its operator (``2``, ``>``). A quote that isn't closed raises ValueError."""
     cur: list[str] = []
     skip_redir_target = False
-    for tok in tokens:
-        if set(tok) <= set(";&|()"):
+    pos = 0
+    while pos < len(line):
+        ch = line[pos]
+        if ch.isspace():
+            pos += 1
+            continue
+        if ch == "#":  # only at the start of a word is it a comment
+            break
+        subshell = line.startswith(("<(", ">("), pos)
+        if not subshell and (redir := _SHELL_REDIR.match(line, pos)):
+            skip_redir_target = True
+            pos = redir.end()
+            continue
+        if subshell or ch in ";&|()":
             if cur:
                 yield "cmd", cur
                 cur = []
             skip_redir_target = False
-            for ch in tok:
-                if ch in "()":
-                    yield ch, []
+            if subshell or ch in "()":
+                yield "(" if subshell else ch, []
+            pos += 2 if subshell else 1
             continue
+        word = _SHELL_WORD.match(line, pos)
+        if word is None:
+            raise ValueError("no closing quotation or escaped character")
+        pos = word.end()
         if skip_redir_target:
             skip_redir_target = False
             continue
-        if any(c in tok for c in "><") and set(tok) <= set("0123456789><&"):
-            if tok.endswith((">", "<", ">&", "<&")):
-                skip_redir_target = True
-            continue
-        cur.append(tok)
+        cur += shlex.split(word.group())
     if cur:
         yield "cmd", cur
 
@@ -380,19 +408,16 @@ def _shell_target(argv: list[str]) -> tuple[str, str]:
         arg = argv[i]
         if arg == "--":
             return ("file", argv[i + 1]) if i + 1 < len(argv) else ("", "")
-        if not arg.startswith("-") or arg == "-":
+        if not arg.startswith(("-", "+")) or arg == "-":
             return ("file", arg) if arg != "-" else ("", "")
-        if arg in ("-o", "+o", "--rcfile", "--init-file"):
+        if arg in ("--rcfile", "--init-file"):
             i += 2
             continue
         if not arg.startswith("--"):
             flags = arg[1:]
-            if "c" in flags:
-                offset = 2 if "o" in flags and flags.index("o") < flags.index("c") else 1
-                return ("cmd", argv[i + offset]) if i + offset < len(argv) else ("", "")
-            if "o" in flags:
-                i += 2
-                continue
+            i += flags.count("o") + flags.count("O")  # each takes the next word: an option's or a shopt's name
+            if "c" in flags and arg[0] == "-":
+                return ("cmd", argv[i + 1]) if i + 1 < len(argv) else ("", "")
         i += 1
     return "", ""
 
@@ -587,9 +612,10 @@ def parse_workflow(text: str, filename: str, mirror: Path | None = None) -> Work
     # The trace's upload, not whichever upload (a server log, screenshots) comes last.
     named = [name for name, path in uploads if "bombadil" in f"{name} {path}".lower()]
     artifact = (named or [name for name, _ in uploads] or [DEFAULT_ARTIFACT])[0]
-    build = [_npm_step(_literal(with_.get("build-command")))] if with_.get("build-command") else _build_steps(steps)
+    build_command = _literal(with_.get("build-command"))  # empty for an expression with no default: nothing to run
+    build = [_npm_step(build_command)] if build_command else _build_steps(steps)
     build = [s for s in build if s]
-    if with_.get("build-command") and "npm ci" not in build:
+    if build_command and "npm ci" not in build:
         build = ["npm ci", *build]
     serve_dir = _literal(with_.get("serve-dir"))
     if not serve and serve_dir:
@@ -638,6 +664,13 @@ _STARTS_BOMBADIL = re.compile(
     r"""|["']?\$\{?\w+\}?["']?[ \t]+browser[ \t]+test\b)""", re.IGNORECASE | re.MULTILINE)
 
 
+def _uploads_bombadil(with_: dict[str, Any]) -> bool:
+    """Whether an upload-artifact step names Bombadil or uploads a Bombadil path. A negated path (``!bombadil/**``)
+    excludes it, so it doesn't count."""
+    kept = [p.strip() for p in str(with_.get("path") or "").splitlines() if p.strip() and not p.strip().startswith("!")]
+    return "bombadil" in f"{with_.get('name')} {' '.join(kept)}".lower()
+
+
 def _meant_for_bombadil(text: str, filename: str) -> bool:
     """Whether a workflow :func:`parse_workflow` found no Bombadil command in is still a Bombadil nightly: it is
     scheduled, and its file name, or what it is called, runs or uploads, says so. A mention anywhere else (a comment,
@@ -659,7 +692,7 @@ def _meant_for_bombadil(text: str, filename: str) -> bool:
         for step in map(_as_dict, _as_list(job.get("steps"))):
             uses, with_ = str(step.get("uses") or "").lower(), _as_dict(step.get("with"))
             if called(step.get("id"), step.get("name")) or "bombadil" in uses or (
-                    "upload-artifact" in uses and "bombadil" in f"{with_.get('name')} {with_.get('path')}".lower()):
+                    "upload-artifact" in uses and _uploads_bombadil(with_)):
                 return True
             if _STARTS_BOMBADIL.search(str(step.get("run") or "")):
                 return True
@@ -786,6 +819,9 @@ def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path |
 
     A run that violated nothing and failed its reach check is one finding that says so."""
     replay = replay_command(wf, f"{DEFAULT_ARTIFACT}/{outcome.binary_trace}" if outcome.binary_trace else "")
+    # Both replays are relative to the working directory, and a finding's file to the repo root: say which. The leak
+    # check has a working directory of its own.
+    run_from = f" ({_from_workdir(wf)})" if _from_workdir(wf) else ""
     script_path = _join_workdir(wf.workdir, wf.script, relative=True) if wf.script else ""
     out: list[Finding] = []
     for hit in properties_in_trace(outcome.trace):
@@ -795,7 +831,7 @@ def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path |
             wf, repo=repo, name=hit.name, severity=severity_for(hit.name, hit.detail),
             file_path=file_path, line=_property_line(mirror, wf.spec, hit.name),
             description=f"Nightly Bombadil violated `{hit.name}` at {where}.",
-            evidence=hit.detail, artifact_url=outcome.artifact_url, replay=replay,
+            evidence=hit.detail, artifact_url=outcome.artifact_url, replay=replay + run_from,
         ))
     if outcome.reach and outcome.has_trace and not outcome.trace:
         out.append(_finding(
@@ -805,7 +841,7 @@ def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path |
                 "every state the check requires, so the properties about the missing ones were not tested."
             ),
             evidence=outcome.reach, artifact_url=outcome.artifact_url,
-            replay=f"./{wf.script}" if wf.script else replay,
+            replay=(f"./{wf.script}" if wf.script else replay) + run_from,
         ))
     if outcome.leak_failed and not any(f.title == "leakCheck" for f in out):
         file_path = wf.leak_script or wf.filename

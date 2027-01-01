@@ -153,7 +153,8 @@ def query(output_dir: str | Path | None = None, *, since: str | None = None, unt
                           "POST /audit/actions/refresh")
     meta, recs = stored
     have_from, have_to = ar._ts(meta.get("since")), ar._ts(meta.get("until"))
-    if (start and have_from and start < have_from) or (end and have_to and end > have_to + timedelta(days=1)):
+    last = have_to + timedelta(days=1) if have_to else None
+    if (start and have_from and start < have_from) or (last and ((end and end > last) or (start and start > last))):
         raise ValueError(f"the stored record holds {meta.get('since')} to {meta.get('until')}; for another window "
                          "run `ai-audit actions --since … --until …` on the host")
     picked = [r for r in ar.matching(recs, **filters)

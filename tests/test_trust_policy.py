@@ -42,9 +42,10 @@ def test_every_config_field_is_a_setting_with_its_value_meaning_and_source(polic
 
 
 def test_duplicate_setting_definition_fails_the_drift_check(policy: dict) -> None:
-    # A second, wrong copy listed first: a dict keeps only the last entry, so a silent collapse would let it pass.
+    # An identical second copy listed first, so the duplicate is the only violation: a dict keeps only the last
+    # entry, so a silent collapse would let it pass.
     settings = policy["defines"]["settings"]
-    policy["defines"]["settings"] = [dict(settings[0], meaning="")] + settings
+    policy["defines"]["settings"] = [dict(settings[0])] + settings
     with pytest.raises(AssertionError):
         test_every_config_field_is_a_setting_with_its_value_meaning_and_source(policy)
 
@@ -169,6 +170,7 @@ def test_every_evidence_kind_has_a_description(policy: dict) -> None:
 def test_every_gate_is_shown_with_its_threshold_and_minimum_sample(policy: dict) -> None:
     defined = trust_eval.build_gates(None, None)
     shown = {g["id"]: g for g in policy["gates"]["gates"]}
+    assert defined and shown, "no gate is defined or shown, so nothing is checked"
     assert list(shown) == [g.id for g in defined]
     for g in defined:
         assert (shown[g.id]["op"], shown[g.id]["threshold"], shown[g.id]["min_n"]) == (g.op, g.threshold, g.min_n)
@@ -292,7 +294,7 @@ def test_the_document_follows_the_config_and_the_records(tmp_path: Path, monkeyp
         {"at": "2026-12-08T00:00:00+00:00", "gates": [{"id": "trust.reverted", "status": "fail", "value": 0.1, "n": 30}]}))
     p = trust_policy.build(tmp_path)
     settings = {s["key"]: s for s in p["defines"]["settings"]}
-    assert settings["mature_days"]["value"] == 9 and settings["mature_days"]["source"] == f"{cfg}: mature_days"
+    assert settings["mature_days"]["value"] == 9 and settings["mature_days"]["source"] == "autonomy.yaml: mature_days"
     assert [t["n"] for t in p["defines"]["tiers"][:3]] == [5, 6, 7]
     assert p["earned"]["start"]["rank"] == "report"
     assert "9 days" in _flat(p["earned"])
@@ -497,8 +499,50 @@ def test_the_policy_file_is_named_relative_to_the_checkout(monkeypatch) -> None:
     assert trust_policy._autonomy_config_path() == "config/autonomy.yaml"
 
 
+def test_a_profiles_files_are_named_without_where_they_are_on_the_host(tmp_path: Path, monkeypatch) -> None:
+    """The page needs no login: a profile's directory is outside the checkout, and its full path was shown."""
+    from tests.test_profile import activate, make_profile
+
+    d = make_profile(tmp_path, files={"autonomy.yaml": "mature_days: 9\n", "limits.yaml": "tokens: {max_scope_by_model: {model-a: work}}\n"})
+    activate(monkeypatch, d)
+    p = trust_policy.build(tmp_path)
+    settings = {s["key"]: s for s in p["defines"]["settings"]}
+    assert settings["mature_days"]["value"] == 9 and settings["mature_days"]["source"] == "autonomy.yaml: mature_days"
+    assert " + limits.yaml: tokens.max_scope_by_model" in _flat(p)
+    assert str(tmp_path) not in _flat(p)
+
+
 def test_scope_without_permits_entry_fails_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A scope added to SCOPES with no SCOPE_PERMITS entry must not be shown as permitting nothing.
     monkeypatch.setattr(agent_tokens, "SCOPES", (*agent_tokens.SCOPES, "ghost"))
     with pytest.raises(KeyError):
         trust_policy.build(tmp_path)
+
+
+def test_with_task_routing_on_the_model_rules_are_routing_yamls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The live host deals from config/routing.yaml: a row for a share of config/comparisons.yaml there names a split
+    nothing makes. Every running arm of routing.yaml is in a row of its tier, and the comparisons say which still run."""
+    from datetime import UTC, datetime
+
+    from auditor import comparisons
+
+    monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "task_routing")
+    tiers = trust_policy.build(tmp_path)["unlocks"]["model_tiers"]
+    cfg, today = pack_loop.routing_config(), datetime.now(UTC).date()
+    assert tiers["task_routing"] and "config/routing.yaml deals" in tiers["note"]
+    rules = tiers["rules"]
+    assert not [r for r in rules if r["tier"] == "compare" or "comparisons.yaml" in r["source"]]
+    for cells in cfg.tasks.values():
+        for tier, cell in cells.items():
+            for pool, arms in (("regular_share", cell.regular_share), ("standby", cell.standby)):
+                shown = [r for r in rules if r["tier"] == pool and r["when"].startswith(f"{tier} ")]
+                want = [a.model for a in arms if not a.stopped(today)]
+                assert any(r["models"] == want for r in shown), (tier, pool)
+    trials = {t.name.split("@")[0] for t in cfg.trials}
+    assert {r["comparison"] for r in rules if r["tier"] == "trial"} <= trials
+    assert {c["name"] for c in tiers["comparisons"] if c["in_use"]} == {
+        c.name for c in comparisons.load() if c.sample and c.name in trials}
+    monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "comparisons")
+    off = trust_policy.build(tmp_path)["unlocks"]["model_tiers"]
+    assert not off["task_routing"] and all(c["in_use"] for c in off["comparisons"])
+    assert [r["comparison"] for r in off["rules"] if r["tier"] == "compare"] == [c.name for c in comparisons.load()]

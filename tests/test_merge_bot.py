@@ -1,13 +1,17 @@
 """merge_bot (auditor/merge_bot.py): asks the server's merge route for green pack-loop PRs, and decides nothing itself."""
 from __future__ import annotations
 
+import argparse
 import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from auditor import merge_bot, opened_prs, pr_lease, pr_scanner, standing_agents
+import cli
+from auditor import http_credential, merge_bot, opened_prs, pr_lease, pr_scanner, standing_agents
 
 GROK, CURSOR = "fix-loop:grok-4.7", "cursor:grok-4.7"
 NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
@@ -61,6 +65,21 @@ def _never(*_a, **_k):
 def _run(out: Path, ask, views: dict[str, dict] | None = None, **kw) -> pr_scanner.Pass:
     return merge_bot.run(out, kw.pop("who", WHO), ask=ask, view=lambda u: (views or {}).get(u, GREEN),
                          **{"now": NOW, "files_fn": lambda _u: None, **kw})
+
+
+def test_a_pr_handed_to_the_landing_queue_is_no_merge_and_no_refusal(out: Path) -> None:
+    """dev didn't move, so the repo's next PR is asked about in the same pass; the reason isn't called a refusal."""
+    _follow(out, (1, "a"), (2, "a"))
+    server = Server({1: YES, 2: YES})
+    queued = {"merged": False, "outcome": "queued", "codes": [], "reasons": ["handed to the landing queue"]}
+
+    def ask(method: str, path: str, body: dict | None, agent: str) -> dict:
+        got = server(method, path, body, agent)
+        return got if method == "GET" else queued
+
+    rep = _run(out, ask)
+    assert [n for _, n, _ in server.asked] == [1, 2] and rep.merged == []
+    assert rep.left[_url(1, "a")] == "handed to the landing queue" and pr_lease.leases(out) == {}
 
 
 def test_it_asks_for_a_merge_only_where_the_server_says_yes_and_as_the_prs_own_agent(out: Path) -> None:
@@ -136,7 +155,7 @@ def test_a_refused_pr_keeps_its_reason_and_is_asked_about_again_only_after_the_w
 def test_off_suspended_or_dry_it_merges_nothing(out: Path, monkeypatch) -> None:
     _follow(out, (1, "a"))
     off = pr_scanner.Bot("merge_bot", "green", enabled=False)
-    assert "is off" in _run(out, _never, who=off).stopped
+    assert "is off (runtime.enabled in config/agents.yaml)" in _run(out, _never, who=off).stopped
     server = Server({1: YES})
     assert _run(out, server, dry_run=True).todo == [_url(1, "a")] and server.asked == []
     monkeypatch.setattr("auditor.suspension.covering", lambda *a, **k: {"id": "s1", "reason": "kill switch"})
@@ -230,7 +249,7 @@ def test_an_answer_cut_off_part_way_is_no_answer(monkeypatch) -> None:
 
     monkeypatch.setattr("auditor.http_open.urlopen", urlopen)
     with pytest.raises(merge_bot.Unanswered):
-        merge_bot.api("http://audit.example")("GET", "/x", None, "")
+        merge_bot.api("https://audit.example")("GET", "/x", None, "")
 
 
 def test_the_api_client_sends_the_agents_own_token_only_where_asked_and_reads_a_refusal(monkeypatch) -> None:
@@ -250,13 +269,111 @@ def test_the_api_client_sends_the_agents_own_token_only_where_asked_and_reads_a_
 
     monkeypatch.setattr("auditor.http_open.urlopen", urlopen)
     monkeypatch.setattr("auditor.agent_tokens.session_token", lambda agent: f"tok-{agent}")
-    call = merge_bot.api("http://audit.example")
+    call = merge_bot.api("https://audit.example")
     assert call("GET", "/x", None, "") == {"route": {}}
     assert call("POST", "/y", {"a": 1}, GROK) == {"merged": False, "reasons": ["r"]}
     assert [r.get_header("X-api-token") for r in sent] == [None, f"tok-{GROK}"]
+    assert "X-api-token" not in sent[1].headers  # an unredirected header: a redirect elsewhere doesn't take it along
     assert sent[0].get_header("X-audit-origin") == "merge-bot"
     with pytest.raises(ValueError):
         merge_bot.api("file:///etc")
+
+
+def test_the_agents_token_never_crosses_the_network_in_the_clear(monkeypatch) -> None:
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    monkeypatch.setattr("auditor.http_open.urlopen", lambda *_a, **_k: pytest.fail("sent"))
+    monkeypatch.setattr("auditor.agent_tokens.session_token", lambda agent: f"tok-{agent}")
+    with pytest.raises(http_credential.CredentialRefused) as refused:
+        merge_bot.api("http://audit.example")  # before a pass starts: no PR waiting to be validated loses a try to it
+    assert "tok-" not in str(refused.value)
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://audit.example")
+    monkeypatch.setattr(merge_bot, "run", lambda *_a, **_k: pytest.fail("a pass started"))
+    with pytest.raises(SystemExit, match="use an https URL"):
+        cli._run_merge_bot(argparse.Namespace(dry_run=False), "reports")
+
+
+@pytest.mark.parametrize("code", [200, 409])
+def test_an_answer_too_big_to_be_one_is_no_answer(monkeypatch, code: int) -> None:
+    import io
+    import urllib.error
+
+    body = io.BytesIO(b'{"detail": {"pad": "' + b"x" * 200 + b'"}}')
+
+    def urlopen(req, timeout):
+        if code == 409:
+            raise urllib.error.HTTPError(req.full_url, 409, "no", {}, body)
+        return body
+
+    monkeypatch.setattr("auditor.http_open.urlopen", urlopen)
+    monkeypatch.setattr(merge_bot, "MAX_RESPONSE_BYTES", 100)
+    with pytest.raises(merge_bot.Unanswered):
+        merge_bot.api("https://audit.example")("GET", "/x", None, "")
+
+
+def test_a_lease_that_cannot_be_taken_is_no_merge_that_may_have_happened(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"), (2, "a"))
+    server, real = Server({1: YES, 2: YES}), pr_lease.claim
+
+    def claim(o, url, agent, **kw):
+        if url == _url(1, "a"):
+            raise OSError("no space left on device")
+        return real(o, url, agent, **kw)
+
+    monkeypatch.setattr(pr_lease, "claim", claim)
+    rep = _run(out, server)
+    assert "no space left" in rep.left[_url(1, "a")] and _url(1, "a") not in rep.todo
+    assert rep.merged == [_url(2, "a")]  # nothing was asked for the first, so its repo doesn't wait
+
+
+def test_a_pass_that_could_take_no_lease_failed_though_another_pr_was_refused(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"), (2, "a"))
+    monkeypatch.setattr(pr_lease, "claim", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("lock")))
+    rep = _run(out, Server({1: YES, 2: {"would_merge": False, "reasons": ["rank pr"]}}))
+    assert rep.merged == rep.todo == []
+    last = standing_agents.runs(standing_agents.get("merge-bot"), out)[-1]
+    assert last["outcome"] == "failed" and "lock" in last["note"]
+    _run(out, Server({}), now=NOW + timedelta(minutes=1))  # too soon to ask again: no quiet run after the failure
+    assert standing_agents.runs(standing_agents.get("merge-bot"), out)[-1] == last
+
+
+def test_a_merge_counts_though_its_lease_could_not_be_released(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"))
+    monkeypatch.setattr(pr_lease, "release", lambda *_a: (_ for _ in ()).throw(OSError("no space left on device")))
+    rep = _run(out, Server({1: YES}))
+    assert (rep.merged, rep.left) == ([_url(1, "a")], {})
+
+
+def test_the_api_client_sends_no_token_over_plain_http_to_another_host(monkeypatch) -> None:
+    sent: list = []
+    monkeypatch.setattr("auditor.http_open.urlopen", lambda req, timeout: sent.append(req))
+    monkeypatch.setattr("auditor.agent_tokens.session_token", lambda agent: f"tok-{agent}")
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    with pytest.raises(ValueError, match="ARGUS_PLAIN_HTTP_KEY_HOSTS"):
+        merge_bot.api("http://audit.example")("POST", "/y", {"a": 1}, GROK)
+    assert sent == []
+
+
+def test_oversized_api_response_and_refusal_are_unanswered(monkeypatch) -> None:
+    import io
+    import urllib.error
+
+    oversized = b'{"x": "' + (b"a" * merge_bot.MAX_RESPONSE_BYTES) + b'"}'
+
+    def urlopen_ok(_req, timeout):
+        return io.BytesIO(oversized)
+
+    monkeypatch.setattr("auditor.http_open.urlopen", urlopen_ok)
+    with pytest.raises(merge_bot.Unanswered):
+        merge_bot.api("https://audit.example")("GET", "/x", None, "")
+
+    def urlopen_409(req, timeout):
+        raise urllib.error.HTTPError(
+            req.full_url, 409, "no", {}, io.BytesIO(b'{"detail": ' + oversized + b"}")
+        )
+
+    monkeypatch.setattr("auditor.http_open.urlopen", urlopen_409)
+    with pytest.raises(merge_bot.Unanswered):
+        merge_bot.api("https://audit.example")("POST", "/y", {"a": 1}, "")
 
 
 # ── a PR the route refused because dev moved next to it (auditor/dev_moved.py) ──────────────────────────────────
@@ -779,3 +896,110 @@ def test_an_opening_diff_two_agents_validated_credits_neither_with_the_next_one(
     server.routes = {1: {"would_merge": False}}
     merge_bot.run(out, WHO, ask=server, view=_at("h2"), now=NOW)
     assert server.validations == []
+
+
+class Actions:
+    """GitHub Actions for :func:`merge_bot.rerun_dev`: one failed dev push run behind each check."""
+
+    def __init__(self, newest: str = "completed", older: tuple[str, ...] = (), **run) -> None:
+        self.run = {"event": "push", "head_branch": "dev", "status": "completed", "run_attempt": 1, "workflow_id": 9, **run}
+        self.newest = newest  # the status of the workflow's newest push run on dev
+        self.older = older  # the statuses of its other runs there, whatever started them
+        self.reruns: list[str] = []
+
+    def __call__(self, path: str, *args: str) -> dict:
+        if path.endswith("/rerun-failed-jobs"):
+            assert args == ("--method", "POST")
+            self.reruns.append(path)
+            self.run["run_attempt"] += 1
+            return {}
+        if "/check-runs?" in path:
+            return {"check_runs": [{"conclusion": "failure",
+                                    "details_url": "https://github.com/acme/a/actions/runs/77/job/5"}]}
+        if path.startswith("repos/acme/a/actions/workflows/9/runs?"):
+            runs = [{"id": 78, "event": "push", "status": self.newest},
+                    *({"event": "schedule", "status": status} for status in self.older)]
+            query = parse_qs(urlsplit(path).query)
+            assert query["branch"] == ["dev"]
+            if event := query.get("event"):  # as GitHub filters
+                runs = [r for r in runs if r["event"] == event[0]]
+            return {"workflow_runs": runs[:int(query["per_page"][0])]}
+        assert path == "repos/acme/a/actions/runs/77"
+        return self.run
+
+
+def test_a_failed_run_on_dev_is_rerun_once_ever() -> None:
+    gh = Actions()
+    assert merge_bot.rerun_dev("acme/a", {"pytest (2)": "d1", "pytest (4)": "d1"}, gh=gh) == [77]
+    assert merge_bot.rerun_dev("acme/a", {"pytest (2)": "d1"}, gh=gh) == []
+    assert gh.reruns == ["repos/acme/a/actions/runs/77/rerun-failed-jobs"]
+
+
+@pytest.mark.parametrize("run", [{"event": "pull_request"}, {"head_branch": "main"}, {"status": "in_progress"},
+                                 {"run_attempt": 2}])
+def test_only_a_finished_first_push_run_on_dev_is_rerun(run: dict) -> None:
+    gh = Actions(**run)
+    assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=gh) == [] and gh.reruns == []
+
+
+def test_a_failed_run_is_not_rerun_while_a_newer_one_runs_on_dev() -> None:
+    gh = Actions(newest="in_progress")  # with cancel-in-progress, a rerun would cancel it: the fix's own run, say
+    assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=gh) == [] and gh.reruns == []
+    gh.newest = "completed"
+    assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=gh) == [77]
+
+
+@pytest.mark.parametrize("status", ["in_progress", "queued", "waiting", "pending"])
+def test_a_failed_run_is_not_rerun_while_a_run_another_event_started_is_unfinished(status: str) -> None:
+    gh = Actions(older=("completed", status))
+    assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=gh) == [] and gh.reruns == []
+
+
+def test_a_rerun_github_refuses_leaves_the_pass_standing() -> None:
+    def refused(*_a):
+        raise subprocess.CalledProcessError(1, "gh")
+    assert merge_bot.rerun_dev("acme/a", {"pytest": "d1"}, gh=refused) == []
+
+
+def test_a_merge_refused_for_a_red_dev_starts_the_failed_run_again(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"))
+    asked: list[tuple[str, dict]] = []
+    monkeypatch.setattr(merge_bot, "rerun_dev", lambda slug, red: asked.append((slug, red)) or [77])
+
+    def ask(method: str, path: str, body: dict | None, agent: str) -> dict:
+        if method == "GET":
+            return {"route": YES}
+        return {"merged": False, "outcome": "refused", "codes": ["dev_red"], "red_on_dev": {"pytest": "d1"},
+                "reasons": ["dev is red (pytest at d1)"]}
+    rep = _run(out, ask)
+    assert asked == [("acme/a", {"pytest": "d1"})] and "started again, once" in rep.left[_url(1, "a")]
+    assert rep.merged == []
+
+
+def test_http_error_response_is_closed_on_409_path(monkeypatch) -> None:
+    import io
+    import urllib.error
+    from email.message import Message
+
+    from auditor import http_open
+
+    class TrackingBody(io.BytesIO):
+        def __init__(self, data: bytes) -> None:
+            super().__init__(data)
+            self.was_closed = False
+
+        def close(self) -> None:
+            self.was_closed = True
+            super().close()
+
+    body = TrackingBody(json.dumps({"detail": {"merged": False, "outcome": "refused", "reasons": ["conflict"]}}).encode())
+    err = urllib.error.HTTPError("https://audit.example/audit/autonomy/merge", 409, "Conflict", Message(), body)
+
+    def fake_urlopen(_req, timeout=None):
+        raise err
+
+    monkeypatch.setattr(http_open, "urlopen", fake_urlopen)
+    call = merge_bot.api("https://audit.example")
+    got = call("POST", "/audit/autonomy/merge", {"repo": "demo", "pr": 1}, "")
+    assert got == {"merged": False, "outcome": "refused", "reasons": ["conflict"]}
+    assert body.was_closed

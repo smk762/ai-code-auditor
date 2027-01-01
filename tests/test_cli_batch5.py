@@ -360,9 +360,29 @@ def _person_only_write_owners(tree: ast.AST, handlers: dict[str, str]) -> list[t
         owner = _enclosing_handler(fn, parents, handlers)
         for call in _calls_in_own_body(fn):
             f = call.func
-            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
-                owned.append((owner, fn.name, (f.value.id, f.attr)))
+            if isinstance(f, ast.Attribute) and isinstance(f.value, (ast.Name, ast.Attribute)):
+                mod = f.value.id if isinstance(f.value, ast.Name) else f.value.attr  # auditor.merge_grants.add() too
+                owned.append((owner, fn.name, (mod, f.attr)))
     return owned
+
+
+def _hidden_write_imports(tree: ast.AST) -> list[str]:
+    """Imports that would let a person-only write be called under a name :func:`_person_only_write_owners` doesn't
+    know: the write itself by name, everything in its module, or its module under another name."""
+    modules = {mod for mod, _fn in PERSON_ONLY_WRITES}
+    hidden = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            mod = (node.module or "").rpartition(".")[2]
+            bad = any((mod, a.name) in PERSON_ONLY_WRITES or (mod in modules and a.name == "*")
+                      or (a.name in modules and a.asname not in (None, a.name)) for a in node.names)
+        elif isinstance(node, ast.Import):
+            bad = any(a.asname and a.name.rpartition(".")[2] in modules - {a.asname} for a in node.names)
+        else:
+            continue
+        if bad:
+            hidden.append(ast.unparse(node))
+    return hidden
 
 
 def test_every_cli_call_to_a_person_only_write_is_behind_the_gate() -> None:
@@ -379,10 +399,23 @@ def test_every_cli_call_to_a_person_only_write_is_behind_the_gate() -> None:
             assert PERSON_ONLY_WRITES[key] in {c for c, *_ in cli.PERSON_ONLY}
             found.add(key)
     assert found == set(PERSON_ONLY_WRITES)  # the list above names writes the CLI really makes
-    # A write imported by name (`from auditor.merge_grants import add`) would slip past the check above.
-    for node in (n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)):
-        mod = (node.module or "").removeprefix("auditor.")
-        assert not [a.name for a in node.names if (mod, a.name) in PERSON_ONLY_WRITES], ast.unparse(node)
+    assert _hidden_write_imports(tree) == []  # one of these would slip past the check above
+
+
+@pytest.mark.parametrize("line", [
+    "from auditor.merge_grants import add", "from auditor.merge_grants import add as grant",
+    "from auditor.merge_grants import *", "from auditor import merge_grants as mg", "from . import merge_grants as mg",
+    "import auditor.merge_grants as mg"])
+def test_a_person_only_write_can_not_be_imported_under_another_name(line: str) -> None:
+    assert _hidden_write_imports(ast.parse(line)) == [line]
+
+
+def test_a_person_only_write_is_known_by_its_modules_own_name() -> None:
+    for line in ("from auditor import merge_grants", "import auditor.merge_grants",
+                 "from auditor.agent_tokens import job_token", "from auditor import pack_loop as pl"):
+        assert _hidden_write_imports(ast.parse(line)) == [], line
+    tree = ast.parse("def other():\n    auditor.merge_grants.add()\n")
+    assert _person_only_write_owners(tree, {}) == [(None, "other", ("merge_grants", "add"))]
 
 
 def test_a_nested_helper_write_is_attributed_to_its_enclosing_handler_only() -> None:
@@ -523,7 +556,7 @@ def test_schedule_sends_the_api_the_credentials_the_cli_accepted(monkeypatch, tm
     monkeypatch.setattr(audit_api, "merge_scheduler", lambda: SimpleNamespace(
         enqueue=lambda event: queued.append(event.repo) or {"accepted": True}))
     monkeypatch.setattr(auditor.merge_poll, "poll_dev_tips", lambda **kw: SimpleNamespace(
-        queued=[], retried=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
+        queued=[], retried=[], refused=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
     api = TestClient(audit_api.app)
     sent: list = []
 
@@ -580,7 +613,7 @@ def test_schedule_keeps_the_api_token_off_a_redirect(monkeypatch, tmp_path: Path
     monkeypatch.setattr(audit_api, "merge_scheduler", lambda: SimpleNamespace(
         enqueue=lambda event: queued.append(event.repo) or {"accepted": True}))
     monkeypatch.setattr(auditor.merge_poll, "poll_dev_tips", lambda **kw: SimpleNamespace(
-        queued=[], retried=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
+        queued=[], retried=[], refused=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
     api = TestClient(audit_api.app)
     sent: list = []
 

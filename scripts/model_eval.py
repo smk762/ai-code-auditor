@@ -76,6 +76,7 @@ from auditor.chunker import extract_code_units
 from auditor.config import ModelProviderConfig, load_ecosystem_config
 from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
+from auditor.fsutil import atomic_write_text
 from auditor.llm_client import PROMPTS, LLMClient, _parse_findings_json
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 from auditor.repo_scanner import scan_repo
@@ -202,20 +203,23 @@ Judge on the code and context alone. Do not reward length or confident wording."
 
 
 def match_prompt(context: str, known: prompt_retention.Known, labelled: list[dict]) -> str:
-    lines = [
+    """The matcher's prompt. The code, and the issue and findings written about it, are fenced as data, as in
+    :func:`judge_prompt`."""
+    from auditor import untrusted
+
+    findings = "\n".join(f"[{f['id']}] severity={f['severity']} line={f['line']}\n"
+                         f"title: {f['title']}\ndescription: {f['description']}\n" for f in labelled)
+    return "\n".join([
         MATCH_INSTRUCTIONS,
+        "",
+        untrusted.NOTE,
         "\n=== CONTEXT AND CODE THE REVIEWERS SAW ===\n",
-        context,
+        untrusted.block(context),
         "\n=== KNOWN ISSUE ===\n",
-        f"title: {known.title}\ndescription: {known.description}\n",
-        "=== FINDINGS (anonymised, shuffled) ===\n",
-    ]
-    if not labelled:
-        lines.append("(no reviewer reported any finding)")
-    for f in labelled:
-        lines.append(f"[{f['id']}] severity={f['severity']} line={f['line']}\n"
-                     f"title: {f['title']}\ndescription: {f['description']}\n")
-    return "\n".join(lines)
+        untrusted.block(f"title: {known.title}\ndescription: {known.description}"),
+        "\n=== FINDINGS (anonymised, shuffled) ===\n",
+        untrusted.block(findings or "(no reviewer reported any finding)"),
+    ])
 
 
 LEDGER_LANE = "eval"
@@ -297,11 +301,14 @@ def open_run(runs_dir: Path, prefix: str, resume: str, run_args: dict[str, Any])
 
 def write_sample(path: Path, text: str) -> None:
     """Write a run's sample file. Resuming, a sample that differs from the first run's is refused: its prompts
-    would be new requests, paid for again."""
-    if RESUMING and path.exists() and path.read_text(encoding="utf-8") != text:
-        raise ResumeRefused(f"{path.name} differs from the first run's (the code or the packs changed since): "
-                            "resuming would pay for the eval again; start a new run instead")
-    path.write_text(text, encoding="utf-8")
+    would be new requests, paid for again. One that is the same is left alone: a rewrite cut short (a full disk)
+    would refuse every later resume of a run that is already paid for."""
+    if RESUMING and path.exists():
+        if path.read_text(encoding="utf-8") != text:
+            raise ResumeRefused(f"{path.name} differs from the first run's (the code or the packs changed since): "
+                                "resuming would pay for the eval again; start a new run instead")
+        return
+    atomic_write_text(path, text)
 
 
 def eval_mode(sync: bool = False) -> str:
@@ -427,19 +434,27 @@ def call(client: anthropic.Anthropic, arm: Arm, content: str, max_tokens: int, s
     recorded in the spend ledger's ``eval`` lane, so evals count toward the total cap and show up beside the other
     spend."""
     from auditor.spend_ledger import BudgetExceeded, get_ledger
+    from wiki.batch import estimate_usd
 
     ledger = get_ledger()
     try:
         ledger.check(LEDGER_LANE, arm.model)
     except BudgetExceeded as exc:
         return {"error": f"BudgetExceeded: {exc}", "latency_s": 0.0, "cost": 0.0}
+    params = request_params(arm, content, max_tokens, schema)
     t0 = time.time()
     try:
-        msg = client.messages.create(**request_params(arm, content, max_tokens, schema))
-    except anthropic.APIError as exc:
-        return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
-    text = "".join(b.text for b in msg.content if b.type == "text")
-    cost = ledger.record_usage(LEDGER_LANE, arm.model, msg.usage, note=f"{RUN_NOTE} {arm.name}")
+        # reserved under the ledger lock before the request goes out, so calls in flight together can't each pass
+        # the same headroom; the hold is released once the real cost is recorded (or the call failed)
+        with ledger.hold(LEDGER_LANE, estimate_usd(params, max_tokens, batch=False), model=arm.model):
+            try:
+                msg = client.messages.create(**params)
+            except anthropic.APIError as exc:
+                return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
+            text = "".join(b.text for b in msg.content if b.type == "text")
+            cost = ledger.record_usage(LEDGER_LANE, arm.model, msg.usage, note=f"{RUN_NOTE} {arm.name}")
+    except BudgetExceeded as exc:
+        return {"error": f"BudgetExceeded: {exc}", "latency_s": 0.0, "cost": 0.0}
     return {
         "text": text,
         "stop_reason": msg.stop_reason,
@@ -587,6 +602,7 @@ def call_with_mirror(client: anthropic.Anthropic, arm: Arm, content: str, reader
     :func:`call` is; the last turn offers no tools, so the answer comes within *max_turns*."""
     from auditor.spend_ledger import BudgetExceeded, get_ledger
     from conductor.hunter_tools import ToolError
+    from wiki.batch import estimate_usd
 
     ledger = get_ledger()
     tools = judge_tools(getattr(reader, "sibling_names", ()))
@@ -599,17 +615,26 @@ def call_with_mirror(client: anthropic.Anthropic, arm: Arm, content: str, reader
             ledger.check(LEDGER_LANE, arm.model)
         except BudgetExceeded as exc:
             return {**total, "error": f"BudgetExceeded: {exc}", "latency_s": round(time.time() - t0, 2)}
+        params = {
+            "model": arm.model, "max_tokens": max_tokens, "tools": tools,
+            "messages": secret_screen.screen_request(messages, where=RUN_NOTE),  # the repo text it read, screened
+            "tool_choice": {"type": "auto" if turn < max_turns else "none"},
+            "output_config": {"effort": arm.effort, "format": {"type": "json_schema", "schema": schema}},
+            "cache_control": {"type": "ephemeral"},
+        }
         try:
-            msg = client.messages.create(
-                model=arm.model, max_tokens=max_tokens, tools=tools,
-                messages=secret_screen.screen_request(messages, where=RUN_NOTE),  # the repo text it read, screened
-                tool_choice={"type": "auto" if turn < max_turns else "none"},
-                output_config={"effort": arm.effort, "format": {"type": "json_schema", "schema": schema}},
-                cache_control={"type": "ephemeral"},
-            )
-        except anthropic.APIError as exc:
-            return {**total, "error": f"{type(exc).__name__}: {exc}", "latency_s": round(time.time() - t0, 2)}
-        total["cost"] += ledger.record_usage(LEDGER_LANE, arm.model, msg.usage, note=f"{RUN_NOTE} {arm.name}")
+            # the turn is reserved under the ledger lock before it is sent (as ``call`` does), so judges in flight
+            # together can't each pass the same headroom; the hold is released once the real cost is recorded
+            with ledger.hold(LEDGER_LANE, estimate_usd(params, max_tokens, batch=False), model=arm.model):
+                try:
+                    msg = client.messages.create(**params)
+                except anthropic.APIError as exc:
+                    return {**total, "error": f"{type(exc).__name__}: {exc}",
+                            "latency_s": round(time.time() - t0, 2)}
+                total["cost"] += ledger.record_usage(LEDGER_LANE, arm.model, msg.usage,
+                                                     note=f"{RUN_NOTE} {arm.name}")
+        except BudgetExceeded as exc:
+            return {**total, "error": f"BudgetExceeded: {exc}", "latency_s": round(time.time() - t0, 2)}
         total["input_tokens"] += msg.usage.input_tokens + (getattr(msg.usage, "cache_read_input_tokens", 0) or 0)
         total["output_tokens"] += msg.usage.output_tokens
         total["turns"] = turn

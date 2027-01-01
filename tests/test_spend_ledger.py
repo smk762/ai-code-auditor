@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -159,16 +160,18 @@ def test_a_spent_claude_budget_leaves_outside_providers_their_own_caps(monkeypat
     led.check("eval", "gemini/gemini-3.8-flash")                          # Gemini: its own $10 cap
     assert led.spent_toward_total() == pytest.approx(2.0)
 
-    led.record("eval", "gemini-3.8-flash", 0, 3_000_000)                 # $11.25 of Gemini
+    gemini = cost_usd("gemini-3.8-flash", 0, 3_000_000)                  # its price doubles on 2027-01-01
+    assert gemini > 10
+    led.record("eval", "gemini-3.8-flash", 0, 3_000_000)
     with pytest.raises(BudgetExceeded):
         led.check("eval", "gemini/gemini-3.8-flash")
     led.check("eval", "xai/grok-4.7")                                     # xAI untouched
     assert led.spent_toward_total() == pytest.approx(2.0)                 # outside spend isn't total
-    assert led.spent_by_provider()["gemini"] == pytest.approx(11.25)
+    assert led.spent_by_provider()["gemini"] == pytest.approx(gemini)
 
     set_limits({"spend.providers.xai_usd": None})                     # null = no provider cap
     set_limits({"spend.lanes.classes_usd": 1})
-    led.record("classes", "gemini-3.8-flash", 0, 300_000)                # $1.125 in the classes lane
+    led.record("classes", "gemini-3.8-flash", 0, 300_000)                # over $1 in the classes lane
     with pytest.raises(BudgetExceeded):                                   # a lane cap counts every provider
         led.check("classes", "xai/grok-4.7")
 
@@ -343,3 +346,30 @@ def test_reserve_does_not_credit_held_usd_from_another_lane_or_provider(ledger_e
     led.reserve("classes", {"k2": 1.00}, model="claude-haiku-5-5")
     with pytest.raises(BudgetExceeded):
         led.reserve("classes", {"k2": 0.80}, model="grok-4.7")
+
+
+@pytest.mark.parametrize("write", [
+    lambda led: led.record("audit", "claude-opus-5-5", 1000, 1000),
+    lambda led: led.record_manual("audit", 1.0),
+    lambda led: led.release(["k"]),
+    lambda led: led.rename_holds({"k": "k2"}),
+    lambda led: led.record_credit("anthropic", 5.0),
+], ids=["record", "record_manual", "release", "rename_holds", "record_credit"])
+def test_a_failed_write_never_hides_what_another_process_spends_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write: Any,
+) -> None:
+    """A write that found the ledger locked left its transaction open: every later read in it saw the old spend."""
+    connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: connect(*a, **{**kw, "timeout": 0.05}))
+    path = tmp_path / "spend.db"
+    ours, theirs = SpendLedger(path), SpendLedger(path)
+    lock = connect(path, isolation_level=None)
+    lock.execute("BEGIN IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        write(ours)
+    assert ours.spent() == 0
+    lock.execute("ROLLBACK")
+    lock.close()
+    theirs.record_manual("audit", 50.0)
+    assert ours.spent() == 50.0
+    write(ours)  # and it can write again

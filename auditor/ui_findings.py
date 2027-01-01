@@ -63,11 +63,14 @@ def findings_list(run_id: str = "", *, output_dir: str | Path, **filters: Any) -
 
 
 def findings_trends(run_id: str = "", *, output_dir: str | Path) -> dict[str, Any] | None:
-    """Findings per run up to *run_id* (default: the newest), and what agents have done with that run's packs."""
+    """Findings per run up to *run_id* (default: the newest), and what agents have done with the packs of the findings
+    its last point counts: each repo's from its latest audit, as a run of some repos leaves the others there."""
     d = ui_runs.findings_data(run_id, limit=1, output_dir=output_dir)
     if d is None:
         return None
-    return {"run": _run_ref(d["run"]), "history": d["history"], "pack_matrix": d["pack_matrix"] or {}}
+    last = d["history"][-1]["by_repo"] if d["history"] else {}
+    return {"run": _run_ref(d["run"]), "history": d["history"],
+            "pack_matrix": ui_runs.pack_matrix_of(_latest_audits(d["history"], last), output_dir)}
 
 
 def why_kind(note: str, decided_at: str, feedback: dict[str, Any] | None, closes: WontfixCloses) -> str:
@@ -85,16 +88,21 @@ def why_kind(note: str, decided_at: str, feedback: dict[str, Any] | None, closes
     return "other" if said or feedback else "none"
 
 
+def _latest_audits(history: list[dict[str, Any]], repos: Iterable[str]) -> dict[str, set[str]]:
+    """run_id -> the *repos* whose latest audit in *history* it is: where the last point's numbers for them come from."""
+    out: dict[str, set[str]] = {}
+    for repo in repos:
+        audit = next(p["run_id"] for p in reversed(history) if repo in p["scanned_repos"])
+        out.setdefault(audit, set()).add(repo)
+    return out
+
+
 def _wontfix_after(d: dict[str, Any], output_dir: str | Path) -> list[dict[str, Any]]:
     """The wontfix findings behind the last point of *d*'s history: a repo its run didn't scan counts there with its
     latest audit, so its findings come from that run. *d* is ``findings_data``'s, filtered to wontfix."""
     counted = d["history"][-1]["wontfix"] if d["history"] else {}
-    repos_of: dict[str, set[str]] = {}
-    for repo in counted:
-        audit = next(p["run_id"] for p in reversed(d["history"]) if repo in p["scanned_repos"])
-        repos_of.setdefault(audit, set()).add(repo)
     found = []
-    for audit, repos in repos_of.items():
+    for audit, repos in _latest_audits(d["history"], counted).items():
         of = d if audit == d["run"]["run_id"] else ui_runs.findings_data(
             audit, pack_status="wontfix", limit=sys.maxsize, output_dir=output_dir)
         found += [f for f in (of or {}).get("findings", []) if f["repo"] in repos]
@@ -153,10 +161,12 @@ def _audits_around(session: Any, run: AuditRun, repo: str) -> tuple[AuditRun | N
         return None, None
 
     def first(when: Any) -> AuditRun | None:
-        runs = session.execute(select(AuditRun).where(
+        q = select(AuditRun).where(
             AuditRun.pipeline == run.pipeline, AuditRun.status.in_(SUCCESS_STATUSES), when,
-        ).order_by(AuditRun.started_at.desc()).limit(ui_runs.BASELINE_LOOKBACK)).scalars().all()
-        return next((r for r in runs if repo in ((r.metadata_json or {}).get("scanned_repos") or [])), None)
+        ).order_by(AuditRun.started_at.desc())
+        # Read in batches until one scanned the repo: a limit would hide the scans of a repo left out for that long.
+        with session.scalars(q, execution_options={"yield_per": ui_runs.BASELINE_LOOKBACK}) as runs:
+            return next((r for r in runs if repo in ((r.metadata_json or {}).get("scanned_repos") or [])), None)
 
     return first(AuditRun.started_at < run.started_at), first(AuditRun.started_at > run.started_at)
 

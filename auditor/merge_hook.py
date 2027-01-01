@@ -30,7 +30,7 @@ import time
 import uuid
 from collections import Counter, deque
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -119,6 +119,7 @@ class MergeEvent:
     received_at: float = field(default_factory=time.time)
     force: bool = False  # skip debounce when True
     sync_mirror: bool = True
+    retry: bool = False  # set by the scheduler: the repo's pending unaudited merge, sent again
 
     def coalesce(self, other: "MergeEvent") -> "MergeEvent":
         """Keep earliest non-zero ``before`` and latest ``after`` across a burst."""
@@ -297,29 +298,25 @@ LLM_ALERT_NAME = "llm_health_alert.json"
 LLM_ALERT_EVERY_S = 24 * 3600
 
 
-def _alert_delivered(results: Any) -> bool:
-    """Whether a notify call got the alert out. ``notify_extra_targets`` never raises: it answers one result per
-    target, so a list with entries but none ``sent`` is a failed delivery. No targets at all is nothing to retry."""
-    if isinstance(results, list) and results:
-        return any(isinstance(r, dict) and r.get("sent") for r in results)
-    return True
-
-
 def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]], Any] | None = None) -> str:
     """Why the audit model can't be called, or ``""``. Free for Anthropic (a token count through the same base URL
     and key). A failure is sent to the status webhooks once per reason, and again after a day: from 2026-12-03 to
     12-05 every merge refresh in 28 repos 404'd on a misrouted endpoint, and the only trace was "not audited" in
-    each repo's pending entry."""
+    each repo's pending entry. A healthy answer ends the incident, so the same reason coming back alerts again."""
     from auditor.llm_client import LLMClient
 
     try:
         ok, reason = LLMClient().health_check()
     except Exception as exc:  # noqa: BLE001 - a probe that can't run is a failed probe
         ok, reason = False, f"{type(exc).__name__}: {exc}"
+    path = Path(output_dir) / LLM_ALERT_NAME
     if ok:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:  # alerting never stops the refresh
+            logger.exception("could not clear the llm health alert in %s", path)
         return ""
     reason = str(reason)[:400]
-    path = Path(output_dir) / LLM_ALERT_NAME
     try:
         last = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -335,14 +332,14 @@ def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]]
         summary = (f"Merge audits are failing: the audit model can't be called ({reason}). Every merge stays "
                    "'not audited' until it is fixed; the next refresh of each repo then audits from its first failure.")
         try:
-            if notify is None:
-                from conductor.webhook import notify_extra_targets
+            from conductor.webhook import nothing_to_retry, notify_extra_targets
 
+            if notify is None:
                 def notify(status: dict[str, Any]) -> Any:
                     return notify_extra_targets(status=status)
             results = notify({"type": "llm_unhealthy", "source": "ai-code-auditor", "summary": summary,
                               "summary_one_liner": summary})
-            sent = _alert_delivered(results)
+            sent = nothing_to_retry(results)
             if not sent:
                 logger.error("llm health alert reached no target: %s", results)
         except Exception:  # alerting never stops the refresh
@@ -899,6 +896,19 @@ class MergeHookScheduler:
         pending = merge_state.load_state(path).get("pending")
         return dict(pending) if isinstance(pending, dict) else {}
 
+    def _retries_pending(self, event: MergeEvent) -> bool:
+        """Whether *event* is the poll sending the repo's unaudited merge again. Told by its range, the one recorded
+        as pending: a retry that comes through the API carries no other mark."""
+        from auditor import merge_state
+
+        try:
+            entry = merge_state.pending_for(self.state_path or merge_state.merge_poll_state_path(), event.repo.strip())
+        except OSError as exc:
+            logger.warning("merge state unreadable; %s queued as a new merge: %s", event.repo, exc)
+            return False
+        return bool(entry and event.after and str(entry.get("after") or "") == event.after
+                    and str(entry.get("before") or "") == event.before)
+
     def enqueue(self, event: MergeEvent) -> dict[str, Any]:
         if not merge_hook_enabled() and not event.force:
             return {"accepted": False, "reason": "merge hook disabled", "repo": event.repo}
@@ -908,9 +918,17 @@ class MergeHookScheduler:
             return {"accepted": False, "reason": "empty repo", "repo": repo}
 
         delay = 0 if event.force else merge_debounce_s()
+        is_retry = self._retries_pending(event)  # a file read: not under the scheduler's lock
         with self._lock:
             existing = self._pending.get(repo)
-            merged = existing.coalesce(event) if existing else event
+            if existing is not None and is_retry and not existing.retry:
+                # The queued merge covers the pending one itself (run_merge_refresh). Coalesced as the latest push,
+                # the retry would move ``after`` back to the older merge, and the queued one would never be audited.
+                merged = replace(existing, force=existing.force or event.force,
+                                 sync_mirror=existing.sync_mirror and event.sync_mirror)
+            else:
+                merged = existing.coalesce(event) if existing else event
+                merged.retry = is_retry  # beside a queued push it is that push; beside an older retry, the newer one
             merged.repo = repo
             self._pending[repo] = merged
             run_at = time.time() + delay

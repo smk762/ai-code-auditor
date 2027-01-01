@@ -49,8 +49,8 @@ describe("next", () => {
     expect(items.map((i) => i.what)).toEqual(["a", "b"]);
   });
   it("keeps the standing agents that will run again", () => {
-    const agents = ["waiting", "ok", "overdue", "stopped", "ended", "expired"].map((status) => ({ id: status, status })) as never;
-    expect(standingDue(agents).map((a) => a.id)).toEqual(["waiting", "ok", "overdue"]);
+    const agents = ["waiting", "ok", "overdue", "failing", "stopped", "ended", "expired"].map((status) => ({ id: status, status })) as never;
+    expect(standingDue(agents).map((a) => a.id)).toEqual(["waiting", "ok", "overdue", "failing"]);
   });
 });
 

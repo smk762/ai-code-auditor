@@ -54,6 +54,10 @@ PRESET_DAYS: dict[str, int | None] = {
     "until-change": None,
 }
 CANONICAL_ITEM_PREFIXES: tuple[str, ...] = ("pr:", "adr:", "harness:", "approval:", "eval:")
+_EVERY_CARD = 100_000
+# The feed each of CANONICAL_ITEM_PREFIXES comes from, in the same order.
+_PREFIX_FEEDS: tuple[str, ...] = (
+    "needs_human_prs", "proposed_adrs", "unapplied_harness_commands", "pending_approvals", "eval_proposals")
 CHANCELLOR_FEEDS: tuple[str, ...] = (
     "needs_human_prs",
     "unapplied_harness_commands",
@@ -265,13 +269,17 @@ def check_standing_agent_runnable(
     An unregistered agent has no spend cap to check: refused with *require_llm_budget*, else ``(None, None)``.
     """
     agent, st = _standing_agent_state(agent_id, output_dir, now=now, config_path=config_path)
-    if agent is None or st is None:
+    if agent is None:
         if require_llm_budget:
             raise StandingAgentRefusedError(
                 f"standing agent {agent_id!r} is not registered: its spend cap could not be resolved; "
                 "paid LLM calls are forbidden"
             )
         return None, None
+    if st is None:
+        raise StandingAgentRefusedError(
+            f"standing agent {agent_id!r} is registered, but its run state could not be resolved"
+        )
     if st.status in ("stopped", "ended", "expired"):
         raise StandingAgentRefusedError(
             f"standing agent {agent_id!r} is {st.status}: {st.why}"
@@ -504,6 +512,9 @@ def _reported_completion_usd(result: Any) -> float | None:
     return round(usd, 6)
 
 
+_CHANCELLOR_COST_BUCKETS: tuple[str, ...] = ("prescreen_usd", "counsel_usd")
+
+
 def _meter_injected_completion(
     callback: Callable[..., Any],
     *,
@@ -518,6 +529,10 @@ def _meter_injected_completion(
     A public override replaces that callback entirely; without this wrapper ``costs`` stays 0 and
     the standing-agent cap is not reduced.
     """
+    if bucket not in _CHANCELLOR_COST_BUCKETS:
+        raise ValueError(
+            f"unknown chancellor cost bucket {bucket!r}; expected one of {', '.join(_CHANCELLOR_COST_BUCKETS)}"
+        )
 
     def wrapped(model: str, prompt: str) -> str:
         if max_run_usd is not None and costs["total_usd"] >= max_run_usd:
@@ -525,10 +540,9 @@ def _meter_injected_completion(
                 f"chancellor {stage} refused: run spend ${costs['total_usd']:.4f} "
                 f"reached remaining cap ${max_run_usd:.4f}"
             )
-
         def record(usd: float) -> None:
             costs[bucket] = round(costs[bucket] + usd, 6)
-            costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
+            costs["total_usd"] = round(costs["total_usd"] + usd, 6)
 
         completed = False
         try:
@@ -545,7 +559,6 @@ def _meter_injected_completion(
             if not completed:
                 usd = _estimate_completion_usd(model, prompt, "")
             record(usd)
-
 
     return wrapped
 
@@ -675,7 +688,7 @@ def _read_tripped_circuits(out_dir: Path) -> list[dict[str, Any]]:
                 "key": key or model,
                 "model": model,
                 "agent": str(entry.get("agent") or "").strip(),
-                "task_type": str(entry.get("task_type") or "").strip(),
+                "task_type": str(entry.get("task_type") or "").strip().lower(),
                 "severity": str(entry.get("severity") or "").strip().upper(),
                 "reason": str(entry.get("reason") or entry.get("error") or "circuit breaker tripped"),
             }
@@ -859,14 +872,16 @@ def _fallback_compute_rankings(
 
             circuit_tripped = False
             circuit_reason = ""
+            trip_task = g_task or want_task or None
+            trip_sev = g_sev or want_sev or None
             targets = {model, agent, _canonical_model_id(model)}
             for entry in tripped_entries:
                 ids = {entry["model"], _canonical_model_id(entry["model"]), entry["agent"], entry["key"]}
                 if not (ids & targets):
                     continue
-                if entry["task_type"] and g_task and entry["task_type"] != g_task:
+                if entry["task_type"] and entry["task_type"] != trip_task:
                     continue
-                if entry["severity"] and g_sev and entry["severity"] != g_sev:
+                if entry["severity"] and entry["severity"] != trip_sev:
                     continue
                 circuit_tripped = True
                 circuit_reason = entry["reason"]
@@ -1375,20 +1390,20 @@ def _card_fingerprint(card: Mapping[str, Any]) -> dict[str, Any]:
     return snap
 
 
-def _snapshot_card_fingerprint(output_dir: str | Path, item_id: str) -> dict[str, Any]:
-    """Look up *item_id*'s current material fingerprint via a non-LLM digest pass."""
+def _snapshot_card_fingerprint(output_dir: str | Path, item_id: str, *,
+                               patient: bool = False) -> tuple[dict[str, Any], str]:
+    """*item_id*'s current material fingerprint, from a non-LLM pass over its own feed, and why there is none."""
+    feed = dict(zip(CANONICAL_ITEM_PREFIXES, _PREFIX_FEEDS, strict=True))[item_id.split(":", 1)[0] + ":"]
     try:
-        digest = get_chancellor_digest(output_dir, include_deferred=True, limit=200, dry_run=False, llm=False)
+        digest = get_chancellor_digest(output_dir, include_deferred=True, limit=_EVERY_CARD, feed=feed, patient=patient)
     except (OSError, ValueError, TypeError) as exc:
         logger.warning("governance_surfaces: could not snapshot fingerprint for %s: %s", item_id, exc)
-        return {}
-    cards = digest.get("cards")
-    if not isinstance(cards, list):
-        return {}
-    for card in cards:
+        return {}, f"the digest could not be read ({type(exc).__name__})"
+    for card in digest.get("cards") or []:
         if isinstance(card, Mapping) and str(card.get("item_id") or "") == item_id:
-            return _card_fingerprint(card)
-    return {}
+            return _card_fingerprint(card), ""
+    unread = next((u for u in digest.get("unread_feeds") or [] if u.get("feed") == feed), None)
+    return {}, f"{feed} was not fully read: {unread['reason']}" if unread else "it is not in the current digest"
 
 
 def apply_chancellor_deferral(
@@ -1399,8 +1414,12 @@ def apply_chancellor_deferral(
     note: str = "",
     clear: bool = False,
     fingerprint: Mapping[str, Any] | None = None,
+    patient: bool = False,
 ) -> dict[str, Any]:
-    """Record or clear a Chancellor 'Decide later' deferral."""
+    """Record or clear a Chancellor 'Decide later' deferral.
+
+    Without *fingerprint* the item's current state is read now. ``until-change`` is refused when there is none: no
+    change could ever wake it. A timed deferral is kept, with a ``warning`` that only its timer wakes it."""
     mod = _load_optional_module("auditor.chancellor_deferrals")
     if clear:
         cleaned = str(item_id or "").strip()
@@ -1426,7 +1445,11 @@ def apply_chancellor_deferral(
 
     cid = _validate_item_id(item_id)
     dur = _validate_duration(duration)
-    raw_fp = dict(fingerprint) if fingerprint is not None else _snapshot_card_fingerprint(output_dir, cid)
+    raw_fp, no_fp = ((dict(fingerprint), "the fingerprint given is empty") if fingerprint is not None
+                     else _snapshot_card_fingerprint(output_dir, cid, patient=patient))
+    if not raw_fp and dur == "until-change":
+        raise ValueError(f"{cid} can't be deferred until-change: {no_fp}, so there is no state to compare with and "
+                         "no change could ever wake it. Try again, or defer it for 3d, 7d or 14d")
     # Canonicalise before hashing and storing. The fallback writer uses json.dumps
     # with no default, and the digest must not fall back to default=str either.
     resolved_fp = _canonical_fingerprint_value(raw_fp)
@@ -1461,6 +1484,7 @@ def apply_chancellor_deferral(
         "action": "deferred",
         "deferred": True,
         "record": record_dict,
+        **({} if raw_fp else {"warning": f"only the timer wakes this item: {no_fp}"}),
     }
 
 
@@ -1660,7 +1684,7 @@ def _fallback_collect_eval_proposals(out_dir: Path) -> list[dict[str, Any]]:
         return []
     cards: list[dict[str, Any]] = []
     for prop in proposals:
-        if not isinstance(prop, Mapping) or prop.get("status") == "rejected":
+        if not isinstance(prop, Mapping) or prop.get("status") in ("rejected", "superseded"):
             continue
         pid = str(prop.get("proposal_id") or "").strip()
         if not pid:
@@ -1704,6 +1728,13 @@ def _fallback_collect_eval_proposals(out_dir: Path) -> list[dict[str, Any]]:
     return cards
 
 
+def _unread_line(digest: Mapping[str, Any]) -> str:
+    """Which feeds *digest* couldn't read, or read only in part, and why; "" when it read them all."""
+    said = [f"{u.get('feed')} ({'in part, ' if u.get('partial') else ''}{u.get('reason')})"
+            for u in digest.get("unread_feeds") or [] if isinstance(u, Mapping)]
+    return f"unread: {', '.join(said)}" if said else ""
+
+
 def _is_deferral_active(record: Mapping[str, Any], *, now: datetime) -> bool:
     until_dt = _parse_ts(record.get("until"))
     if until_dt is not None and now >= until_dt:
@@ -1718,6 +1749,7 @@ def _fallback_build_digest(
     limit: int = 25,
     dry_run: bool = False,
     adr_root: Path | None = None,
+    feed: str | None = None,
 ) -> dict[str, Any]:
     out_dir = Path(output_dir)
     now = datetime.now(UTC)
@@ -1728,6 +1760,7 @@ def _fallback_build_digest(
         *_fallback_collect_eval_proposals(out_dir),
         *_fallback_collect_adrs(adr_root if adr_root is not None else profile.REPO_ROOT),
     ]
+    raw_cards = [c for c in raw_cards if not feed or c.get("feed") == feed]
     raw_cards.sort(key=lambda c: (-float(c.get("priority_score") or 0.0), str(c.get("item_id") or "")))
 
     visible_cards: list[dict[str, Any]] = []
@@ -1744,11 +1777,11 @@ def _fallback_build_digest(
             visible_cards.append(card)
 
     limited_cards = visible_cards[:limit]
-    feed_counts = {feed: 0 for feed in CHANCELLOR_FEEDS}
+    feed_counts = {name: 0 for name in CHANCELLOR_FEEDS}
     for card in limited_cards:
         if not card.get("deferred"):
-            feed = str(card.get("feed") or "")
-            feed_counts[feed] = feed_counts.get(feed, 0) + 1
+            name = str(card.get("feed") or "")
+            feed_counts[name] = feed_counts.get(name, 0) + 1
 
     active_count = sum(1 for c in limited_cards if not c.get("deferred"))
     return {
@@ -1783,11 +1816,14 @@ def get_chancellor_digest(
     llm_complete: Callable[[str, str], str] | None = None,
     llm_client: Any = None,
     ledger: Any = None,
+    feed: str | None = None,
+    patient: bool = False,
 ) -> dict[str, Any]:
     """Build Chancellor digest via ``auditor.chancellor.build_digest`` when installed, else fallback.
 
     Paid LLM calls are ONLY enabled when ``llm=True`` and ``dry_run=False`` (HTTP ``GET /audit/chancellor``
-    and MCP ``chancellor_digest`` always pass ``llm=False, persist=False, record_run=False``).
+    and MCP ``chancellor_digest`` always pass ``llm=False, persist=False, record_run=False``). *patient*: nobody
+    waits on the answer (the timer, the CLI), so GitHub is read to the end. *feed*: read that feed alone.
     """
     if limit < 1:
         raise ValueError(f"limit must be >= 1, got {limit}")
@@ -1808,6 +1844,8 @@ def get_chancellor_digest(
         )
 
     costs: dict[str, float] = {"prescreen_usd": 0.0, "counsel_usd": 0.0, "total_usd": 0.0}
+    # True only when build_digest ran with the metered LLM callbacks; the standalone fallback makes no call.
+    llm_ran = False
     try:
         mod = _load_optional_module("auditor.chancellor")
         fn = getattr(mod, "build_digest", None) if mod is not None else None
@@ -1816,8 +1854,11 @@ def get_chancellor_digest(
                 "include_deferred": include_deferred,
                 "limit": limit,
                 "dry_run": dry_run,
+                **({"feed": feed} if feed else {}),
+                **({"patient": True} if patient else {}),
             }
             if run_live_llm:
+                llm_ran = True
                 pins = resolve_pinned_models(routing_config_path)
                 prescreen_pin = pins["chancellor_prescreen"]
                 counsel_pin = pins["chancellor"]
@@ -1877,9 +1918,10 @@ def get_chancellor_digest(
                 limit=limit,
                 dry_run=dry_run,
                 adr_root=adr_root,
+                feed=feed,
             )
 
-        if run_live_llm:
+        if llm_ran:
             digest["llm_used"] = True
             digest["actual_cost_usd"] = costs["total_usd"]
             digest["spend_lane"] = _validate_spend_lane(spend_lane)
@@ -1904,8 +1946,11 @@ def get_chancellor_digest(
         raw_cards = digest.get("cards")
         cards_list: list[Any] = raw_cards if isinstance(raw_cards, list) else []
         active_count = sum(1 for c in cards_list if isinstance(c, Mapping) and not c.get("deferred"))
-        outcome = "messaged" if active_count > 0 else "quiet"
+        unread = _unread_line(digest)
+        # no cards and a feed unread is a check that couldn't be done, not a quiet day
+        outcome = "messaged" if active_count > 0 else "failed" if unread else "quiet"
         note = f"{active_count} active decision card(s)" if active_count > 0 else "no active decision cards"
+        note += f"; {unread}" if unread else ""
         digest["standing_agent_record"] = record_standing_agent_run(
             CHANCELLOR_AGENT_ID,
             out_dir,
@@ -2209,8 +2254,9 @@ def register_mcp_tools(
         limit: int = 25,
     ) -> dict[str, Any]:
         """Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied
-        harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. Read-only;
-        never spends paid LLM tokens."""
+        harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. `unread_feeds`
+        names each feed that couldn't be read and why: those are unknown, not empty. Read-only; never spends paid
+        LLM tokens."""
         return (
             await _call(
                 ctx,
@@ -2232,6 +2278,7 @@ def register_mcp_tools(
         """Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with
         pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for
         until-change and smart auto-wake; omitted fingerprints snapshot the live card when present.
+        until-change without a snapshot is refused.
         Person-authenticated write."""
         return (
             await _call(
@@ -2399,6 +2446,10 @@ def _print_chancellor_digest(digest: Mapping[str, Any]) -> None:
     for card in cards:
         tag = " [DEFERRED]" if card.get("deferred") else ""
         print(f"  - ({card.get('feed')}) {card.get('item_id')}: {card.get('title')}{tag}")
+    for feed in digest.get("unread_feeds") or []:
+        missed = ", ".join(feed.get("missed") or [])
+        print(f"  ! {feed.get('feed')} {'read only in part' if feed.get('partial') else 'UNREAD'}: "
+              f"{feed.get('reason')}{f' [{missed}]' if missed else ''}")
 
 
 def run_cli(args: argparse.Namespace, output_dir: str | Path) -> None:
@@ -2452,12 +2503,15 @@ def run_cli(args: argparse.Namespace, output_dir: str | Path) -> None:
                     note=args.note,
                     clear=False,
                     fingerprint=parsed_fp,
+                    patient=True,
                 )
                 if as_json:
                     print(json.dumps(result, indent=2))
                 else:
                     rec = result.get("record") or {}
                     print(f"Deferred {result['item_id']} ({rec.get('duration')}, until={rec.get('until') or 'change'})")
+                    if result.get("warning"):
+                        print(f"  {result['warning']}")
                 return
             if subcmd == "undefer":
                 result = apply_chancellor_deferral(output_dir, item_id=args.item_id, clear=True)
@@ -2480,6 +2534,7 @@ def run_cli(args: argparse.Namespace, output_dir: str | Path) -> None:
                 dry_run=is_dry,
                 llm=bool(getattr(args, "llm", False)),
                 persist=not is_dry,
+                patient=True,
                 record_run=bool(getattr(args, "record_run", True)) and not is_dry,
             )
             if as_json:

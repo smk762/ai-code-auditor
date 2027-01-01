@@ -7,12 +7,15 @@ from __future__ import annotations
 import functools
 import json
 import subprocess
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 
-from auditor import opened_prs, pack_loop, pr_fixes, pr_lease, pr_scanner, standing_agents
+from auditor import agents_config, opened_prs, pack_loop, pr_fixes, pr_lease, pr_scanner, standing_agents
+
+pytestmark = pytest.mark.usefixtures("crew_since_2026_12_19")
 
 SLUG = "acme/demo"
 HAIKU = "claude-code:claude-haiku-5.5"
@@ -154,10 +157,9 @@ def test_a_pr_no_harness_runs_as_its_author_is_left_never_given_to_another_model
 def test_a_stopped_or_suspended_scanner_reads_nothing(out: Path, monkeypatch) -> None:
     _follow(out, {1: "claude-haiku-5-5"})
     forge = Forge({1: RED})
-    monkeypatch.setattr("auditor.suspension.covering", lambda *a, **k: {"id": "s1", "reason": "kill switch"})
-    assert "suspended" in _scan(out, forge, ci=_never).stopped
-    monkeypatch.undo()
-    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG)
+    with monkeypatch.context() as m:
+        m.setattr("auditor.suspension.covering", lambda *a, **k: {"id": "s1", "reason": "kill switch"})
+        assert "suspended" in _scan(out, forge, ci=_never).stopped
     for _ in range(3):
         standing_agents.record(RED_CI.agent_id, out, outcome="failed", note="boom", now=NOW)
     assert "is stopped" in _scan(out, forge, ci=_never).stopped
@@ -501,16 +503,43 @@ def test_a_bot_switched_off_reads_nothing_and_a_bad_switch_is_refused(out: Path,
     _follow(out, {1: "claude-haiku-5-5"})
     forge = Forge({1: RED})
     off = pr_scanner.Bot("red_ci_bot", "red", enabled=False)
-    assert "is off" in _scan(out, forge, off, ci=_never).stopped and forge.asked == []
+    assert "is off (runtime.enabled in config/agents.yaml)" in _scan(out, forge, off, ci=_never).stopped and forge.asked == []
     for name in pr_scanner.SESSION_BOTS:
         assert standing_agents.get(pr_scanner.bot(name).agent_id)  # the shipped settings are whole
-    bad = tmp_path / "crew.yaml"
-    for text in ("bots: {}", "bots: {red_ci_bot: {enabled: 'no', retry_minutes: 30, max_sessions: 2}}",
-                 "bots: {red_ci_bot: {enabled: true, retry_minutes: 0, max_sessions: 2}}",
-                 "bots: {red_ci_bot: {enabled: true, retry_minutes: 30, max_sessions: 9}}"):
-        bad.write_text(text)
-        with pytest.raises(ValueError):
-            pr_scanner.bot("red_ci_bot", bad)
+    live = yaml.safe_load(agents_config.agents_config_file().read_text(encoding="utf-8"))["agents"]["red-ci-bot"]
+    cfg = tmp_path / "agents.yaml"
+    for runtime, why in (({"enabled": "no"}, "enabled"), ({"retry_minutes": 0}, "retry_minutes"),
+                         ({"max_sessions": 9}, "max_sessions")):
+        cfg.write_text(yaml.safe_dump({"agents": {"red-ci-bot": {**live, "runtime": {**live["runtime"], **runtime}}}}))
+        with pytest.raises(ValueError, match=why):
+            pr_scanner.bot("red_ci_bot", cfg)
+    cfg.write_text(yaml.safe_dump({"agents": {"other": {k: v for k, v in live.items() if k != "aliases"}}}))
+    with pytest.raises(ValueError, match="missing from"):
+        pr_scanner.bot("red_ci_bot", cfg)
+
+
+def test_a_non_numeric_max_sessions_is_a_value_error_not_a_type_error(tmp_path: Path, monkeypatch) -> None:
+    live = yaml.safe_load(agents_config.agents_config_file().read_text(encoding="utf-8"))["agents"]["red-ci-bot"]
+    cfg_path = tmp_path / "agents.yaml"
+    cfg_path.write_text(yaml.safe_dump({"agents": {"red-ci-bot": live}}))
+    assert pr_scanner.bot("red_ci_bot", cfg_path).max_sessions == 2  # the shipped entry is whole
+
+    def raw_cfg(_path=None):
+        return agents_config.AgentsConfig(
+            agents={"red-ci-bot": agents_config.AgentEntry(
+                id="red-ci-bot", archetype="examiner", started=datetime(2026, 1, 1, tzinfo=UTC),
+                responsibility="x", look_at="x", ask_first="x", every_hours=1.0, when="x", grace_hours=1.0,
+                done_when="x", checked_by="x", engagement="x", until=date(2026, 12, 31), stop_after_failures=1,
+                spend_cap_usd=1.0,
+                runtime=agents_config.AgentRuntime(enabled=True, retry_minutes=30, max_sessions=max_sessions),
+            )},
+            aliases={"red_ci_bot": "red-ci-bot"}, canonical_to_legacy={},
+        )
+
+    monkeypatch.setattr(agents_config, "load_agents_config", raw_cfg)
+    for max_sessions in ("2", 2.0, True):
+        with pytest.raises(ValueError, match="max_sessions 1 or 2"):
+            pr_scanner.bot("red_ci_bot", cfg_path)
 
 
 def test_an_asked_for_pass_skips_the_retry_wait_once_and_nothing_else(out: Path) -> None:
@@ -618,7 +647,7 @@ def test_a_provider_turning_sessions_away_never_stops_the_bot(grok: Path, why, r
         restarted = text.replace("  red-ci-bot:\n    started: 2026-12-19\n",
                                  "  red-ci-bot:\n    started: 2026-12-20T12:05:00+00:00\n", 1)
         assert restarted != text
-        cfg = grok / "standing_agents.yaml"
+        cfg = grok / "agents.yaml"
         cfg.write_text(restarted, encoding="utf-8")
         monkeypatch.setattr(standing_agents, "CONFIG_PATH", cfg)
         later = NOW + timedelta(minutes=11)

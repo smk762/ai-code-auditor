@@ -17,6 +17,9 @@ Three gates read these, and they do different things, so a file belongs to the g
   one. The loop may still take a pack on a judge; its PR then waits for a person. A PR that touches a loop control
   which is in no other group is not held by its path.
 
+A module ``MERGE_POLICY`` imports is in a group too, or on the reviewed list of modules that decide nothing in
+``tests/test_protected_paths.py``, with the reason.
+
 A leaf module that holds globs and reads nothing. Globs are matched on lowercased repo-relative paths.
 """
 from __future__ import annotations
@@ -31,6 +34,9 @@ MERGE_POLICY: tuple[str, ...] = (
     "auditor/diff_parser.py",  # split_lines: the lines merge_trust reads a diff by
     # the server-side merge (#546 task 5): the route's gate and the grants it honours
     "auditor/server_merge.py", "auditor/merge_grants.py", "auditor/authority_log.py",
+    # the landing queue (#2660): it merges what a person labelled, and its config says whose label counts
+    "auditor/landing_queue.py", "auditor/landing_entries.py", "auditor/landing_submissions.py",
+    "config/landing_queue.yaml",
     "auditor/fsutil.py",  # append_line: every row of the suspension and grant logs is written by it
     # the server-side tags (#608): the tag route's gate and the tag grants it honours
     "auditor/server_tag.py", "auditor/tag_grants.py",
@@ -39,8 +45,60 @@ MERGE_POLICY: tuple[str, ...] = (
     # and what feeds that gate: the merge signal, the token scopes, the merge credential, the forge reconciliation
     "auditor/repo_readiness.py", "auditor/agent_tokens.py", "auditor/github_auth.py", "auditor/merge_app.py",
     "auditor/merge_enforcement.py",
+    # whether CI is green on a head, and the one check in that rollup this repo decides itself, with how it counts a PR's
+    # size (the floor it compares with is in config/limits.yaml, held below)
+    "auditor/check_runs.py", "auditor/pre_merge_review.py", "auditor/diff_size.py",
+    # which host the merge credential is sent to, first and after a redirect; pr_intel's github_graphql sends it to read
+    # the CI rollup and a person's holds
+    "auditor/http_credential.py", "auditor/http_open.py", "auditor/pr_intel.py",
+    # what a patch's tests can read while they run: never the merge App's key file (merge_app.exposed_reason), nor a
+    # token in the host's env (proc.child_env); the decoys that fail a run that goes looking; and which link netns lets a
+    # run read through (is_cache_modules)
+    "auditor/netns.py", "auditor/proc.py", "auditor/tripwire.py", "auditor/validate_cache.py",
+    # who is a person on the routes that record a grant: the JWT check and the secret it accepts, and whether an auth
+    # code counts and which env var holds it (auth_mode, auth_code_env); and which file's value of a variable wins
+    "auditor/auth.py", "auditor/settings.py", "auditor/config.py", "config/ecosystem.yaml", "auditor/env_loader.py",
+    # what the API that merges and tags runs with: its image, its settings and its mounts. Every name compose reads
+    # without being told to; "dockerfile" in lower case, as every path is matched. Held in every repo, since these paths
+    # are matched without one
+    "dockerfile",
+    "docker-compose.yml", "docker-compose.yaml", "docker-compose.override.yml", "docker-compose.override.yaml",
+    "compose.yaml", "compose.yml", "compose.override.yaml", "compose.override.yml",
+    # the files those two take the container's syscall rules, its dependency install and its semgrep from
+    "docker/seccomp-userns.json", "docker/semgrep.sh", "docker/semgrep-requirements.txt", "scripts/install_locked.sh",
+    # what the images are built from: the API's locked dependencies and geo tools, the web image and the proxy rules it
+    # sends requests to the API by, the agent box and its egress proxy. "uv.lock" is each repo's own, at its root
+    "uv.lock", "docker/geo/geo-linux-64.lock", "docker/geo/proj-grids.sha256", "docker/geo/wrap.sh",
+    "web/dockerfile", "web/nginx.conf", "web/nginx-headers.conf", "web/nginx-proxy.conf",
+    "docker/agent-box/dockerfile", "docker/agent-box/proxy.dockerfile",
+    # what the web image's build runs and makes nginx's routes from, and what decides the hosts a boxed session reaches
+    "web/package.json", "web/package-lock.json", "web/routes.mjs", "web/scripts/nginx-routes.mjs", "web/scripts/csp.mjs",
+    "docker/agent-box/proxy-entry.sh", "config/agent_box.yaml", "auditor/agent_box.py",
+    # next build runs the first of these it finds, before the build scripts
+    "web/next.config.js", "web/next.config.mjs", "web/next.config.ts", "web/next.config.mts",
+    # the live check that the box still holds, and the tests that the loop starts a session no way but the box module's
+    "auditor/agent_box_probe.py", "auditor/agent_box_probe_inner.py",
+    "tests/test_agent_box_boundary.py", "tests/test_agent_launcher_guard.py", "tests/repo_files.py",
+    # which GitHub repo a merge or a tag acts on, from the name its grant covers (merge_trust.github_slug)
+    "auditor/merge_poll.py", "conductor/mirrors.py", "config/repo_mirrors.yaml",
+    # which directory reverts and readiness are read from, and which commit in it says that CI runs the tests
+    "auditor/repo_paths.py", "auditor/repo_tree.py",
+    # whose token the evidence sweep validates other agents' PRs with, and so who is credited
+    "auditor/validate_client.py",
+    # which file the policy, the agents and the auth settings are read from, and that nothing tags inside a profile
+    "auditor/profile.py",
+    # says itself whether dev was fetched just now, which trust_recompute takes its word for
+    "auditor/validate_base.py",
+    # which model an agent id names (trailers.canonical_model), and so whose rank and grants a PR is judged by
+    "auditor/providers.py",
+    # what evidence.py and trust_metrics.py judge by: which changed files are code, and whether a finding came back
+    "auditor/change_kinds.py", "auditor/finding_match.py",
     # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
     "config/models.yaml", "auditor/model_registry.py",
+    # which model gets which packs, and so whose record they count in: an agent could deal itself more work
+    "config/comparisons.yaml",
+    # the highest token scope each model may hold (tokens.max_scope_by_model). A host's spend caps are not in it
+    "config/limits.yaml",
     # centralized agent registry & germline routing policy (#2265, Weismann Barrier) and its loader
     "agents.yaml", "*/agents.yaml", "routing.yaml", "*/routing.yaml", "auditor/agents_config.py",
     # a person's harm labels move ranks (#546): the module and its store
@@ -68,10 +126,11 @@ JUDGES: tuple[str, ...] = (
 
 # In a suite repo that is its CLAUDE.md, AGENTS.md and rules files.
 AGENT_TEXT: tuple[str, ...] = (
-    "auditor/llm_client.py", "config/prompts.yaml", "*standing_agents.yaml", "*agents.yaml", "*routing.yaml",
+    "auditor/llm_client.py", "config/prompts.yaml", "*agents.yaml", "*routing.yaml",
     "config/agent_box.yaml",
     "auditor/pack_awareness.py", "auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py",
     "auditor/pr_state.py",  # applies them to every open PR whose state changed
+    "auditor/validation_progress.py",  # makes a PR a draft while a validation runs, and ready again
     "claude.md", "*/claude.md", "agents.md", "*/agents.md",
     ".claude/*", ".cursor/rules/*", "suite.md", "*/suite.md",
 )

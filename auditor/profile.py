@@ -51,7 +51,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Files that describe a repo set. In a profile they come from the profile's directory only: a missing optional
 # one means none, never the suite's (whose rules name suite repos, and whose autonomy lets PRs open).
 REPO_SET_FILES = frozenset({"ecosystem.yaml", "repo_mirrors.yaml", "architecture_rules.yaml", "autonomy.yaml",
-                            "ecosystem.md", "standing_agents.yaml", "agents.yaml"})
+                            "ecosystem.md", "agents.yaml"})
 REQUIRED_FILES = ("profile.yaml", "ecosystem.yaml", "repo_mirrors.yaml")
 PROFILE_KEYS = frozenset({"budget_usd", "state_dir", "database_url_env", "api_base_url", "rag", "status_webhooks"})
 SUITE_RAG_COLLECTIONS = frozenset({"audit_docs", "project_docs"})
@@ -435,7 +435,7 @@ def _minutes(duration: Any) -> int:
     m = re.fullmatch(r"\s*(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+)m)?\s*", str(duration))
     if not m or not (m.group(1) or m.group(2)):
         raise ProfileError(f"config/gpu_lease.yaml: duration {duration!r} is not like 5h, 90m or 1h30m")
-    return int(float(m.group(1) or 0) * 60) + int(m.group(2) or 0)
+    return round(float(m.group(1) or 0) * 60) + int(m.group(2) or 0)
 
 
 def _hhmm(s: str) -> int:
