@@ -1190,6 +1190,30 @@ def test_a_fix_already_on_dev_when_the_finding_was_made_closes_it_obsolete_not_r
     assert hit["commit"] == _head(repo) and hit["reported_at"]
 
 
+def test_extraction_pack_already_fixed_before_report_stays_obsolete(mono, monkeypatch) -> None:
+    import yaml
+
+    from auditor.agent_pack import load_pack, pack_file_path
+
+    pack_path = pack_file_path(mono["out"], mono["pack"])
+    raw = yaml.safe_load(pack_path.read_text(encoding="utf-8"))
+    raw["kind"] = "extraction"
+    pack_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+
+    repo = Path(mono["out"]).parent / "mono"
+    before = _head(repo)
+    (repo / "svc/app/calc.py").write_text((repo / "svc/app/calc.py").read_text().replace("a - b  # bug", "a + b"))
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00+00:00")
+    _git(repo, "commit", "-qam", "fix merged long ago")
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+
+    body = _post(patch=FIX + NEW_TEST, pack_id=mono["pack"], base_ref=before)
+    assert body["patch_applied"] and body["passed"], body
+    assert body["pack"]["status"] == "obsolete", body["pack"]
+    data = load_pack(mono["out"], mono["pack"])
+    assert data["status"] == "obsolete"
+
+
 def test_already_on_dev_reads_only_the_fix_and_only_commits_before_the_report(tmp_path: Path) -> None:
     from auditor.validate_base import already_on_dev, resolve_base
 
