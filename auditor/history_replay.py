@@ -77,7 +77,9 @@ _NOT_GC_REOPEN = "reported again after pack GC closed it (gc)"
 _NOT_FINDING = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
                           "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe"})
 _RUN_STAMP = re.compile(r"-(\d{20})$")      # repo-audit-20261113051906258825
-_EPOCH = re.compile(r"-(\d{10})$")          # merge-<repo>-1794935833
+_DIFF_STAMP = re.compile(r"^diff-.+-(\d{14})(?:-[0-9a-f]{8})?$")  # diff-<repo>-20261201123045-a1b2c3d4
+_MERGE_EPOCH = re.compile(r"^merge-.+-(\d{10})(?:-[0-9a-f]{8})?$")  # merge-<repo>-1794935833[-a1b2c3d4]
+_EPOCH = re.compile(r"-(\d{10})$")          # legacy <prefix>-1794935833
 
 NOT_REPLAYED = {
     "classification": "not replayed: pack classes come from a paid three-model council whose cached answers are "
@@ -260,17 +262,32 @@ def lifecycle_events(real: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
     return events, skipped
 
 
-def birth(p: dict[str, Any]) -> datetime | None:
-    """When a real pack first existed, as near as its record says: its run's stamp, else its earliest date."""
-    rid = _run_of(p)
+def _run_stamp_birth(rid: str) -> datetime | None:
+    """Timestamp encoded directly in *rid*, or ``None`` when *rid* carries no parseable date/epoch."""
     if m := _RUN_STAMP.search(rid):
         try:
             return datetime.strptime(m.group(1), "%Y%m%d%H%M%S%f").replace(tzinfo=UTC)
         except ValueError:
             pass
-    if m := _EPOCH.search(rid):
+    if m := _DIFF_STAMP.match(rid):
+        try:
+            return datetime.strptime(m.group(1), "%Y%m%d%H%M%S").replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    if m := _MERGE_EPOCH.match(rid):
         return datetime.fromtimestamp(int(m.group(1)), UTC)
-    dates = [t for t in [_ts((p.get("provenance") or {}).get("detected_at")),
+    if not rid.startswith("bombadil-") and (m := _EPOCH.search(rid)):
+        return datetime.fromtimestamp(int(m.group(1)), UTC)
+    return None
+
+
+def birth(p: dict[str, Any]) -> datetime | None:
+    """When a real pack first existed, as near as its record says: its run's stamp, else its earliest date."""
+    if ts := _run_stamp_birth(_run_of(p)):
+        return ts
+    prov = p.get("provenance") or {}
+    dates = [t for t in [_ts(prov.get("first_detected_at")),
+                         _ts(prov.get("detected_at")),
                          *(_ts(h.get("at")) for h in p.get("status_history") or [] if isinstance(h, dict))] if t]
     return min(dates) if dates else None
 
@@ -390,10 +407,11 @@ def _outside_seed_birth(
     r_at = replayed_by_id[rid].at
     before_last = r_at - timedelta(microseconds=1)
     frid = str(prov.get("first_run_id") or "")
-    fallback_origin = frid if (frid and frid not in replayed_by_id) else f"seed-{pid}"
-    if frid and frid not in replayed_by_id:
-        if b := birth({**p, "provenance": {**prov, "run_id": frid}}):
-            return min(b, before_last), frid, True
+    if frid in replayed_by_id:
+        return None
+    fallback_origin = frid or f"seed-{pid}"
+    if frid and (b := _run_stamp_birth(frid)) is not None:
+        return min(b, before_last), frid, True
     repo = str((p.get("repo") or {}).get("name") or "")
     fp = str((p.get("location") or {}).get("file_path") or "")
     rel = rel_path(repo, fp)
@@ -425,11 +443,11 @@ def _outside_seed_birth(
             [
                 t
                 for h in (rec.get("status_history") or [])
-                if isinstance(h, dict) and h.get("status") == "resolved" and (t := _ts(h.get("at")))
+                if isinstance(h, dict) and h.get("status") == "resolved" and (t := _ts(h.get("at"))) and t < r_at
             ],
             default=None,
         )
-        if res_ts is not None and res_ts < r_at:
+        if res_ts is not None:
             return min(res_ts + timedelta(microseconds=1), before_last), fallback_origin, True
     return None
 
@@ -563,8 +581,9 @@ def identity(runs: list[ReplayRun], real: list[dict[str, Any]], replayed: list[d
     run_ids = {r.run_id for r in runs}
     real_ids = {str(p["work_item_id"]) for p in real}
     real_set = [p for p in real if _run_of(p) in run_ids and str(p.get("kind") or "") == EMIT_KIND]
-    rep_by_id = {str(p["work_item_id"]): p for p in replayed}
     rep_set = [p for p in replayed if _run_of(p) in run_ids and str(p.get("kind") or "") == EMIT_KIND]
+    rep_by_id = {str(p["work_item_id"]): p for p in rep_set}
+    scratch_ids = {str(p["work_item_id"]) for p in replayed}
     rep_by_file: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for p in rep_set:
         rep_by_file[_key(p)].append(p)
@@ -596,7 +615,7 @@ def identity(runs: list[ReplayRun], real: list[dict[str, Any]], replayed: list[d
         h, y = hash_id(row, _run_of(p)), final.get((_run_of(p), idx[0]), "")
         if x == h:
             reason = "replay_merged_into_earlier_pack"  # real kept it new; the replay found a merge target
-        elif x not in born_ids:
+        elif x not in born_ids and x not in scratch_ids:
             reason = "target_born_outside_replay"  # real merged it into a pack no replayed finding was born as
         elif y == h:
             reason = "replay_kept_it_new"  # real merged it into a pack the replay has but didn't pick
@@ -633,7 +652,12 @@ def identity(runs: list[ReplayRun], real: list[dict[str, Any]], replayed: list[d
 def recurrence(runs: list[ReplayRun], real: list[dict[str, Any]], replayed: list[dict[str, Any]]) -> dict[str, Any]:
     """``recurrence_of`` on the packs the replay and the real system both have, and the reopens GC caused."""
     run_ids = {r.run_id for r in runs}
-    rep_by_id = {str(p["work_item_id"]): p for p in replayed}
+    rep_by_id = {
+        str(p["work_item_id"]): p
+        for p in replayed
+        if (not p.get("kind") or str(p.get("kind")) == EMIT_KIND)
+        and (not _run_of(p) or _run_of(p) in run_ids)
+    }
     c: Counter = Counter()
     examples = []
     gc_reopens = 0
