@@ -290,20 +290,28 @@ agents:
       retry_minutes: 60
       max_sessions: 1
     responsibility: Open agent PRs waiting only on validate_patch evidence are re-validated deterministically and
-      marked ready once proven, without holding sensitive drafts open to auto-merge.
+      marked ready once proven, without holding sensitive drafts open to auto-merge. Open agent PRs idle for
+      nightly.stale_pr_days are closed when dev already has their work, brought up to date with dev, or listed for the
+      cleanup crew, and what is still stuck is reported.
     operations:
       look_at: |
         Each pass: open agent PRs labelled awaiting-evidence or needs-evidence via auditor/awaiting_evidence.run,
         skipping PRs held by pr_labeller.held_for (sensitive or touches-harness) and respecting per-commit attempt caps.
-      ask_first: Marking any sensitive or touches-harness draft ready, changing validation rules, or merging a PR.
+        Before that: every open agent PR with no commit, review or comment for nightly.stale_pr_days, via
+        auditor/stale_prs.run, at most nightly.stale_prs of them acted on, the oldest first. Never one with
+        approved-to-land, human-only, an in-progress label or a live lease.
+      ask_first: Marking any sensitive or touches-harness draft ready, changing validation rules, merging a PR, lifting a
+        hold, or closing a PR for its age alone.
     cadence:
       every_hours: 24
       when: daily at 00:30 Australia/Perth
       grace_hours: 6
     key_result:
       done_when: Proven non-sensitive drafts are promoted to ready and unprovable PRs stop retrying once their commit
-        attempt budget is spent.
-      checked_by: awaiting_evidence sweep report and validate_patch attribution records on each promoted PR.
+        attempt budget is spent. No agent PR stays idle past nightly.stale_pr_days without an update, a session's
+        turn, or a comment saying what it needs from a person.
+      checked_by: awaiting_evidence sweep report, stale_prs.json, and validate_patch attribution records on each promoted
+        PR.
     engagement: The sweeper messages no one. A failed pass is recorded as failed, and three in a row stop it; the
       watchdog alerts the user if it stops or goes missing.
     term:
