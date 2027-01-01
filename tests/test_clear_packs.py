@@ -366,6 +366,17 @@ def test_skip_ids_past_the_cap_are_counted_not_dropped_in_silence(tmp_path, mirr
     assert f"at most {clear_packs.MAX_SKIP} ids" in clear_packs.instructions("https://audit.example")["prompt"]
 
 
+def test_work_next_skips_spaced_pack_ids(tmp_path, mirrored, monkeypatch) -> None:
+    _no_samples(monkeypatch)
+    c = _client(tmp_path, monkeypatch)
+    # Without stripping whitespace, " pack-crit" would not match "pack-crit" in clear_packs.next_pack,
+    # so pack-crit would still be returned instead of pack-high-a.
+    got = c.get("/audit/work/next", params={"repo": REPO, "skip": " pack-crit "}).json()
+    assert got["pack"]["id"] == "pack-high-a"
+
+
+
+
 def test_the_curl_for_the_next_pack_sends_the_askers_token() -> None:
     """The text says a pack given up needn't go into skip because the server knows the asker from its token: the curl
     it gives for the next pack has to send that token, or an agent without MCP is offered the same pack again."""

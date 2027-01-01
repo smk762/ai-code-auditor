@@ -1336,7 +1336,7 @@ def get_work_next(
     ``skip_dropped`` is how many ids of *skip* were past ``clear_packs.MAX_SKIP`` and ignored."""
     from auditor import agent_tokens, clear_packs
 
-    given = [i for i in skip.split(",") if i.strip()]
+    given = [s for i in skip.split(",") if (s := i.strip())]
     ids = given[:clear_packs.MAX_SKIP]
     try:
         grant = agent_tokens.resolve(x_api_token or "")
