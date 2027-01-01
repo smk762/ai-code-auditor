@@ -13,7 +13,7 @@ import { cellText, type Column, valueOf } from "@/lib/table";
 import { agentTokens } from "../agents/agent";
 import "./prs.css";
 import { type Week, weeks } from "./weeks";
-import { get, type Json, useApi } from "@/lib/api";
+import { get, type Json, send, useApi } from "@/lib/api";
 import { copyFrom, copyLater } from "@/lib/clipboard";
 import { ago, int } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
@@ -267,6 +267,107 @@ function PreMergeAudit() {
   );
 }
 
+/** Stage 2 PR-free landing submissions (#2660): per-change inspection, stage timestamps, stale-base notice, person hold
+ *  controls, and recent PR-free landed commits. */
+type SubmissionsReport = Json<"/audit/landing/submissions">;
+type Submission = SubmissionsReport["submissions"][number];
+type LandedCommit = SubmissionsReport["landed"][number];
+
+const SUBMISSION_COLS = (pick: (id: string) => void, selected: string): Column<Submission>[] => [
+  { key: "id", label: "Change", value: (s) => `${s.repo} ${s.id}`, search: (s) => s.title, render: (s) => (
+    <div>
+      <button type="button" className="link" onClick={() => pick(s.id === selected ? "" : s.id)}><Code>{s.id}</Code></button>{" "}
+      <Code>{s.repo}</Code> · {s.title}
+    </div>
+  ) },
+  { key: "agent", label: "Agent", value: (s) => s.agent, render: (s) => <Code>{s.agent}</Code> },
+  { key: "state", label: "State", value: (s) => s.state, render: (s) => (
+    <>
+      <Tag tone={s.state === "landed" ? "ok" : s.held || s.stale ? "warn" : undefined}>{s.state}</Tag>
+      {s.stale && <> <Tag tone="warn" title={s.stale_reason}>stale base</Tag></>}
+    </>
+  ) },
+  { key: "added_lines", label: "+Lines", num: true },
+  { key: "submitted", label: "Submitted", value: (s) => s.stages.submitted, render: (s) => <span className="nowrap" title={s.stages.submitted}>{ago(s.stages.submitted)}</span> },
+];
+
+const LANDED_COMMIT_COLS: Column<LandedCommit>[] = [
+  { key: "commit", label: "Commit", value: (c) => `${c.repo}@${sha(c.commit_sha, 10)}`, search: (c) => c.title,
+    render: (c) => <div className="long"><ExtLink href={c.url}>{c.repo}@{sha(c.commit_sha, 10)}</ExtLink> {c.title}</div> },
+  { key: "packs", label: "Packs", value: (c) => c.pack_ids.join(", "), render: (c) => <>{c.pack_ids.map((p) => <span key={p}><Code>{p}</Code> </span>)}</> },
+  { key: "agent", label: "Agent", value: (c) => c.claimed_agents.join(", "), render: (c) => <Code>{c.claimed_agents.join(", ")}</Code> },
+  { key: "landed_at", label: "Landed", render: (c) => <span className="nowrap" title={c.landed_at}>{ago(c.landed_at)}</span> },
+];
+
+function DirectLandingSubmissions() {
+  const { data: d, error, reload } = useApi("/audit/landing/submissions");
+  const [selected, setSelected] = useState("");
+  const [reason, setReason] = useState("");
+  const [holdErr, setHoldErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const chosen = d?.submissions.find((s) => s.id === selected) ?? d?.submissions[0];
+  const canHold = chosen && (chosen.state === "queued" || chosen.state === "testing" || chosen.state === "held");
+
+  async function toggleHold(sub: Submission) {
+    setBusy(true);
+    setHoldErr("");
+    try {
+      await send("post", "/audit/landing/hold", undefined, {
+        id: sub.id,
+        hold: !sub.held,
+        reason: sub.held ? "" : reason.trim(),
+      });
+      setReason("");
+      await reload();
+    } catch (e) {
+      setHoldErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card title="Stage 2 PR-free landing changes" info="Low-risk fixes (LOW tier, up to 100 added lines, non-sensitive paths, real validate_patch evidence) submitted directly by merge-rank agents for batch testing and 1-commit-per-fix landing onto dev (#2660)." hint="Inspect stage timestamps, stale base commits, and hold an unlanded submission before it lands.">
+      {!d ? <Waiting error={error} /> : (
+        <>
+          <StaleNote error={error} />
+          <DataTable id="direct-submissions" columns={SUBMISSION_COLS(setSelected, chosen?.id ?? "")} rows={d.submissions} keyOf={(s) => s.id} empty="No Stage 2 PR-free submissions recorded yet (direct_enabled is off until Stage 1 clears its bar)." />
+          {chosen && (
+            <div className="detail-box" style={{ marginTop: 12 }}>
+              <div><b>Selected change:</b> <Code>{chosen.id}</Code> · <Code>{chosen.repo}</Code> · base <Code>{sha(chosen.base_sha, 12)}</Code>{chosen.commit_sha && <> · landed <ExtLink href={chosen.commit_url}><Code>{sha(chosen.commit_sha, 12)}</Code></ExtLink></>}</div>
+              {chosen.stale && <p><Tag tone="warn">Older / stale commit</Tag> {chosen.stale_reason}</p>}
+              {chosen.held && <p><Tag tone="warn">Held</Tag> {chosen.hold_reason} (by <Code>{chosen.held_by || "person"}</Code> at <Code>{chosen.held_at}</Code>)</p>}
+              <div className="muted">
+                <b>Stages:</b> submitted <Code>{chosen.stages.submitted || "—"}</Code> · validated <Code>{chosen.stages.validated || "—"}</Code> · queued <Code>{chosen.stages.queued || "—"}</Code> · batch tested <Code>{chosen.stages.tested || "—"}</Code> · landed <Code>{chosen.stages.landed || "—"}</Code>
+              </div>
+              <div className="muted">
+                <b>Packs &amp; evidence:</b> {chosen.evidence.map((ev) => <span key={ev.pack}><Code>{ev.pack}</Code> ({ev.kind || "unverified"} via {ev.tool || "—"}) </span>)}
+              </div>
+              {canHold && (
+                <div style={{ marginTop: 8, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  {!chosen.held && (
+                    <input type="text" value={reason} onChange={(ev) => setReason(ev.target.value)} placeholder="Hold reason (at least 3 chars)" aria-label="Hold reason" />
+                  )}
+                  <button type="button" disabled={busy || (!chosen.held && reason.trim().length < 3)} onClick={() => void toggleHold(chosen)}>
+                    {chosen.held ? "Lift hold" : "Hold before landing"}
+                  </button>
+                  {holdErr && <span className="muted">{holdErr}</span>}
+                </div>
+              )}
+            </div>
+          )}
+          {d.landed.length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <DataTable id="direct-landed-commits" columns={LANDED_COMMIT_COLS} rows={d.landed} keyOf={(c) => `${c.id}:${c.commit_sha}`} empty="No PR-free commits landed yet." />
+            </div>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
+
 /** Merged agent PRs (from the trust report) and the PRs agents registered when they opened them: Pull requests' second tab. */
 export function AgentPrsPage() {
   const { state, set } = useUrlState(START);
@@ -283,6 +384,7 @@ export function AgentPrsPage() {
           </>
         )}
         <OpenedPrs />
+        <DirectLandingSubmissions />
         <PreMergeAudit />
       </div>
     </div>

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -117,7 +118,7 @@ def test_the_default_judge_prompt_is_unchanged_and_tools_name_no_branch(monkeypa
     assert plain.startswith(me.JUDGE_INSTRUCTIONS + "\n") and "read_file" not in plain
     mirror = me.judge_prompt("CODE", [], mirror=True)
     assert mirror.startswith(me.MIRROR_INSTRUCTIONS + "\n") and "evidence" in mirror
-    assert all("dev branch" not in t["description"] for t in me.judge_tools())
+    assert not re.search(r"\b(dev|main|master)\b", json.dumps(me.judge_tools()), re.IGNORECASE)
     item = me.JUDGE_MIRROR_SCHEMA["properties"]["findings"]["items"]
     assert {"evidence", "reason"} <= set(item["required"]) and "evidence" not in str(me.JUDGE_SCHEMA)
 

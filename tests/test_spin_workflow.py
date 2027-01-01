@@ -631,6 +631,18 @@ def test_solve_dense_k20_scc_bounded_work_and_valid_cut() -> None:
     assert structure.breaks_every_circle((have - rem) | add) is True
 
 
+def test_a_rationale_too_long_for_the_limit_ends_with_an_ellipsis() -> None:
+    # 190 cut edges make a rationale far past NOTE_MAX; cut short, it must say so, as the note does.
+    nodes = [f"dense/m{i:02d}.py" for i in range(20)]
+    edges = [
+        {"from": a, "to": b, "names": [f"sym_{i}"], "lazy": False, "implicit": False, "sites": [f"{a}:1"]}
+        for i, (a, b) in enumerate((u, v) for u in nodes for v in nodes if u != v)
+    ]
+    proposal = spin_workflow.solve_cycle_cut(edges, members=nodes)
+    assert proposal is not None and proposal["cut_size"] == 190
+    assert len(proposal["why"]) == structure_proposals.NOTE_MAX and proposal["why"].endswith("...")
+
+
 def test_sync_private_import_dry_run_acquires_no_lock_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     dec_file = tmp_path / "rules" / "private_import_decisions.json"
     out = tmp_path / "reports"

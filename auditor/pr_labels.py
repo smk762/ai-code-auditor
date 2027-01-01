@@ -19,7 +19,8 @@ Two primary labels gate work. A PR with one always gets at least one secondary l
   also gets ``sweeper-unblock-failed``, which stays until the PR is proven.
 
 ``conflict-in-progress``, ``ci-fix-in-progress`` and ``review-in-progress`` are on while a session works the PR, which
-is a draft meanwhile (``auditor/pr_progress.py``).
+is a draft meanwhile (``auditor/pr_progress.py``). ``validation-in-progress`` is on while a validate_patch run is on a
+PR that ``needs-evidence`` (``auditor/validation_progress.py``).
 
 ``blocked-by-dev`` is neither: the PR's CI is red for a reason outside it, so no session runs on it until dev has the
 fix (``auditor/dev_blocked.py``, which takes the label off again).
@@ -76,6 +77,10 @@ SWEEP_FAILED = "sweeper-unblock-failed"
 # A session is working the PR right now (auditor/pr_progress.py), by the block it works.
 PROGRESS_FOR = {"conflict": "conflict-in-progress", "red": "ci-fix-in-progress", "review": "review-in-progress"}
 IN_PROGRESS = frozenset(PROGRESS_FOR.values())
+# validate_patch runs on the PR right now (auditor/validation_progress.py). Not in IN_PROGRESS: no session holds it, so
+# what ends a session's mark must not end this one.
+VALIDATING = "validation-in-progress"
+UNDER_WAY = IN_PROGRESS | {VALIDATING}
 
 TEST_MISSING = "test-missing"
 TEST_ENV_ERROR = "test-env-error"
@@ -84,6 +89,7 @@ TEST_FAILING = "test-failing"
 EVIDENCE_STALE = "evidence-stale"
 
 _RED, _AMBER, _PINK, _YELLOW = "B60205", "D93F0B", "F9D0C4", "FBCA04"
+_BLUE = "1D76DB"  # every *-in-progress label, and no other
 LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(NEEDS_HUMAN, _RED, "A person must act before this merges; a touches-* or other label says why", "human",
           primary=True),
@@ -116,8 +122,9 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(EVIDENCE_STALE, "FEF2C0", "No validate_patch run on this exact diff (never run, or the PR changed since)",
           "evidence"),
     Label(SWEEP_FAILED, _AMBER, "The nightly sweeper tried to clear needs-evidence on this head and couldn't", "sweep"),
-    *(Label(n, "1D76DB", "An agent session is working this PR; it is a draft until the session ends", "work")
+    *(Label(n, _BLUE, "An agent session is working this PR; it is a draft until the session ends", "work")
       for n in PROGRESS_FOR.values()),
+    Label(VALIDATING, _BLUE, "validate_patch is running on this PR's fix; it is a draft until the run ends", "work"),
 )}
 EVIDENCE_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "evidence" and not lb.primary)
 HUMAN_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "human" and not lb.primary)
@@ -158,7 +165,7 @@ def may_ready(reasons: frozenset[str] | None, labels: Iterable[str]) -> bool:
     on before the line existed (``awaiting-evidence``). Never one with a hold on: ``needs-human`` or a reason for it.
     Any other draft waits on something code can't see, so a person or its agent marks it ready."""
     have = {str(n).lower() for n in labels}
-    if NEEDS_HUMAN in have or have & HUMAN_REASONS or have & IN_PROGRESS:
+    if NEEDS_HUMAN in have or have & HUMAN_REASONS or have & UNDER_WAY:
         return False
     if reasons is None:
         return LEGACY_EVIDENCE in have
@@ -250,11 +257,12 @@ def evidence(packs: Sequence[PackEvidence], matched: Iterable[str], shown: Itera
     diff's fingerprint."""
     got: dict[str, str] = {}
     shown = set(shown)
+    resolved = {*matched, *shown}
     for p in packs:
         if not p.proven() and p.id not in shown:
             label, why = p.missing(change)
             got.setdefault(label, why)
-    if not got and (stale := [p for p in packs if p.id not in {*matched, *shown}]):
+    if not got and (stale := [p for p in packs if p.id not in resolved]):
         for p in stale:
             # Resolved on an earlier diff, and the newest run was on this one: a run that proves nothing leaves the pack
             # resolved, so only its attempt says what is wrong (the evidence sweeper's test-failing and test-missing)

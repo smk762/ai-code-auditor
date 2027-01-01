@@ -1,7 +1,7 @@
 """The wiki: home, one rendered page, search, and the actions on a repo's wiki (``auditor/ui_wiki.py``)."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from auditor.api_models import Shape
 
@@ -94,6 +94,9 @@ class RegenerateStarted(Shape):
 
 
 class AskRefused(Shape):
+    """No answer: ``error`` says why."""
+
+    status: Literal["refused"]
     repo: str
     question: str
     answer_md: str
@@ -105,6 +108,7 @@ class AskRefused(Shape):
 
 
 class AskAnswer(Shape):
+    status: Literal["answered"]
     repo: str
     question: str
     answer_md: str

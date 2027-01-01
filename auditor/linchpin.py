@@ -29,6 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -465,9 +466,11 @@ def apply_labels(
     output_dir: str | Path | None = None,
     dry_run: bool = False,
     rest: Rest | None = None,
+    unread: Collection[str] = (),
 ) -> dict[str, Any]:
     """Label linchpins in mirrored repos; unlabel ones *this tool* labelled that are no
-    longer P0. A label someone put on by hand is never taken off (it is not in the ledger).
+    longer P0. A label someone put on by hand is never taken off (it is not in the ledger). One in an *unread* repo
+    (lower-case slugs) stays: the report left that repo out, which says nothing about its linchpins.
 
     A ledger that exists but can't be read or isn't a JSON object stops the run before any
     GitHub call, and is left as it is: treating it as empty and rewriting it would forget
@@ -494,17 +497,21 @@ def apply_labels(
         logger.warning("linchpin label ledger %s is unreadable, labels left alone: %s", path, why)
         out["errors"].append({"ref": "*", "error": f"label ledger {path} unreadable, nothing changed: {why}"})
         return out
+
+    def ours(name: object) -> bool:  # GitHub ignores case in label names: "P0" and "p0" are one label
+        return str(name).casefold() == label.casefold()
+
     old_label = ledger.get("label", label)
-    applied: dict[str, str] = dict(ledger.get("applied") or {}) if old_label == label else {}
+    applied: dict[str, str] = dict(ledger.get("applied") or {}) if ours(old_label) else {}
     # Renamed back to an earlier name (A -> B -> A): what this tool labelled A is ours again.
-    back = (ledger.get("stale") or {}).get(label) if isinstance(ledger.get("stale"), dict) else None
-    if isinstance(back, dict):
-        applied = {**back, **applied}
+    for name, back in (ledger.get("stale") or {}).items():
+        if ours(name) and isinstance(back, dict):
+            applied = {**back, **applied}
     # Items labelled under an earlier label name: still ours to take off (#8d81471265).
     stale: dict[str, dict[str, str]] = {
-        str(k): dict(v) for k, v in (ledger.get("stale") or {}).items() if isinstance(v, dict) and k != label
+        str(k): dict(v) for k, v in (ledger.get("stale") or {}).items() if isinstance(v, dict) and not ours(k)
     }
-    if old_label != label and ledger.get("applied"):
+    if not ours(old_label) and ledger.get("applied"):
         stale.setdefault(old_label, {}).update(ledger["applied"])
     want = {
         f"{lp['slug']}#{lp['number']}": lp
@@ -514,7 +521,7 @@ def apply_labels(
     enc = urllib.parse.quote(label, safe="")
     try:
         for key, lp in want.items():
-            if label in (lp.get("labels") or []) or key in applied:
+            if any(map(ours, lp.get("labels") or [])) or key in applied:
                 continue
             slug, n = key.rsplit("#", 1)
             try:
@@ -526,6 +533,8 @@ def apply_labels(
                 out["errors"].append({"ref": lp["ref"], "error": str(exc)[:200]})
         for key in sorted(set(applied) - set(want)):
             slug, n = key.rsplit("#", 1)
+            if slug.lower() in unread:
+                continue
             try:
                 if not dry_run:
                     call("DELETE", f"/repos/{slug}/issues/{n}/labels/{enc}", None)
@@ -543,6 +552,8 @@ def apply_labels(
             old_enc = urllib.parse.quote(old, safe="")
             for key in sorted(keys):
                 slug, n = key.rsplit("#", 1)
+                if slug.lower() in unread:  # its new label can't be put on yet, so the old one stays until then
+                    continue
                 try:
                     if not dry_run:
                         call("DELETE", f"/repos/{slug}/issues/{n}/labels/{old_enc}", None)

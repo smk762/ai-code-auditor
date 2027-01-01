@@ -36,8 +36,8 @@ _SHELL_FILES = ("*.sh", "*.service", "*.yml", "*.yaml", "Dockerfile*")
 
 # Files that start agent sessions without minting a token: how each does without. Only remove entries.
 ALLOWED: dict[str, str] = {
-    "auditor/agent_box.py": "builds the box's command and config only; pack_loop.box_command hands it the token "
-                            "session_settings minted",
+    "auditor/agent_box.py": "builds the session's command and config only; pack_loop.run_session hands it the "
+                            "token session_settings minted",
     "auditor/model_taste.py": "a chat with no audit API at all: no claim, validation or PR, so no token to give",
     "scripts/fixer_eval_run.py": "offline eval: its container's network reaches the model proxy only, never the audit API",
 }
@@ -69,9 +69,8 @@ def launches(source: str) -> list[str]:
             if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("fix_loop") and any(a.name == "converse" for a in n.names):
                 hits.add((n.lineno, "fix_loop.converse"))
         elif isinstance(n, ast.Call):
-            f = n.func
-            if (isinstance(f, ast.Name) and f.id == "converse") or (
-                    isinstance(f, ast.Attribute) and f.attr == "converse" and isinstance(f.value, ast.Name) and f.value.id == "fix_loop"):
+            # by name alone, whatever the module was imported as: nothing else here is called converse
+            if (n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")) == "converse":
                 hits.add((n.lineno, "fix_loop.converse"))
     return [f"{line}: {what}" for line, what in sorted(hits)]
 
@@ -130,6 +129,8 @@ def test_catches_each_way_to_start_one() -> None:
         ('cfg = {"mcpServers": {}}', "1: an MCP client config"),
         ("from claude_agent_sdk import query", "1: imports claude_agent_sdk"),
         ("from auditor import fix_loop\nfix_loop.converse(chat, tools, handlers)", "2: fix_loop.converse"),
+        ("from auditor import fix_loop as fl\nfl.converse(chat, tools, handlers)", "2: fix_loop.converse"),
+        ("import auditor.fix_loop\nauditor.fix_loop.converse(chat, tools, handlers)", "2: fix_loop.converse"),
     ):
         assert launches(src) == [what], src
         assert not mints(src)

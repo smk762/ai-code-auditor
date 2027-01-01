@@ -367,7 +367,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     night_left = {p: review_arms.night_left(p, LANE, earlier=earlier) for p in {Reviewer(m, "").provider for m in mix.models}
                   if p != "anthropic"} if mix else {}  # before the harvest below: last night's batch isn't tonight's spend
     # one deadline for all the batches this run waits for: it has the run's lock, and its service a time limit
-    until = time.monotonic() + (max_wait_s or limits.count("scan.batch_max_wait_s"))
+    until = time.monotonic() + (limits.count("scan.batch_max_wait_s") if max_wait_s is None else max_wait_s)
 
     def wait_left() -> int:
         return max(0, int(until - time.monotonic()))
@@ -1195,6 +1195,8 @@ def _find_sent(client: Any, cache: ReviewCache, n: int, since: float) -> Any:
         for _ in range(_FIND_SENT_MAX_PAGES):
             data = list(page.data)
             listed += data
+            if getattr(page, "has_more", False) and not data:  # an empty page with more behind it: not a listing that ended
+                raise BatchMaybeSent("the API's batch listing came back empty before its end")
             if not getattr(page, "has_more", False) or not data or data[-1].created_at.timestamp() < since - 60:
                 break
             page = batches.list(limit=100, after_id=str(getattr(page, "last_id", None) or data[-1].id))

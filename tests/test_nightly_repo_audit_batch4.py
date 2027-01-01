@@ -27,9 +27,11 @@ def _harness(tmp_path: Path, monkeypatch, audit, head_commit=lambda *_: "abc", l
 
     monkeypatch.delenv("AI_AUDIT_LLM_BATCH", raising=False)
     monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    for var in ("GITHUB_TOKEN", "GH_TOKEN", "AI_AUDIT_GITHUB_TOKEN"):  # the run's last steps label real PRs with it
+        monkeypatch.delenv(var, raising=False)
     cfg = SimpleNamespace(log_level="INFO", log_file_path=None, output_dir=str(tmp_path),
                           repos=[SimpleNamespace(name=n) for n in repos], auth_mode=False, auth_code_env="")
-    seen: dict = {"repo_runs": [], "stored": None}
+    seen: dict = {"repo_runs": [], "checkpoints": [], "stored": None}
     noop = lambda *a, **k: None
     monkeypatch.setattr(auditor.retry.time, "sleep", noop)
     monkeypatch.setattr(nightly, "load_ecosystem_config", lambda: cfg)
@@ -42,11 +44,13 @@ def _harness(tmp_path: Path, monkeypatch, audit, head_commit=lambda *_: "abc", l
     monkeypatch.setattr(nightly, "run_repo_audit", audit)
     monkeypatch.setattr(nightly, "head_commit", head_commit)
     monkeypatch.setattr(nightly, "resolve_scan_root", lambda r: tmp_path)
-    for name in ("record_run_start", "write_checkpoint", "write_nightly_repo_report",
+    for name in ("record_run_start", "write_nightly_repo_report",
                  "write_security_report", "archive_reports", "write_run_metadata"):
         monkeypatch.setattr(nightly, name, noop)
     monkeypatch.setattr(nightly, "upsert_repo_run",
                         lambda run_id, repo, status, **kw: seen["repo_runs"].append((repo, status, kw)))
+    monkeypatch.setattr(nightly, "write_checkpoint",
+                        lambda _p, run_id, repo, status, payload=None: seen["checkpoints"].append((repo, status)))
     monkeypatch.setattr(nightly, "store_findings", lambda run_id, f: seen.__setitem__("stored", list(f)))
     monkeypatch.setattr(nightly, "dedupe_findings", lambda f: list(f))
     monkeypatch.setattr(nightly, "record_run_finish", lambda meta, _p: seen.__setitem__("meta", meta))
@@ -161,3 +165,50 @@ def test_a_lost_lock_stops_the_run_before_the_next_repo_and_before_findings_are_
     assert audited == ["r1"]
     assert seen["stored"] is None
     assert seen["meta"].status == "failed"
+
+
+@pytest.mark.parametrize("abort", ["lost lock", "store error"])
+def test_a_run_that_ends_before_its_findings_are_stored_marks_no_repo_scanned(tmp_path, monkeypatch, abort) -> None:
+    lock = PipelineLock("repo-audit")
+
+    def audit(repo, llm=None, unreviewed=None, lease_events=None):
+        if abort == "lost lock" and repo.name == "r2":
+            lock.lost.set()  # during the last repo: only the check before the reports sees it
+        return [], ["finding"]
+
+    def store(run_id, findings):
+        raise OSError("db gone")
+
+    seen = _harness(tmp_path, monkeypatch, audit, lock=lock, repos=("r1", "r2"))
+    if abort == "store error":
+        monkeypatch.setattr(nightly, "store_findings", store)
+    with pytest.raises(LockLostError if abort == "lost lock" else OSError):
+        nightly.run()
+    meta = seen["meta"]
+    # Before: both repos stayed completed and in scanned_repos, with none of their findings stored.
+    assert meta.status == "failed"
+    assert meta.scanned_repos == [] and "scanned_code" not in meta.extra
+    assert [r[:2] for r in seen["repo_runs"]] == [("r1", "failed"), ("r2", "failed")]
+    assert seen["checkpoints"] == [("r1", "failed"), ("r2", "failed")]
+
+
+def test_repos_are_marked_completed_only_after_the_findings_are_stored(tmp_path, monkeypatch) -> None:
+    seen = _harness(tmp_path, monkeypatch, lambda repo, llm=None, unreviewed=None, lease_events=None: ([], ["finding"]),
+                    repos=("r1", "r2"))
+    at_store: list = []
+
+    def store(run_id, findings):
+        at_store.append((list(seen["repo_runs"]), list(seen["checkpoints"])))
+
+    def archive(output_dir, run_id):
+        raise OSError("disk full")  # after the store: the findings are there, so the repos stay completed
+
+    monkeypatch.setattr(nightly, "store_findings", store)
+    monkeypatch.setattr(nightly, "archive_reports", archive)
+    with pytest.raises(OSError):
+        nightly.run()
+    assert at_store == [([], [])]
+    assert [r[:2] for r in seen["repo_runs"]] == [("r1", "completed"), ("r2", "completed")]
+    assert seen["checkpoints"] == [("r1", "completed"), ("r2", "completed")]
+    assert seen["meta"].scanned_repos == ["r1", "r2"]
+    assert seen["meta"].extra["scanned_code"] == {"r1": "abc", "r2": "abc"}

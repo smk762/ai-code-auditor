@@ -110,6 +110,7 @@ HISTORY_NAME = "trust_history.jsonl"
 ERROR_CHARS = 1000  # of a failed refresh's reason: a refusal ends with the way out of it (scan_drop_way_out)
 BUILD_LOCK_NAME = ".trust_build.lock"
 PRS_CACHE_NAME = "trust_prs.json"
+LANDED_COMMITS_NAME = "landed_commits.jsonl"
 ATTRIBUTION_NAME = "trust_pr_attribution.json"
 UNKNOWN_AGENT = "unknown"  # trailers.UNKNOWN_AGENT
 VERIFIED, UNVERIFIED, BEFORE_RECORD, PENDING = "verified", "unverified", "before_record", "pending"
@@ -202,6 +203,14 @@ class PackView:
         return marks[-1] if marks else self.last_resolved_at()
 
 
+def _line(value: Any) -> int:
+    """A finding's line as an int; a value that isn't one (an LLM's "42-45", "N/A") reads as no line, 0."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def pack_view(data: dict[str, Any]) -> PackView:
     repo = str((data.get("repo") or {}).get("name") or "")
     loc = data.get("location") or {}
@@ -214,7 +223,7 @@ def pack_view(data: dict[str, Any]) -> PackView:
         repo=repo,
         path=rel_path(repo, str(loc.get("file_path") or "")),
         path_anchored=anchored(repo, str(loc.get("file_path") or "")),
-        line=int(loc.get("line") or 0),
+        line=_line(loc.get("line")),
         title=str((data.get("narrative") or {}).get("title") or ""),
         description=str((data.get("narrative") or {}).get("description") or ""),
         severity=str((data.get("priority") or {}).get("severity") or "") if isinstance(data.get("priority"), dict) else "",
@@ -1216,18 +1225,66 @@ def mature_days() -> int:
         return autonomy.Config().mature_days
 
 
+def load_landed_commits(output_dir: str | Path) -> list[dict[str, Any]]:
+    """PR-free commits landed by Stage 2 of the landing queue (``reports/landed_commits.jsonl``, #2660).
+
+    Decoded strictly: a damaged record refuses the trust refresh rather than drop a commit whose revert would demote
+    its agent. Attribution and packs are still derived from the mirror's commit diff and ``validated_changes.jsonl``."""
+    path = Path(output_dir) / LANDED_COMMITS_NAME
+    try:
+        # strict-decode: a damaged landed-commit record must never hide a reverted commit or harm event
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    out: list[dict[str, Any]] = []
+    for idx, line in enumerate(raw_text.split("\n"), 1):
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if not isinstance(rec, dict):
+            raise ValueError(f"{path}:{idx}: landed commit row is not a JSON object")
+        sha = str(rec.get("commit_sha") or rec.get("merge_sha") or "").strip()
+        repo = str(rec.get("repo") or "").strip()
+        landed_at = str(rec.get("landed_at") or rec.get("merged_at") or "").strip()
+        slug = str(rec.get("slug") or "").strip()
+        url = str(rec.get("url") or (f"https://github.com/{slug}/commit/{sha}" if slug and sha else "")).strip()
+        if not (sha and repo and landed_at and url):
+            raise ValueError(f"{path}:{idx}: landed commit row missing repo, commit_sha, landed_at, or url")
+        out.append({
+            "kind": "commit",
+            "submission_id": str(rec.get("id") or rec.get("submission_id") or ""),
+            "commit_sha": sha,
+            "merge_sha": sha,
+            "commit_shas": [sha],
+            "merged_at": landed_at,
+            "url": url,
+            "repo": repo,
+            "slug": slug,
+            "number": 0,
+            "title": str(rec.get("title") or ""),
+            "pack_ids": [str(x) for x in rec.get("pack_ids") or []],
+            "claimed_agents": [str(x) for x in rec.get("claimed_agents") or []],
+            "trailers": True,
+        })
+    return out
+
+
 def classify_followups(pr: dict[str, Any], commits: list[tuple[str, str, str]], *,
                        window_days: int | None = None) -> dict[str, list[str]]:
-    """Reverts and fix-forwards of *pr* among *commits* after its merge. A revert counts whenever it lands
-    (#546): a PR reverted a month on still failed. *window_days*, when given, bounds only fix-forwards."""
+    """Reverts and fix-forwards of *pr* (a merged PR or a PR-free landed commit) among *commits* after it landed.
+    A revert counts whenever it lands (#546): a change reverted a month on still failed. *window_days*, when given,
+    bounds only fix-forwards."""
     merged = _parse_ts(pr.get("merged_at"))
     if merged is None:
         return {"reverts": [], "fixes": []}
     end = merged + timedelta(days=window_days) if window_days is not None else datetime.max.replace(tzinfo=UTC)
-    pr_shas = {s for s in [pr.get("merge_sha"), *(pr.get("commit_shas") or [])] if s}
+    pr_shas = {s for s in [pr.get("merge_sha"), pr.get("commit_sha"), *(pr.get("commit_shas") or [])] if s}
     num = int(pr.get("number") or 0)
     slug = str(pr.get("slug") or "")
     ref_re = re.compile(rf"(?<![\w/])(?:{re.escape(slug)})?#{num}\b") if num else None
+    sub_id = str(pr.get("submission_id") or "")
+    sub_re = re.compile(rf"\b{re.escape(sub_id)}\b") if sub_id else None
+    commit_sha = str(pr.get("commit_sha") or "").lower()
     title = str(pr.get("title") or "")
     reverts, fixes = [], []
     for sha, date, msg in commits:
@@ -1236,12 +1293,23 @@ def classify_followups(pr: dict[str, Any], commits: list[tuple[str, str, str]], 
             continue
         first = msg.strip().splitlines()[0] if msg.strip() else ""
         named = bool(ref_re and ref_re.search(msg))
+        commit_named = bool(
+            (sub_re and sub_re.search(msg))
+            or (
+                commit_sha
+                and any(
+                    commit_sha.startswith(tok)
+                    for tok in re.findall(r"\b[0-9a-f]{7,40}\b", msg.lower())
+                    if not sha.lower().startswith(tok)
+                )
+            )
+        )
         reverted_shas = set(re.findall(r"This reverts commit ([0-9a-f]{7,40})", msg))
         if (any(any(p.startswith(r) for p in pr_shas) for r in reverted_shas)
                 or (title and first == f'Revert "{title}"')
-                or (named and _revert_depth(first) % 2 == 1)):  # 'Revert "Revert ..."' re-lands it
+                or ((named or commit_named) and _revert_depth(first) % 2 == 1)):  # 'Revert "Revert ..."' re-lands it
             reverts.append(sha)
-        elif when <= end and named and re.match(r"(fix|hotfix|bugfix)\b", first, re.IGNORECASE):
+        elif when <= end and (named or commit_named) and re.match(r"(fix|hotfix|bugfix)\b", first, re.IGNORECASE):
             fixes.append(sha)
     return {"reverts": reverts, "fixes": fixes}
 
@@ -1257,6 +1325,10 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
     attribution = attribution or {}
     for pr in prs:
         row = {k: pr.get(k) for k in ("repo", "number", "title", "url", "merged_at")}
+        if pr.get("kind") == "commit":
+            row["kind"] = "commit"
+            row["commit_sha"] = str(pr.get("commit_sha") or pr.get("merge_sha") or "")
+            row["submission_id"] = str(pr.get("submission_id") or "")
         row["pack_ids"] = list(pr.get("pack_ids") or [])
         got = attribution.get(str(pr.get("url") or "")) or {}
         row["agent"] = str(got.get("agent") or UNKNOWN_AGENT)
@@ -1389,6 +1461,7 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
                         cand_ts, prev_ts = _parse_ts(cand["at"]), _parse_ts(prev["at"])
                         if cand_ts is not None and (prev_ts is None or cand_ts < prev_ts):
                             fixes[i] = cand
+        reverted_reverts: set[str] = set()
         for c in commits:
             for target in re.findall(r"This reverts commit ([0-9a-f]{7,40})", c["message"]):
                 t = next((x for s, x in by_sha.items() if s.startswith(target)), None)
@@ -1396,6 +1469,18 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
                     continue
                 when, base = _parse_ts(c["date"]), _parse_ts(t["date"])
                 if not (when and base and timedelta(0) <= when - base <= timedelta(days=window_days)):
+                    continue
+                if t["message"].lstrip().lower().startswith("revert"):
+                    reverted_reverts.add(t["sha"])
+        for c in commits:
+            for target in re.findall(r"This reverts commit ([0-9a-f]{7,40})", c["message"]):
+                t = next((x for s, x in by_sha.items() if s.startswith(target)), None)
+                if t is None:
+                    continue
+                when, base = _parse_ts(c["date"]), _parse_ts(t["date"])
+                if not (when and base and timedelta(0) <= when - base <= timedelta(days=window_days)):
+                    continue
+                if c["sha"] in reverted_reverts:
                     continue
                 members = [t] + [by_sha[s] for s in merged_by(repo, t) if s in by_sha]
                 for m in members:
@@ -1429,6 +1514,7 @@ def mirror_pack_commits(mirror_paths: dict[str, Path], *, since: str) -> tuple[d
 _PR_QUERY = """
 query($q: String!, $cursor: String) {
   search(query: $q, type: ISSUE, first: 50, after: $cursor) {
+    issueCount
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
       number title body url mergedAt baseRefName
@@ -1440,9 +1526,10 @@ query($q: String!, $cursor: String) {
 }"""
 
 
-# GitHub search returns at most 1000 results a query, and the PRs naming packs passed that: one query per repo
-# and month keeps each well under it. The first month with agent PRs.
-PR_FETCH_START = "2026-10"
+# GitHub search returns at most 1000 results a query and drops the rest without an error. A query starts as one repo
+# and month; one that matches more is split by date (``_pr_nodes``).
+SEARCH_CAP = 1000
+PR_FETCH_START = "2026-10"  # the first month with agent PRs
 
 
 def _months(start: str, now: datetime) -> list[str]:
@@ -1472,56 +1559,93 @@ def _search_page(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], q: st
     return {}
 
 
+class IncompleteSearch(RuntimeError):
+    """GitHub has more merged PRs for a search than it would list: a short list must not pass for the whole one."""
+
+
+def _halves(merged: str) -> tuple[str, str] | None:
+    """A ``merged:`` range of days as two ranges, or None for a single day."""
+    first, last = (datetime.fromisoformat(d).date() for d in merged.split(".."))
+    if first >= last:
+        return None
+    mid = first + (last - first) // 2
+    return f"{first}..{mid}", f"{mid + timedelta(days=1)}..{last}"
+
+
+def _pr_nodes(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], scope: str, merged: str, terms: str, *,
+              max_pages: int) -> Iterator[dict[str, Any]]:
+    """Every PR one search matches. A range over :data:`SEARCH_CAP` is split until each part fits. Raises
+    :class:`IncompleteSearch` when a single day is over it, when *max_pages* ends before the results do, or when
+    GitHub lists fewer PRs than it counted."""
+    q, cursor = f"{scope} is:pr is:merged merged:{merged} {terms}", None
+    listed, counted = 0, SEARCH_CAP  # the lowest count of any page: a PR merged while we read only raises it
+    for _ in range(max_pages):
+        data = _search_page(graphql, q, cursor)
+        if not data:
+            raise IncompleteSearch(f"GitHub search gave no answer: {q}")
+        if (count := int(data.get("issueCount") or 0)) > SEARCH_CAP:
+            parts = _halves(merged)
+            if parts is None:
+                raise IncompleteSearch(f"GitHub search matches {count} PRs in one day and lists {SEARCH_CAP}: {q}")
+            for part in parts:
+                yield from _pr_nodes(graphql, scope, part, terms, max_pages=max_pages)
+            return
+        nodes = [n for n in data.get("nodes") or [] if n]
+        listed, counted = listed + len(nodes), min(counted, count)
+        yield from nodes
+        info = data.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            if listed < counted:
+                raise IncompleteSearch(f"GitHub search matches {counted} PRs and listed {listed}: {q}")
+            return
+        cursor = info.get("endCursor")
+    raise IncompleteSearch(f"more than {max_pages} pages of PRs, the rest not read: {q}")
+
+
 def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], owner: str, *,
                     repos: set[str], max_pages: int = 20, start: str = PR_FETCH_START,
                     now: datetime | None = None) -> list[dict[str, Any]]:
-    """Merged PRs under *owner* that fix audit packs (see :func:`is_agent_pr`), searched per repo and month so no
-    query reaches GitHub's 1000-result cap. ``base`` is the branch each merged into: a PR into anything but dev
+    """Merged PRs under *owner* that fix audit packs (see :func:`is_agent_pr`), searched per repo and month, and
+    by shorter ranges where a month passes GitHub's 1000-result cap (:func:`_pr_nodes`): a PR left out here is taken
+    off its agent's record, harm and all. ``base`` is the branch each merged into: a PR into anything but dev
     didn't ship its fix (``dev_landings`` reads that from ancestry, not from this). *repos* is required, and only
     those repos are searched: an empty set searches none, never every repo under *owner* (#921)."""
     found: dict[str, dict[str, Any]] = {}
     scopes = [f"repo:{owner}/{r}" for r in sorted(repos)]
     if not scopes:
         return []
-    queries = [f'{scope} is:pr is:merged merged:{month} {terms}'
-               for scope in scopes for month in _months(start, now or datetime.now(UTC))
-               for terms in ('"ai-code-auditor" in:title,body', '"pack-" in:body')]
-    for q in queries:
-        cursor = None
-        for _ in range(max_pages):
-            data = _search_page(graphql, q, cursor)
-            for n in data.get("nodes") or []:
-                if not n or not n.get("mergedAt"):
-                    continue
-                repo = (n.get("repository") or {}).get("name") or ""
-                if repos is not None and repo not in repos:
-                    continue
-                from auditor.trailers import agents as trailer_agents
-                from auditor.trailers import pack_ids as trailer_ids
+    searches = [(scope, month, terms)
+                for scope in scopes for month in _months(start, now or datetime.now(UTC))
+                for terms in ('"ai-code-auditor" in:title,body', '"pack-" in:body')]
+    for scope, month, terms in searches:
+        for n in _pr_nodes(graphql, scope, month, terms, max_pages=max_pages):
+            if not n.get("mergedAt"):
+                continue
+            repo = (n.get("repository") or {}).get("name") or ""
+            if repos is not None and repo not in repos:
+                continue
+            from auditor.trailers import agents as trailer_agents
+            from auditor.trailers import pack_ids as trailer_ids
 
-                msgs = [c["commit"].get("message") or "" for c in ((n.get("commits") or {}).get("nodes") or [])
-                        if c and c.get("commit")]
-                trailed = sorted({i for m in msgs for i in trailer_ids(m)})
-                # Trailers first (#73): a commit that names its packs is an agent fix, whatever the title.
-                if not trailed and not is_agent_pr(n.get("title") or "", n.get("body") or ""):
-                    continue
-                found[n["url"]] = {
-                    "repo": repo, "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
-                    "number": n.get("number"), "title": n.get("title") or "", "url": n["url"],
-                    "merged_at": n["mergedAt"], "merge_sha": (n.get("mergeCommit") or {}).get("oid") or "",
-                    "base": n.get("baseRefName") or "",
-                    "commit_shas": [c["commit"]["oid"] for c in ((n.get("commits") or {}).get("nodes") or [])
-                                    if c and c.get("commit")],
-                    "pack_ids": sorted(set(PACK_ID_RE.findall(n.get("body") or "")) | set(trailed)),
-                    "trailers": bool(trailed),
-                    # who says they made it: Agent trailers, else known agents' Co-Authored-By lines. Display
-                    # only: by_scope credits the server's record (attribute), never this
-                    "claimed_agents": sorted({a for m in msgs for a in trailer_agents(m)}),
-                }
-            info = data.get("pageInfo") or {}
-            if not info.get("hasNextPage"):
-                break
-            cursor = info.get("endCursor")
+            msgs = [c["commit"].get("message") or "" for c in ((n.get("commits") or {}).get("nodes") or [])
+                    if c and c.get("commit")]
+            trailed = sorted({i for m in msgs for i in trailer_ids(m)})
+            # Trailers first (#73): a commit that names its packs is an agent fix, whatever the title.
+            if not trailed and not is_agent_pr(n.get("title") or "", n.get("body") or ""):
+                continue
+            found[n["url"]] = {
+                "repo": repo, "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
+                "number": n.get("number"), "title": n.get("title") or "", "url": n["url"],
+                "merged_at": n["mergedAt"], "merge_sha": (n.get("mergeCommit") or {}).get("oid") or "",
+                "base": n.get("baseRefName") or "",
+                "commit_shas": [c["commit"]["oid"] for c in ((n.get("commits") or {}).get("nodes") or [])
+                                if c and c.get("commit")],
+                "pack_ids": sorted(set(PACK_ID_RE.findall(n.get("body") or "")) | set(trailed)),
+                "trailers": bool(trailed),
+                # who says they made it: Agent trailers, else known agents' Co-Authored-By lines. Display
+                # only: by_scope credits the server's record (attribute), never this
+                "claimed_agents": sorted({a for m in msgs for a in trailer_agents(m)}),
+            }
     return sorted(found.values(), key=lambda p: p["merged_at"])
 
 
@@ -1786,6 +1910,14 @@ def credited(row: dict[str, Any]) -> str:
     return parse_agent(str(row.get("agent") or "")) or UNKNOWN_AGENT
 
 
+def _latest_events(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each pack's latest resolution by ``at``, not its last row in *events*. Callers do not pre-sort:
+    ``resolution_events`` follows history order, and a store may group by pack or insert newest first.
+    Untimed rows sort first so a timed one wins; equal stamps keep input order (stable sort)."""
+    untimed = datetime.min.replace(tzinfo=UTC)
+    return {e["pack_id"]: e for e in sorted(events, key=lambda e: _parse_ts(e.get("at")) or untimed)}
+
+
 def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: dict[str, str],
                  pr_rows: list[dict[str, Any]], *, window: int = SCOPE_WINDOW_PRS) -> dict[str, Any]:
     """The trust metrics per (repo, finding class, agent): what trust-gated autonomy (#61) promotes on.
@@ -1796,9 +1928,7 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
     resolutions (of those a later scan observed), ``no_tests`` resolutions (lint only), and
     ``unproven`` packs: resolved without validate_patch evidence, or on a waiver."""
     by_id = {p.id: p for p in packs}
-    last_event: dict[str, dict[str, Any]] = {}
-    for e in events:
-        last_event[e["pack_id"]] = e
+    last_event = _latest_events(events)
     scoped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in pr_rows:
         if not (r.get("mature") and r.get("observed")):
@@ -1865,13 +1995,7 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
     from auditor import risk
 
     by_id = {p.id: p for p in packs}
-    last_event: dict[str, dict[str, Any]] = {}
-    # Latest resolution per pack by ``at``, not the last row in *events*. Callers do not pre-sort:
-    # ``resolution_events`` follows history order, and a store may group by pack or insert newest first.
-    # Untimed rows sort first so a timed one wins; equal stamps keep input order (stable sort).
-    untimed = datetime.min.replace(tzinfo=UTC)
-    for e in sorted(events, key=lambda e: _parse_ts(e.get("at")) or untimed):
-        last_event[e["pack_id"]] = e
+    last_event = _latest_events(events)
     units: dict[str, dict[str, Any]] = {}
 
     def tier_of(pid: str) -> str:
@@ -1888,6 +2012,8 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
             u["by_class"][c] += 1
         u["prs"].append({
             "url": r.get("url"), "repo": r.get("repo"), "number": r.get("number"), "merged_at": r.get("merged_at"),
+            **({"kind": "commit", "commit_sha": r.get("commit_sha") or "", "submission_id": r.get("submission_id") or ""}
+               if r.get("kind") == "commit" else {}),
             "attribution": r.get("attribution"), "observed": bool(r.get("observed")), "packs": pids,
             "classes": classes, "reverts": list(r.get("reverts") or []), "fixes": list(r.get("fixes") or []),
             "came_back": [{"pack": pid, **came_back[pid]} for pid in pids if pid in came_back],
@@ -2038,11 +2164,12 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
             merge_audits: list[dict[str, Any]] | None = None,
             came_back_out: dict[str, dict[str, Any]] | None = None,
             pr_fixes: dict[str, Any] | None = None,
-            read_at: dict[str, datetime | None] | None = None) -> dict[str, Any]:
-    """The report. *attribution* is :func:`attribute`'s by PR url; without it every PR is ``unknown``.
+            read_at: dict[str, datetime | None] | None = None,
+            landed_commits: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The report. *attribution* is :func:`attribute`'s by PR/commit url; without it every change is ``unknown``.
     *merge_audits* is :func:`load_merge_audits`'s rows; without them ``introduced`` counts no merges.
     *came_back_out* gets :func:`recurrence_metric`'s *came_back*. *pr_fixes* is :func:`auditor.pr_fixes.trust`'s block.
-    *read_at* is :func:`review_read_times`'s."""
+    *read_at* is :func:`review_read_times`'s. *landed_commits* are Stage 2 PR-free commits (#2660)."""
     from auditor import outcome_causes, repro_fidelity, runtime_unchecked
 
     now = now or datetime.now(UTC)
@@ -2057,6 +2184,25 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
                                    or is_agent_pr(p.get("title") or "", " ".join(p.get("pack_ids") or []))],
                                   git_log, now=now, rows=pr_rows, attribution=attribution)
                   if prs is not None else None)
+    commit_rows: list[dict[str, Any]] = []
+    commits_metric = None
+    if landed_commits is not None:
+        raw_cm = agent_pr_metric(landed_commits, git_log, now=now, rows=commit_rows, attribution=attribution)
+        commits_metric = {
+            "landed": raw_cm["merged"],
+            "observed": raw_cm["observed"],
+            "mature": raw_cm["mature"],
+            "attribution": raw_cm["attribution"],
+            "verified_mature": raw_cm["verified_mature"],
+            "reverted": raw_cm["reverted"],
+            "fixed_forward": raw_cm["fixed_forward"],
+            "rate": raw_cm["rate"],
+            "mature_rate": raw_cm["mature_rate"],
+            "fix_forward_rate": raw_cm["fix_forward_rate"],
+            "mature_days": raw_cm["mature_days"],
+            "commits": raw_cm["prs"],
+        }
+    change_rows = [*pr_rows, *commit_rows]
     report = {
         "generated_at": now.isoformat(),
         "false_resolve": false_resolve_metric(events, now=now),
@@ -2066,9 +2212,10 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "gc": gc_metric(packs),
         "pack_commits": pack_commits,
         "agent_prs": prs_metric,
-        "by_scope": scope_metric(packs, events, outcomes, pr_rows),
+        "landed_commits": commits_metric,
+        "by_scope": scope_metric(packs, events, outcomes, change_rows),
         "by_scope_attribution": BY_SCOPE_ATTRIBUTION,
-        "by_unit": unit_metric(packs, events, came_back, pr_rows),
+        "by_unit": unit_metric(packs, events, came_back, change_rows),
         "flow": flow_metric(scans),
         "introduced": {**introduced_metric(merge_audits or [], now=now),
                        "by_agent": introduced_by_agent(merge_audits or [], pr_rows, now=now)},
@@ -2189,9 +2336,11 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
             prs = refresh_prs(out, mirrors_path=mirrors_path)
         except Exception as exc:  # keep the cached list, say why
             logger.warning("agent PR refresh failed, using cache: %s", exc, exc_info=True)
+    landed_commits = load_landed_commits(out)
+    all_attributed = [*(prs or []), *landed_commits]
     paths = mirror_paths(mirrors_path)
     try:
-        attribution = attribute_prs(out, prs, paths)
+        attribution = attribute_prs(out, all_attributed, paths)
     except Exception as exc:  # noqa: BLE001 — without it every PR is unknown: nothing is credited, nothing promoted
         logger.warning("PR attribution failed, every PR is unknown: %s", exc)
         attribution = {}
@@ -2222,7 +2371,8 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
         changes = {r: MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
                    if (p / ".git").exists()}
         read_at = review_read_times(packs, history, audits)
-        landed = dev_landings(packs, history, prs, since=since, changes=changes)
+        landings_source = ([*(prs or []), *landed_commits] if (prs is not None or landed_commits) else None)
+        landed = dev_landings(packs, history, landings_source, since=since, changes=changes)
     except Exception as exc:  # without history, recurrence dates fixes by resolution
         logger.warning("fix landing lookup failed: %s", exc, exc_info=True)
         landed = None
@@ -2239,7 +2389,8 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     report = compute(packs, scans, prs, git_log, pr_fixes=fixed, now=now, pack_commits=pc, landed=landed,
                      outcome_labels=load_labels(), outcome_items=outcome_items,
                      fidelity_labels=repro_fidelity.load_labels(), attribution=attribution,
-                     merge_audits=audits, came_back_out=came_back_out, read_at=read_at)
+                     merge_audits=audits, came_back_out=came_back_out, read_at=read_at,
+                     landed_commits=landed_commits)
     # when the PR list was fetched, apart from generated_at: a failed GitHub listing above keeps the cached list, and
     # the tag route judges harm by the older of the two (server_tag._fresh, #641)
     report["prs_fetched_at"] = prs_cache_fetched_at(out) if prs is not None else None
@@ -2270,7 +2421,7 @@ def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any], *,
     try:
         short = int(has) * 2 < int(had)
     except (TypeError, ValueError):
-        short = not has
+        short = bool(had)
     if had and short:
         if not has:
             out.append(f"the findings DB returned no scans (the last report read {had})")
@@ -2373,7 +2524,7 @@ def _last_history_at(path: Path) -> str | None:
 
 
 def _rollback_history(path: Path, existed: bool, prev_size: int) -> None:
-    """Undo a history row appended for a ``trust.json`` replace that failed."""
+    """Undo a history row whose append, or whose ``trust.json`` replace, failed."""
     try:
         if existed:
             with path.open("r+b") as fh:
@@ -2420,19 +2571,18 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     history_path = out / HISTORY_NAME
     history_existed = history_path.is_file()
     prev_size = history_path.stat().st_size if history_existed else 0
-    appended = False
-    if not (headline_at and history_existed and _last_history_at(history_path) == headline_at):
-        with history_path.open("a", encoding="utf-8") as fh:
-            fh.write(headline_line)
-            fh.flush()
-            os.fsync(fh.fileno())  # durable before the rename below, or a power loss keeps the report and drops its row
-        appended = True
-    # replace trust.json last so a failure in the queues or history leaves the previous report live;
-    # if the replace itself fails, roll back the history row so history stays in step with trust.json
+    append = not (headline_at and history_existed and _last_history_at(history_path) == headline_at)
+    # replace trust.json last so a failure in the queues or history leaves the previous report live; if the append or
+    # the replace fails, roll back the history row, half-written or whole, so history stays in step with trust.json
     try:
+        if append:
+            with history_path.open("a", encoding="utf-8") as fh:
+                fh.write(headline_line)
+                fh.flush()
+                os.fsync(fh.fileno())  # durable before the rename below, or a power loss keeps the report and drops its row
         atomic_write_text(out / REPORT_NAME, report_text)
     except BaseException:
-        if appended:
+        if append:
             _rollback_history(history_path, history_existed, prev_size)
         raise
     from auditor import work

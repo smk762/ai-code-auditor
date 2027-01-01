@@ -40,6 +40,7 @@ ISSUE_REQUIRED_FIELDS: tuple[str, ...] = ("Type", "Status")
 _PR_MARKER_RE = re.compile(r"<!--\s*pr-schema:v(\d+)\s*-->")
 _ISSUE_MARKER_RE = re.compile(r"<!--\s*issue-schema:v(\d+)\s*-->")
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_COMMENT_OPEN_RE = re.compile(r" {0,3}<!--")
 _FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _DRAFT_LINE_RE = re.compile(r"^[ \t]*\**Draft:\**[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
 _ALERT_RE = re.compile(r"^>[ \t]*\[!(?:IMPORTANT|WARNING|CAUTION|NOTE)\][ \t]*$", re.MULTILINE)
@@ -187,12 +188,22 @@ def _fence_indent_columns(line: str) -> int:
     return col
 
 
-def _strip_fenced_blocks(text: str) -> str:
-    """Strip CommonMark fenced code blocks (including empty blocks and longer closing fences)."""
+def strip_comments_and_fences(text: str) -> str:
+    """Remove fenced code blocks and HTML comments before structural parsing.
+
+    Both are read in one pass, as CommonMark does: a fence line inside a comment opens no block, and a comment inside
+    a fenced block is code. A ``<!--`` that nothing closes is no comment here, so the text after it still counts."""
     out: list[str] = []
     fence_char = ""
     fence_len = 0
-    for line in _norm_newlines(text).split("\n"):
+    in_comment = False
+    lines = _norm_newlines(text).split("\n")
+    last_close = max((i for i, line in enumerate(lines) if "-->" in line), default=-1)
+    for i, line in enumerate(lines):
+        if in_comment:
+            in_comment = "-->" not in line
+            out.append(line)
+            continue
         if fence_char:
             stripped = line.lstrip(" ")
             # A tab expands to column 4, so a tab-indented line is indented >= 4 and never closes a fence.
@@ -210,14 +221,10 @@ def _strip_fenced_blocks(text: str) -> str:
                 fence_char = tok[0]
                 fence_len = len(tok)
                 continue
+        opened = _COMMENT_OPEN_RE.match(line)
+        in_comment = bool(opened and "-->" not in line[opened.end():] and last_close > i)
         out.append(line)
-    return "\n".join(out)
-
-
-def _strip_comments_and_fences(text: str) -> str:
-    """Remove fenced code blocks and HTML comments before structural parsing."""
-    no_fences = _strip_fenced_blocks(_norm_newlines(text))
-    return _HTML_COMMENT_RE.sub("", no_fences)
+    return _HTML_COMMENT_RE.sub("", "\n".join(out))
 
 
 def _norm_tokens(raw: str) -> tuple[str, ...]:
@@ -506,7 +513,7 @@ def parse_pr_body(body: str | None) -> ParsedPr:
     text = _norm_newlines(body)
     m_ver = _PR_MARKER_RE.search(text)
     version = int(m_ver.group(1)) if m_ver else 0
-    visible = _strip_comments_and_fences(text)
+    visible = strip_comments_and_fences(text)
 
     m_draft = _DRAFT_LINE_RE.search(visible)
     has_draft_line = m_draft is not None
@@ -547,7 +554,7 @@ def parse_issue_body(body: str | None) -> ParsedIssue:
     text = _norm_newlines(body)
     m_ver = _ISSUE_MARKER_RE.search(text)
     version = int(m_ver.group(1)) if m_ver else 0
-    visible = _strip_comments_and_fences(text)
+    visible = strip_comments_and_fences(text)
     fields = _parse_top_table(visible) if version else {}
     sections = _parse_sections(visible)
     return ParsedIssue(version=version, fields=fields, sections=sections)
@@ -565,7 +572,7 @@ def validate_pr_body(
     """Validate a PR body against schema v1 and cross-check draft state, labels and pack trailers."""
     text = _norm_newlines(body)
     parsed = parse_pr_body(text)
-    visible = _strip_comments_and_fences(text)
+    visible = strip_comments_and_fences(text)
     errors: list[str] = []
     warnings: list[str] = []
     label_set = {str(lb).strip().lower() for lb in labels if str(lb).strip()}
