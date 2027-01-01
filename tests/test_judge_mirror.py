@@ -296,6 +296,8 @@ def test_a_suite_repo_without_mirrored_siblings_still_uses_suite_reader(tmp_path
     assert isinstance(reader, me.SuiteReader)
     assert reader.sibling_names == []
     assert reader.sha == reviewed
+    with pytest.raises(ToolError, match="no other suite repo is offered here"):  # refused, not read from this repo
+        reader.call("read_file", {"path": "guard.py", "repo": "producer"})
 
 
 def test_a_repo_outside_the_suite_reads_only_itself(tmp_path, monkeypatch) -> None:
