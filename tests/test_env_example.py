@@ -60,7 +60,7 @@ def test_a_copied_file_sets_no_placeholder_over_the_suite_files_value(tmp_path: 
     (tmp_path / ".env").write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
     suite = tmp_path / "suite.env"
     suite.write_text("".join(f"{n}=from-suite\n" for n in names), encoding="utf-8")
-    monkeypatch.setattr(os, "environ", {"ARGUS_ENV_FILE": str(suite)})
+    monkeypatch.setattr(os, "environ", {"ARGUS_ENV_FILE": str(suite), "HOME": str(tmp_path)})
     monkeypatch.chdir(tmp_path)
     load_env_file()
     assert {n: os.environ[n] for n in names} == dict.fromkeys(names, "from-suite")
