@@ -33,3 +33,11 @@ def merged(url: str, token: str, extra: dict[str, str]) -> None:
 def set_default(headers: dict[str, str], token: str) -> None:
     headers.setdefault("Proxy-Authorization", f"Basic {token}")  # expect: header
     headers.update({"X-Auth-Code": token})  # expect: header
+
+
+def indirect_and_client_auth(url: str, token: str) -> None:
+    hdr = "Author" + "ization"
+    urllib.request.Request(url, headers={hdr: f"Bearer {token}"})  # expect: header
+    requests.get(url, auth=("x-access-token", token), timeout=10)  # expect: header
+    session = requests.Session()
+    session.headers.update(Authorization=f"Bearer {token}")  # expect: header

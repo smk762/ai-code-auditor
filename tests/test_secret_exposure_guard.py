@@ -6,8 +6,10 @@ which refuses a URL that is plain http to a host neither this machine nor listed
 the credential on the first request and on a redirect to the same scheme, host and port, never to another.
 
 :func:`findings` reports a credential header (:data:`CREDENTIAL_HEADERS`) written anywhere
-else: as a key of a dict, stored under its name, or passed to ``add_header``, ``add_unredirected_header`` or
-``setdefault``. Reading one (``headers.get("Authorization")``) or naming one in text is not a hit.
+else: as a key of a dict (literal, concatenated or constant-bound variable), stored under its name, passed to
+``add_header``, ``add_unredirected_header``, ``setdefault`` or ``update(<header>=...)``, or attached via ``auth=`` on a
+``requests`` / ``httpx`` request or session. Reading one (``headers.get("Authorization")``) or naming one in text is
+not a hit.
 
 A comment waives nothing here. The call sites not moved yet, and the few that write the header somewhere that is no
 request, are listed in ``ALLOWED`` with their count and the reason; a stale entry fails, so the list only shrinks.
@@ -27,6 +29,7 @@ from __future__ import annotations
 import ast
 import functools
 import json
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from tests import repo_files as tree
@@ -42,6 +45,10 @@ SUITE_RULE = "token-compare"
 CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "x-api-token", "x-api-key", "x-goog-api-key",
                                 "x-auth-code", "private-token", "cookie"})
 _SETTERS = {"add_header", "add_unredirected_header", "setdefault"}
+_HTTP_LIBS = {"requests", "httpx"}
+_HTTP_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "request", "stream", "send"}
+_HTTP_SESSION_CTORS = {"Session", "Client", "AsyncClient"}
+_NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _NOT_MOVED = "a call site not moved to auditor.http_credential yet (#1148)"
 # path → (hits, why). A stale entry fails, so the list only shrinks.
 ALLOWED: dict[str, tuple[int, str]] = {
@@ -59,22 +66,128 @@ ALLOWED: dict[str, tuple[int, str]] = {
 }
 
 
-def _is_credential(node: ast.AST | None) -> bool:
-    return (isinstance(node, ast.Constant) and isinstance(node.value, str)
-            and node.value.lower() in CREDENTIAL_HEADERS)
+def _const_str(node: ast.AST | None, env: Mapping[str, str] = {}) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _const_str(node.left, env)
+        right = _const_str(node.right, env)
+        return (left + right) if (left is not None and right is not None) else None
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for v in node.values:
+            s = _const_str(v, env)
+            if s is None:
+                return None
+            parts.append(s)
+        return "".join(parts)
+    return None
+
+
+def _is_credential(node: ast.AST | None, env: Mapping[str, str] = {}) -> bool:
+    val = _const_str(node, env)
+    return val is not None and val.lower() in CREDENTIAL_HEADERS
+
+
+def _own(scope: ast.AST) -> Iterator[ast.AST]:
+    todo = list(ast.iter_child_nodes(scope))
+    while todo:
+        n = todo.pop(0)
+        yield n
+        if not isinstance(n, _NESTED_SCOPES):
+            todo.extend(ast.iter_child_nodes(n))
+
+
+def _is_session_ctor(node: ast.AST | None) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    fn = node.func
+    if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+        return fn.value.id in _HTTP_LIBS and fn.attr in _HTTP_SESSION_CTORS
+    if isinstance(fn, ast.Name):
+        return fn.id in _HTTP_SESSION_CTORS
+    return False
+
+
+def _is_http_auth_target(func: ast.AST, sessions: set[str]) -> bool:
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        if func.value.id in _HTTP_LIBS and (func.attr in _HTTP_VERBS or func.attr in _HTTP_SESSION_CTORS):
+            return True
+        if func.value.id in sessions and func.attr in _HTTP_VERBS:
+            return True
+    if isinstance(func, ast.Attribute) and _is_session_ctor(func.value) and func.attr in _HTTP_VERBS:
+        return True
+    if isinstance(func, ast.Name) and func.id in _HTTP_SESSION_CTORS:
+        return True
+    return False
+
+
+def _scan_scope(scope: ast.AST) -> list[int]:
+    env: dict[str, str] = {}
+    sessions: set[str] = set()
+    for node in _own(scope):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if (s := _const_str(node.value, env)) is not None:
+                env[name] = s
+            else:
+                env.pop(name, None)
+            if _is_session_ctor(node.value):
+                sessions.add(name)
+            else:
+                sessions.discard(name)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            name = node.target.id
+            if (s := _const_str(node.value, env)) is not None:
+                env[name] = s
+            else:
+                env.pop(name, None)
+            if _is_session_ctor(node.value):
+                sessions.add(name)
+            else:
+                sessions.discard(name)
+
+    out: list[int] = []
+    for node in _own(scope):
+        if isinstance(node, ast.Dict):
+            out += [k.lineno for k in node.keys if k is not None and _is_credential(k, env)]
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store) and _is_credential(node.slice, env):
+            out.append(node.lineno)
+        elif isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Attribute)
+            and t.attr == "auth"
+            and ((isinstance(t.value, ast.Name) and t.value.id in sessions) or _is_session_ctor(t.value))
+            for t in node.targets
+        ) and not (isinstance(node.value, ast.Constant) and node.value.value is None):
+            out.append(node.lineno)
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute) and node.func.attr in _SETTERS:
+                if node.args and _is_credential(node.args[0], env):
+                    out.append(node.lineno)
+            elif isinstance(node.func, ast.Attribute) and node.func.attr == "update":
+                out += [
+                    kw.lineno
+                    for kw in node.keywords
+                    if kw.arg is not None and kw.arg.lower() in CREDENTIAL_HEADERS
+                ]
+            if _is_http_auth_target(node.func, sessions):
+                out += [
+                    kw.lineno
+                    for kw in node.keywords
+                    if kw.arg == "auth" and not (isinstance(kw.value, ast.Constant) and kw.value.value is None)
+                ]
+    return out
 
 
 def findings(path: Path) -> list[int]:
-    """The line of every credential header *path* writes by hand, one entry per header."""
+    """The line of every credential header or HTTP ``auth=`` *path* writes by hand, one entry per hit."""
+    tree_root = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    scopes = [tree_root, *(n for n in ast.walk(tree_root) if isinstance(n, _NESTED_SCOPES))]
     out: list[int] = []
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
-        if isinstance(node, ast.Dict):
-            out += [k.lineno for k in node.keys if _is_credential(k)]
-        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store) and _is_credential(node.slice):
-            out.append(node.lineno)
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _SETTERS
-              and node.args and _is_credential(node.args[0])):
-            out.append(node.lineno)
+    for sc in scopes:
+        out.extend(_scan_scope(sc))
     return sorted(out)
 
 
@@ -92,7 +205,7 @@ def _expected(name: str) -> list[int]:
 
 def test_fires_on_the_positive_fixture() -> None:
     got = findings(FIXTURES / "unguarded.py")
-    assert got == _expected("unguarded.py") and len(got) == 9, got
+    assert got == _expected("unguarded.py") and len(got) == 12, got
 
 
 def test_silent_on_the_negative_fixture() -> None:
