@@ -320,7 +320,8 @@ class _RepoGraph:
 def _module_map(py_files: Iterable[str]) -> dict[str, str]:
     """Dotted module name -> repo-relative ``.py`` path."""
     mod_to_file: dict[str, str] = {}
-    for rel in py_files:
+    src_fallbacks: dict[str, str] = {}
+    for rel in sorted(py_files):
         no_ext = rel[:-3]
         dotted = no_ext.replace("/", ".")
         mod_to_file[dotted] = rel
@@ -328,14 +329,16 @@ def _module_map(py_files: Iterable[str]) -> dict[str, str]:
             pkg = dotted[: -len(".__init__")]
             if pkg:
                 mod_to_file[pkg] = rel
-        # Support common src/<pkg>/... layout too
+        # Support common src/<pkg>/... layout too; a real top-level module always wins
         if dotted.startswith("src."):
             stripped = dotted[4:]
-            mod_to_file.setdefault(stripped, rel)
+            src_fallbacks.setdefault(stripped, rel)
             if stripped.endswith(".__init__"):
                 pkg = stripped[: -len(".__init__")]
                 if pkg:
-                    mod_to_file.setdefault(pkg, rel)
+                    src_fallbacks.setdefault(pkg, rel)
+    for name, rel in src_fallbacks.items():
+        mod_to_file.setdefault(name, rel)
     return mod_to_file
 
 
@@ -378,8 +381,13 @@ def _resolve_ast_imports(rel: str, source: str, mod_to_file: Mapping[str, str]) 
     return frozenset(deps)
 
 
-def _load_blobs_batch(mirror: Path, sha: str, paths: Sequence[str]) -> dict[str, str]:
-    """Read many blobs in one ``git cat-file --batch`` process (read-only, fast across large repos)."""
+def _load_blobs_batch(mirror: Path, sha: str, paths: Sequence[str]) -> dict[str, str] | None:
+    """Read many blobs in one ``git cat-file --batch`` process (read-only, fast across large repos).
+
+    ``None`` means the blobs could not be read at all (timeout, ``OSError`` or a non-zero exit) — a
+    distinct outcome from an empty/missing blob, so callers never mistake unread content for a repo
+    with no imports.
+    """
     if not paths:
         return {}
     stdin = "".join(f"{sha}:{p}\n" for p in paths).encode("utf-8")
@@ -391,10 +399,15 @@ def _load_blobs_batch(mirror: Path, sha: str, paths: Sequence[str]) -> dict[str,
             check=False,
             timeout=GIT_TIMEOUT_S,
         )
-    except (subprocess.SubprocessError, OSError):
-        return {}
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("blast_radius: git cat-file --batch failed for %s@%s: %s", mirror, sha[:12], exc)
+        return None
     if proc.returncode != 0:
-        return {}
+        logger.warning(
+            "blast_radius: git cat-file --batch exited %s for %s@%s: %s",
+            proc.returncode, mirror, sha[:12], proc.stderr.decode("utf-8", "replace").strip()[:200],
+        )
+        return None
     buf = proc.stdout
     pos = 0
     out: dict[str, str] = {}
@@ -442,6 +455,10 @@ def _build_repo_graph(mirror: Path, *, hub_importers: int = DEFAULT_HUB_IMPORTER
 
     mod_to_file = _module_map(py_scoped)
     blobs = _load_blobs_batch(mirror, sha, py_scoped)
+    if blobs is None:
+        # Without the blob bodies the import graph would be silently empty; report "no usable graph"
+        # instead so callers fall back to a file-only blast radius rather than a false clean result.
+        return None
     imports_of: dict[str, frozenset[str]] = {}
     rev: dict[str, set[str]] = {}
     for rel in py_scoped:

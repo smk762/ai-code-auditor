@@ -139,6 +139,7 @@ def _clean(tok: str) -> str:
     tok = tok.strip("\"'")
     while tok and (tok[-1] in ".,;:" or (tok[-1] == ")" and tok.count(")") > tok.count("("))):
         tok = tok[:-1]
+    tok = tok.strip("\"'")
     return _LINE_SUFFIX_RE.sub("", tok.removesuffix("()"))
 
 

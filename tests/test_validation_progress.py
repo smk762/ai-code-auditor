@@ -214,11 +214,11 @@ def test_a_failed_write_keeps_the_label_and_the_next_pass_finishes(tmp_path: Pat
 
 
 def test_a_merged_pr_only_loses_the_label(tmp_path: Path, gh: Github) -> None:
-    pr = gh.add(1, labels=sorted(STALE))
+    pr = gh.add(1, labels=sorted(STALE), merged=True)
     run = _begin(tmp_path)
     pr["state"] = "closed"
     _end(tmp_path, run)
-    assert set(pr["labels"]) == STALE and pr["draft"]
+    assert ON not in pr["labels"] and set(pr["labels"]) == STALE and pr["draft"]
 
 
 @pytest.mark.parametrize("body", ["Fixes it.\n", "Draft: evidence\n"])
