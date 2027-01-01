@@ -131,6 +131,15 @@ def test_since_with_a_space_separator() -> None:
     assert [pr["url"] for _, pr in rv.prs_for(c, {}, _prs())] == ["late"]
 
 
+def test_unparseable_since_disables_agent_prs() -> None:
+    c = rv.Candidate("p", "r", "app/calc.py", "unverified", "", since="not-a-timestamp")
+    # Named PRs should still be returned, but unparseable since should treat it as error (no agent PRs / no candidates matching time filter)
+    named_pr = {"repo": "r", "merge_sha": "m1", "url": "named-url", "merged_at": "2026-11-17T09:30:00Z"}
+    named = {"p": [named_pr]}
+    assert rv.prs_for(c, named, _prs()) == [("named", named_pr)]
+    assert rv.prs_for(c, {}, _prs()) == []
+
+
 # --- eb8f1ff150: a file name is a literal path, never a glob over others -------------------------
 
 def test_a_glob_character_in_a_file_name_matches_only_that_file(tmp_path) -> None:

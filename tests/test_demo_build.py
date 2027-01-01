@@ -156,3 +156,10 @@ def test_text_that_only_shows_markup_is_not_inline_code() -> None:
     build = _build_module()
     assert build.inline_code(f"<p>{build.md('set `<p style=x>`, a style = b, <script>')}</p>"
                              '<script src="/a.js" defer></script>') == []
+
+
+def test_javascript_urls_are_inline_code() -> None:
+    build = _build_module()
+    assert build.inline_code('<a href="  JavaScript:alert(1)">x</a><form action="/ok">') == [
+        "href=javascript: on <a>",
+    ]
