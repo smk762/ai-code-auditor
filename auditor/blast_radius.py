@@ -579,6 +579,22 @@ class BlastRadiusTracker:
             return self._open_pr_meta
         by_repo: dict[str, dict[str, dict[str, Any]]] = {}
         pack_files: dict[str, tuple[str, str, int]] = {}
+        terminal_urls: set[str] = set()
+
+        # 0. Read pack_escalations.json for PRs closed by Option A tier-up (before pr_intel refreshes)
+        esc_path = self.output_dir / "pack_escalations.json"
+        try:
+            esc_data = json.loads(read_text_lenient(esc_path)) if esc_path.is_file() else {}
+        except (OSError, ValueError):
+            esc_data = {}
+        if isinstance(esc_data, dict):
+            esc_packs = esc_data.get("packs")
+            if isinstance(esc_packs, dict):
+                for esc_entry in esc_packs.values():
+                    if isinstance(esc_entry, dict):
+                        closed_url = str(esc_entry.get("closed_pr_url") or "").strip()
+                        if closed_url:
+                            terminal_urls.add(closed_url)
 
         # 1. Read INDEX.json for pack -> (repo, file_path, line) and draft_pr_url on active claims
         idx_path = self.output_dir / "agent_packs" / "INDEX.json"
@@ -597,7 +613,7 @@ class BlastRadiusTracker:
                 pack_files[pid] = (repo, fp, ln)
             status = str(e.get("status") or "")
             url = str(e.get("draft_pr_url") or "").strip()
-            if repo and url and status in ("claimed", "in_progress"):
+            if repo and url and url not in terminal_urls and status in ("claimed", "in_progress"):
                 rec = by_repo.setdefault(repo, {}).setdefault(
                     url, {"key": url, "branch": "", "pack_ids": set(), "files": set(), "lines": {}}
                 )
@@ -618,15 +634,21 @@ class BlastRadiusTracker:
             for url, info in prs_data.items():
                 if not isinstance(info, dict):
                     continue
+                url_s = str(url).strip()
                 state = str(info.get("state") or "").lower()
                 if state in _TERMINAL_PR_STATES:
-                    by_repo.get(str(info.get("repo") or ""), {}).pop(str(url), None)
+                    if url_s:
+                        terminal_urls.add(url_s)
+                    for repo_entries in by_repo.values():
+                        repo_entries.pop(url_s, None)
+                    continue
+                if not url_s or url_s in terminal_urls:
                     continue
                 repo = str(info.get("repo") or "")
                 if not repo:
                     continue
                 rec = by_repo.setdefault(repo, {}).setdefault(
-                    str(url), {"key": str(url), "branch": "", "pack_ids": set(), "files": set(), "lines": {}}
+                    url_s, {"key": url_s, "branch": "", "pack_ids": set(), "files": set(), "lines": {}}
                 )
                 branch = str(info.get("branch") or "").strip()
                 if branch and _PLAIN_BRANCH.match(branch) and ".." not in branch:
@@ -663,7 +685,7 @@ class BlastRadiusTracker:
                 raw_repo = str(item.get("repo") or "")
                 repo = raw_repo.rsplit("/", 1)[-1] if "/" in raw_repo else raw_repo
                 url = str(item.get("url") or "").strip()
-                if not (repo and url):
+                if not (repo and url) or url in terminal_urls:
                     continue
                 rec = by_repo.setdefault(repo, {}).setdefault(
                     url, {"key": url, "branch": "", "pack_ids": set(), "files": set(), "lines": {}}

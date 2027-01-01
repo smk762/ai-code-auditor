@@ -1224,6 +1224,7 @@ class Outcome:
     transcript: str = ""      # its kept conversation, in pack_loop/transcripts/ (auditor/session_archive.py)
     preflight: str = ""  # why the pre-flight skipped this pick without a session (pack_preflight); "" when it ran
     coassigned: list[str] = field(default_factory=list)  # passenger pack ids co-assigned into this session
+    pr_packs: list[str] = field(default_factory=list)    # pack ids actually carried by pr_url (after quarantine)
 
     @property
     def hit(self) -> bool:
@@ -2557,6 +2558,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
     pr_unknown = False  # the session ran and GitHub couldn't say whether it opened a PR: one may hold the pack
     asked = False  # GitHub was asked for that PR: a session that raised never got that far
+    passengers: list[Pick] = []
+    res_pr_packs: list[str] = []
 
     def find_pr() -> str | None:
         since = datetime.fromisoformat(o.started_at)
@@ -2646,6 +2649,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.tokens, o.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
             o.prompt_sha, o.transcript = str(res.get("prompt_sha") or ""), str(res.get("transcript") or "")
             o.served_models = list(res.get("served_models") or [])
+            res_pr_packs = [str(x) for x in (res.get("pr_packs") or []) if str(x)]
         else:
             o.tokens = session_tokens(res)
             path = _session_transcript(box, o.session_id)
@@ -2690,14 +2694,34 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                     logger.warning("pack-loop: couldn't release %s: %s", rel_id, exc, exc_info=True)
                     freed = False
         elif handed and o.pr_url and o.coassigned:
-            # If a co-assigned session opened a PR after resolving a subset, free any passenger left merely claimed.
-            for rel_id in o.coassigned:
+            # Determine which co-assigned packs actually entered the PR and release any left merely claimed.
+            bundle_picks = (pick, *passengers)
+            by_id = {bp.id: bp for bp in bundle_picks}
+            statuses = {bp.id: str((load_pack(output_dir, bp.id) or {}).get("status") or "") for bp in bundle_picks}
+            if res_pr_packs:
+                kept = [pid for pid in res_pr_packs if pid in by_id]
+                to_release = [bp.id for bp in bundle_picks if bp.id not in kept and statuses[bp.id] == "claimed"]
+            else:
+                progressed = [
+                    bp.id for bp in bundle_picks if statuses[bp.id] in ("resolved", "in_progress", "unverified")
+                ]
+                if progressed:
+                    kept = progressed
+                    to_release = [bp.id for bp in bundle_picks if statuses[bp.id] == "claimed"]
+                else:
+                    kept = [pick.id]
+                    to_release = [pid for pid in o.coassigned if statuses.get(pid) == "claimed"]
+            for rel_id in to_release:
                 try:
-                    now_status = str((load_pack(output_dir, rel_id) or {}).get("status") or "")
-                    if now_status == "claimed":
-                        api.release(rel_id, now_status, "pack-loop: quarantined unclaimed/unproven co-assigned passenger")
+                    api.release(rel_id, "claimed", "pack-loop: quarantined unclaimed/unproven co-assigned pack")
                 except (urllib.error.URLError, OSError, ValueError) as exc:
-                    logger.warning("pack-loop: couldn't release unused passenger %s: %s", rel_id, exc)
+                    logger.warning("pack-loop: couldn't release unused co-assigned pack %s: %s", rel_id, exc)
+            o.pr_packs = kept or [pick.id]
+            if o.pr_packs[0] != pick.id and o.pr_packs[0] in by_id:
+                o.pick = by_id[o.pr_packs[0]]
+                o.coassigned = [bp.id for bp in bundle_picks if bp.id != o.pick.id]
+        elif handed and o.pr_url:
+            o.pr_packs = [pick.id]
         if o.worktree and not o.pr_url and freed:
             remove_if_empty(pick.checkout, Path(o.worktree), o.branch)
         if box is not None and box_ran and not o.pr_url:  # work with no PR: kept for a person, like a worktree
@@ -2706,7 +2730,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 f"agent box kept at {box.dir} (no PR; {agent_box.KEPT_HOW})"
         elif box is not None:  # the PR (if any) is on GitHub; the clone is the session's and never read again
             agent_box.discard(box)
-        o.status_after = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
+        o.status_after = str((load_pack(output_dir, o.pick.id) or {}).get("status") or "")
         o.duration_s = round(time.monotonic() - t0, 1)
         o.ended_at = datetime.now(UTC).isoformat(timespec="seconds")
     return o
@@ -2876,7 +2900,16 @@ def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
             url = row.get("pr_url")
             if url and url not in prs:
                 pick = row.get("pick") or {}
-                prs[url] = {"pack_id": pick.get("id"), "repo": pick.get("repo"), "checkout": pick.get("checkout"),
+                raw_pr_packs = row.get("pr_packs")
+                pr_packs = (
+                    [str(x).strip() for x in raw_pr_packs if str(x).strip()]
+                    if isinstance(raw_pr_packs, list)
+                    else []
+                )
+                primary_pack = pr_packs[0] if pr_packs else pick.get("id")
+                prs[url] = {"pack_id": primary_pack,
+                            **({"pack_ids": pr_packs} if len(pr_packs) > 1 else {}),
+                            "repo": pick.get("repo"), "checkout": pick.get("checkout"),
                             "branch": row.get("branch"), "model": row.get("model") or "", "fixes": 0, "state": "",
                             "needs_human": False, "box": row.get("box") or "",
                             # its CI fixes run at the effort its session ran at (auditor/effort_trial.py)
@@ -3389,6 +3422,13 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     for url, (state, v) in states.items():
         p = live[url]
         p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
+        pr_pack_ids = list(
+            dict.fromkeys(
+                str(x).strip()
+                for x in [p.get("pack_id"), *(p.get("pack_ids") or ())]
+                if str(x or "").strip()
+            )
+        )
         r = CiResult(url=url, pack_id=str(p.get("pack_id")), repo=str(p.get("repo")), state=state)
         if state != "unknown" and pr_labels.BLOCKED_BY_DEV not in {str((lb or {}).get("name") or "").lower()
                                                                    for lb in v.get("labels") or []}:
@@ -3480,7 +3520,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     reason=why,
                     author=author,
                     model=recorded,
-                    pack_ids=[r.pack_id] if r.pack_id else [],
+                    pack_ids=pr_pack_ids,
                     labels=pr_label_names,
                     diff_excerpt=diag_diff,
                     failure_detail=diag_detail,
@@ -3521,8 +3561,15 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 p["needs_human"] = True
             elif not want:
                 r.action, r.error = "left", left[:500]
-            elif sus := next((s for a in dict.fromkeys((author, session_agent(want))) if (
-                    s := suspension.covering(r.repo, classes.get(r.pack_id) or UNCLASSIFIED, a, output_dir=out))), None):
+            elif sus := next(
+                (
+                    s
+                    for pid_chk in (pr_pack_ids or [r.pack_id])
+                    for a in dict.fromkeys((author, session_agent(want)))
+                    if (s := suspension.covering(r.repo, classes.get(pid_chk) or UNCLASSIFIED, a, output_dir=out))
+                ),
+                None,
+            ):
                 # the agent fix_pr would run as, in its repo and its pack's class: a suspension there starts nothing
                 r.action, r.error = "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}"[:500]
             elif box_down and _boxable(want, r.pack_id):
@@ -4878,8 +4925,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             return _Flight(pick, r, slot, agent, final_usd, room, below, passengers, bundle_br)
 
         def _eligible_for_coassign(p: Pick, r_p: Route | None, *, cfg_sec: Any) -> bool:
-            """Guardrails 1 & 2: non-RCT/non-trial/non-standby, non-CRITICAL, non-sensitive, standard fix kind."""
+            """Guardrails 1 & 2: non-RCT/non-trial/non-standby, non-raised, non-CRITICAL, non-sensitive, standard fix kind."""
             if p.severity == "CRITICAL" or p.kind in _SOLO_COASSIGN_KINDS:
+                return False
+            if p.raised or pre_escalation.is_pack_escalated(out, p.id):
                 return False
             if r_p is not None and (r_p.comparison or r_p.handed or r_p.deal.get("pool") in ("trial", "standby")):
                 return False
@@ -5037,7 +5086,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 o.ended_night = stop[1].code
             rep.outcomes.append(o)
             if o.pr_url and f.blast_radius is not None:
-                br_tracker.record_opened_pr(pick.repo, o.pr_url, (pick.id, *o.coassigned), f.blast_radius)
+                recorded_pids = tuple(o.pr_packs) if o.pr_packs else (o.pick.id, *o.coassigned)
+                br_tracker.record_opened_pr(o.pick.repo, o.pr_url, recorded_pids, f.blast_radius)
             if not o.taken:
                 (roomed if f.room else worked)[f.slot] += 1
             _append(out, o)

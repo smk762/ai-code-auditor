@@ -1187,7 +1187,7 @@ def _one_line(text: str, limit: int) -> str:
 
 
 def _result(chat: Chat | None, *, token: str, session: str, line: str, error: str = "", subtype: str = "",
-            validates: int = 0) -> dict[str, Any]:
+            validates: int = 0, pr_packs: Sequence[str] = ()) -> dict[str, Any]:
     """The session's result, in the shape the pack loop reads from a Claude Code session's JSON."""
     return {"is_error": bool(error), "result": f"{error}\n{line}".strip() if error else line, "subtype": subtype,
             "total_cost_usd": round(chat.spent, 6) if chat else 0.0, "num_turns": chat.turns if chat else 0,
@@ -1198,7 +1198,8 @@ def _result(chat: Chat | None, *, token: str, session: str, line: str, error: st
                        "cache_write": 0} if chat else {},
             **({"prompt_sha": chat.prompt_sha, "served_models": list(chat.served), "transcript": chat.archived}
                if chat else {}),
-            "tools": {"counts": {"validate": validates}} if validates else {}}
+            "tools": {"counts": {"validate": validates}} if validates else {},
+            **({"pr_packs": list(pr_packs)} if pr_packs else {})}
 
 
 def _write_trace(output_dir: str | Path | None, session: str, chat: Chat, **facts: Any) -> None:
@@ -1333,7 +1334,8 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 logger.warning("fix-loop: couldn't release %s: %s", uid, exc)
 
-    def finish(line: str, error: str = "", subtype: str = "", *, kept_ids: frozenset[str] = frozenset()) -> dict[str, Any]:
+    def finish(line: str, error: str = "", subtype: str = "", *, pr_packs: Sequence[str] = ()) -> dict[str, Any]:
+        kept_ids = frozenset(pr_packs)
         if not url:
             wt.discard()
             to_free = [
@@ -1348,9 +1350,10 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
             ]
             _release_passengers(unkept, "fix-loop: quarantined unproven co-assigned pack from PR")
         _write_trace(output_dir, session, chat, pack=pack_id, repo=repo, result=line, error=error[:300],
-                     **({"coassigned": [p["id"] for p in claimed_passengers]} if claimed_passengers else {}))
+                     **({"coassigned": [p["id"] for p in claimed_passengers]} if claimed_passengers else {}),
+                     **({"pr_packs": list(pr_packs)} if url and pr_packs else {}))
         return _result(chat, token=token, session=session, line=line, error=error, subtype=subtype,
-                       validates=state.validates)
+                       validates=state.validates, pr_packs=pr_packs if url else ())
 
     try:
         try:
@@ -1626,7 +1629,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
     except (subprocess.SubprocessError, urllib.error.URLError, OSError, ValueError) as exc:
         return finish(f"RESULT: {end.outcome}", error=f"the fix validated but its PR didn't open: "
                                                        f"{type(exc).__name__}: {exc}"[:500])
-    return finish(f"RESULT: {end.outcome} {url}".strip(), kept_ids=frozenset(pr_pack_ids))
+    return finish(f"RESULT: {end.outcome} {url}".strip(), pr_packs=pr_pack_ids)
 
 
 def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: str, pack_id: str, title: str,

@@ -244,14 +244,15 @@ def test_coassignment_enforces_rct_trial_tier_and_sensitivity_guardrails(
     mirror = _make_mirror(tmp_path)
     out = tmp_path / "out"
     (out / "agent_packs").mkdir(parents=True)
-    ids = ["m-anchor", "m-trial", "h-tier", "m-sensitive", "m-guard", "m-clean"]
+    ids = ["m-anchor", "m-trial", "h-tier", "h-raised", "m-sensitive", "m-guard", "m-clean"]
     (out / "agent_packs" / "INDEX.json").write_text(
         json.dumps({"packs": [{"id": i, "repo": "demo"} for i in ids]}), encoding="utf-8"
     )
     picks = [
         pack_loop.Pick("m-anchor", "demo", "MEDIUM", 6.0, "open", str(tmp_path), file_path="orders.py", line=4),
         pack_loop.Pick("m-trial", "demo", "MEDIUM", 5.0, "open", str(tmp_path), file_path="orders.py", line=4),
-        pack_loop.Pick("h-tier", "demo", "HIGH", 4.0, "open", str(tmp_path), file_path="orders.py", line=4),
+        pack_loop.Pick("h-tier", "demo", "HIGH", 4.5, "open", str(tmp_path), file_path="orders.py", line=4),
+        pack_loop.Pick("h-raised", "demo", "HIGH", 4.0, "open", str(tmp_path), file_path="orders.py", line=3, raised=True),
         pack_loop.Pick("m-sensitive", "demo", "MEDIUM", 3.0, "open", str(tmp_path), file_path="payments.py", line=4,
                        finding_class="sql_injection", title="SQL injection in charge_invoice"),
         pack_loop.Pick("m-guard", "demo", "MEDIUM", 2.0, "open", str(tmp_path), file_path="orders.py", line=4,
@@ -293,10 +294,11 @@ def test_coassignment_enforces_rct_trial_tier_and_sensitivity_guardrails(
         max_coassigned=3,
     )
     # m-anchor skips m-trial (RCT), h-tier (HIGH != MEDIUM), m-sensitive (security), and m-guard (class_guard),
-    # and co-assigns ONLY m-clean! And m-trial runs completely solo!
+    # and co-assigns ONLY m-clean! h-tier also skips h-raised (escalated packs run solo)!
     assert bundles["m-anchor"] == ("m-clean",)
     assert bundles["m-trial"] == ()
     assert bundles["h-tier"] == ()
+    assert bundles["h-raised"] == ()
     assert bundles["m-sensitive"] == ()
 
 
@@ -636,6 +638,7 @@ def test_fix_loop_coassign_refuses_flat_pack_tests_and_finishes_early_on_subset_
     )
     assert res["is_error"] is False
     assert "RESULT: resolved https://github.com/org/demo/pull/43" in res["result"]
+    assert res["pr_packs"] == ["pack-demo-b2"]
     assert len(validated_bodies) == 1  # turn 2's flat pack_tests raised ToolError without calling api.validate!
     assert validated_bodies[0]["pack_ids"] == ["pack-demo-b2"]
     assert validated_bodies[0]["pack_tests"] == {"pack-demo-b2": ["tests/test_app.py::test_b"]}
@@ -698,3 +701,140 @@ def test_work_handoff_loop_multi_includes_quarantine_and_single_stays_unchanged(
     assert "Unproven-pack quarantine" in multi["prompt"]
     assert '"pack_ids"' in multi["prompt"]
     assert ", one per PR" not in multi["prompt"]
+
+
+def test_closed_pr_in_prs_json_or_escalations_not_resurrected_by_stale_pr_intel(tmp_path: Path) -> None:
+    mirror = _make_mirror(tmp_path)
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    # prs.json marks PR #77 closed, and pack_escalations.json marks PR #79 closed by Option A tier-up,
+    # while stale hourly pr_intel.json still lists both as open on unmerged branch fix/open-orders-pr
+    (out / "pack_loop" / "prs.json").write_text(
+        json.dumps({
+            "https://github.com/org/demo/pull/77": {
+                "repo": "demo", "branch": "fix/open-orders-pr", "pack_id": "p-ord-1", "state": "closed",
+            },
+        }),
+        encoding="utf-8",
+    )
+    (out / "pack_escalations.json").write_text(
+        json.dumps({
+            "packs": {
+                "p-ord-2": {
+                    "closed_pr_url": "https://github.com/org/demo/pull/79",
+                    "min_severity": "HIGH",
+                }
+            }
+        }),
+        encoding="utf-8",
+    )
+    (out / "pr_intel.json").write_text(
+        json.dumps({
+            "prs": [
+                {
+                    "repo": "demo",
+                    "url": "https://github.com/org/demo/pull/77",
+                    "base": "dev",
+                    "head": "fix/open-orders-pr",
+                    "state": "ready",
+                    "cross_repo": False,
+                },
+                {
+                    "repo": "demo",
+                    "url": "https://github.com/org/demo/pull/79",
+                    "base": "dev",
+                    "head": "fix/open-orders-pr",
+                    "state": "draft",
+                    "cross_repo": False,
+                },
+            ]
+        }),
+        encoding="utf-8",
+    )
+    tracker = blast_radius.BlastRadiusTracker(out, mirror_dirs={"demo": mirror}, hub_importers=3)
+    assert tracker.open_prs_for_repo("demo") == []
+
+
+def test_multi_pack_pr_packs_tracked_through_run_and_ci_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor import pre_escalation
+
+    mirror = _make_mirror(tmp_path)
+    out = tmp_path / "out"
+    (out / "agent_packs").mkdir(parents=True)
+    ids = ["p-a", "p-b"]
+    (out / "agent_packs" / "INDEX.json").write_text(
+        json.dumps({"packs": [{"id": i, "repo": "demo"} for i in ids]}), encoding="utf-8"
+    )
+    picks = [
+        pack_loop.Pick("p-a", "demo", "MEDIUM", 2.0, "open", str(tmp_path), file_path="orders.py", line=4),
+        pack_loop.Pick("p-b", "demo", "MEDIUM", 1.0, "open", str(tmp_path), file_path="shipments.py", line=5),
+    ]
+    monkeypatch.setattr(pack_loop, "select", lambda *_a, **_k: (picks, []))
+    monkeypatch.setattr(pack_loop, "route", lambda _p, **_k: pack_loop.Route(pack_loop.SONNET, "sonnet", "tier"))
+    monkeypatch.setattr(pack_loop, "premint", lambda _a: None)
+
+    def worker(pick: pack_loop.Pick, *, coassigned: tuple[pack_loop.Pick, ...] = (), **_kw: Any) -> pack_loop.Outcome:
+        all_ids = [pick.id, *(p.id for p in coassigned)]
+        return pack_loop.Outcome(
+            pick=pick,
+            started_at=datetime.now(UTC).isoformat(),
+            model=pack_loop.SONNET,
+            branch="pack/p-a",
+            pr_url="https://github.com/org/demo/pull/101",
+            status_after="resolved",
+            coassigned=[p.id for p in coassigned],
+            pr_packs=all_ids,
+        )
+
+    pack_loop.run(
+        out,
+        api=pack_loop.Api("https://audit.example", "tok"),
+        binary="claude",
+        limit=None,
+        budget_usd=20.0,
+        per_pack_usd=3.0,
+        month_left=lambda: 100.0,
+        holds=lambda *_a: "",
+        sync=lambda _r: "",
+        ci=lambda *_a, **_k: [],
+        recover_map={},
+        worker=worker,
+        mirror_dirs={"demo": mirror},
+        max_coassigned=3,
+    )
+
+    escalated_pack_ids: list[list[str]] = []
+
+    def fake_eval(_out: Path, *, pack_ids: Any, **_kw: Any) -> pre_escalation.PreEscalationDecision:
+        escalated_pack_ids.append(list(pack_ids))
+        return pre_escalation.PreEscalationDecision(action="none", reason="checked")
+
+    monkeypatch.setattr(pre_escalation, "evaluate_pre_escalation", fake_eval)
+
+    def fake_view(_url: str) -> dict[str, Any]:
+        return {
+            "state": "OPEN",
+            "mergeable": "MERGEABLE",
+            "headRefName": "pack/p-a",
+            "headRefOid": "a" * 40,
+            "isDraft": False,
+            "labels": [],
+            "body": "",
+            "statusCheckRollup": [{"__typename": "CheckRun", "name": "pytest", "status": "COMPLETED", "conclusion": "FAILURE"}],
+        }
+
+    pack_loop.ci_pass(
+        out,
+        binary="claude",
+        per_pack_usd=3.0,
+        budget_left=lambda *_a: 20.0,
+        max_fixes=0,
+        view=fake_view,
+        sync=lambda _r: "",
+    )
+    assert escalated_pack_ids == [["p-a", "p-b"]]
+    prs = json.loads((out / "pack_loop" / "prs.json").read_text(encoding="utf-8"))
+    assert prs["https://github.com/org/demo/pull/101"]["pack_id"] == "p-a"
+    assert prs["https://github.com/org/demo/pull/101"]["pack_ids"] == ["p-a", "p-b"]
