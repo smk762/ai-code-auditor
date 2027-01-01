@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, audit_api
+from auditor import action_log, agent_tokens, audit_api, validate_client
 from auditor.agent_pack import (
     load_pack,
     rebuild_index,
@@ -169,12 +169,18 @@ def test_a_note_never_grows_past_its_cap() -> None:
 def test_this_repos_clients_name_their_origin() -> None:
     """Each job that calls the API says which it is, with a label the log keeps."""
     root = Path(action_log.__file__).resolve().parents[1]
-    for rel, origin in (("auditor/pack_loop.py", "pack-loop"), ("auditor/revalidate.py", "revalidate"),
-                        ("auditor/awaiting_evidence.py", "awaiting-evidence"), ("cli.py", "cli"),
-                        ("auditor/mcp_server.py", "mcp")):
+    for rel, origin, call in (
+            ("auditor/pack_loop.py", "pack-loop", r'origin_headers\("pack-loop"'),
+            ("auditor/revalidate.py", "revalidate", r"api_poster\("),  # its own name is the default, checked below
+            ("auditor/awaiting_evidence.py", "awaiting-evidence", r'api_poster\([^\n]*origin="awaiting-evidence"'),
+            ("cli.py", "cli", r'origin_headers\("cli"'),
+            ("auditor/mcp_server.py", "mcp", r'setdefault\("x-audit-origin", "mcp"\)')):
         assert origin in action_log.ORIGINS and action_log.label(origin) == origin
         src = (root / rel).read_text(encoding="utf-8")
-        assert f'origin_headers("{origin}"' in src or f"origin_headers('{origin}'" in src or f'origin="{origin}"' in src or f"origin='{origin}'" in src or f'api_poster(' in src or 'x-audit-origin' in src.lower(), f"{rel} does not call origin_headers, api_poster, specify origin, or set x-audit-origin for {origin}"
+        assert re.search(call, src), f"{rel} does not name {origin} as its origin"
+        others = {o for o in re.findall(r'(?:api_poster\([^\n]*origin=|origin_headers\()"([^"]+)"', src)} - {origin}
+        assert not others, f"{rel} also calls the API as {others}"
+    assert inspect.signature(validate_client.api_poster).parameters["origin"].default == "revalidate"
     assert action_log.origin_headers("cli", "run 1") == {"X-Audit-Origin": "cli"}
     assert action_log.origin_headers("cli", "run-1") == {"X-Audit-Origin": "cli", "X-Audit-Session": "run-1"}
 
