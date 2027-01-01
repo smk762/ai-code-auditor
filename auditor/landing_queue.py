@@ -172,6 +172,36 @@ class GitHubQueueHub(server_merge.GitHubMergeHub):
             raise
         return "" if raw is None else str(raw)
 
+    def file_mode_at(self, slug: str, path: str, ref: str) -> str | None:
+        """Git mode/type of *path* in *ref*'s tree (``'100644'``, ``'100755'``, ``'120000'``, ``'tree'``, …), or ``None``."""
+        cur_tree, _ = self.commit(slug, ref)
+        parts = [p for p in path.split("/") if p]
+        for idx, part in enumerate(parts):
+            tree_doc = self._call("GET", f"/repos/{slug}/git/trees/{quote(cur_tree, safe='')}")
+            entries = tree_doc.get("tree") if isinstance(tree_doc, dict) else None
+            if not isinstance(entries, list) or tree_doc.get("truncated") is True:
+                raise ValueError(f"directory tree for {path!r} at {ref[:12]} could not be read whole")
+            hit = next((e for e in entries if isinstance(e, dict) and e.get("path") == part), None)
+            if hit is None:
+                return None
+            etype = str(hit.get("type") or "")
+            emode = str(hit.get("mode") or "")
+            if idx == len(parts) - 1:
+                return emode if etype == "blob" else (etype or emode)
+            if etype != "tree":
+                return etype or emode
+            cur_tree = str(hit.get("sha") or "")
+        return None
+
+    def create_tree_commit(self, slug: str, tree_sha: str, parent_sha: str, message: str) -> str:
+        """Create a fresh standalone commit object at the current timestamp pointing to *tree_sha* on *parent_sha*."""
+        commit_obj = self._call(
+            "POST",
+            f"/repos/{slug}/git/commits",
+            {"message": message, "tree": tree_sha, "parents": [parent_sha]},
+        )
+        return str(commit_obj["sha"])
+
     def create_patch_commit(self, slug: str, parent_sha: str, patch: str, message: str) -> str:
         """Apply *patch* onto *parent_sha*'s tree as one standalone commit (no branch ref touched yet)."""
         try:
@@ -181,7 +211,17 @@ class GitHubQueueHub(server_merge.GitHubMergeHub):
         base_tree, _ = self.commit(slug, parent_sha)
         tree_entries: list[dict[str, Any]] = []
         for fp in fpatches:
-            cur = None if fp.is_new else self.file_at(slug, fp.path, parent_sha)
+            mode = self.file_mode_at(slug, fp.path, parent_sha)
+            if fp.is_new:
+                if mode is not None:
+                    raise Conflict(f"{fp.path} already exists on target tree ({mode})")
+                cur = None
+            else:
+                if mode is None:
+                    raise Conflict(f"{fp.path} does not exist on target tree")
+                if mode != "100644":
+                    raise Conflict(f"{fp.path} has git mode {mode!r}; direct landing supports 100644 files only")
+                cur = self.file_at(slug, fp.path, parent_sha)
             try:
                 updated = landing_submissions.apply_file_patch(cur, fp)
             except landing_submissions.PatchConflict as exc:
@@ -192,12 +232,7 @@ class GitHubQueueHub(server_merge.GitHubMergeHub):
                 blob = self._call("POST", f"/repos/{slug}/git/blobs", {"content": updated, "encoding": "utf-8"})
                 tree_entries.append({"path": fp.path, "mode": "100644", "type": "blob", "sha": str(blob["sha"])})
         new_tree = self._call("POST", f"/repos/{slug}/git/trees", {"base_tree": base_tree, "tree": tree_entries})
-        commit_obj = self._call(
-            "POST",
-            f"/repos/{slug}/git/commits",
-            {"message": message, "tree": str(new_tree["sha"]), "parents": [parent_sha]},
-        )
-        return str(commit_obj["sha"])
+        return self.create_tree_commit(slug, str(new_tree["sha"]), parent_sha, message)
 
     def advance_branch(self, slug: str, branch: str, sha: str) -> None:
         """Fast-forward *branch* to *sha* (``force: false`` so GitHub refuses 422 if the branch moved)."""
@@ -774,12 +809,22 @@ class _Pass:
         return bool(p.verdict)
 
     def land_submission(self, p: _Pr, m: dict[str, Any], expect: str) -> tuple[str, str, str]:
-        """Fast-forward ``dev`` by one standalone commit for Stage 2 submission *p* on top of *expect*."""
+        """Fast-forward ``dev`` by one fresh standalone commit (stamped at landing time) for Stage 2 submission *p*."""
         assert p.submission is not None
         try:
-            if m.get("batch_parent") == expect and m.get("batch_commit"):
-                target_sha = str(m["batch_commit"])
-            else:
+            target_sha = ""
+            if m.get("batch_parent") and m.get("batch_commit"):
+                parent_tree, _ = self.hub.commit(self.slug, str(m["batch_parent"]))
+                expect_tree, _ = self.hub.commit(self.slug, expect)
+                if parent_tree == expect_tree:
+                    tested_tree, _ = self.hub.commit(self.slug, str(m["batch_commit"]))
+                    target_sha = self.hub.create_tree_commit(
+                        self.slug,
+                        tested_tree,
+                        expect,
+                        str(p.submission["commit_message"]),
+                    )
+            if not target_sha:
                 target_sha = self.hub.create_patch_commit(
                     self.slug,
                     expect,

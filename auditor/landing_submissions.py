@@ -70,8 +70,18 @@ class FilePatch:
     hunks: tuple[tuple[int, int, int, int, tuple[str, ...]], ...]
 
 
+def _is_safe_repo_path(path: str) -> bool:
+    """True only for normalized repo-relative POSIX paths outside ``.git``."""
+    if not path or path.startswith("/") or path.endswith("/") or any(c in path for c in ("\0", "\r", "\n", "\\")):
+        return False
+    parts = path.split("/")
+    return all(part and part not in (".", "..", ".git") for part in parts)
+
+
 def parse_text_patch(diff: str) -> list[FilePatch]:
-    """Parse a plain text unified *diff* into exact line hunks. Refuses binary, rename, copy, or mode diffs."""
+    """Parse a plain text unified *diff* into exact line hunks. Refuses binary, rename, copy, CRLF, or non-100644 diffs."""
+    if "\r" in (diff or ""):
+        raise ValueError("direct landing requires LF unified diffs (CR/CRLF is not supported)")
     lines = split_lines(diff or "")
     sections: list[list[str]] = []
     for ln in lines:
@@ -80,47 +90,67 @@ def parse_text_patch(diff: str) -> list[FilePatch]:
         elif sections:
             sections[-1].append(ln)
         elif ln.strip():
-            sections.append([ln])
+            raise ValueError("patch lines before the first 'diff --git' header are not supported")
     if not sections:
         raise ValueError("patch has no file sections")
 
     out: list[FilePatch] = []
     seen_paths: set[str] = set()
     for sec in sections:
-        old_path = ""
-        new_path = ""
-        is_new = False
-        is_delete = False
+        hdr_paths = merge_trust._header_paths(sec[0])
+        if len(hdr_paths) != 2 or hdr_paths[0] != hdr_paths[1] or not _is_safe_repo_path(hdr_paths[0]):
+            raise ValueError(f"direct landing requires a safe single-path 'diff --git a/<p> b/<p>' header (got {sec[0][:80]!r})")
+        hdr_path = hdr_paths[0]
+        saw_new_mode = False
+        saw_delete_mode = False
+        saw_old_hdr = False
+        saw_new_hdr = False
+        old_is_null = False
+        new_is_null = False
         hunks: list[tuple[int, int, int, int, tuple[str, ...]]] = []
-        i = 0
+        i = 1
         while i < len(sec):
             ln = sec[i]
             if any(ln.startswith(m) for m in _UNSUPPORTED_MARKERS):
                 raise ValueError(f"direct landing supports plain text edits only (got {ln.split()[0]!r})")
+            if ln.startswith("index "):
+                parts = ln.strip().split()
+                if len(parts) >= 3 and parts[2] != "100644":
+                    raise ValueError(f"direct landing supports 100644 files only (got index mode {parts[2]!r})")
+                i += 1
+                continue
             if ln.startswith("new file mode "):
                 if ln.strip() != "new file mode 100644":
                     raise ValueError(f"direct landing supports 100644 files only (got {ln.strip()!r})")
-                is_new = True
+                saw_new_mode = True
                 i += 1
                 continue
             if ln.startswith("deleted file mode "):
-                is_delete = True
+                if ln.strip() != "deleted file mode 100644":
+                    raise ValueError(f"direct landing supports 100644 files only (got {ln.strip()!r})")
+                saw_delete_mode = True
                 i += 1
                 continue
             if ln.startswith("--- "):
+                saw_old_hdr = True
                 raw_old = merge_trust._path_field(ln[4:])
                 if raw_old == "/dev/null":
-                    is_new = True
+                    old_is_null = True
+                elif raw_old == f"a/{hdr_path}":
+                    old_is_null = False
                 else:
-                    old_path = raw_old[2:] if raw_old.startswith("a/") else raw_old
+                    raise ValueError(f"'--- ' header {raw_old!r} does not match 'a/{hdr_path}'")
                 i += 1
                 continue
             if ln.startswith("+++ "):
+                saw_new_hdr = True
                 raw_new = merge_trust._path_field(ln[4:])
                 if raw_new == "/dev/null":
-                    is_delete = True
+                    new_is_null = True
+                elif raw_new == f"b/{hdr_path}":
+                    new_is_null = False
                 else:
-                    new_path = raw_new[2:] if raw_new.startswith("b/") else raw_new
+                    raise ValueError(f"'+++ ' header {raw_new!r} does not match 'b/{hdr_path}'")
                 i += 1
                 continue
             if m := _HUNK_RE.match(ln):
@@ -154,15 +184,31 @@ def parse_text_patch(diff: str) -> list[FilePatch]:
                 hunks.append((old_start, old_count, new_start, new_count, tuple(body)))
                 continue
             i += 1
-        target = new_path or old_path
-        if not target or (old_path and new_path and old_path != new_path):
-            raise ValueError("direct landing does not support file renames")
-        if target in seen_paths:
-            raise ValueError(f"duplicate file section for {target!r}")
-        if not hunks and not (is_new or is_delete):
-            raise ValueError(f"section for {target!r} has no hunks")
-        seen_paths.add(target)
-        out.append(FilePatch(path=target, is_new=is_new, is_delete=is_delete, hunks=tuple(hunks)))
+        if saw_new_mode and saw_delete_mode:
+            raise ValueError(f"conflicting new/deleted file mode headers for {hdr_path!r}")
+        if saw_new_mode or saw_delete_mode:
+            if saw_old_hdr and old_is_null != saw_new_mode:
+                raise ValueError(f"new file header mismatch for {hdr_path!r}")
+            if saw_new_hdr and new_is_null != saw_delete_mode:
+                raise ValueError(f"deleted file header mismatch for {hdr_path!r}")
+            if hunks and not (saw_old_hdr and saw_new_hdr):
+                raise ValueError(f"missing '--- '/'+++ ' headers for {hdr_path!r}")
+        else:
+            if not (saw_old_hdr and saw_new_hdr) or old_is_null or new_is_null:
+                raise ValueError(f"new/deleted '/dev/null' header requires an explicit 100644 file mode line for {hdr_path!r}")
+        if hdr_path in seen_paths:
+            raise ValueError(f"duplicate file section for {hdr_path!r}")
+        if not hunks and not (saw_new_mode or saw_delete_mode):
+            raise ValueError(f"section for {hdr_path!r} has no hunks")
+        seen_paths.add(hdr_path)
+        out.append(FilePatch(path=hdr_path, is_new=saw_new_mode, is_delete=saw_delete_mode, hunks=tuple(hunks)))
+
+    try:
+        derived_paths = merge_trust.diff_paths(diff)
+    except merge_trust.DiffError as exc:
+        raise ValueError(f"patch cannot be parsed by merge_trust: {exc}") from exc
+    if [fp.path for fp in out] != derived_paths:
+        raise ValueError("patch section paths do not match merge_trust.diff_paths")
     return out
 
 
@@ -183,6 +229,8 @@ def apply_file_patch(base_content: str | None, fp: FilePatch) -> str | None:
         raise PatchConflict(f"{fp.path} already exists")
     if not fp.is_new and base_content is None:
         raise PatchConflict(f"{fp.path} does not exist on target tree")
+    if base_content is not None and "\r" in base_content:
+        raise PatchConflict(f"{fp.path} uses CR/CRLF line endings and requires a standard PR")
 
     old_lines, had_trailing_nl = _split_keep_lines(base_content or "")
     out_lines: list[str] = []
@@ -190,10 +238,25 @@ def apply_file_patch(base_content: str | None, fp: FilePatch) -> str | None:
     trailing_nl = True if (fp.is_new and not fp.hunks) else had_trailing_nl
     last_added_or_ctx_no_nl = False
 
-    for old_start, old_count, _new_start, _new_count, body in fp.hunks:
+    for h_idx, (old_start, old_count, _new_start, _new_count, body) in enumerate(fp.hunks):
         idx = 0 if old_start == 0 and old_count == 0 else old_start - 1
         if idx < cursor or idx > len(old_lines):
             raise PatchConflict(f"{fp.path}: hunk at {old_start} out of range")
+        if h_idx > 0 and idx == cursor:
+            raise PatchConflict(f"{fp.path}: adjacent hunks touch and would merge under git diff -U3")
+        non_bs = [b for b in body if not b.startswith("\\")]
+        change_positions = [k for k, b in enumerate(non_bs) if b[:1] in ("+", "-")]
+        if change_positions:
+            lead_ctx = change_positions[0]
+            trail_ctx = len(non_bs) - 1 - change_positions[-1]
+            if h_idx == 0 and lead_ctx < 3 and idx != 0:
+                raise PatchConflict(f"{fp.path}: hunk has {lead_ctx} < 3 leading context lines away from start of file")
+            if h_idx > 0 and lead_ctx < 3:
+                raise PatchConflict(f"{fp.path}: non-first hunk has {lead_ctx} < 3 leading context lines")
+            if h_idx < len(fp.hunks) - 1 and trail_ctx < 3:
+                raise PatchConflict(f"{fp.path}: non-final hunk has {trail_ctx} < 3 trailing context lines")
+        else:
+            trail_ctx = 3
         out_lines.extend(old_lines[cursor:idx])
         pos = idx
         prev_tag = ""
@@ -216,6 +279,10 @@ def apply_file_patch(base_content: str | None, fp: FilePatch) -> str | None:
             prev_tag = tag
         if pos - idx != old_count:
             raise PatchConflict(f"{fp.path}: consumed {pos - idx} lines, expected {old_count}")
+        if change_positions and h_idx == len(fp.hunks) - 1 and trail_ctx < 3 and pos != len(old_lines):
+            raise PatchConflict(
+                f"{fp.path}: target file grew within 3 lines of hunk EOF ({trail_ctx} trailing context lines)"
+            )
         cursor = pos
         if cursor == len(old_lines):
             trailing_nl = not last_added_or_ctx_no_nl
@@ -296,22 +363,28 @@ def _pack_evidence_summary(out: Path, packs: Sequence[str]) -> list[dict[str, An
 
 def _build_commit_message(title: str, body: str, packs: Sequence[str], evidence_kind: str, agent: str, sub_id: str) -> str:
     subj = " ".join((title or "").strip().splitlines()[:1]).strip().replace("[", "(").replace("]", ")")
-    lines = [subj]
     clean_body = (body or "").strip()
-    if clean_body:
-        lines += ["", clean_body]
-    existing_packs = set(trailers.pack_ids(clean_body))
+    probe = f"{subj}\n\n{clean_body}" if clean_body else subj
+    parsed_trailers = trailers.parse(probe)
+    existing_packs = set(trailers.pack_ids(probe))
+    existing_keys = {k.lower() for k in parsed_trailers}
     trailer_lines: list[str] = []
     for pid in packs:
         if pid not in existing_packs:
             trailer_lines.append(f"Pack: {pid}")
-    if "Evidence:" not in clean_body:
+    if "evidence" not in existing_keys:
         trailer_lines.append(f"Evidence: {evidence_kind or 'repro'}")
-    if "Agent:" not in clean_body:
+    if "agent" not in existing_keys:
         trailer_lines.append(f"Agent: {agent}")
-    trailer_lines.append(f"Landing-Submission: {sub_id}")
-    if trailer_lines:
-        lines += ["", *trailer_lines]
+    if "landing-submission" not in existing_keys:
+        trailer_lines.append(f"Landing-Submission: {sub_id}")
+    if clean_body:
+        if parsed_trailers:
+            lines = [subj, "", clean_body, *trailer_lines]
+        else:
+            lines = [subj, "", clean_body, *(["", *trailer_lines] if trailer_lines else [])]
+    else:
+        lines = [subj, *(["", *trailer_lines] if trailer_lines else [])]
     return "\n".join(lines) + "\n"
 
 
@@ -391,7 +464,9 @@ def submit(
     codes.extend(c for c in decision.codes if c not in codes)
     reasons.extend(r for r in decision.reasons if r not in reasons)
 
-    claimed_packs = trailers.pack_ids(message) if message.strip() else list(decision.packs)
+    claimed_packs = (
+        trailers.pack_ids(f"{subj or 'fix'}\n\n{message.strip()}") if message.strip() else list(decision.packs)
+    )
     if claimed_packs and set(claimed_packs) != set(decision.packs):
         codes.append("pack_trailer_mismatch")
         reasons.append(
@@ -439,23 +514,51 @@ def submit(
     commit_msg = _build_commit_message(subj, message, decision.packs, ev_kind, agent, sub_id)
 
     with _editing(out) as subs:
+        pack_set_lookup = set(decision.packs)
+        for old_id, old in subs.items():
+            if old.get("repo") != repo or old.get("state") not in ("queued", "testing", "held"):
+                continue
+            overlaps = (
+                old_id == sub_id
+                or old.get("fingerprint") == decision.fingerprint
+                or bool(set(old.get("packs") or []) & pack_set_lookup)
+            )
+            if not overlaps:
+                continue
+            if old.get("held") or old.get("state") == "held":
+                hold_why = str(old.get("hold_reason") or "held by a person")
+                return {
+                    "accepted": False,
+                    "route": "pr",
+                    "codes": ["submission_held"],
+                    "reasons": [f"submission {old_id} covering these packs is held by a person ({hold_why})"],
+                    "decision": decision.as_dict(),
+                    "submission": decorate_submission(old, subs),
+                }
+            if old.get("state") == "testing" and old_id != sub_id:
+                return {
+                    "accepted": False,
+                    "route": "pr",
+                    "codes": ["submission_testing"],
+                    "reasons": [f"submission {old_id} covering these packs is currently in an active landing batch"],
+                    "decision": decision.as_dict(),
+                }
         existing = subs.get(sub_id)
-        if existing and existing.get("state") in ("queued", "testing", "held", "landed"):
+        if existing and existing.get("state") in ("queued", "testing", "landed"):
             return {
-                "accepted": existing["state"] != "held",
+                "accepted": True,
                 "route": "direct_land",
                 "trial_arm": arm,
                 "submission": decorate_submission(existing, subs),
             }
-        # Supersede any older unlanded submission by this agent covering the exact same pack set.
-        pack_set = sorted(decision.packs)
+        # Supersede any older queued (never held or testing) submission by this agent covering overlapping packs.
         for old_id, old in subs.items():
             if (
                 old_id != sub_id
                 and old.get("repo") == repo
                 and old.get("agent") == agent
-                and sorted(old.get("packs") or []) == pack_set
-                and old.get("state") in ("queued", "held")
+                and bool(set(old.get("packs") or []) & pack_set_lookup)
+                and old.get("state") == "queued"
             ):
                 old["state"] = "superseded"
                 old["superseded_by"] = sub_id
@@ -815,10 +918,26 @@ def render_submission_html(sub: Mapping[str, Any], landed: Sequence[Mapping[str,
             f'<form method="post" action="/audit/landing/hold" id="hold-form" style="margin:14px 0;">'
             f'<input type="hidden" name="id" value="{sid}"/>'
             f'<input type="hidden" name="hold" value="{next_hold}"/>'
+            f'<input type="password" name="token" placeholder="Person token (X-API-Token)" autocomplete="off" '
+            f'required style="padding:6px 10px;width:220px;margin-right:8px;"/>'
             f'<input type="text" name="reason" placeholder="Hold reason (required to hold)" '
-            f'style="padding:6px 10px;width:280px;margin-right:8px;"/>'
+            f'style="padding:6px 10px;width:260px;margin-right:8px;"/>'
             f'<button type="submit" style="padding:6px 14px;cursor:pointer;">{e(btn_label)}</button>'
+            f'<div id="hold-status" role="status" style="margin-top:8px;color:#b91c1c;"></div>'
             f"</form>"
+            "<script>"
+            "(function(){var f=document.getElementById('hold-form');if(!f)return;"
+            "f.addEventListener('submit',function(ev){ev.preventDefault();"
+            "var st=document.getElementById('hold-status');st.textContent='Submitting...';"
+            "var tok=f.elements.token.value.trim();f.elements.token.value='';"
+            "fetch('/audit/landing/hold',{method:'POST',"
+            "headers:{'Content-Type':'application/json','X-API-Token':tok},"
+            "body:JSON.stringify({id:f.elements.id.value,hold:f.elements.hold.value==='true',"
+            "reason:f.elements.reason.value})}).then(function(r){"
+            "if(r.ok){window.location.reload();return;}"
+            "return r.text().then(function(t){st.textContent='Hold failed ('+r.status+'): '+t;});"
+            "}).catch(function(err){st.textContent='Request failed: '+err;});});})();"
+            "</script>"
         )
     commit_html = (
         f'<a href="{e(str(sub.get("commit_url")))}"><code>{e(str(sub.get("commit_sha")))}</code></a>'

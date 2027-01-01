@@ -108,6 +108,11 @@ class DirectForge(FakeGitHub):
         self.files_by_ref: dict[str, dict[str, str]] = {"dev0": {"pkg/a.py": "ctx = 0\nold = 1\n",
                                                                  "pkg/b.py": "ctx = 0\nold = 1\n",
                                                                  "pkg/c.py": "ctx = 0\nold = 1\n"}}
+        self.modes_by_ref: dict[str, dict[str, str]] = {"dev0": {"pkg/a.py": "100644",
+                                                                 "pkg/b.py": "100644",
+                                                                 "pkg/c.py": "100644"}}
+        self.files_by_tree: dict[str, dict[str, str]] = {"tree-dev0": dict(self.files_by_ref["dev0"])}
+        self.modes_by_tree: dict[str, dict[str, str]] = {"tree-dev0": dict(self.modes_by_ref["dev0"])}
         self.trees_of: dict[str, str] = {"dev0": "tree-dev0"}
         self.parents_of: dict[str, list[str]] = {"dev0": []}
         self.commit_messages: dict[str, str] = {}
@@ -128,10 +133,26 @@ class DirectForge(FakeGitHub):
     def file_at(self, slug: str, path: str, ref: str) -> str | None:
         return (self.files_by_ref.get(ref) or {}).get(path)
 
+    def file_mode_at(self, slug: str, path: str, ref: str) -> str | None:
+        if path not in (self.files_by_ref.get(ref) or {}):
+            return None
+        return (self.modes_by_ref.get(ref) or {}).get(path, "100644")
+
     def commit(self, slug: str, sha: str) -> tuple[str, list[str]]:
         if sha in self.trees_of:
             return self.trees_of[sha], list(self.parents_of.get(sha, []))
         return super().commit(slug, sha)
+
+    def create_tree_commit(self, slug: str, tree_sha: str, parent_sha: str, message: str) -> str:
+        self._seq += 1
+        sha = hashlib.sha256(f"{self._seq}:{parent_sha}:{tree_sha}:{message}".encode("utf-8")).hexdigest()[:40]
+        self.files_by_ref[sha] = dict(self.files_by_tree[tree_sha])
+        self.modes_by_ref[sha] = dict(self.modes_by_tree[tree_sha])
+        self.trees_of[sha] = tree_sha
+        self.parents_of[sha] = [parent_sha]
+        self.commit_messages[sha] = message
+        self.commits[sha] = ((), [parent_sha])
+        return sha
 
     def create_patch_commit(self, slug: str, parent_sha: str, patch: str, message: str) -> str:
         try:
@@ -139,25 +160,34 @@ class DirectForge(FakeGitHub):
         except ValueError as exc:
             raise landing_queue.Conflict(str(exc)) from exc
         parent_files = dict(self.files_by_ref.get(parent_sha) or {})
+        parent_modes = dict(self.modes_by_ref.get(parent_sha) or {})
         for fp in fpatches:
-            cur = None if fp.is_new else parent_files.get(fp.path)
+            mode = self.file_mode_at(slug, fp.path, parent_sha)
+            if fp.is_new:
+                if mode is not None:
+                    raise landing_queue.Conflict(f"{fp.path} already exists ({mode})")
+                cur = None
+            else:
+                if mode is None:
+                    raise landing_queue.Conflict(f"{fp.path} does not exist on target tree")
+                if mode != "100644":
+                    raise landing_queue.Conflict(f"{fp.path} has mode {mode!r}, not 100644")
+                cur = parent_files.get(fp.path)
             try:
                 updated = landing_submissions.apply_file_patch(cur, fp)
             except landing_submissions.PatchConflict as exc:
                 raise landing_queue.Conflict(str(exc)) from exc
             if updated is None:
                 parent_files.pop(fp.path, None)
+                parent_modes.pop(fp.path, None)
             else:
                 parent_files[fp.path] = updated
-        self._seq += 1
+                parent_modes[fp.path] = "100644"
         tree_digest = hashlib.sha256(json.dumps(parent_files, sort_keys=True).encode("utf-8")).hexdigest()[:16]
-        sha = hashlib.sha256(f"{self._seq}:{parent_sha}:{tree_digest}:{message}".encode("utf-8")).hexdigest()[:40]
-        self.files_by_ref[sha] = parent_files
-        self.trees_of[sha] = f"tree-{tree_digest}"
-        self.parents_of[sha] = [parent_sha]
-        self.commit_messages[sha] = message
-        self.commits[sha] = ((), [parent_sha])
-        return sha
+        tree_sha = f"tree-{tree_digest}"
+        self.files_by_tree[tree_sha] = parent_files
+        self.modes_by_tree[tree_sha] = parent_modes
+        return self.create_tree_commit(slug, tree_sha, parent_sha, message)
 
     def advance_branch(self, slug: str, branch: str, sha: str) -> None:
         cur = self.branches.get(branch, "")
@@ -236,13 +266,25 @@ def test_decide_direct_enforces_low_tier_100_lines_exact_evidence_non_sensitive_
     d_med = autonomy.decide_direct("demo", p_med, title="fix: med", output_dir=tmp_path, cfg=policy)
     assert not d_med.eligible and "tier_not_low" in d_med.codes
 
-    # 4. Waived pack -> refused (unproven_pack)
+    # 4. Waived pack, unverified re-run after waiver (kind='none'), non_code, and reopened pack -> all refused
     _write_pack(tmp_path, "pack-demo-waived", severity="LOW", cls="silent_failure", evidence_kind="waiver")
     p_waived = _make_patch("pkg/waived.py", added_count=3)
     assert merge_trust.record(tmp_path, repo="demo", patch=p_waived, agent=AGENT, base_sha=BASE_SHA,
                               packs=[{"id": "pack-demo-waived", "class": "silent_failure"}])
     d_waived = autonomy.decide_direct("demo", p_waived, title="fix: waived", output_dir=tmp_path, cfg=policy)
     assert not d_waived.eligible and "unproven_pack" in d_waived.codes
+
+    _write_pack(tmp_path, "pack-demo-waived", severity="LOW", cls="silent_failure", evidence_kind="none")
+    agent_pack.update_pack_status(tmp_path, "pack-demo-waived", "unverified", "missing repro test")
+    d_unver = autonomy.decide_direct("demo", p_waived, title="fix: unverified", output_dir=tmp_path, cfg=policy)
+    assert not d_unver.eligible and "unproven_pack" in d_unver.codes
+
+    _write_pack(tmp_path, "pack-demo-noncode", severity="LOW", cls="silent_failure", evidence_kind="non_code")
+    p_noncode = _make_patch("pkg/noncode.py", added_count=2)
+    assert merge_trust.record(tmp_path, repo="demo", patch=p_noncode, agent=AGENT, base_sha=BASE_SHA,
+                              packs=[{"id": "pack-demo-noncode", "class": "silent_failure"}])
+    d_noncode = autonomy.decide_direct("demo", p_noncode, title="fix: noncode", output_dir=tmp_path, cfg=policy)
+    assert not d_noncode.eligible and "unproven_pack" in d_noncode.codes
 
     # 5. Sensitive path & merge-policy path -> refused
     p_sens = _make_patch("pkg/auth_tokens.py", added_count=3)
@@ -472,18 +514,37 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     )
     assert hold_by_agent.status_code == 403 and hold_by_agent.headers.get("x-person-only") == "1"
 
-    # Person holds sid2 -> batch builds ONLY sid1!
+    # Person holds sid2 -> batch builds ONLY sid1, and agent CANNOT bypass the hold by re-submitting with another base_sha!
     hold_ok = client.post(
         "/audit/landing/hold",
         headers={"X-API-Token": SHARED},
         json={"id": sid2, "hold": True, "reason": "inspecting b.py before landing"},
     )
     assert hold_ok.status_code == 200 and hold_ok.json()["submission"]["state"] == "held"
+    bypass_try = client.post(
+        "/audit/landing/submit",
+        headers={"X-API-Token": agent_tok, "X-Audit-Agent": AGENT},
+        json={"repo": "demo", "patch": patch2, "base_sha": "c" * 40, "title": "fix: pkg/b.py (pack-demo-s2)"},
+    )
+    assert bypass_try.status_code == 409 and "submission_held" in bypass_try.json()["detail"]["codes"]
+    same_held_try = client.post(
+        "/audit/landing/submit",
+        headers={"X-API-Token": agent_tok, "X-Audit-Agent": AGENT},
+        json={"repo": "demo", "patch": patch2, "base_sha": BASE_SHA, "title": "fix: pkg/b.py (pack-demo-s2)"},
+    )
+    assert same_held_try.status_code == 409 and "submission_held" in same_held_try.json()["detail"]["codes"]
 
     hub = DirectForge()
     landing_queue.run(tmp_path, cfg=direct_cfg, hub=hub, now=T0, sleep=lambda s: None)
     st = landing_queue.read_state(tmp_path)["demo"]
     assert [m["pr"] for m in st["batch"]["members"]] == [sid1]
+    # While sid1 is testing in an active batch, submitting a different base_sha for pack-demo-s1 is refused!
+    testing_overlap = client.post(
+        "/audit/landing/submit",
+        headers={"X-API-Token": agent_tok, "X-Audit-Agent": AGENT},
+        json={"repo": "demo", "patch": patch1, "base_sha": "d" * 40, "title": "fix: pkg/a.py (pack-demo-s1)"},
+    )
+    assert testing_overlap.status_code == 409 and "submission_testing" in testing_overlap.json()["detail"]["codes"]
 
     # If person holds sid1 WHILE batch CI is running, landing stops and discards without touching dev!
     client.post("/audit/landing/hold", headers={"X-API-Token": SHARED}, json={"id": sid1, "hold": True, "reason": "pause"})
@@ -501,13 +562,18 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     hub.green(batch["sha"])
     landing_queue.run(tmp_path, cfg=direct_cfg, hub=hub, now=T0 + timedelta(minutes=8), sleep=lambda s: None)
 
-    # Verify 1 commit per fix on dev, exact tested tree, landed_commits.jsonl, server_merges.jsonl, and HTML page
+    # Verify 1 fresh landing-time commit per fix on dev, exact tested tree, valid final trailer block, and HTML page
+    from auditor import trailers
+
     tip = hub.branches["dev"]
-    assert tip == batch["members"][1]["batch_commit"]
-    assert hub.parents_of[tip] == [batch["members"][0]["batch_commit"]]
-    assert hub.parents_of[batch["members"][0]["batch_commit"]] == ["dev0"]
-    assert "Pack: pack-demo-s1" in hub.commit_messages[batch["members"][0]["batch_commit"]]
-    assert "Pack: pack-demo-s2" in hub.commit_messages[batch["members"][1]["batch_commit"]]
+    assert tip != batch["members"][1]["batch_commit"]  # fresh commit stamped at landing time, not pre-CI build time
+    assert hub.trees_of[tip] == hub.trees_of[batch["members"][1]["batch_commit"]]
+    first_landed = hub.parents_of[tip][0]
+    assert first_landed != batch["members"][0]["batch_commit"]
+    assert hub.trees_of[first_landed] == hub.trees_of[batch["members"][0]["batch_commit"]]
+    assert hub.parents_of[first_landed] == ["dev0"]
+    assert trailers.pack_ids(hub.commit_messages[first_landed]) == ["pack-demo-s1"]
+    assert trailers.pack_ids(hub.commit_messages[tip]) == ["pack-demo-s2"]
 
     log_events = landing_queue.read_log(tmp_path)
     batch_landed = [e for e in log_events if e["event"] == "batch_landed"]
@@ -535,10 +601,50 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     r3 = client.post(
         "/audit/landing/submit",
         headers={"X-API-Token": agent_tok, "X-Audit-Agent": AGENT},
-        json={"repo": "demo", "patch": patch3, "base_sha": BASE_SHA, "title": "fix: pkg/c.py (pack-demo-s3)"},
+        json={
+            "repo": "demo",
+            "patch": patch3,
+            "base_sha": BASE_SHA,
+            "title": "fix: pkg/c.py (pack-demo-s3)",
+            "message": "Body text.\n\nPack: pack-demo-s3\nEvidence: repro\nAgent: antigravity:gemini-4-neon",
+        },
     )
     sid3 = r3.json()["submission"]["id"]
+    assert trailers.pack_ids(r3.json()["submission"]["commit_message"]) == ["pack-demo-s3"]
     stale_json = client.get(f"/audit/landing/submissions/{sid3}?dev_tip={'b' * 40}").json()
     assert stale_json["stale"] is True and "older dev commit" in stale_json["stale_reason"]
     stale_page = client.get(f"/audit/landing/submissions/{sid3}/page?dev_tip={'b' * 40}")
     assert "Older / Stale Commit:" in stale_page.text
+    assert "X-API-Token" in stale_page.text and "JSON.stringify" in stale_page.text
+
+    # 1-paragraph trailer mismatch & existing trailer paragraph preservation
+    mismatch = client.post(
+        "/audit/landing/submit",
+        headers={"X-API-Token": agent_tok, "X-Audit-Agent": AGENT},
+        json={
+            "repo": "demo",
+            "patch": patch3,
+            "base_sha": BASE_SHA,
+            "title": "fix: pkg/c.py",
+            "message": "Pack: pack-demo-wrong99999\nEvidence: repro",
+        },
+    )
+    assert mismatch.status_code == 409 and "pack_trailer_mismatch" in mismatch.json()["detail"]["codes"]
+
+    # Patch parser hardening, 100755 mode rejection, and <3 EOF context growth conflict
+    with pytest.raises(ValueError):
+        landing_submissions.parse_text_patch(
+            "diff --git a/pkg/x.py b/pkg/x.py\nnew file mode 100644\n--- /dev/null\n+++ a/pkg/x.py\n@@ -0,0 +1 @@\n+x = 1\n"
+        )
+    with pytest.raises(ValueError):
+        landing_submissions.parse_text_patch(
+            "diff --git a/pkg/x.sh b/pkg/x.sh\nindex 1111111..2222222 100755\n--- a/pkg/x.sh\n+++ b/pkg/x.sh\n@@ -1 +1 @@\n-a\n+b\n"
+        )
+    fps = landing_submissions.parse_text_patch(patch3)
+    with pytest.raises(landing_submissions.PatchConflict):
+        # Appending within <3 lines of an EOF hunk would alter 1-parent git diff -U3 context_fingerprint -> conflict!
+        landing_submissions.apply_file_patch("ctx = 0\nold = 1\nappended_later = 9\n", fps[0])
+    hub.files_by_ref["dev_exec"] = {"pkg/c.py": "ctx = 0\nold = 1\n"}
+    hub.modes_by_ref["dev_exec"] = {"pkg/c.py": "100755"}
+    with pytest.raises(landing_queue.Conflict):
+        hub.create_patch_commit("owner/demo", "dev_exec", patch3, "fix: exec")

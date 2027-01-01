@@ -1176,15 +1176,19 @@ class DirectDecision:
         }
 
 
+_DIRECT_EVIDENCE_KINDS = frozenset({"repro", "tests", "test_only", "structure"})
+
+
 def _pack_has_direct_evidence(output_dir: str | Path | None, pid: str) -> bool:
-    """Every pack on a PR-free commit must carry real ``validate_patch`` evidence (no waiver, no lint_only)."""
+    """Every pack on a PR-free commit must be currently ``resolved`` by ``validate_patch`` with real test or structural
+    evidence (no waiver, no manual override, no unverified ``kind='none'``, no ``non_code``, and no non-repro ``lint_only``)."""
     from auditor.agent_pack import load_pack
 
     try:
         pk = load_pack(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", pid) or {}
     except (OSError, ValueError, yaml.YAMLError):
         return False
-    if not isinstance(pk, dict):
+    if not isinstance(pk, dict) or str(pk.get("status") or "") != "resolved":
         return False
     ver = pk.get("verification")
     ev = ver.get("evidence") if isinstance(ver, dict) else None
@@ -1192,7 +1196,21 @@ def _pack_has_direct_evidence(output_dir: str | Path | None, pid: str) -> bool:
         return False
     kind = str(ev.get("kind") or "")
     tool = str(ev.get("tool") or "")
-    return bool(kind) and kind != "waiver" and tool != "lint_only"
+    if kind not in _DIRECT_EVIDENCE_KINDS or (kind != "repro" and tool == "lint_only"):
+        return False
+    resolved_notes = [
+        str(h.get("note") or "")
+        for h in (pk.get("status_history") or [])
+        if isinstance(h, dict) and str(h.get("status") or "") == "resolved"
+    ]
+    if not resolved_notes:
+        return False
+    last_note = resolved_notes[-1]
+    if not last_note.startswith("validate_patch passed (") or "evidence=waiver" in last_note:
+        return False
+    if kind != "repro" and "tool=lint_only" in last_note:
+        return False
+    return True
 
 
 def decide_direct(

@@ -594,7 +594,8 @@ def derive_patch(repo: str, patch: str, output_dir: str | Path | None = None,
         d.problem = "the patch changes no files"
         return d
     d.paths, d.fingerprint, d.context_fingerprint = paths, fp, cfp
-    msg = message or title
+    subj = " ".join((title or "").strip().splitlines()[:1]).strip()
+    msg = f"{subj or 'fix'}\n\n{message.strip()}" if message.strip() else title
     d.claimed_packs = list(dict.fromkeys(trailers.pack_ids(msg)))
     d.claimed_agents = list(dict.fromkeys(trailers.agents(msg)))
     if bfp and not blobs:
