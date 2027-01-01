@@ -105,15 +105,17 @@ def test_deployment_does_not_call_the_route_the_only_way_into_dev() -> None:
 
 def test_trust_results_are_a_dated_snapshot_with_its_command_not_live_status() -> None:
     """The gate table is one dated evaluation whose report is not published, so the README must say so and
-    name the command that regenerates it (pack 384d37328c)."""
+    name the command that regenerates it (pack 384d37328c). A refreshed snapshot changes its date in every place."""
     assert "**Current results**" not in README
     summary = README.split("**Results on one date, not live status:**", 1)[1].split("\n\n", 1)[0]
-    assert "ai-audit eval trust" in summary and "2026-12-20" in summary
+    stamp = r"\b20\d\d-\d\d-\d\d \d\d:\d\d UTC"
+    dates = set(re.findall(stamp, summary))
+    assert "ai-audit eval trust" in summary and len(dates) == 1
     assert "not published" in summary
     section = README.split("## How it checks itself", 1)[1].split("\n## ", 1)[0]
     head = section.split("| Gate |", 1)[0]
     assert "Snapshot, not live status" in head
-    assert "2026-12-20 19:00 UTC" in head
+    assert set(re.findall(stamp, head)) == dates
     assert "regenerate with `ai-audit eval trust`" in head
     assert "cannot be rebuilt from this repository" in head
 

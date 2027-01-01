@@ -287,16 +287,20 @@ def test_a_failed_companion_rebuild_is_removed_while_its_lock_is_held(tmp_path, 
             (site / "torchvision-0.24.1.dist-info").mkdir()
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
+    checked: list[str] = []
     unlocked: list[str] = []
     rmtree = shutil.rmtree
 
     def watched(path, *args, **kw):
-        lock_file = Path(path).parent / f".{Path(path).name}.lock"
-        if Path(path).is_dir() and lock_file.exists():
+        p = Path(path)
+        if p.is_dir() and p.name.startswith("repo-"):
+            lock_file = p.parent / f".{p.name}.lock"
+            assert lock_file.exists(), f"missing lock file {lock_file} while removing {p}"
+            checked.append(p.name)
             with open(lock_file) as lock:
                 with contextlib.suppress(BlockingIOError):
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    unlocked.append(Path(path).name)
+                    unlocked.append(p.name)
         rmtree(path, *args, **kw)
 
     monkeypatch.setattr(validator, "proc_run", fake_run)
@@ -305,6 +309,7 @@ def test_a_failed_companion_rebuild_is_removed_while_its_lock_is_held(tmp_path, 
     python, err = validator.ensure_test_venv(root, tmp_path / "cache")
     assert python is None and "no space left" in err
     assert len(installs) == 2 and installs[0] != installs[1] and not any(env.exists() for env in installs)
+    assert set(checked) >= {env.name for env in installs}
     assert unlocked == []
 
 

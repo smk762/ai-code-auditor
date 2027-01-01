@@ -2976,10 +2976,18 @@ export interface components {
             repo: string;
             /** Source Sha */
             source_sha: string | null;
+            /**
+             * Status
+             * @constant
+             */
+            status: "answered";
             /** Truncated */
             truncated: boolean;
         };
-        /** AskRefused */
+        /**
+         * AskRefused
+         * @description No answer: ``error`` says why.
+         */
         AskRefused: {
             /** Answer Html */
             answer_html: string;
@@ -2997,6 +3005,11 @@ export interface components {
             repo: string;
             /** Source Sha */
             source_sha: string | null;
+            /**
+             * Status
+             * @constant
+             */
+            status: "refused";
         };
         /** AssignStep */
         AssignStep: {
@@ -4787,8 +4800,11 @@ export interface components {
             merged_prs: components["schemas"]["MergedPr"][];
             /** Recommendation Html */
             recommendation_html: string;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
             /** Title */
             title: string;
         };
@@ -4804,8 +4820,11 @@ export interface components {
             path: string;
             /** Repo */
             repo: string;
-            /** Severity */
-            severity: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
             /** Source */
             source: string;
             /** Title */
@@ -4831,8 +4850,11 @@ export interface components {
             path: string;
             /** Repo */
             repo: string;
-            /** Severity */
-            severity: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
             /** Source */
             source: string;
             /** Title */
@@ -7191,10 +7213,16 @@ export interface components {
             run_id: string;
             /** Score */
             score: number;
-            /** Severity */
-            severity: string;
-            /** Status */
-            status: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
             /** Title */
             title: string;
             /** Wiki */
@@ -11624,10 +11652,16 @@ export interface components {
             repo: string;
             /** Score */
             score: number | null;
-            /** Severity */
-            severity: string;
-            /** Status */
-            status: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
             /** Status Updated At */
             status_updated_at: string | null;
             /** Title */
@@ -11675,8 +11709,12 @@ export interface components {
              * @default
              */
             note: string;
-            /** Provider */
-            provider: string;
+            /**
+             * Provider
+             * @description a provider's account id; any other is refused (422)
+             * @enum {string}
+             */
+            provider: "anthropic" | "gemini" | "xai" | "openai" | "vertex" | "bedrock" | "azure" | "openrouter";
             /** Usd */
             usd: number;
         };
@@ -11687,8 +11725,11 @@ export interface components {
              * @default
              */
             note: string;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "approved" | "dismissed";
         };
         /** _ExtractionDecision */
         _ExtractionDecision: {
@@ -11697,8 +11738,11 @@ export interface components {
              * @default
              */
             note: string;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "approved" | "dismissed";
             /**
              * Target Module
              * @default
@@ -11706,7 +11750,8 @@ export interface components {
             target_module: string;
             /**
              * Target Repo
-             * @default argus-cortex
+             * @description where the shared code goes; required to approve
+             * @default
              */
             target_repo: string;
             /** Units */
@@ -11997,8 +12042,11 @@ export interface components {
             id: string;
             /** Kind */
             kind: string;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
         };
         /** Split */
         auditor__api_models__labelling__Split: {

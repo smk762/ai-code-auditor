@@ -15,11 +15,13 @@ from fastapi.testclient import TestClient
 from pydantic import ConfigDict
 
 from auditor import ui_contract
+from auditor.agent_pack import PACK_STATUSES
 from auditor.agent_tokens import WORK_ROUTES
 from auditor.api_models import Shape, answers
 from auditor.api_models.search import SearchAnswer, SearchHit
 from auditor.audit_api import PERSON_ROUTES, app
 from auditor.merge_grants import MAX_DAYS
+from auditor.providers import BY_ID
 from scripts import ui_contract as script
 
 FIXTURES = script.ROOT / "web" / "fixtures"
@@ -154,6 +156,36 @@ def test_a_grant_names_its_tiers_and_its_expiry_and_a_revoke_its_shortest_prefix
         assert expires.get("format") == "date-time" and f"at most {MAX_DAYS} days" in expires["description"]
     allowed = re.compile(schemas["_TokenRevoke"]["sha_prefix"].get("pattern", ""))
     assert [bool(allowed.search(p)) for p in ("", "a" * 7, "a" * 8, "a" * 64)] == [True, False, True, True]
+
+
+def _field(schema: str, field: str) -> dict:
+    return ui_contract.document(app)["components"]["schemas"][schema]["properties"][field]
+
+
+@pytest.mark.parametrize("schema, field", [
+    ("PackDetail", "status"), ("WorkRow", "status"), ("FindingRow", "severity"), ("PackDetail", "severity"),
+    ("WorkRow", "severity")])
+def test_a_pack_status_and_a_severity_name_their_values_wherever_they_are_served(schema: str, field: str) -> None:
+    """pack-ai-code-auditor-c59fe3c8e4: free strings here, while the status request named every value."""
+    want = list(PACK_STATUSES) if field == "status" else ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+    assert _field(schema, field).get("enum") == want
+
+
+def test_a_decision_request_names_the_statuses_its_answer_can_hold() -> None:
+    """pack-ai-code-auditor-f897f218b9"""
+    for asked, answered in (("_CycleDecision", "CycleDecided"), ("_ExtractionDecision", "ExtractionDecided")):
+        assert _field(asked, "status").get("enum") == _field(answered, "decision")["enum"] == ["approved", "dismissed"]
+
+
+def test_the_credit_request_names_the_provider_accounts() -> None:
+    """pack-ai-code-auditor-5e451e7cbe, pack-ai-code-auditor-e9ac67f640: any string passed the contract, and the
+    server refuses all but these."""
+    assert _field("_CreditReading", "provider").get("enum") == list(BY_ID)
+
+
+def test_an_answer_and_a_refusal_say_which_they_are() -> None:
+    """pack-ai-code-auditor-d2060747d5"""
+    assert (_field("AskAnswer", "status")["const"], _field("AskRefused", "status")["const"]) == ("answered", "refused")
 
 
 class _Seeded(Shape):

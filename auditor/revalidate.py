@@ -147,7 +147,12 @@ def prs_for(c: Candidate, named: dict[str, list[dict[str, Any]]], prs: list[dict
     any that don't change the pack's file."""
     out = [("named", pr) for pr in named.get(c.pack_id, [])]
     seen = {k for _, pr in out if (k := _pr_key(pr)) is not None}
-    since = _ts(c.since)
+    if c.since:
+        since = _ts(c.since)
+        if since is None:
+            return out
+    else:
+        since = None
     for pr in sorted(prs, key=lambda p: p.get("merged_at") or ""):
         key = _pr_key(pr)
         if not (pr.get("repo") == c.repo and pr.get("merge_sha") and (key is None or key not in seen)):
