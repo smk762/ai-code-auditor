@@ -159,6 +159,12 @@ pack_loop:
 validate:
   # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.
   max_concurrent: 8
+  # validate_patch runs taken past max_concurrent, each for a repo with none running, so one repo's burst can't keep
+  # the others waiting (auditor/validate_slots.py). At most max_concurrent + this many ever run. Default 0. 4, from the
+  # API's log of 2026-12-21 to 12-31: of 461 refusals whose repo is known, 110 were for a repo with none running. With
+  # 4, all of those would have started; with 2, 9 would still have waited. Other repos' runs took about 3 min (median)
+  # whatever else ran.
+  repo_floor_slots: 4
   # pytest-xdist workers one validate_patch suite run is split across, for a repo named in split_repos below
   # (auditor/validator.py parallel_args); any other repo's suite runs in one process. Default 1. On this host
   # (24 threads, 2026-12-19) ai-code-auditor's suite took 152 s on 6 and 186 s on 12 outside the sandbox. Inside it,

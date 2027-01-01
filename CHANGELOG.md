@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A validation slot for every repo:** when `validate.max_concurrent` validations run, one more still starts for a repo
+  that has none running, up to `validate.repo_floor_slots` (4 here, 0 by default). One repo's burst no longer keeps the
+  others waiting. Both limits now apply without an API restart.
 - **`validation-in-progress`:** while `validate_patch` runs on a PR that lacks evidence, the PR carries this blue label and is a
   draft. When the run ends its evidence labels are worked out again, it is made ready if it was ready before, and the label
   comes off. Its other labels stay. Off with `AI_AUDIT_VALIDATION_LABEL=0`.
