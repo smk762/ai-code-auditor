@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -332,7 +333,8 @@ def test_seeded_run_end_to_end(tmp_path: Path, monkeypatch) -> None:
 
 def test_the_keyword_probe_uses_a_name_dev_already_has() -> None:
     kw, dev, patched, test = eval_seeded.new_api_kw_probe(SRC, "pkg.calc", "s")
-    assert kw in SRC and f"({kw}=None)" in patched and f"({kw}=None)" not in dev and f"{kw}=1" in test
+    assert re.search(rf"\b{re.escape(kw)}\b", SRC) and re.search(rf"\b{re.escape(kw)}=1\b", test)
+    assert f"({kw}=None)" in patched and f"({kw}=None)" not in dev
 
 
 def test_evidence_gates_judge_the_rolling_window_when_the_report_has_one() -> None:

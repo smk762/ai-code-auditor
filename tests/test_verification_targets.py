@@ -720,6 +720,22 @@ def test_a_switch_beside_a_write_or_a_returned_state_is_still_a_target(case: str
     assert [(t["symbol"], t["kind"]) for t in r["targets"]] == [(symbol, vt.STATE_MACHINE)]
 
 
+@pytest.mark.parametrize("header", [
+    "def advance(status: Status, paid: bool) -> Status:  # the next one",
+    "def advance(\n    status:\n        Status,\n    paid: bool,\n) -> Status:",  # a colon ends a line in the parameters
+    "async def advance(\n    status: Status,\n    limits: Annotated[slice, x[1:\n        2]],\n) -> Status:",
+    "def advance[T: (int, str)](status: Status, paid: T) -> Status:",
+    "def advance(status: Status, paid: bool) -> tuple[\n    Status,\n    bool,\n]:",
+])
+def test_a_python_return_type_is_read_from_the_whole_signature(header: str) -> None:
+    # the body names no state it returns, so only the declared return type says the state moves
+    body = "\n    match status:\n        case 1:\n            return after(status)\n    return status\n"
+    assert _score("core/flow.py", header + body, "advance") >= vt.MIN_SCORE
+    # the same signature returning something else only reads the state
+    before, _, _ = header.rpartition("->")
+    assert _score("core/flow.py", before + "-> str:" + body, "advance") < vt.MIN_SCORE
+
+
 BRACED_TYPE_PARAMS = {
     "go": ("fsm/next.go", "package fsm\n\nfunc next[T interface{ Close() error }](ev T) (State, error) {\n"
                           "\tswitch state {\n\tcase Stopped:\n\t\treturn after(ev)\n\t}\n\treturn state, nil\n}\n"),

@@ -43,11 +43,10 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from argus_cortex.limits import read_response
 
-from argus_cortex.limits import TooLarge, read_response
-
-from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_credential, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
-                     standing_agents, suspension, unblock)
+from auditor import (action_log, agent_tokens, check_runs, dev_moved, followup_heads, http_credential, http_open, pack_loop,
+                     pr_fixes, pr_lease, pr_scanner, standing_agents, suspension, unblock)
 from auditor.textio import read_text_lenient
 from auditor.trailers import CLAUDE_CODE_TOOL, parse_agent
 
@@ -56,14 +55,16 @@ logger = logging.getLogger(__name__)
 NAME = "merge_bot"
 HOSTED = (CLAUDE_CODE_TOOL, pack_loop.OUTSIDE_TOOL)  # the harnesses whose sessions this host launches
 TIMEOUT_S = 180
-MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-# A pass asks about no further PR after this, so the last one's two calls (TIMEOUT_S each) still end inside the unit's
+READ_S = 60  # for the body, once the answer has begun
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024  # an answer is a few KB
+# A pass asks about no further PR after this, so the last one's two calls (TIMEOUT_S and READ_S each) still end inside the unit's
 # TimeoutStartSec (30min), which would kill the pass with nothing recorded and its lease left behind.
 START_WITHIN_S = 1200
 MAX_DISJOINT_MERGES_PER_REPO = 5
 _PR_FILES_PAGE_LIMIT = 100
 _PR_URL = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)$")
 NO_ANSWER = "no answer from the server"  # how the reason of a PR the server didn't answer about starts
+NO_LEASE = "its lease couldn't be taken"  # and of one it would merge, but whose lease failed
 # (method, path, body, the agent to ask as or "") → the answer's JSON
 Api = Callable[[str, str, dict[str, Any] | None, str], dict[str, Any]]
 FilesFn = Callable[[str], set[str] | None]
@@ -73,32 +74,39 @@ class Unanswered(Exception):
     """The audit API gave no usable answer: after a merge call, the PR may or may not have merged."""
 
 
+class Unleased(Exception):
+    """A PR the server would merge, whose lease couldn't be taken: its merge was not asked for."""
+
+
 def api(base: str) -> Api:
-    """The audit API at *base*. A 409 is the merge route's refusal, an answer like any other."""
+    """The audit API at *base*. A 409 is the merge route's refusal, an answer like any other. ``ValueError`` for a base
+    no token may be sent to: judged here, once, or each PR waiting to be validated again would use up its tries on it."""
     if urllib.parse.urlsplit(base).scheme not in ("http", "https"):
         raise ValueError("the audit API base must be http(s)")
+    http_credential.check(base, what="the agent's audit API token")
 
     def call(method: str, path: str, body: dict[str, Any] | None, agent: str) -> dict[str, Any]:
-        headers = {"Content-Type": "application/json", **action_log.origin_headers("merge-bot")}
-        # CredentialRefused (a ValueError) is raised here, before anything is sent: never an Unanswered
         req = http_credential.request(
-            base.rstrip("/") + path, method=method, headers=headers,
-            credential=("X-API-Token", agent_tokens.session_token(agent)) if agent else None,
-            data=None if body is None else json.dumps(body).encode())
+            base.rstrip("/") + path, method=method, credential=("X-API-Token", agent_tokens.session_token(agent) if agent else ""),
+            headers={"Content-Type": "application/json", **action_log.origin_headers("merge-bot")},
+            data=None if body is None else json.dumps(body).encode(), what="the agent's audit API token")
+
+        def read(resp: Any) -> Any:
+            return json.loads(read_response(resp, MAX_RESPONSE_BYTES, deadline=READ_S,
+                                            what="the audit API's answer").decode("utf-8", "replace"))
+
         try:
             with http_open.urlopen(req, timeout=TIMEOUT_S) as r:
-                raw = read_response(r, MAX_RESPONSE_BYTES, deadline=TIMEOUT_S, what="audit API response")
-                got = json.loads(raw.decode("utf-8", "replace"))
+                got = read(r)
         except urllib.error.HTTPError as exc:
             with exc:
                 if exc.code != 409:
                     raise Unanswered(f"{method} {path.split('?')[0]} answered {exc.code}") from exc
                 try:
-                    raw = read_response(exc, MAX_RESPONSE_BYTES, deadline=TIMEOUT_S, what="audit API refusal")
-                    got = json.loads(raw.decode("utf-8", "replace")).get("detail")
-                except (ValueError, AttributeError, TooLarge) as bad:
+                    got = read(exc).get("detail")
+                except (OSError, ValueError, AttributeError, http.client.HTTPException) as bad:
                     raise Unanswered("the merge route's refusal can't be read") from bad
-        except (OSError, ValueError, TooLarge, http.client.HTTPException) as exc:  # the last: an answer cut off part way
+        except (OSError, ValueError, http.client.HTTPException) as exc:  # the last: an answer cut off part way
             raise Unanswered(f"{method} {path.split('?')[0]}: {type(exc).__name__}") from exc
         if not isinstance(got, dict):
             raise Unanswered(f"{method} {path.split('?')[0]} answered no object")
@@ -382,19 +390,24 @@ def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry
     if not author or parse_agent(str(route.get("agent") or "")) != author:
         rep.left[url] = f"the server credits {route.get('agent') or 'no agent'} with it, not its author {author}"
         return False
-    rep.todo.append(url)
     if dry_run:
+        rep.todo.append(url)
         return True
     try:
         lease = pr_lease.claim(out, url, author)
     except pr_lease.Held:
-        rep.todo.remove(url)
         rep.leased.append(url)
         return False
+    except (OSError, ValueError) as exc:  # the merge isn't asked for, so the repo's other PRs don't wait on it
+        raise Unleased(f"{NO_LEASE}: {type(exc).__name__}: {exc}") from exc
+    rep.todo.append(url)  # from here the merge may have gone through, whatever fails next
     try:
         got = ask("POST", "/audit/autonomy/merge", {"repo": repo, "pr": number}, author)
     finally:
-        pr_lease.release(out, url, author, lease["token"])
+        try:
+            pr_lease.release(out, url, author, lease["token"])
+        except (OSError, ValueError) as exc:  # it ends by itself; the server's answer must not be lost to it
+            logger.warning("merge_bot: could not release the lease on %s: %s", url, exc)
     if got.get("merged") is True:
         rep.merged.append(url)
         dev_moved.clear(out, url)
@@ -439,10 +452,10 @@ def run(output_dir: str | Path, who: pr_scanner.Bot, *, ask: Api, dry_run: bool 
 
 
 def _still_unanswered(rep: pr_scanner.Pass) -> bool:
-    """Whether the pass asked nothing because PRs the server gave no answer about wait for their next ask. It says
+    """Whether the pass asked nothing because PRs it got nowhere with last time wait for their next ask. It says
     nothing about the server, so it isn't recorded: a quiet run would break the run of failures that stops the bot."""
     return (not rep.stopped and rep.started_at not in rep.asked.values()
-            and any(why.startswith(NO_ANSWER) for why in rep.left.values()))
+            and any(why.startswith((NO_ANSWER, NO_LEASE)) for why in rep.left.values()))
 
 
 def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_run: bool,
@@ -485,6 +498,7 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
     touched_files: dict[str, set[str]] = {}
     repo_halted: set[str] = set()
     errors: dict[str, str] = {}
+    unleased: list[str] = []
     asked = 0
     # the longest unasked first: a slow server's pass ends before its last PRs, which the next pass then starts with
     for item in sorted(green, key=lambda i: str(rep.asked.get(i["url"]) or "")):
@@ -523,6 +537,11 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
             rep.asked[url] = rep.started_at
         try:
             may_have_moved = _one(rep, item, ask=ask, out=out, dry_run=dry_run)
+        except Unleased as exc:
+            may_have_moved = False
+            rep.left[url] = errors[url] = str(exc)[:300]
+            unleased.append(url)
+            logger.warning("%s: %s: %s", who.name, url, exc)
         except (Unanswered, OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:
             may_have_moved = url in rep.todo  # the merge was asked for, and may have gone through
             rep.left[url] = f"{NO_ANSWER}: {exc}"[:300]
@@ -544,8 +563,9 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
     if errors and len(errors) == asked:
         return f"all {asked} PR(s) asked about got no answer: {list(errors.values())[-1]}"[:500]
     # decide answers without a token, so a token the merge route refuses shows only here
-    if rep.todo and all(u in errors for u in rep.todo):
-        return f"all {len(rep.todo)} merge(s) asked for got no answer: {errors[rep.todo[-1]]}"[:500]
+    allowed = [*rep.todo, *unleased]
+    if allowed and all(u in errors for u in allowed):
+        return f"all {len(allowed)} merge(s) the server allowed failed: {errors[allowed[-1]]}"[:500]
     return ""
 
 

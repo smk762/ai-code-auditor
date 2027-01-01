@@ -86,12 +86,18 @@ def _jsonable(v: Any) -> Any:
     return v
 
 
+def _shown(path: Path) -> str:
+    """*path* as the page names it: relative to the checkout, or only the file's name when it is outside (a profile's
+    own file). The page needs no login, so it never shows where on the host a file is."""
+    real, root = path.resolve(), Path(__file__).resolve().parents[1]
+    return str(real.relative_to(root)) if real.is_relative_to(root) else path.name
+
+
 def _autonomy_config_path() -> str:
-    """The file ``autonomy.load_config`` reads, relative to the checkout when inside it (the page needs no login)."""
+    """The file ``autonomy.load_config`` reads, as the page names it."""
     from auditor import autonomy
 
-    path, root = autonomy.config_file(), Path(autonomy.__file__).resolve().parents[1]
-    return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+    return _shown(autonomy.config_file())
 
 
 def _ranks(cfg: Any) -> list[dict[str, Any]]:
@@ -277,17 +283,10 @@ def _tokens() -> dict[str, Any]:
 
 
 def _limits_files() -> str:
-    """The limits files that can set a token scope (the host's spend file can't), relative to the working directory
-    where they are under it."""
+    """The limits files that can set a token scope (the host's spend file can't), as the page names them."""
     from auditor import limits
 
-    def rel(p: Path) -> str:
-        try:
-            return str(p.resolve().relative_to(Path.cwd().resolve()))
-        except ValueError:
-            return str(p)
-
-    return " + ".join(rel(p) for p in limits.paths() if p != limits.local_path())
+    return " + ".join(_shown(p) for p in limits.paths() if p != limits.local_path())
 
 
 def _routed_rules(row: Callable[[str, tuple[str, ...], str, str], dict[str, Any]]) -> list[dict[str, Any]]:

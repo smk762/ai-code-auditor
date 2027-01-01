@@ -25,6 +25,8 @@ from auditor import (
     work,
 )
 from auditor.agent_pack import (
+    AgentCodingPack,
+    dedupe_packs,
     index_path,
     load_pack,
     merge_into_existing,
@@ -119,10 +121,10 @@ def test_the_same_finding_moved_twice_is_one_pack_there(suite) -> None:
 
 def test_a_move_that_stopped_half_way_is_finished_by_the_next(suite, monkeypatch) -> None:
     out, _ = suite
-    monkeypatch.setattr("auditor.agent_pack.update_pack_status", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
-    with pytest.raises(OSError):
-        _move(suite)
-    monkeypatch.undo()
+    with monkeypatch.context() as m:  # its own: undo() on the test's would drop _all_public too, and ask GitHub
+        m.setattr("auditor.agent_pack.update_pack_status", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+        with pytest.raises(OSError):
+            _move(suite)
     assert _status(out, "pack-one") == "open"
     keeper = _move(suite)["moved_to"]
     assert work.queue(out, "argus-mint")["total"] == 1 and _status(out, keeper) == "open"
@@ -141,6 +143,8 @@ def test_a_move_reopens_the_owners_obsolete_pack(suite) -> None:
     ({"reason": "elsewhere"}, "reason must be"),
     ({"path": "src/gone.py"}, "not on argus-mint's dev"),
     ({"path": "../argus-assay/docs/api.md"}, "path must be"),
+    ({"path": "src/server.py:abc"}, "path must be a repo-relative path"),
+    ({"path": "src/server.py:0"}, "positive integer"),
 ])
 def test_a_move_that_makes_no_sense_changes_nothing(suite, kw: dict, why: str) -> None:
     out, _ = suite
@@ -168,6 +172,8 @@ def test_the_move_route_moves_and_says_why_not(suite, monkeypatch) -> None:
     body = {"owner_repo": "argus-mint", "reason": WHY, "path": "src/server.py"}
     assert client.post("/audit/packs/pack-none/move", json=body).status_code == 404
     assert client.post("/audit/packs/pack-one/move", json={**body, "owner_repo": "nope"}).status_code == 422
+    assert client.post("/audit/packs/pack-two/move", json={**body, "path": "src/server.py:0"}).status_code == 422
+    assert _status(out, "pack-two") == "open"
     got = client.post("/audit/packs/pack-one/move", json=body)
     assert got.status_code == 200 and _status(out, got.json()["moved_to"]) == "open"
 
@@ -369,9 +375,15 @@ def test_a_move_never_gives_a_finding_more_readers(suite, monkeypatch, seen: dic
     if moves:
         assert _move(suite)["status"] == "wontfix"
         return
+
+    def packs() -> dict[str, bytes]:
+        return {str(p.relative_to(out)): p.read_bytes() for p in (out / "agent_packs").rglob("pack-*.y*ml")}
+
+    before = packs()
+    assert len(before) == 2
     with pytest.raises(pack_move.MoveRefused, match="more readers"):
         _move(suite)
-    assert _status(out, "pack-one") == "open" and len(list((out / "agent_packs").rglob("pack-*.y*ml"))) <= 2
+    assert packs() == before and _status(out, "pack-one") == "open"
 
 
 @pytest.mark.parametrize("titles, lines, path", [
@@ -503,3 +515,42 @@ def test_a_checkout_behind_dev_lends_the_moved_pack_no_code(suite) -> None:
     (mirrors["argus-mint"] / "src/server.py").write_text("zero\none\ntwo\nthree\n", encoding="utf-8")
     there = load_pack(out, _move(suite)["moved_to"]) or {}
     assert there["location"]["line"] == 2 and not there["location"]["code_snippet"]
+
+
+def test_dedupe_never_closes_a_finding_that_was_moved_away_and_back(suite) -> None:
+    """The pack left behind, the owner's and the one moved back would close as each other's duplicates."""
+    out, _ = suite
+    first = _scan(out, "r1", "Uploads are kept after the delete call")
+    there = _move(suite, first, path="")["moved_to"]
+    back = _move(suite, there, owner_repo="argus-assay", path="docs/api.md:1",
+                 reason="the server is right: the page here describes it wrongly")["moved_to"]
+    moved = load_pack(out, back) or {}
+    source = load_pack(out, first) or {}
+    source["location"]["file_path"] = moved["location"]["file_path"]
+    write_pack(AgentCodingPack.from_dict(source), out, preserve_status=False)
+    assert back not in {d["id"] for d in dedupe_packs(out)}
+    assert _status(out, back) == "open"
+
+
+def test_a_moved_pack_with_no_file_closes_with_the_owners(suite) -> None:
+    out, _ = suite
+    pack = _mk_pack("pack-three", repo="argus-assay", kind="diff_audit", title="No page says who may read a draft")
+    pack.location["file_path"] = ""
+    write_pack(pack, out)
+    rebuild_index(out)
+    keeper = _move(suite, "pack-three")["moved_to"]
+    update_pack_status(out, keeper, "resolved", override_reason="fixed and released by the owner of the repo")
+    plan = pack_gc.plan(pack_gc.load_packs(out), [], {}, now=datetime.now(UTC))
+    assert [(c.pack_id, c.rule) for c in plan["closures"]] == [("pack-three", "keeper_closed")]
+
+
+def test_a_move_that_stopped_before_the_index_is_finished_by_the_next(suite, monkeypatch) -> None:
+    out, _ = suite
+    monkeypatch.setattr("auditor.agent_pack.upsert_index_entries", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(OSError):
+        _move(suite)
+    monkeypatch.undo()
+    monkeypatch.setattr(repo_visibility, "github_visibility", lambda _repo, _token="": "public")
+    assert work.queue(out, "argus-mint")["total"] == 0
+    keeper = _move(suite)["moved_to"]
+    assert work.queue(out, "argus-mint")["next_up"] == [keeper]

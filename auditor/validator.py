@@ -289,7 +289,8 @@ def suggest_test_commands(repo_path: Path, file_path: str = "") -> tuple[str, li
     if lang == "python":
         cmds = ["pytest -x --tb=short -q"]
         if rel.endswith(".py"):
-            cmds.insert(0, f"pytest {shlex.quote(rel)} -q --tb=short")
+            path = f"./{rel}" if rel.startswith("-") else rel  # else pytest reads it as an option
+            cmds.insert(0, f"pytest {shlex.quote(path)} -q --tb=short")
         return "pytest", cmds
     if lang == "node":
         return "npm_test", ["npm test -- --passWithNoTests"]
@@ -2440,11 +2441,13 @@ def _fit(text: str, limit: int) -> str:
     of them: they are the verdict, and :func:`_refused_first` reads pytest's."""
     if len(text) <= limit:
         return text
+    if limit <= 0:
+        return ""
     m = _VERDICT_RE.match(text)
-    if m is None:
+    if m is None or limit < 3:
         return text[-limit:]
     head = m[0][:-1][:limit // 2] + "\n"
-    return head + text[m.end():][-max(limit - len(head), 1):]
+    return head + text[m.end():][-(limit - len(head)):]
 
 
 def _shares(lengths: list[int], limit: int) -> list[int]:

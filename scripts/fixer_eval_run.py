@@ -69,7 +69,7 @@ def load_tasks(path: Path) -> list[Task]:
 def pilot_per_run(ledger_db: Path, pilot: Path) -> list[float]:
     """The pilot's measured USD per fixer run (read-only on the ledger)."""
     runs = {r["run"] for r in stats.load(pilot)}
-    con = sqlite3.connect(f"file:{ledger_db}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{ledger_db.resolve().as_uri()}?mode=ro", uri=True)
     try:
         rows = con.execute("SELECT COALESCE(note,''), cost_usd FROM spend WHERE lane = 'fixer_eval'").fetchall()
     finally:
@@ -80,7 +80,7 @@ def pilot_per_run(ledger_db: Path, pilot: Path) -> list[float]:
 def scale(model: str) -> float:
     """*model*'s list price against the pilot model's; input and output must scale alike for this to hold."""
     (pi, po), (mi, mo) = model_rates(PILOT_MODEL), model_rates(model)
-    if abs(mi / pi - mo / po) > 1e-9:
+    if not pi or not po or abs(mi / pi - mo / po) > 1e-9:
         raise SystemExit(f"{model}: input and output prices don't scale alike, so the pilot can't price it")
     return mo / po
 

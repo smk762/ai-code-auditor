@@ -318,3 +318,29 @@ def test_a_pushed_pack_run_names_the_audit_api_its_pack_was_checked_against(monk
     with pytest.raises(SystemExit, match="--audit-api-base"):
         push()
     assert "payload" not in seen
+
+
+def test_push_with_a_pack_that_names_no_repo_is_refused_before_the_gate(monkeypatch, tmp_path) -> None:
+    """The gate judged an unnamed repo's scope, which no suspension or pin of a real repo covers."""
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    from auditor import autonomy
+    from auditor.agent_pack import pack_file_path
+
+    seen = _capture(monkeypatch)
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config",
+                        lambda: SimpleNamespace(auth_mode=False, auth_code_env="X", output_dir=str(tmp_path)))
+    stored = pack_file_path(tmp_path, "pack-x")
+    stored.parent.mkdir(parents=True)
+    stored.write_text(json.dumps({"work_item_id": "pack-x", "repo": {}}))
+    asked: list = []
+    monkeypatch.setattr(autonomy, "decide", lambda repo, cls="", **kw: asked.append(repo) or
+                        autonomy.Decision("report", "no history", f"{repo}/*/unknown"))
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "repair", "--pack-id", "pack-x", "--apply", "--push",
+                                      "--repair-api-url", "https://rag.test", "--rag-chat-api-key", "k"])
+    with pytest.raises(SystemExit, match="names no repo: pass --repo"):
+        cli.main()
+    assert asked == [] and "payload" not in seen

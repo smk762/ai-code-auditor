@@ -252,6 +252,12 @@ def test_the_list_reads_the_authors_once_and_a_bad_model_hides_no_other(tmp_path
     assert got[7] == OPUS and got[8] == got[9] == "" and len(reads) == 1
 
 
+def test_an_unreadable_prs_json_leaves_the_registered_authors(tmp_path: Path) -> None:
+    (tmp_path / "pack_loop").mkdir()
+    (tmp_path / "pack_loop" / "prs.json").write_text('{"cut o')
+    assert review_records.authors(tmp_path) == {}
+
+
 def test_a_pr_the_forge_does_not_confirm_is_not_recorded(api: TestClient, tmp_path: Path, monkeypatch) -> None:
     tok = _token(GROK)
     for exc, status in ((LookupError("no pull request acme/lantern#7"), 404), (ValueError("the PR is closed"), 422),

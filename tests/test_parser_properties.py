@@ -55,11 +55,10 @@ def _climbs_midway(path: str) -> bool:
     return False
 
 
-@given(st.one_of(rel_paths, rel_paths.map(lambda p: "/" + p)))
+@given(rel_paths.map(lambda p: "/" + p))
 def test_normalize_rel_refuses_every_absolute_path(path: str) -> None:
-    if path.startswith("/"):
-        with pytest.raises(ValueError):
-            normalize_rel(path)
+    with pytest.raises(ValueError):
+        normalize_rel(path)
 
 
 @tmp_ok
@@ -112,12 +111,15 @@ def test_extract_tar_writes_nothing_outside_its_destination(tmp_path: Path, memb
             info.mode = 0o755  # TarInfo's default 0o644 makes a directory nobody can enter, so pytest can't clean up
             tar.addfile(info)
     buf.seek(0)
+    above = [tmp_path, tmp_path.parent]  # where "../../x" and "../../../x" would land
+    before = [sorted(p.name for p in d.iterdir()) for d in above]
     with tarfile.open(fileobj=buf) as tar:
         try:
             extract_tar(tar, dest, drop_escaping_links=drop_links)
         except (tarfile.TarError, OSError):
             pass  # refusing the archive is fine (and only as a TarError or OSError); writing outside dest isn't
     assert sorted(p.name for p in sandbox.iterdir()) == ["dest"]
+    assert [sorted(p.name for p in d.iterdir()) for d in above] == before
     for dirpath, dirnames, filenames in os.walk(dest):
         for n in dirnames + filenames:
             p = Path(dirpath) / n

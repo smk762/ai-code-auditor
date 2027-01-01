@@ -94,7 +94,7 @@ def test_what_cannot_be_read_is_unknown_and_nothing_outside_the_tree_is_read(tre
     (tree / "tests" / "test_link.py").symlink_to(outside)
     assert set(repro_reach.shapes_of(tree, [
         "web/a.test.ts::x", "tests/test_gone.py::test_a", "tests/test_forge.py::test_missing",
-        f"{os.path.relpath(outside, tree)}::test_x", "/etc/test_x.py::test_x", "tests/test_link.py::test_x",
+        f"{os.path.relpath(outside, tree)}::test_x", f"{outside}::test_x", "tests/test_link.py::test_x",
     ]).values()) == {"unknown"}
 
 

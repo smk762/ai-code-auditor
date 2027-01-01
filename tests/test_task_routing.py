@@ -948,3 +948,15 @@ def test_zero_weights_do_not_raise_zero_division() -> None:
     )
     tr = route_task(cfg, item_id="pack-zero", task_type="bug_security", tier="HIGH")
     assert tr.model in {"claude-opus-5-6", "claude-sonnet-5-6"}
+
+
+@pytest.mark.parametrize("twice", ["tier", "task"])
+def test_a_cell_given_twice_under_two_spellings_is_refused(twice: str) -> None:
+    raw = _base_config()
+    tasks = raw["tasks"]
+    if twice == "tier":
+        tasks["bug_security"]["low"] = tasks["bug_security"]["LOW"]
+    else:
+        tasks["bug_security "] = tasks["bug_security"]
+    with pytest.raises(RoutingConfigError, match="is given twice"):
+        parse_routing_config(raw)
