@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 PATH = "/mcp"
 FORWARDED_HEADERS = ("x-api-token", "x-auth-code", "authorization",
+                     agent_tokens.AGENT_HEADER.lower(),
                      "x-audit-origin", "x-audit-session", "user-agent")  # the last three: the action log's origin
 CALL_TIMEOUT_S = 60.0
 
@@ -57,6 +58,7 @@ ANNOTATIONS: dict[Risk, ToolAnnotations] = {
                              open_world_hint=False),
 }
 
+# Claude Code cuts this at 4096 characters: its own models must be listed before that (test_mcp_server).
 INSTRUCTIONS = """ai-code-auditor's agent coding packs: each pack is one finding (or a guard task) in a scanned repo,
 with a brief that says what to change and what proves it.
 
@@ -74,6 +76,7 @@ Tools that change state need your own agent token (AI_AUDIT_AGENT_TOKEN) as an X
 server's connection, never the shared AI_AUDIT_API_TOKEN, which is for people and the CLI. pack_set_status and
 validate_patch answer with `attribution`, the agent the server credits: a `warning` there means this connection
 carries no agent token, and nothing you validate through it will count toward merge trust. Stop and say so.
+If that token is refused or credits another model, write with curl and your own (work_handoff has the commands).
 
 """ + agent_tokens.LISTED_ONLY + " " + agent_tokens.SUITE_OTHER_NOTE[0].upper() + agent_tokens.SUITE_OTHER_NOTE[1:] + "."
 
@@ -165,6 +168,8 @@ async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] 
     request = ctx.request_context.request
     if request is not None:
         headers = {h: v for h in FORWARDED_HEADERS if (v := request.headers.get(h))}
+        if (named := request.headers.get(agent_tokens.AGENT_HEADER)) is not None:
+            headers[agent_tokens.AGENT_HEADER.lower()] = named  # a blank one too: the route refuses it, as over HTTP
     # The action log's origin: the MCP client's own label when it sent one, else that it came through MCP.
     headers.setdefault("x-audit-origin", "mcp")
     params = {k: v for k, v in (params or {}).items() if v not in (None, "")}

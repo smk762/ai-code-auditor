@@ -16,6 +16,10 @@ A file that gets no check at all is reported in ``unvalidated``, and the caller 
 patch as passed. That happens when npm is missing, the install fails, the project has no lockfile
 or declares no checks, or a ``.ts`` file has no ``package.json`` above it. A plain ``.js`` file with
 no project gets ``node --check`` (syntax only), like the Python fatal-only lint.
+
+A Bombadil package's ``test`` is not run (``browser_test``): it drives the real app in Chrome for a minute, and the
+validator has neither Chrome nor the app's own environment. Its ``.js`` files get the syntax check, which is no
+evidence by itself; anything else in it with no other check is ``unvalidated``.
 """
 from __future__ import annotations
 
@@ -57,6 +61,8 @@ _OUTPUT_LIMIT = 8000
 _TYPECHECK_SCRIPTS = ("typecheck", "type-check", "tsc")
 _PASS_WITH_NO_TESTS_RUNNERS = ("jest", "vitest", "playwright", "bun")
 _NPM_DEFAULT_TEST = "no test specified"
+_BROWSER_HARNESS = "@antithesishq/bombadil"
+_UNIT_RUNNER_RE = re.compile(r"\b(?:vitest|jest|mocha|ava|bun test|node\b.*\s--test)\b")
 
 _TSC_RE = re.compile(r"^(?P<file>\S.*?)\(\d+,\d+\): error (?P<code>TS\d+): (?P<msg>.*)$", re.MULTILINE)
 _ESLINT_ROW_RE = re.compile(r"^\s+\d+:\d+\s+error\s+(?P<msg>.*?)\s{2,}(?P<rule>\S+)\s*$")
@@ -387,17 +393,29 @@ def _link_modules(root: Path, modules: Path) -> None:
 
 # ── Running checks ───────────────────────────────────────────────────────────
 
-def _scripts(root: Path) -> dict[str, str]:
-    """The ``scripts`` table of *root*'s package.json; {} when it's missing, unreadable or not an
-    object (valid JSON such as ``[]`` or ``"scripts": "x"`` included). Non-string commands are dropped."""
+def _table(root: Path, name: str) -> dict[str, str]:
+    """The *name* table of *root*'s package.json; {} when it's missing, unreadable or not an
+    object (valid JSON such as ``[]`` or ``"scripts": "x"`` included). Non-string values are dropped."""
     try:
         pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
-    if not isinstance(scripts, dict):
+    table = pkg.get(name) if isinstance(pkg, dict) else None
+    if not isinstance(table, dict):
         return {}
-    return {k: v for k, v in scripts.items() if isinstance(v, str)}
+    return {k: v for k, v in table.items() if isinstance(v, str)}
+
+
+def _scripts(root: Path) -> dict[str, str]:
+    return _table(root, "scripts")
+
+
+def browser_test(root: Path) -> bool:
+    """Whether *root*'s ``test`` script is a Bombadil run of the real app in a browser, which can't start here (#3084).
+    A project that has Bombadil beside a unit runner its ``test`` names keeps its ``test``."""
+    test = _scripts(root).get("test", "")
+    return bool(test) and not _UNIT_RUNNER_RE.search(test) and any(
+        _BROWSER_HARNESS in _table(root, f) for f in _DEP_FIELDS)
 
 
 def project_checks(root: Path) -> list[tuple[str, list[str]]]:
@@ -413,7 +431,7 @@ def project_checks(root: Path) -> list[tuple[str, list[str]]]:
         out.append(("lint", ["run", "-s", "lint"]))
     out += [(s, ["run", "-s", s]) for s in sorted(scripts) if s.endswith(":check")]
     test = str(scripts.get("test") or "")
-    if test and _NPM_DEFAULT_TEST not in test:
+    if test and _NPM_DEFAULT_TEST not in test and not browser_test(root):
         args = ["run", "-s", "test"]
         if any(r in test.lower() for r in _PASS_WITH_NO_TESTS_RUNNERS):
             args += ["--", "--passWithNoTests"]
@@ -473,12 +491,14 @@ def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL, *, isolate
                             skipped_reason=netns.NEEDS_NETWORK if needs_network else "")
 
 
-def error_ids(script: str, output: str, root: Path) -> Counter:
-    """The errors in a check's *output*, keyed without line numbers or the tree's own path."""
+def error_ids(script: str, output: str, root: Path, tree: Path | None = None) -> Counter:
+    """The errors in a check's *output*, keyed without line numbers, *root*'s path or that of the *tree* it is in:
+    a check can name a file outside its own project, and each run's tree has its own temp directory (#3084)."""
     text = output
     # longest first, in a fixed order: a relative root's "repo/" is a substring of the resolved
     # "/home/u/repo/", and stripping it first would leave "/home/u/" in every id
-    for prefix in sorted({str(root.resolve()) + os.sep, str(root) + os.sep}, key=len, reverse=True):
+    dirs = [root] if tree is None else [root, tree]
+    for prefix in sorted({str(p) + os.sep for d in dirs for p in (d.resolve(), d)}, key=len, reverse=True):
         text = text.replace(prefix, "")
     ids: Counter = Counter()
     tsc = list(_TSC_RE.finditer(text))
@@ -509,8 +529,8 @@ def error_ids(script: str, output: str, root: Path) -> Counter:
 
 
 def _run_on_base(args: list[str], root: Path, tree: Path, base_tree: Callable[[], Path | None], cache_dir: Path,
-                 timeout_s: int) -> tuple[Path, ValidationResult] | None:
-    """``(base project root, result)`` of ``npm *args`` on the base tree, or None when it has no such project
+                 timeout_s: int) -> tuple[Path, Path, ValidationResult] | None:
+    """``(base tree, base project root, result)`` of ``npm *args`` on the base tree, or None when it has no such project
     or its install fails."""
     base = base_tree()
     if base is None:
@@ -522,7 +542,7 @@ def _run_on_base(args: list[str], root: Path, tree: Path, base_tree: Callable[[]
     if modules is None:
         return None
     _link_modules(base_root, modules)
-    return base_root, _run(["npm", *args], base_root, timeout_s)
+    return base, base_root, _run(["npm", *args], base_root, timeout_s)
 
 
 def _gap_from_patch(script: str, args: list[str], root: Path, tree: Path,
@@ -534,7 +554,7 @@ def _gap_from_patch(script: str, args: list[str], root: Path, tree: Path,
     ran = None if base_tree is None else _run_on_base(args, root, tree, base_tree, cache_dir, timeout_s)
     if ran is None:
         return None
-    base_root, base_res = ran
+    _, base_root, base_res = ran
     if base_res.skipped_reason and base_res.skipped_reason != netns.NEEDS_NETWORK:  # the base never ran
         return None
     if validate_cache.ENV_GONE in base_res.errors:
@@ -552,13 +572,13 @@ def _against_base(script: str, args: list[str], root: Path, tree: Path, base_tre
                   cache_dir: Path, timeout_s: int, res: ValidationResult, label: str,
                   notes: list[str]) -> ValidationResult:
     """Re-judge a failing check by what the patch broke: errors also present without it don't count."""
-    patched = error_ids(script, res.raw_output, root)
+    patched = error_ids(script, res.raw_output, root, tree)
     if not patched:
         return res
     ran = _run_on_base(args, root, tree, base_tree, cache_dir, timeout_s)
     if ran is None:
         return res
-    base_root, base_res = ran
+    base, base_root, base_res = ran
     if base_res.passed:
         return res
     if base_res.skipped_reason and base_res.skipped_reason != netns.NEEDS_NETWORK:  # the base never ran
@@ -567,7 +587,7 @@ def _against_base(script: str, args: list[str], root: Path, tree: Path, base_tre
     if validate_cache.ENV_GONE in base_res.errors:  # the base never ran: nothing to discount, the failure stands
         notes.append(f"{label}: {script} couldn't be compared with the base branch: {validate_cache.ENV_GONE}")
         return res
-    new = patched - error_ids(script, base_res.raw_output, base_root)
+    new = patched - error_ids(script, base_res.raw_output, base_root, base)
     if new:
         res.raw_output = _headed(f"new {script} errors from this patch: {'; '.join(sorted(new))[:1500]}\n",
                                  res.raw_output)
@@ -633,10 +653,21 @@ def validate_node_projects(
         elif f.endswith(TS_EXTS + (".vue", ".svelte")):
             out.unvalidated.append(f"{f}: no package.json above it, so nothing can typecheck it")
     if loose_js:
-        r = _syntax_check(tree, loose_js, timeout_s)
-        out.ran.append(("node --check", r))
         out.notes.append(f"no npm project for {', '.join(loose_js)}: syntax check only")
     tree_r = tree.resolve()
+    for root in sorted(r for r in roots if browser_test(r)):
+        label = str(root.relative_to(tree_r)) if root != tree_r else "."
+        out.notes.append(f"{label}: test not run: it drives the app in a browser, which the validator doesn't have")
+        if project_checks(root):
+            continue
+        mine = roots.pop(root)
+        plain = [f for f in mine if f.endswith(JS_EXTS) and tree_file(tree, f)]
+        loose_js += plain
+        if rest := [f for f in mine if f not in plain]:
+            out.unvalidated.append(f"{label}: its only check is a browser run, which can't start here, so nothing "
+                                   f"checked {', '.join(rest)}")
+    if loose_js:
+        out.ran.append(("node --check", _syntax_check(tree, loose_js, timeout_s)))
     for root, fs in sorted(roots.items()):
         label = str(root.relative_to(tree_r)) if root != tree_r else "."
         checks = project_checks(root)

@@ -1130,3 +1130,205 @@ def decide_pr(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: 
     if got.draft:
         d = _capped(d, "pr", "the PR is a draft")
     return d, got
+
+
+DirectCapability = Literal["land", "merge", "pr", "report"]
+DIRECT_MAX_ADDED_LINES = 100
+_WORKFLOWS_PREFIX = ".github/workflows/"
+
+
+@dataclass(frozen=True)
+class DirectDecision:
+    """Whether a PR-free change qualifies for Stage 2's ``land`` capability (#2660)."""
+    eligible: bool
+    capability: DirectCapability
+    rank: Rank
+    agent: str
+    unit: str
+    packs: tuple[str, ...]
+    paths: tuple[str, ...]
+    classes: tuple[str, ...]
+    added_lines: int
+    validated_at: str
+    fingerprint: str
+    context_fingerprint: str
+    grant: str = ""
+    codes: tuple[str, ...] = ()
+    reasons: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "eligible": self.eligible,
+            "capability": self.capability,
+            "rank": self.rank,
+            "agent": self.agent or UNKNOWN_AGENT,
+            "unit": self.unit,
+            "packs": list(self.packs),
+            "paths": list(self.paths),
+            "classes": list(self.classes),
+            "added_lines": self.added_lines,
+            "validated_at": self.validated_at,
+            "fingerprint": self.fingerprint,
+            "context_fingerprint": self.context_fingerprint,
+            "grant": self.grant,
+            "codes": list(self.codes),
+            "reasons": list(self.reasons),
+        }
+
+
+_DIRECT_EVIDENCE_KINDS = frozenset({"repro", "tests", "test_only", "structure"})
+
+
+def _pack_has_direct_evidence(output_dir: str | Path | None, pid: str) -> bool:
+    """Every pack on a PR-free commit must be currently ``resolved`` by ``validate_patch`` with real test or structural
+    evidence (no waiver, no manual override, no unverified ``kind='none'``, no ``non_code``, and no non-repro ``lint_only``)."""
+    from auditor.agent_pack import load_pack
+
+    try:
+        pk = load_pack(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", pid) or {}
+    except (OSError, ValueError, yaml.YAMLError):
+        return False
+    if not isinstance(pk, dict) or str(pk.get("status") or "") != "resolved":
+        return False
+    ver = pk.get("verification")
+    ev = ver.get("evidence") if isinstance(ver, dict) else None
+    if not isinstance(ev, dict):
+        return False
+    kind = str(ev.get("kind") or "")
+    tool = str(ev.get("tool") or "")
+    if kind not in _DIRECT_EVIDENCE_KINDS or (kind != "repro" and tool == "lint_only"):
+        return False
+    resolved_notes = [
+        str(h.get("note") or "")
+        for h in (pk.get("status_history") or [])
+        if isinstance(h, dict) and str(h.get("status") or "") == "resolved"
+    ]
+    if not resolved_notes:
+        return False
+    last_note = resolved_notes[-1]
+    if not last_note.startswith("validate_patch passed (") or "evidence=waiver" in last_note:
+        return False
+    if kind != "repro" and "tool=lint_only" in last_note:
+        return False
+    return True
+
+
+def decide_direct(
+    repo: str,
+    patch: str,
+    *,
+    title: str = "",
+    message: str = "",
+    max_added_lines: int = DIRECT_MAX_ADDED_LINES,
+    output_dir: str | Path | None = None,
+    cfg: Config | None = None,
+    now: datetime | None = None,
+) -> DirectDecision:
+    """Stage 2 ``land`` decision (#2660) for a single-commit PR-free fix.
+
+    Requires: exact-diff ``validate_patch`` resolution by one agent's work token, every pack in ``LOW`` tier with
+    non-waived/non-lint-only evidence, ``<= max_added_lines`` added lines, zero sensitive/policy/workflow paths,
+    and effective ``merge`` rank in ``LOW`` (earned under ``ceiling: merge`` or covered by a live low-risk grant;
+    any harm drops ``merge`` to ``pr``, returning the agent to PRs).
+    """
+    from auditor import diff_size, merge_grants, merge_trust
+
+    cfg = cfg or load_config()
+    got = merge_trust.derive_patch(repo, patch, output_dir, title=title, message=message)
+    added = diff_size.added_lines(patch)
+    codes: list[str] = []
+    reasons: list[str] = []
+    if got.paths is None or got.problem or not got.packs or not got.agent:
+        codes.append("unvalidated")
+        reasons.append(got.problem or "no validate_patch run by an agent token resolved a pack on this exact diff")
+        return DirectDecision(
+            eligible=False, capability="pr", rank="pr", agent=got.agent, unit=unit_key(_agent(got.agent), "LOW"),
+            packs=tuple(got.packs), paths=tuple(got.paths or ()), classes=tuple(got.classes), added_lines=added,
+            validated_at=got.validated_at, fingerprint=got.fingerprint, context_fingerprint=got.context_fingerprint,
+            codes=tuple(codes), reasons=tuple(reasons),
+        )
+
+    tiers, pack_titles = _pack_facts(output_dir, got.packs)
+    tier = risk.highest(tiers) or risk.UNKNOWN_SEVERITY_TIER
+    d = decide(repo, got.classes, agent=got.agent, tier=tier, tiers=tiers, paths=got.paths, title=title,
+               pack_titles=pack_titles, output_dir=output_dir, cfg=cfg)
+    grant_id = ""
+    eff_rank: Rank = d.rank
+    if eff_rank == "pr" and tier == "LOW" and not _override(cfg, got.agent, "LOW", repo):
+        g = merge_grants.covering(got.agent, repo, tier="LOW", output_dir=output_dir, now=now)
+        if g is not None:
+            grant_cfg = Config(
+                **{
+                    **cfg.__dict__,
+                    "ceiling": "merge",
+                    "overrides": (*cfg.overrides, {"agent": got.agent, "tier": "LOW", "repo": repo, "rank": "merge",
+                                                   "reason": f"grant {g['id']}"}),
+                }
+            )
+            gd = decide(repo, got.classes, agent=got.agent, tier=tier, tiers=tiers, paths=got.paths, title=title,
+                        pack_titles=pack_titles, output_dir=output_dir, cfg=grant_cfg)
+            if gd.may_merge:
+                eff_rank = "merge"
+                grant_id = str(g["id"])
+
+    if any(t != "LOW" for t in tiers):
+        codes.append("tier_not_low")
+        reasons.append(f"direct landing is only for LOW pack fixes (got {sorted(set(tiers))})")
+    unproven = [pid for pid in got.packs if not _pack_has_direct_evidence(output_dir, pid)]
+    if unproven:
+        codes.append("unproven_pack")
+        reasons.append(f"direct landing requires non-waived test evidence for every pack ({', '.join(unproven)})")
+    if added > max_added_lines:
+        codes.append("too_large")
+        reasons.append(f"direct landing allows at most {max_added_lines} added lines (patch adds {added})")
+    norm_paths = [posixpath.normpath(p.strip()).removeprefix("./").lower() for p in got.paths]
+    if any(
+        fnmatch.fnmatch(np, ".github/workflows/*") or fnmatch.fnmatch(np, ".github/actions/*")
+        for np in norm_paths
+    ):
+        codes.append("workflow_change")
+        reasons.append("changes under .github/workflows/ or .github/actions/ always require a PR and human merge")
+    if pol := policy_reason(got.paths):
+        codes.append("policy_path")
+        reasons.append(f"merge policy ({pol}): a person merges it")
+    harness_hit = next(
+        (
+            f"{orig} matches {g}"
+            for orig, np in zip(got.paths, norm_paths, strict=True)
+            for g in protected_paths.AGENT_TEXT
+            if fnmatch.fnmatch(np, g.lower())
+        ),
+        "",
+    )
+    if harness_hit:
+        codes.append("harness_path")
+        reasons.append(f"touches-harness ({harness_hit}): a person merges agent/harness controls via a PR")
+    if sens := sensitive_reason(cfg, got.classes, got.paths, title, pack_titles=pack_titles):
+        codes.append("sensitive")
+        reasons.append(f"sensitive ({sens}): a person signs it off via a PR")
+    if d.rank == "report" and d.reason.startswith("suspended"):
+        codes.append("suspended")
+        reasons.append(d.reason)
+    elif eff_rank != "merge":
+        codes.append("rank_below_merge")
+        reasons.append(f"agent {got.agent} holds rank {eff_rank!r} in {d.unit} ({d.reason})")
+
+    eligible = not codes
+    cap: DirectCapability = "land" if eligible else eff_rank
+    return DirectDecision(
+        eligible=eligible,
+        capability=cap,
+        rank=eff_rank,
+        agent=got.agent,
+        unit=d.unit,
+        packs=tuple(got.packs),
+        paths=tuple(got.paths),
+        classes=tuple(got.classes),
+        added_lines=added,
+        validated_at=got.validated_at,
+        fingerprint=got.fingerprint,
+        context_fingerprint=got.context_fingerprint,
+        grant=grant_id,
+        codes=tuple(codes),
+        reasons=tuple(reasons),
+    )

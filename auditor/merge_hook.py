@@ -302,17 +302,21 @@ def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]]
     """Why the audit model can't be called, or ``""``. Free for Anthropic (a token count through the same base URL
     and key). A failure is sent to the status webhooks once per reason, and again after a day: from 2026-12-03 to
     12-05 every merge refresh in 28 repos 404'd on a misrouted endpoint, and the only trace was "not audited" in
-    each repo's pending entry."""
+    each repo's pending entry. A healthy answer ends the incident, so the same reason coming back alerts again."""
     from auditor.llm_client import LLMClient
 
     try:
         ok, reason = LLMClient().health_check()
     except Exception as exc:  # noqa: BLE001 - a probe that can't run is a failed probe
         ok, reason = False, f"{type(exc).__name__}: {exc}"
+    path = Path(output_dir) / LLM_ALERT_NAME
     if ok:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:  # alerting never stops the refresh
+            logger.exception("could not clear the llm health alert in %s", path)
         return ""
     reason = str(reason)[:400]
-    path = Path(output_dir) / LLM_ALERT_NAME
     try:
         last = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

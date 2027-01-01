@@ -4,6 +4,7 @@ import logging
 import os
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -28,8 +29,41 @@ from auditor.settings import get_settings
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class _Audited:
+    """A repo whose audit finished: it counts as scanned only once the run's findings are stored."""
+
+    name: str
+    attempts: int
+    units: int
+    code: dict[str, str]  # the commit the scan read ({} when it could not be told)
+
+
+def _mark_scanned(meta: RunMetadata, audited: list[_Audited]) -> None:
+    """The findings are stored: every audited repo is scanned, whatever happens to the run after this."""
+    for repo in audited:
+        meta.scanned_repos.append(repo.name)
+        if repo.code:
+            meta.extra.setdefault("scanned_code", {})[repo.name] = repo.code
+    for repo in audited:
+        upsert_repo_run(meta.run_id, repo.name, "completed", attempts=repo.attempts)
+        write_checkpoint("repo-audit", meta.run_id, repo.name, "completed", {"units": repo.units})
+
+
+def _mark_not_stored(meta: RunMetadata, audited: list[_Audited]) -> None:
+    """The run ended before its findings were stored: no audited repo counts as scanned."""
+    error = "the run ended before this repo's findings were stored"
+    for repo in audited:
+        try:
+            upsert_repo_run(meta.run_id, repo.name, "failed", attempts=repo.attempts, error_message=error)
+            write_checkpoint("repo-audit", meta.run_id, repo.name, "failed", {"error": error})
+        except Exception:  # often the DB that lost the findings: the run's own record must still be written
+            logger.exception("nightly audit: %s not marked failed", repo.name)
+
+
 def run(review_plan: Plan | None = None) -> None:
     """The nightly repo audit. *review_plan*: the model or mix the batch review runs (``repo-run --batch``)."""
+    began = time.monotonic()
     from auditor.db import normalized_database_url
     from auditor.profile import check_db_bound
 
@@ -38,6 +72,8 @@ def run(review_plan: Plan | None = None) -> None:
     setup_logging(level=cfg.log_level, log_file_path=cfg.log_file_path, output_dir=cfg.output_dir)
     meta = RunMetadata.start("repo-audit")
     all_findings = []
+    audited: list[_Audited] = []
+    stored = False
     drops = dropped_findings.Record(run_id=meta.run_id)  # candidates the scan drops, and why (#166)
     llm = LLMClient()
     settings = get_settings()
@@ -101,9 +137,9 @@ def run(review_plan: Plan | None = None) -> None:
                                     static_failed.extend(failed)
                                     static_warned.extend(warned)
                         units, findings = with_retries(audit, retries=3, base_delay_s=1.0)
-                        # Everything that can still fail runs before the repo counts as scanned:
-                        # a repo in scanned_repos whose findings never reach store_findings would
-                        # read as "all fixed" to pack GC and the trust metrics.
+                        # Everything that can still fail runs before the repo joins *audited*, and it counts as
+                        # scanned only after store_findings: a repo in scanned_repos whose findings were never
+                        # stored would read as "all fixed" to pack GC and the trust metrics.
                         unreviewed_rel: list[str] = []
                         if unreviewed:
                             # Silence about these files proves nothing (pack GC, trust metrics).
@@ -114,9 +150,6 @@ def run(review_plan: Plan | None = None) -> None:
                         # that could contain a fix (the mirrors lag dev until the nightly sync).
                         code = head_commit(resolve_scan_root(repo))
                         n_files = len({u.file_path for u in units})
-                        upsert_repo_run(meta.run_id, repo.name, "completed", attempts=tries[0])
-                        write_checkpoint("repo-audit", meta.run_id, repo.name, "completed", {"units": len(units)})
-                        meta.scanned_repos.append(repo.name)
                         if unreviewed_rel:
                             meta.extra.setdefault("unreviewed_files", {})[repo.name] = unreviewed_rel
                         if static_failed:
@@ -128,13 +161,12 @@ def run(review_plan: Plan | None = None) -> None:
                             # Files a scanner couldn't analyse: reported for a person to triage, but the rest of
                             # the scan ran, so the run stays complete (no error, so no partial_success).
                             meta.extra.setdefault("static_warnings", {})[repo.name] = list(static_warned)
-                        if code:
-                            meta.extra.setdefault("scanned_code", {})[repo.name] = code
                         meta.scanned_files += n_files
                         meta.code_units += len(units)
                         all_findings.extend(findings)
                         if attempt:
                             drops.merge(attempt[0])
+                        audited.append(_Audited(repo.name, tries[0], len(units), code))
                     except Exception as repo_exc:  # one bad repo must not stop the nightly pass
                         logger.warning("nightly audit: %s failed: %s", repo.name, repo_exc, exc_info=True)
                         attempts = tries[0]
@@ -167,6 +199,8 @@ def run(review_plan: Plan | None = None) -> None:
             write_nightly_repo_report(deduped, output_dir=cfg.output_dir)
             write_security_report(deduped, output_dir=cfg.output_dir)
             store_findings(meta.run_id, deduped)
+            stored = True
+            _mark_scanned(meta, audited)
             try:
                 from auditor.agent_pack import emit_packs_from_findings, pack_rag_ingest_enabled
                 from auditor.repo_resolver import resolve_repo_path
@@ -193,6 +227,8 @@ def run(review_plan: Plan | None = None) -> None:
         meta.finish("failed")
         raise
     finally:
+        if not stored:
+            _mark_not_stored(meta, audited)
         record_run_finish(meta, "repo-audit")
         write_run_metadata(meta, output_dir=cfg.output_dir)
     # After the run is recorded, so this scan counts. GC first (#67), so the metrics see its closures (#52).
@@ -272,7 +308,7 @@ def run(review_plan: Plan | None = None) -> None:
     # The evidence sweeper: open PRs labelled needs-evidence are re-validated, then cleared or handed over.
     from auditor.awaiting_evidence import run_quietly as awaiting_evidence
 
-    logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir, held=held_for))
+    logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir, held=held_for, began=began))
     # Every open PR's status card, whoever opened it (auditor/pr_card.py): after the labels and the evidence
     # sweep, which its Status, Waiting on and Evidence rows read.
     from auditor.pr_card import sweep_quietly as card_prs

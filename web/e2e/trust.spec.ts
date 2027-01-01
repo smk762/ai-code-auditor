@@ -386,7 +386,7 @@ test.describe("harness changes", () => {
     const data = page.getByRole("dialog");
     await expect(data).toContainText("Only the 25 of 32 changes loaded on this page");
     await expect(data.locator("tbody tr")).toHaveCount(25);
-    await expect(data.locator("tbody tr").nth(1).locator("td")).toHaveText(["hc-20260109-000001", "Refuse a patch that edits its own test only", "guard", "2026-01-09", "as expected", "gate:recurrence", "lower", "12%", "80", "8%", "75", "-0.03", "-0.04", /./, "$1.25", "$31.25"]);
+    await expect(data.locator("tbody tr").nth(1).locator("td")).toHaveText(["hc-20260109-000001", "Refuse a patch that edits its own test only", "guard", "2026-01-09", "as expected", "gate:recurrence", "lower", "12%", "80", "8%", "75", "-0.03", "-0.04", /./, "$1.75", "$31.25"]);
   });
 });
 
@@ -584,7 +584,7 @@ test.describe("merge grants", () => {
     const form = page.locator("#merge-line");
     await form.getByLabel("Repo").fill("forge");
     await form.getByLabel("PR").fill("12");
-    await expect(line).toHaveValue(`curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -d '{"repo":"forge","pr":12}'`);
+    await expect(line).toHaveValue(`curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -H "X-Audit-Agent: <your listed agent id>" -d '{"repo":"forge","pr":12}'`);
     await page.getByRole("button", { name: "Copy the agent's line" }).click();
     await expect(form.getByRole("status")).toHaveText("Copied");
     await fill(page);
