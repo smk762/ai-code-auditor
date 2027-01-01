@@ -758,6 +758,9 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any],
              if t]
     if first and isinstance(pack.provenance, dict):
         pack.provenance["first_detected_at"] = min(first)
+    first_run = str((prev.provenance or {}).get("first_run_id") or (prev.provenance or {}).get("run_id") or "")
+    if first_run and isinstance(pack.provenance, dict) and first_run != str(pack.provenance.get("run_id") or ""):
+        pack.provenance["first_run_id"] = first_run
     if isinstance(pack.provenance, dict):  # the model that found it first; a later re-report is not a new find
         pack.provenance.pop("found_by", None)
         if by := (prev.provenance or {}).get("found_by"):

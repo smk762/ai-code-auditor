@@ -192,6 +192,7 @@ WORK_ROUTES = frozenset({
     ("POST", "/audit/validate_patch"),
     ("POST", "/audit/cycles/{cycle_id}/proposal"),
     ("POST", "/audit/autonomy/merge"),  # the server merges only what decide (or a person's grant) allows (#546)
+    ("POST", "/audit/landing/submit"),  # Stage 2 PR-free submit: server checks decide_direct & queues (#2660)
     ("POST", "/audit/autonomy/tag"),  # the server tags only what a person's tag grant and the forge allow (#608)
     ("POST", "/audit/prs/opened"),  # who opened a PR, from this token; the record never feeds merge trust (#1022)
     ("POST", "/audit/prs/audit/answers"),  # answers to a pre-merge audit's findings; information only (#617)
