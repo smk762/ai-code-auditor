@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, audit_api, limits, pack_feedback, pack_loop, pr_cap, pr_lease, pre_escalation
+from auditor import action_log, agent_tokens, audit_api, limits, opened_prs, pack_feedback, pack_loop, pr_cap, pr_lease, pre_escalation, review_findings
 from auditor.agent_pack import rebuild_index, write_pack
 from tests.open_pr_board import GROK, HAIKU, NOW, OPUS, Board, check, install, review
 from tests.test_agent_pack import _mk_pack
@@ -167,6 +167,27 @@ def test_one_review_it_may_do_is_enough_to_hold_it(full: Board, api: Api) -> Non
     assert "#14" in got["prompt"] and "#12" not in got["prompt"] and "3 more" in got["prompt"]
 
 
+def test_a_review_that_found_faults_doesnt_hold_back_who_made_it(board: Board, api: Api, monkeypatch) -> None:
+    for number in (1, 2, 3):
+        board.add(number, author=GROK, checks=[check(), review("FAILURE", "needs a review")])
+    heads = {n["number"]: n["headRefOid"] for n in board.nodes}
+
+    def reviewed(head_of: dict, status: str = "left") -> None:
+        monkeypatch.setattr(review_findings, "reviews", lambda out: [
+            {"at": "2027-01-02T00:00:00+00:00", "repo": "demo", "pr": n, "reviewer": OPUS, "author": GROK, "level": "high",
+             "head": head, "findings": [{"status": status}] if status else []} for n, head in head_of.items()])
+
+    reviewed({**heads, 3: "f" * 40})  # an older commit of #3: its newest is still to be reviewed
+    assert api.claim(OPUS, "pack-medium").status_code == 409
+    reviewed(heads, "")  # found nothing, so its marker is what is missing
+    assert api.claim(OPUS, "pack-medium").status_code == 409
+    reviewed(heads)
+    assert api.claim(SONNET, "pack-medium").status_code == 409, "another model may still review them"
+    got = api.get("/audit/work/clear-first", OPUS, repo="demo")
+    assert got["code"] == "none_workable" and "your review" in got["prs"][0]["what"]
+    assert api.claim(OPUS, "pack-medium").status_code == 200
+
+
 def test_reviews_of_its_own_prs_are_listed_but_dont_hold_it(board: Board, api: Api) -> None:
     """A session may not review what it wrote, and a token doesn't tell two sessions of one agent apart."""
     for number in (1, 2, 3):
@@ -304,6 +325,15 @@ def test_the_loop_waits_only_for_prs_it_can_work_itself(board: Board) -> None:
     board.red(4)
     (board.out / "pr_sort" / "demo.json").unlink()
     assert pr_cap.for_loop(board.out, "demo").capped
+
+
+def test_the_loop_waits_for_no_pr_its_ci_pass_doesnt_follow(board: Board) -> None:
+    """A PR registered by hand is its author's session's: the loop's CI pass works only those in its own record."""
+    for number in (1, 2, 3):
+        board.red(number, tracked=False)
+        opened_prs.register(board.out, agent=OPUS, repo="demo", pr=number, head=f"{number:040x}", pack_backed=False)
+    gate = pr_cap.for_loop(board.out, "demo")
+    assert gate.count == LIMIT and not gate.capped and gate.code == "none_workable"
 
 
 def test_an_agent_named_in_the_cap_is_read_from_its_token_alone(full: Board, api: Api) -> None:

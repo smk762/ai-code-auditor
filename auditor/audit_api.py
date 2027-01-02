@@ -1315,7 +1315,7 @@ def get_work_handoff(
                      description="comma-separated pack ids; the 25 most severe per repo are handed over"),
     format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
     loop: bool = Query(default=False, description="the pack loop's variant: its last step stops at the open PR"),
-    named: bool = Query(default=False, description="a person picked these packs: no open PR comes before them"),
+    named: bool = Query(default=False, description="a person picked these packs: no open PR comes before them (recorded at the claim, not checked)"),
     x_api_token: str | None = Header(default=None, alias="X-API-Token"),
 ):
     """Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.

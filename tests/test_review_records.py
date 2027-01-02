@@ -385,5 +385,6 @@ def test_nothing_that_decides_reads_a_review_record() -> None:
         assert not any(b in text for b in banned), name
     readers = sorted(p.name for p in root.rglob("*.py") if "review_records" in p.read_text(encoding="utf-8")
                      and p.name != "review_records.py")
-    # approval_list shows a person who reviewed a PR; whether it is ready is read from the forge's status
-    assert readers == ["approval_list.py", "audit_api.py", "prs.py", "prs.py", "review_findings.py"]
+    # approval_list shows a person who reviewed a PR; whether it is ready is read from the forge's status.
+    # pr_cap only ever lets a claim through by one: no PR is merged, approved or held by it
+    assert readers == ["approval_list.py", "audit_api.py", "pr_cap.py", "prs.py", "prs.py", "review_findings.py"]

@@ -122,9 +122,9 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Read-only.** The PRs you opened that are blocked: red CI, a conflict with dev, or waiting only on the pre-merge review. Like works on like: an agent sees and takes only its own PRs, fixes and reviews alike. Each item has its state, its lease, and its steps; prompt is the whole procedure. Claim one with unblock_claim before working on it.
 
-### `work_handoff(ids, repo)`
+### `work_handoff(ids, repo, named)`
 
-**Read-only.** Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap).
+**Read-only.** Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap). In a repo with too many open PRs the prompt opens with those to clear first; named says a person picked these packs, which come before them. Say so only when one did: it stops nobody, but the claim is in the action log as named.
 
 ### `chancellor_defer(item_id, duration, note, clear, fingerprint)`
 

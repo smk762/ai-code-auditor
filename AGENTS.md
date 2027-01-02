@@ -48,7 +48,8 @@ connect a client.
    takes it over; use it only for your own earlier claim. A 409 that lists open PRs means the repo has as many as agents
    may leave unfinished (`agent_prs.max_open_per_repo`): clear one of those first (`GET /audit/work/clear-first?repo=<name>`,
    then the unblock flow) and claim again. HIGH and CRITICAL packs are never held back, nor one a person named
-   (`"take_past_cap": true`) or the fix for a red `dev` (`"fixes_dev": true`).
+   (`"take_past_cap": true`) or the fix for a red `dev` (`"fixes_dev": true`). `take_past_cap`, like the
+   hand-off's `named=1`, is a record in the action log, not a barrier: nothing checks that a person named the pack.
 3. **Fix** — `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack and injects
    acceptance criteria / tests / constraints; `--audit-api-base` overrides the API base, but rag-chat accepts only its configured audit API or a host in
    its `AUDIT_API_ALLOWED_HOSTS`), **or** implement

@@ -87,10 +87,10 @@ def by_label(repo: str) -> bool:
 
 
 def _repos(out: Path) -> list[str]:
-    """The repos agents have a PR open in, as far as this host knows."""
+    """The repos agents have a PR open in, as far as this host knows: one the pack loop gave to a person too."""
     from auditor import unblock
 
-    return sorted({p["repo"] for p in unblock.tracked(out).values() if p["repo"]})
+    return sorted({p["repo"] for p in unblock.tracked(out, handed=True).values() if p["repo"]})
 
 
 def build(output_dir: str | Path, *, repos: Iterable[str] | None = None, now: datetime | None = None) -> dict[str, Any]:

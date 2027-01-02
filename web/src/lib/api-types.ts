@@ -2973,7 +2973,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "passed" | "not_needed" | "missing";
+            state: "passed" | "not_needed" | "missing" | "not_recorded";
         };
         /**
          * Approvals
@@ -16134,7 +16134,7 @@ export interface operations {
                 format?: "json" | "text";
                 /** @description the pack loop's variant: its last step stops at the open PR */
                 loop?: boolean;
-                /** @description a person picked these packs: no open PR comes before them */
+                /** @description a person picked these packs: no open PR comes before them (recorded at the claim, not checked) */
                 named?: boolean;
             };
             header?: {

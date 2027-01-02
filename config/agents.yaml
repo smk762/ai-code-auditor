@@ -291,7 +291,8 @@ agents:
       max_sessions: 1
     responsibility: Open agent PRs waiting only on validate_patch evidence are re-validated deterministically and
       marked ready once proven, without holding sensitive drafts open to auto-merge. Open agent PRs idle for
-      nightly.stale_pr_days are closed when dev already has their work, brought up to date with dev, or listed for the
+      nightly.stale_pr_days are closed when merging them would change nothing on dev, told when other commits fixed
+      their packs, brought up to date with dev, or listed for the
       cleanup crew, and what is still stuck is reported.
     operations:
       look_at: |
@@ -301,7 +302,7 @@ agents:
         auditor/stale_prs.run, at most nightly.stale_prs of them acted on, the oldest first. Never one with
         approved-to-land, human-only, an in-progress label or a live lease.
       ask_first: Marking any sensitive or touches-harness draft ready, changing validation rules, merging a PR, lifting a
-        hold, or closing a PR for its age alone.
+        hold, or closing a PR that would still change dev.
     cadence:
       every_hours: 24
       when: daily at 00:30 Australia/Perth

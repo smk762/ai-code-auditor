@@ -31,6 +31,7 @@ class Board:
     def __init__(self, out: Path) -> None:
         self.out, self.nodes, self.reads = out, [], 0
         self.down = self.dev_red = False
+        self.reviews_here = True
         self.owners = "/auditor/limits.py @owner\n"
         self.opened: dict[str, dict[str, Any]] = {}
         self.routed: dict[int, dict[str, Any]] = {}  # PR → the merge route's answer
@@ -69,7 +70,7 @@ class Board:
         self.reads += 1
         if self.down:
             raise OSError("GitHub is down")
-        return {"dev_red": self.dev_red, "owners": self.owners, "prs": self.nodes}
+        return {"dev_red": self.dev_red, "owners": self.owners, "reviews_here": self.reviews_here, "prs": self.nodes}
 
     def route(self, repo: str, pr: int, **_kw: Any) -> dict[str, Any]:
         return self.routed.get(pr) or {"would_merge": False, "agent": None, "codes": ["over_rank"],

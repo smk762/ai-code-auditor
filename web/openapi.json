@@ -1354,7 +1354,8 @@
             "enum": [
               "passed",
               "not_needed",
-              "missing"
+              "missing",
+              "not_recorded"
             ],
             "title": "State",
             "type": "string"
@@ -38971,13 +38972,13 @@
             }
           },
           {
-            "description": "a person picked these packs: no open PR comes before them",
+            "description": "a person picked these packs: no open PR comes before them (recorded at the claim, not checked)",
             "in": "query",
             "name": "named",
             "required": false,
             "schema": {
               "default": false,
-              "description": "a person picked these packs: no open PR comes before them",
+              "description": "a person picked these packs: no open PR comes before them (recorded at the claim, not checked)",
               "title": "Named",
               "type": "boolean"
             }

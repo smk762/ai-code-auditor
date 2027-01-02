@@ -242,12 +242,14 @@ async def packs_list(ctx: Context, repo: str = "", status: str = "", kind: str =
 
 
 @_tool("read")
-async def work_handoff(ctx: Context, ids: str, repo: str = "") -> dict[str, Any]:
+async def work_handoff(ctx: Context, ids: str, repo: str = "", named: bool = False) -> dict[str, Any]:
     """Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are
     handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from
     other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs
-    handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap)."""
-    return (await _call(ctx, "GET", "/audit/work/handoff", params={"repo": repo, "ids": ids})).json()
+    handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap). In a repo with too many open PRs the
+    prompt opens with those to clear first; named says a person picked these packs, which come before them. Say so only
+    when one did: it stops nobody, but the claim is in the action log as named."""
+    return (await _call(ctx, "GET", "/audit/work/handoff", params={"repo": repo, "ids": ids, **({"named": True} if named else {})})).json()
 
 
 @_tool("read")

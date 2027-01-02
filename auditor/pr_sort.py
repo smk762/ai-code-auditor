@@ -28,10 +28,12 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 import time
+import urllib.error
 from collections.abc import Callable, Iterable, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -50,7 +52,11 @@ DIR = "pr_sort"
 MAX_AGE_S = 90
 RETRY_S = 60  # after a read that failed
 PAGE, MAX_PAGES = 25, 12  # 300 open PRs in a repo; more is a failed read, never a short list
-READ_BUDGET_S = 45.0  # a read that takes longer counts as GitHub not answering
+# An MCP tool has 60 seconds for its whole answer (mcp_server.CALL_TIMEOUT_S), and a read is only the start of one.
+READ_BUDGET_S = 35.0  # every call of a read, its retries included; one that takes longer counts as GitHub not answering
+CALL_S = 20.0  # one call of it at most
+ROUTE_BUDGET_S = 12.0  # the merge route's answers after it: a PR whose answer isn't in by then isn't known yet
+RETRY_WAIT_S = 1.0  # before the one retry of a call GitHub answered with a 5xx
 ROUTE_AGE_S = 600  # how long the merge route's answer for one commit is kept
 ROUTE_ASKS = 8  # asked of the route in one read: each is a few GitHub reads
 GROUPS = ("agent", "ready", "person", "moving", "other")
@@ -68,15 +74,26 @@ MISSING = {
     "evidence": "proof from validate_patch",
     "changes": "an answer to a reviewer's request or open thread",
     "waits": "another PR, or a fix on dev",
-    "draft": "what it is a draft for: its description says blocked, or gives no reason",
+    "draft": "what it is a draft for: its description says it waits on something, or gives no reason",
     "working": "the session working on it",
     "unknown": "GitHub's answer on whether it merges",
 }
 
-QUERY = """query($owner: String!, $name: String!, $after: String) {
+DEV_BACK = 10  # commits of dev looked at for the newest whose CI finished
+
+
+def _dev_ci(back: int) -> str:
+    """The CI state of a commit and of its *back* first parents: ``dev``'s own line, not the commits a merge brought."""
+    older = f" parents(first: 1) {{ nodes {{ {_dev_ci(back - 1)} }} }}" if back else ""
+    return f"statusCheckRollup {{ state }}{older}"
+
+
+QUERY = """query($owner: String!, $name: String!, $after: String, $first: Boolean!) {
   repository(owner: $owner, name: $name) {
-    dev: ref(qualifiedName: "refs/heads/dev") { target { ... on Commit { statusCheckRollup { state } } } }
-    owners: object(expression: "dev:.github/CODEOWNERS") { ... on Blob { text } }
+    dev: ref(qualifiedName: "refs/heads/dev") @include(if: $first) { target { ... on Commit { %s } } }
+    owners: object(expression: "dev:.github/CODEOWNERS") @include(if: $first) { ... on Blob { text } }
+    workflows: object(expression: "dev:.github/workflows") @include(if: $first) {
+      ... on Tree { entries { name object { ... on Blob { text } } } } }
     pullRequests(states: OPEN, baseRefName: "dev", first: %d, after: $after,
                  orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
@@ -95,12 +112,15 @@ QUERY = """query($owner: String!, $name: String!, $after: String) {
       }
     }
   }
-}""" % (PAGE, check_runs.RUN_FIELDS)
+}""" % (_dev_ci(DEV_BACK - 1), PAGE, check_runs.RUN_FIELDS)
 
 _MERGEABLE = "query($ids: [ID!]!) { nodes(ids: $ids) { ... on PullRequest { number mergeable } } }"
 SETTLE_TRIES, SETTLE_WAIT_S = 2, 2.0
 
-Call = Callable[[str, dict[str, Any]], dict[str, Any]]
+_REVIEW_JOB = re.compile(r"pre[-_ ]merge[-_ ]review", re.IGNORECASE)  # the workflow that sets the review status, or calls one
+_GH_5XX = re.compile(r"\bHTTP 5\d\d\b")
+
+Call = Callable[[str, dict[str, Any], float], dict[str, Any]]  # (query, variables, seconds it may take)
 
 
 class Unreadable(Exception):
@@ -109,10 +129,10 @@ class Unreadable(Exception):
 
 # ── reading GitHub ───────────────────────────────────────────────────────────
 
-def _gh_call(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+def _gh_call(query: str, variables: dict[str, Any], timeout_s: float) -> dict[str, Any]:
     """Through ``gh``: a host with no token in its environment but a login."""
     out = subprocess.run(["gh", "api", "graphql", "--input", "-"], capture_output=True, encoding="utf-8",
-                         errors="replace", timeout=30, check=True,
+                         errors="replace", timeout=timeout_s, check=True,
                          input=json.dumps({"query": query, "variables": variables})).stdout
     return dict(json.loads(out).get("data") or {})
 
@@ -124,21 +144,47 @@ def _caller(slug: str) -> Call:
     token = github_token()
     if not token:
         return _gh_call
-    first = github_graphql(token)
 
-    def call(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    def call(query: str, variables: dict[str, Any], timeout_s: float) -> dict[str, Any]:
         try:
-            return first(query, variables)
+            return github_graphql(token, timeout_s=timeout_s)(query, variables)
         except RuntimeError as exc:
             # a fine-grained token reads no check runs of a private repo; the agent App may
             if "not accessible by" not in str(exc) or not (app := pr_read.app_read_token_for(slug)):
                 raise
-            return github_graphql(app)(query, variables)
+            return github_graphql(app, timeout_s=timeout_s)(query, variables)
 
     return call
 
 
-def _settle(call: Call, prs: list[dict[str, Any]]) -> None:
+def _is_5xx(exc: Exception) -> bool:
+    """Whether GitHub failed to answer, which a second try often gets past."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500
+    return isinstance(exc, subprocess.CalledProcessError) and bool(_GH_5XX.search(str(exc.stderr or "")))
+
+
+def _within(call: Call, until: float) -> Callable[[str, dict[str, Any]], dict[str, Any]]:
+    """*call* with what is left until *until*, tried once more after a 5xx while there is time."""
+    def left() -> float:
+        if (s := until - time.monotonic()) <= 0:
+            raise TimeoutError("GitHub took too long")
+        return min(s, CALL_S)
+
+    def ask(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return call(query, variables, left())
+        except (urllib.error.HTTPError, subprocess.CalledProcessError) as exc:
+            if not _is_5xx(exc) or until - time.monotonic() <= RETRY_WAIT_S:
+                raise
+            logger.warning("pr_sort: GitHub answered with a server error, asking once more")
+        time.sleep(RETRY_WAIT_S)
+        return call(query, variables, left())
+
+    return ask
+
+
+def _settle(call: Callable[[str, dict[str, Any]], dict[str, Any]], prs: list[dict[str, Any]]) -> None:
     """Ask again for the PRs GitHub hadn't worked out yet: after every move of ``dev`` it says UNKNOWN for each open PR
     until somebody asks, and then a conflict reads as none. One still unknown after that stays so."""
     for _ in range(SETTLE_TRIES):
@@ -154,14 +200,13 @@ def _settle(call: Call, prs: list[dict[str, Any]]) -> None:
 
 
 def read_github(slug: str, *, call: Call | None = None) -> dict[str, Any]:
-    """``{dev_red, owners, prs}`` of the repo ``owner/name``: every open PR into ``dev``, as GitHub gives them."""
+    """``{dev_red, reviews_here, owners, prs}`` of the repo ``owner/name``: every open PR into ``dev``, as GitHub gives them."""
     owner, name = slug.split("/", 1)
-    call, after = call or _caller(slug), None
+    ask, after = _within(call or _caller(slug), time.monotonic() + READ_BUDGET_S), None
     prs: list[dict[str, Any]] = []
     head: dict[str, Any] = {}
-    until = time.monotonic() + READ_BUDGET_S
     for _ in range(MAX_PAGES):
-        repo = (call(QUERY, {"owner": owner, "name": name, "after": after}) or {}).get("repository")
+        repo = (ask(QUERY, {"owner": owner, "name": name, "after": after, "first": not head}) or {}).get("repository")
         if not isinstance(repo, dict):
             raise LookupError("GitHub names no such repo")
         head = head or repo
@@ -169,19 +214,50 @@ def read_github(slug: str, *, call: Call | None = None) -> dict[str, Any]:
         prs += [n for n in page["nodes"] if isinstance(n, dict)]
         if not page["pageInfo"]["hasNextPage"]:
             break
-        if time.monotonic() > until:
-            raise TimeoutError("GitHub took too long")
         after = page["pageInfo"]["endCursor"]
     else:
         raise LookupError(f"more than {PAGE * MAX_PAGES} open PRs")
-    _settle(call, prs)
-    target = (head.get("dev") or {}).get("target") or {}
-    state = str((target.get("statusCheckRollup") or {}).get("state") or "").upper()
-    return {"dev_red": state in ("FAILURE", "ERROR"), "owners": str((head.get("owners") or {}).get("text") or ""),
-            "prs": prs}
+    _settle(ask, prs)
+    return {"dev_red": _dev_red(head), "reviews_here": _reviews_here(head, prs),
+            "owners": str((head.get("owners") or {}).get("text") or ""), "prs": prs}
+
+
+def _dev_red(repo: Mapping[str, Any]) -> bool:
+    """Whether CI failed on ``dev``'s newest commit whose CI finished. While the newest still runs, or none has started
+    on it, the one before says it: a ``dev`` that was red is red until a run shows otherwise."""
+    at = (repo.get("dev") or {}).get("target") or {}
+    while at:
+        state = str((at.get("statusCheckRollup") or {}).get("state") or "").upper()
+        if state in ("FAILURE", "ERROR", "SUCCESS"):
+            return state != "SUCCESS"
+        at = (((at.get("parents") or {}).get("nodes")) or [{}])[0] or {}
+    return False
+
+
+def _reviews_here(repo: Mapping[str, Any], prs: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether the repo sets the pre-merge review status, so a PR without one misses its review. False only where
+    ``dev``'s workflows were all read and none mentions it, and no open PR carries it: not being able to tell is True."""
+    if any(c.get("context") == pre_merge_review.STATUS_CONTEXT for n in prs for c in _contexts(n).get("nodes") or [] if c):
+        return True
+    if not (repo.get("dev") or {}).get("target") or "workflows" not in repo:
+        return True
+    if (tree := repo["workflows"]) is None:  # dev was read and has no such folder
+        return False
+    if not isinstance(files := tree.get("entries"), list):
+        return True
+    for f in files:
+        name = str(f.get("name") or "")
+        if name.endswith((".yml", ".yaml")):
+            text = (f.get("object") or {}).get("text")
+            if text is None or _REVIEW_JOB.search(name) or _REVIEW_JOB.search(text):
+                return True
+    return False
 
 
 # ── what is kept of a PR ─────────────────────────────────────────────────────
+
+NO_REVIEWS = "no review is recorded in this repo: it has no pre-merge review check"
+
 
 def _ci(contexts: Mapping[str, Any] | None) -> str:
     """green, red, pending or none: the newest commit's checks but the pre-merge review's own status."""
@@ -195,15 +271,22 @@ def _ci(contexts: Mapping[str, Any] | None) -> str:
     return "pending" if unread or any(check_runs.pending(c) for c in checks) else "green"
 
 
-def _review(contexts: Mapping[str, Any] | None) -> tuple[str, str]:
-    """(passed, not_needed or missing, what the status says) for the newest commit's pre-merge review."""
+def _contexts(n: Mapping[str, Any]) -> dict[str, Any]:
+    """The checks of a PR's newest commit, {} when those read are another commit's."""
+    tip = ((n.get("tip") or {}).get("nodes") or [{}])[-1].get("commit") or {}
+    return ((tip.get("statusCheckRollup") or {}).get("contexts") or {}) if tip.get("oid") == n.get("headRefOid") else {}
+
+
+def _review(contexts: Mapping[str, Any] | None, *, here: bool) -> tuple[str, str]:
+    """(passed, not_needed, missing or not_recorded, what the status says) for the newest commit's pre-merge review.
+    *here*: the repo sets that status (:func:`_reviews_here`); where none does, its absence says nothing."""
     for c in (contexts or {}).get("nodes") or []:
         if isinstance(c, dict) and c.get("context") == pre_merge_review.STATUS_CONTEXT:
             note = str(c.get("description") or "")[:200]
             if check_runs.outcome(c) != "SUCCESS":
                 return "missing", note
             return ("not_needed" if note.startswith("not needed") else "passed"), note
-    return "missing", ""
+    return ("missing", "") if here else ("not_recorded", NO_REVIEWS)
 
 
 def _from_bot(author: Any) -> bool:
@@ -231,11 +314,10 @@ def _draft_kinds(body: str) -> list[str] | None:
     return sorted({w.strip(".:()[]`*'\"\u2013\u2014") for w in words} & set(pr_labels.DRAFT_REASONS))
 
 
-def facts(n: Mapping[str, Any], owners: str) -> dict[str, Any]:
+def facts(n: Mapping[str, Any], owners: str, *, reviews_here: bool) -> dict[str, Any]:
     """What the snapshot keeps of one PR as :data:`QUERY` gives it."""
-    tip = ((n.get("tip") or {}).get("nodes") or [{}])[-1].get("commit") or {}
     head = str(n.get("headRefOid") or "")
-    contexts = ((tip.get("statusCheckRollup") or {}).get("contexts") or {}) if tip.get("oid") == head else {}
+    contexts = _contexts(n)
     messages = [str(((c or {}).get("commit") or {}).get("message") or "") for c in (n.get("commits") or {}).get("nodes") or []]
     labels = sorted({str((lb or {}).get("name") or "").lower() for lb in (n.get("labels") or {}).get("nodes") or []})
     body = str(n.get("body") or "")
@@ -249,7 +331,7 @@ def facts(n: Mapping[str, Any], owners: str) -> dict[str, Any]:
     seen = unblock.forge_row(view, url=url)
     files = n.get("files") or {}
     paths = [str((f or {}).get("path") or "") for f in files.get("nodes") or []]
-    review, note = _review(contexts)
+    review, note = _review(contexts, here=reviews_here)
     return {
         "number": int(n["number"]), "title": str(n.get("title") or ""), "url": url, "head": head,
         "branch": str(n.get("headRefName") or ""), "draft": bool(n.get("isDraft")), "fork": seen["fork"],
@@ -258,6 +340,7 @@ def facts(n: Mapping[str, Any], owners: str) -> dict[str, Any]:
         "mergeable": str(n.get("mergeable") or "UNKNOWN").upper(), "ci": _ci(contexts), "review": review,
         "review_note": note, "objections": _objections(n),
         "draft_reasons": _draft_kinds(body),
+        "draft_waits": stale_grants.draft_blocks(body, set(labels)) if n.get("isDraft") else "",
         "packs": awaiting_evidence.pack_ids({"messages": messages, "body": body}),
         "additions": int(n.get("additions") or 0), "deletions": int(n.get("deletions") or 0),
         "files": int(n.get("changedFiles") or 0),
@@ -314,7 +397,7 @@ def snapshot(output_dir: str | Path, repo: str, *, max_age_s: float = MAX_AGE_S,
         stamp = {"at": now.isoformat(timespec="seconds"), "repo": repo}
         try:
             raw = (read or read_github)(slug)
-            prs = [facts(n, raw["owners"]) for n in raw["prs"]]
+            prs = [facts(n, raw["owners"], reviews_here=raw["reviews_here"]) for n in raw["prs"]]
             new: dict[str, Any] = {**stamp, "dev_red": bool(raw["dev_red"]), "prs": prs}
         except Exception as exc:  # whatever went wrong, the count is unknown and nobody is blocked by it
             logger.exception("pr_sort: couldn't read the open PRs of %s", repo)
@@ -332,7 +415,8 @@ def _route_answers(out: Path, repo: str, prs: list[dict[str, Any]], kept: Mappin
     from auditor import server_merge
 
     known = _tracked(out, repo)
-    want = [p for p in prs if p["state"] == "green" and not p["draft"] and p["number"] in known
+    want = [p for p in prs if p["state"] == "green" and not p["draft"] and not p["objections"] and p["number"] in known
+            and not known[p["number"]].get("handed")
             and unblock.authored(known[p["number"]], p)
             and not set(p["labels"]) & (HELD | {pr_labels.APPROVED_TO_LAND} | landing_entries.BLOCKING)]
     got = {p["head"]: kept[p["head"]] for p in want if isinstance(kept.get(p["head"]), dict)}
@@ -343,33 +427,34 @@ def _route_answers(out: Path, repo: str, prs: list[dict[str, Any]], kept: Mappin
         return p["head"], (ask or (lambda r, n: server_merge.preview(r, n, output_dir=out)))(repo, p["number"])
 
     if due:
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            for head, said in pool.map(one, due):
-                if not _NO_ANSWER & set(said.get("codes") or ()):
-                    got[head] = {"at": now.isoformat(timespec="seconds"), "would_merge": said.get("would_merge") is True,
-                                 "agent": str(said.get("agent") or ""), "codes": list(said.get("codes") or []),
-                                 "reasons": [str(r)[:300] for r in said.get("reasons") or []]}
+        pool = ThreadPoolExecutor(max_workers=4)
+        asked = [pool.submit(one, p) for p in due]
+        answered = wait(asked, timeout=ROUTE_BUDGET_S).done
+        pool.shutdown(wait=False, cancel_futures=True)  # a late answer is asked for again on the next read
+        for head, said in (f.result() for f in asked if f in answered):
+            if not _NO_ANSWER & set(said.get("codes") or ()):
+                got[head] = {"at": now.isoformat(timespec="seconds"), "would_merge": said.get("would_merge") is True,
+                             "agent": str(said.get("agent") or ""), "codes": list(said.get("codes") or []),
+                             "reasons": [str(r)[:300] for r in said.get("reasons") or []]}
     return got
 
 
 # ── the sort ─────────────────────────────────────────────────────────────────
 
 def _tracked(out: Path, repo: str) -> dict[int, dict[str, Any]]:
-    return {p["number"]: {**p, "url": url} for url, p in unblock.tracked(out).items() if p["repo"] == repo}
+    """The agents' PRs of *repo*, with those the pack loop gave to a person (``handed``): still an agent's, never its work."""
+    return {p["number"]: {**p, "url": url} for url, p in unblock.tracked(out, handed=True).items() if p["repo"] == repo}
 
 
 def tracked_count(output_dir: str | Path, repo: str) -> int:
     """How many open PRs of *repo* agents are on record as having opened: no fewer than can be agent work."""
-    return len(_tracked(Path(output_dir), repo))
+    return sum(not p.get("handed") for p in _tracked(Path(output_dir), repo).values())
 
 
 def _missing(f: Mapping[str, Any], *, working: bool) -> list[str]:
     """What a held PR still misses beside the owner's word: keys of :data:`MISSING`."""
     have, reasons = set(f["labels"]), f["draft_reasons"]
     unproven = bool(have & landing_entries.UNPROVEN)
-    # a touches-* label says "sensitive" where the description doesn't
-    told = set(reasons or []) | ({pr_labels.DRAFT_SENSITIVE} if have & pr_labels.TOUCHES else set())
-    unwritten = f["draft"] and not have & pr_labels.UNDER_WAY and (not told or pr_labels.DRAFT_BLOCKED in told)
     checks = {
         "conflict": f["mergeable"] == "CONFLICTING",
         "ci": f["ci"] != "green",
@@ -378,7 +463,7 @@ def _missing(f: Mapping[str, Any], *, working: bool) -> list[str]:
         "evidence": unproven or (f["draft"] and pr_labels.DRAFT_EVIDENCE in (reasons or []) and not f["packs"]),
         "changes": bool(f["objections"]),
         "waits": bool(have & landing_entries.PARKED),
-        "draft": unwritten,
+        "draft": bool(f["draft_waits"]) and not have & pr_labels.UNDER_WAY,  # read as the nightly stale-PR duty reads it
         "working": working or bool(have & pr_labels.UNDER_WAY),
         "unknown": f["mergeable"] not in ("MERGEABLE", "CONFLICTING"),
     }
@@ -413,6 +498,8 @@ def _sort(f: Mapping[str, Any], p: Mapping[str, Any] | None, *, out: Path, lease
         return to("moving", "the merge route queued it to land")
     if p is None or not unblock.authored(p, f):
         return to("other", "not an agent's PR")
+    if p.get("handed"):
+        return to("person", "the pack loop gave it to a person")
     state = dev_moved.shown(out, p["url"], f["head"], f["stale_state"] if stale else f["state"])
     if state in unblock.STATES:
         if _someone({**p, "state": state}):
@@ -420,8 +507,10 @@ def _sort(f: Mapping[str, Any], p: Mapping[str, Any] | None, *, out: Path, lease
         return to("person", "only its author may fix it, and no session can run as that agent")
     if state == "pending":
         return to("moving", "its CI is running")
-    if have & landing_entries.UNPROVEN or f["draft"] and f["draft_reasons"] == [pr_labels.DRAFT_EVIDENCE]:
+    if have & landing_entries.UNPROVEN or f["draft"] and not f["draft_waits"] and f["draft_reasons"] == [pr_labels.DRAFT_EVIDENCE]:
         return to("moving", "waits for the nightly evidence sweep")
+    if state == "green" and f["objections"]:
+        return to("person", "a person asked for a change, or has an open thread on it")
     if state == "green":
         if route is None:
             return to("person", "whether the merge route would merge it isn't known yet")

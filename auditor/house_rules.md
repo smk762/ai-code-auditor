@@ -25,7 +25,9 @@ commits), and never branch from `main`.
 (`agent_prs.max_open_per_repo`), a claim on a pack there answers 409 with the PRs to clear first, oldest first, as
 `packs_next`, the bundle and the hand-off do. Take one through the unblock flow (`unblock_list`, `unblock_claim`), or ask the
 merge route for a green one, and then claim again. PRs waiting for a person don't count, and a HIGH or CRITICAL pack is never
-held back. Send `take_past_cap` only for a pack a person named to you, and `fixes_dev` only for the fix of a red `dev`.
+held back. Send `take_past_cap` only for a pack a person named to you, and `fixes_dev` only for the
+fix of a red `dev`. `take_past_cap` (and the hand-off's `named=1`, which tells you to send it) is a record in the action
+log, not a barrier: nothing checks it, so a false one is only ever found by a person reading the log.
 
 ## 2. Finish with a PR, without asking
 
@@ -308,8 +310,9 @@ person adds `human-only`. Agents never add or remove `hold-lifted` or `approved-
 The server removes the evidence labels itself once evidence on the head proves the fix.
 
 **Stale PRs.** An open agent PR with no commit, review or comment for 5 days is the nightly sweeper's
-(`auditor/stale_prs.py`). It closes one whose packs another commit has fixed on `dev` since, or that would change
-nothing there; tells two PRs for one pack of each other; merges `dev` into one that is behind, unless its head is
+(`auditor/stale_prs.py`). It closes an agent's own PR only when merging it would change nothing on `dev`, and not one
+that was reopened, approved or is held by a person. One whose packs other commits have fixed on `dev` since is told once
+and stays open. It tells two PRs for one pack of each other; merges `dev` into one that is behind, unless its head is
 reviewed; and lets the bots take its conflict, red CI or missing review, a draft held only by `touches-*` labels
 included. After 5 more days it says on the PR what it needs from a person. It never closes a PR for its age, lifts a
 hold, or touches one with `approved-to-land`, `human-only`, an `*-in-progress` label or a live lease. So expect a

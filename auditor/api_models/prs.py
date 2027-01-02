@@ -208,7 +208,7 @@ class HeldFor(Shape):
 
 
 class ApprovalReview(Shape):
-    state: Literal["passed", "not_needed", "missing"]
+    state: Literal["passed", "not_needed", "missing", "not_recorded"]
     note: str
     reviewer: str
     outcome: Literal["", "corrected", "marked", "reviewed"]

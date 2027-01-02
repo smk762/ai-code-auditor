@@ -15,7 +15,11 @@ at all: releasing, resolving and validating don't.
 holds only PRs somebody may work, but most are their author's alone, so an agent none of them is open to would
 otherwise wait for others. Its claim goes through, and the answer says so. A review of a PR the same agent opened is
 listed but doesn't refuse it: a session may not review its own work, and the server can't tell two sessions of one
-agent apart. A PR an agent gives up on (``needs-human``) or takes (a lease) leaves the count.
+agent apart. Nor does one it reviewed already and found fault with: what is left there is its author's. A PR an agent gives up on (``needs-human``) or takes (a lease) leaves the count.
+
+**The flag is a record, not a barrier.** The server can't tell who picked a pack. ``take_past_cap``, and the hand-off's
+``named=1`` that tells an agent to send it, let any agent past; what they give is a line in the action log
+(``pr_cap: named``) a person can check. The cap steers agents that follow their instructions.
 
 **Unknown is open.** When GitHub can't be read, or anything here fails, the claim goes through and the count is
 unknown. The count comes from a snapshot a minute or so old, so two agents may pass the limit by one.
@@ -23,12 +27,12 @@ unknown. The count comes from a snapshot a minute or so old, so two agents may p
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from auditor import limits, pr_lease, pr_sort, unblock
+from auditor import limits, pr_lease, pr_sort, review_records, unblock
 
 logger = logging.getLogger(__name__)
 
@@ -79,12 +83,24 @@ def _own_review(agent: str, row: Mapping[str, Any]) -> bool:
     return row["need"] == "review" and unblock.may_push_commits(agent, str(row["author"]))
 
 
-def _listed(agent: str, row: Mapping[str, Any]) -> dict[str, Any]:
+def _reviewed(out: Path, repo: str, agent: str, work: Sequence[Mapping[str, Any]]) -> frozenset[int]:
+    """The PRs of *work* whose newest commit *agent* has reviewed and found fault with: its part there is done until
+    somebody pushes. Only ever lets a claim through."""
+    waiting = {(r["number"], r["head"]) for r in work if r["need"] == "review"}
+    if not agent or not waiting:
+        return frozenset()
+    return frozenset(r["pr"] for r in review_records.listing(out, repo=repo, limit=1000)["records"]
+                     if (r["pr"], r["head"]) in waiting and r["findings"] and unblock.may_push_commits(agent, r["reviewer"]))
+
+
+def _listed(agent: str, row: Mapping[str, Any], done: Collection[int] = ()) -> dict[str, Any]:
     need = NEEDS[row["need"]]
-    if _own_review(agent, row):
+    if row["number"] in done:
+        need = "waits for its author to answer your review"
+    elif _own_review(agent, row):
         need += " in a subagent with a fresh context if this session wrote it"
     return {"number": row["number"], "url": row["url"], "days": row["days"], "need": row["need"], "what": need,
-            "author": row["author"], "yours": bool(agent) and _can_take(agent, row)}
+            "author": row["author"], "yours": bool(agent) and row["number"] not in done and _can_take(agent, row)}
 
 
 def _gate(out: Path, repo: str, *, fixes_dev: bool = False) -> tuple[Gate, list[dict[str, Any]], bool]:
@@ -116,14 +132,15 @@ def check(output_dir: str | Path, repo: str, agent: str, *, severity: str = "", 
         return Gate(repo, code=code)
     try:
         gate, work, past = _gate(Path(output_dir), repo, fixes_dev=fixes_dev)
-        listed = [_listed(agent, r) for r in work]
+        done = _reviewed(Path(output_dir), repo, agent, work) if gate.capped else frozenset()
+        listed = [_listed(agent, r, done) for r in work]
         if not gate.capped:
             return _allow(gate, "under", gate.why, listed)
         if not agent:
             return _allow(gate, "person", "", listed)
         if past:
             return _allow(gate, "fixes_dev", "dev is red and this pack is its fix", listed)
-        if not any(_can_take(agent, r) and not _own_review(agent, r) for r in work):
+        if not any(p["yours"] and not _own_review(agent, r) for p, r in zip(listed, work, strict=True)):
             return _allow(gate, "none_workable", f"{repo} has {gate.count} open PRs agents can finish (limit {gate.limit}), "
                           f"but none that {agent} may take on its own, so this pack isn't held back", listed)
         return Gate(repo, True, "over", gate.count, gate.limit, listed,
@@ -137,14 +154,19 @@ def check(output_dir: str | Path, repo: str, agent: str, *, severity: str = "", 
 
 def for_loop(output_dir: str | Path, repo: str) -> Gate:
     """:func:`check` for an unattended run, which works each PR as its author: it skips *repo*'s new packs only when
-    its own CI pass can run a session on one of the PRs counted, or ask the merge route for it. Never raises."""
+    its own CI pass can run a session on one of the PRs counted, or ask the merge route for it. That pass follows the PRs
+    in the loop's own record (its own and those adopted), not every one registered. Never raises."""
+    from auditor import pack_loop
+
     try:
         gate, work, _ = _gate(Path(output_dir), repo)
         listed = [_listed("", r) for r in work]
         if not gate.capped:
             return _allow(gate, "under", gate.why, listed)
-        known = {p["number"]: p for p in unblock.tracked(output_dir).values() if p["repo"] == repo}
-        if not any(r["need"] == pr_sort.MERGE or pr_lease.unattended_model(known.get(r["number"]) or {})[0] for r in work):
+        followed = pack_loop._load_prs(Path(output_dir)).keys() & {r["url"] for r in work}
+        known = unblock.tracked(output_dir)
+        if not any(r["url"] in followed and (r["need"] == pr_sort.MERGE or pr_lease.unattended_model(known.get(r["url"]) or {})[0])
+                   for r in work):
             return _allow(gate, "none_workable", f"{repo} has {gate.count} open PRs agents can finish (limit {gate.limit}), "
                           "but none the loop can run a session on", listed)
         return Gate(repo, True, "over", gate.count, gate.limit, listed,

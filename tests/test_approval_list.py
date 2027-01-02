@@ -81,6 +81,16 @@ def test_what_the_queue_never_lands_is_merged_by_the_owner_on_github(board: Boar
     assert row["how"] == "github" and why in row["why"] and "approved-to-land" not in " ".join(row["steps"])
 
 
+def test_a_repo_whose_only_pr_the_loop_gave_to_a_person_is_on_the_list(board: Board) -> None:
+    board.add(1, labels=HELD)
+    board.opened[board.nodes[0]["url"]]["needs_human"] = True
+    board.save()
+    assert [(r["number"], r["author"]) for r in _build(board)["ready"]] == [(1, OPUS)]
+    (board.out / "pr_sort" / "demo.json").unlink()
+    board.down = True
+    assert [u["repo"] for u in _build(board)["unread"]] == ["demo"]
+
+
 def test_a_repo_github_wont_show_is_named_not_left_out(board: Board) -> None:
     board.add(1, labels=HELD)
     board.down = True

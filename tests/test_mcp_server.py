@@ -96,6 +96,14 @@ def test_a_claim_refused_for_open_prs_says_which_to_clear_and_not_to_retry(mcp, 
     assert not _call(mcp, "pack_set_status", token, pack_id="pack-low", status="claimed", take_past_cap=True)[0]
 
 
+def test_a_hand_off_says_a_person_picked_its_packs_only_when_told(mcp, tmp_path: Path) -> None:
+    write_pack(_mk_pack("pack-low", severity="LOW"), tmp_path)
+    rebuild_index(tmp_path)
+    for more, said in (({}, False), ({"named": True}, True)):
+        err, text = _call(mcp, "work_handoff", ids="pack-low", **more)
+        assert not err and ("take_past_cap" in json.loads(text)["prompt"]) is said
+
+
 def test_a_pack_cannot_be_resolved_except_through_validate_patch(mcp, tmp_path: Path) -> None:
     err, _ = _call(mcp, "pack_set_status", pack_id="pack-one", status="resolved")
     assert err
