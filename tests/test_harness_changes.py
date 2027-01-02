@@ -106,6 +106,19 @@ def test_a_manual_metric_is_observed_by_hand_only(tmp_path: Path) -> None:
     assert row["verdict"] == "as_expected"
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_a_manual_metric_takes_no_value_that_is_not_a_number(tmp_path: Path, bad: float) -> None:
+    """NaN compares False with everything, so a metric that should hold was recorded ``as_expected`` for good."""
+    manual = {"component": "scan_prompt", "metric": "manual:model_eval.precision", "better": "up", "expect": "hold"}
+    with pytest.raises(hc.HarnessChangeError, match="--before must be a number"):
+        _add(tmp_path, **manual, before={"value": bad, "n": 150, "min_n": 100})
+    c = _add(tmp_path, **manual, before={"value": 0.76, "n": 150, "min_n": 100})
+    with pytest.raises(hc.HarnessChangeError, match="--value must be a number"):
+        hc.observe(tmp_path, c["id"], after={"value": bad, "n": 150, "min_n": 100})
+    [kept] = hc.load(tmp_path)
+    assert kept["id"] == c["id"] and not kept["observations"]
+
+
 def test_a_gate_metric_never_takes_a_typed_in_value(tmp_path: Path) -> None:
     """pack-ai-code-auditor-0afe4d4650 and pack-ai-code-auditor-eb786e988c: a gate metric's verdict rests on
     the gate's reading, so a value given by hand is refused. ``source`` is a caller-supplied label, so naming
@@ -414,7 +427,7 @@ def test_a_gate_reads_the_quantity_its_last_definition_names() -> None:
     classes = {"sets": {"test": {**values["classes.precision"], "classified": 68, "n": 100}}}
     gates = {g.id: g.value for g in trust_eval.build_gates(trust, None, classes)}
     for gate in fields:
-        named = hc.REDEFINED[gate][-1][1] if gate in hc.REDEFINED else "rate"
+        named = hc.REDEFINED[gate][-1][1] if gate in hc.REDEFINED else fields[gate][0]
         assert gates[gate] == values[gate][named], f"{gate} no longer reads {named}: add a REDEFINED entry for the switch"
 
 

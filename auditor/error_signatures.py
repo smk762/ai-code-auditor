@@ -81,7 +81,9 @@ _MASKS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 _NUMBER = re.compile(r"(?<![\w.<-])\d[\d,]*(?:\.\d+)?(?=(?:ms|s|k|M)?\b)(?!-)")
 _STATUS = re.compile(r"[45]\d\d")
-_BOX_NOTE = re.compile(r"(?:^|; )agent box kept at .*", re.DOTALL)  # pack_loop.work_one's, after any error
+PR_UNKNOWN = "GitHub couldn't say whether the session opened a PR: claim kept"  # pack_loop.work_one's note
+# pack_loop.work_one's notes, after any error: neither is a failure of the session
+_LOOP_NOTE = re.compile(rf"(?:^|; )(?:agent box kept at |{re.escape(PR_UNKNOWN)}).*", re.DOTALL)
 
 # The fix loop's refusals of a tool call (conductor/hunter_tools.py, auditor/fix_loop.py), each with what it names
 # masked by where it stands: a bare ``venv`` or ``docs`` is a path only there, the model's grep pattern may hold any
@@ -131,9 +133,9 @@ def ended_in(row: dict[str, Any]) -> tuple[str, str]:
 
 
 def without_box_note(error: str) -> str:
-    """*error* without the loop's note of where it kept the session's box: the note says where the work is, not
-    that the session failed."""
-    return _BOX_NOTE.sub("", error)
+    """*error* without the loop's notes of where it kept the session's box and that GitHub couldn't say whether it
+    opened a PR (:data:`PR_UNKNOWN`): they say where the work is and why the claim stays, not that the session failed."""
+    return _LOOP_NOTE.sub("", error)
 
 
 def _shape(trace: Iterable[Any]) -> str:

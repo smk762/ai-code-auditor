@@ -34,7 +34,7 @@ RANK_PERMITS = {
     "report": "Findings only: no PR. The conductor opens nothing, and decide answers report.",
     "pr": "Opens PRs; a person reviews and merges them. Opened ready for review, a draft only for a sensitive change "
           "or work that waits on something (house rules).",
-    "merge": "The server merges its PR when CI is green (POST /audit/autonomy/merge), where /audit/autonomy/decide "
+    "merge": "The server merges its PR when CI is green (POST /audit/autonomy/merge), at once or through the landing queue, where /audit/autonomy/decide "
              "says may_merge.",
 }
 
@@ -86,12 +86,18 @@ def _jsonable(v: Any) -> Any:
     return v
 
 
+def _shown(path: Path) -> str:
+    """*path* as the page names it: relative to the checkout, or only the file's name when it is outside (a profile's
+    own file). The page needs no login, so it never shows where on the host a file is."""
+    real, root = path.resolve(), Path(__file__).resolve().parents[1]
+    return str(real.relative_to(root)) if real.is_relative_to(root) else path.name
+
+
 def _autonomy_config_path() -> str:
-    """The file ``autonomy.load_config`` reads, relative to the checkout when inside it (the page needs no login)."""
+    """The file ``autonomy.load_config`` reads, as the page names it."""
     from auditor import autonomy
 
-    path, root = autonomy.config_file(), Path(autonomy.__file__).resolve().parents[1]
-    return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+    return _shown(autonomy.config_file())
 
 
 def _ranks(cfg: Any) -> list[dict[str, Any]]:
@@ -271,21 +277,16 @@ def _tokens() -> dict[str, Any]:
         "max_scope_by_model": [{"model": m, "max_scope": s,
                                 "source": f"{_limits_files()}: tokens.max_scope_by_model"}
                                for m, s in sorted(limits.max_scope_by_model().items())],
-        "unlisted_model": f"A model not listed may hold any scope (up to {agent_tokens.SCOPES[-1]}).",
+        "unlisted_model": f"A model not listed, or an agent's tool with no model, may hold at most "
+                          f"{agent_tokens.UNLISTED_MODEL_SCOPE}.",
     }
 
 
 def _limits_files() -> str:
-    """The limits files read, relative to the working directory where they are under it."""
+    """The limits files that can set a token scope (the host's spend file can't), as the page names them."""
     from auditor import limits
 
-    def rel(p: Path) -> str:
-        try:
-            return str(p.resolve().relative_to(Path.cwd().resolve()))
-        except ValueError:
-            return str(p)
-
-    return " + ".join(rel(p) for p in limits.paths())
+    return " + ".join(_shown(p) for p in limits.paths() if p != limits.local_path())
 
 
 def _routed_rules(row: Callable[[str, tuple[str, ...], str, str], dict[str, Any]]) -> list[dict[str, Any]]:
@@ -504,7 +505,9 @@ def _merge_route() -> dict[str, Any]:
             "credential": _merge_credential(),
             "method": server_merge.MERGE_METHOD, "base": server_merge.BASE_BRANCH,
             "rule": "The server merges an agent's PR itself, with its own GitHub identity, only when every condition "
-                    "holds at call time on the PR's current head; the merge is pinned to that head. Every call is "
+                    "holds at call time on the PR's current head; the merge is pinned to that head. In a repo the landing "
+                    "queue takes by rank (config/landing_queue.yaml) it hands the PR to the queue, which asks the same "
+                    "conditions again before it lands. Every call is "
                     "logged, merged or refused. GET /audit/autonomy/decide answers ahead of time in its route block "
                     "(would_merge, the grant that applies, the refusal codes), by the same steps without merging; "
                     "the conditions read on GitHub with the merge identity are listed there as not checked.",
