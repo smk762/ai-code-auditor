@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `torch.load` without `weights_only=True` is reported again:** semgrep's rule for it is left out because it also
+  flags the safe calls, and nothing replaced it. The scans now run bandit's B614, which tells them apart.
 - **Trust ranks read every merged agent PR again:** the list came from a GitHub search per repo and month, and a search
   returns at most 1000 results without saying so. This repo passed that in December, so about 600 merged PRs fell off
   their agents' records. A range over the cap is now split by date, and a listing that can't be whole,

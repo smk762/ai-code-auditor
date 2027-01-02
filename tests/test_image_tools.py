@@ -256,6 +256,21 @@ def test_the_real_bandit_reports_a_password_argument_and_not_a_name_that_holds_n
     assert bandit_hits() == [("B105", 1), ("B105", 2), ("B105", 3), ("B106", 7)]
 
 
+def test_a_torch_load_that_can_run_code_is_reported_and_a_safe_one_is_not(tmp_path, monkeypatch) -> None:
+    # semgrep's rule for this is in config/semgrep_exclude.yaml because it flags the safe call too, so bandit's must run.
+    from auditor import static_tools
+    from auditor.finding_class import classify
+
+    monkeypatch.delenv("AI_AUDIT_BANDIT_TESTS", raising=False)
+    monkeypatch.setattr(static_tools, "_run_semgrep", lambda *a, **k: [])
+    src = tmp_path / "weights.py"
+    src.write_text("import torch\n\n\ndef load(p):\n    safe = torch.load(p, weights_only=True)\n"
+                   "    return safe, torch.load(p)\n", encoding="utf-8")
+    [f] = [f for f in static_tools.run_static_checks_on_files("demo", [str(src)]) if f.source == "bandit"]
+    assert (f.id.split(":")[1], f.line) == ("B614", 6)
+    assert classify(f.title, source="bandit", rule_id="B614").cls == "injection"
+
+
 def test_the_real_bandit_flags_the_watchdog_canary(local_semgrep_rules) -> None:
     from auditor import watchdog
 

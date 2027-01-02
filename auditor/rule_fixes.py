@@ -43,6 +43,7 @@ BANDIT: dict[str, str] = {
     "B607": "Use the program's full path, or a fixed `PATH`, if an attacker could control it.",
     "B608": "Pass values as query parameters (`cursor.execute(sql, params)`). Take table and column names from an allowlist: "
             "they can't be parameters.",
+    "B614": "Pass `weights_only=True`, or load the weights from safetensors, so a crafted file can't run code.",
     "B701": "Create the Jinja environment with `autoescape=True` or `select_autoescape()`.",
 }
 
