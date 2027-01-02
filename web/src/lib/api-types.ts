@@ -4443,6 +4443,8 @@ export interface components {
             kind: "refused" | "reconsider";
             /** Line */
             line: number;
+            /** Options */
+            options: components["schemas"]["OfferedOption"][];
             /** Path */
             path: string;
             /** Person Only */
@@ -7629,6 +7631,25 @@ export interface components {
             verdict: "waiting" | "as_expected" | "no_change" | "contrary" | "insufficient";
             /** Window */
             window?: string | null;
+        };
+        /** OfferedOption */
+        OfferedOption: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "fix" | "leave";
+            /** Note */
+            note: string;
+            /** Preferred */
+            preferred: boolean;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "recommendation" | "agent";
+            /** Text */
+            text: string;
         };
         /** OpenIssue */
         OpenIssue: {

@@ -29,6 +29,9 @@ and the close it makes are saved together or not at all (:func:`_both_or_neither
 has acted on it: no status change and no validation attempt after it, whatever state the pack is in by now
 (:func:`undo`).
 
+The ways to go that the recommendation and the agents' question offer come with the pack (:mod:`auditor.decision_options`),
+each with the answer and note that choose it, so a person can give one with a click.
+
 An answer promises only what it can do. ``fix`` gives a pack its tries again when agents had used them up
 (``pack_loop.select``), and where something else still keeps agents off it the page says what (:func:`kept_off`). A pack
 that waits on another repo takes no answer, since none would end that. A refused pack held for a model comparison's fixed
@@ -50,6 +53,7 @@ from auditor import (
     agent_pack,
     clear_packs,
     comparisons,
+    decision_options,
     pack_feedback,
     person_close,
     person_packs,
@@ -304,10 +308,11 @@ def item(output_dir: str | Path, pack_id: str, *, link_base: str = "", now: date
     entries = pack_feedback.for_pack(out, pack_id)
     status, said = str(e.get("status") or "open"), _answer_of(entries)
     data = agent_pack.load_pack(out, pack_id)
-    brief = ""
+    brief = recommendation = ""
     if data:  # the panel's heading is the title already, so the brief's own "# ..." line goes
-        brief = re.sub(r"\A# [^\n]*\n", "", agent_pack.AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md(
-            link_base=link_base))
+        pack = agent_pack.AgentCodingPack.from_dict(data, fallback_id=pack_id)
+        brief = re.sub(r"\A# [^\n]*\n", "", pack.to_brief_md(link_base=link_base))
+        recommendation = pack.recommendation()
     reports = [f for f in pack_feedback.verdicts(entries)
                if f is not said and f.get("agent") != pack_feedback.PREFLIGHT_AGENT]
     close = e.get(person_close.KEY)
@@ -324,6 +329,8 @@ def item(output_dir: str | Path, pack_id: str, *, link_base: str = "", now: date
             "kept_off": kept_off(out, pack_id) if stops or (said and said["answer"].get("answer") in _WORKED_ON) else "",
             "days": waits["days"], "version": version_of(e, entries),
             "answered": _said(said, status, data) if said else None,
+            "options": decision_options.offered(recommendation, [
+                str(f.get("message") or "") for f in stops if f.get("category") == "needs_human"]) if stops else [],
             "reports": [{"at": str(f.get("at") or ""), "who": str(f.get("agent") or ""), "by": str(f.get("by") or ""),
                          "category": str(f.get("category") or "other"),
                          "message": str(f.get("message") or ""),

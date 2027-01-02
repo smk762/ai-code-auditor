@@ -5889,6 +5889,13 @@
             "title": "Line",
             "type": "integer"
           },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/OfferedOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -5975,6 +5982,7 @@
           "requests",
           "requests_total",
           "answered",
+          "options",
           "reports",
           "related",
           "brief_html"
@@ -16026,6 +16034,48 @@
           "verdict"
         ],
         "title": "Observation",
+        "type": "object"
+      },
+      "OfferedOption": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "enum": [
+              "fix",
+              "leave"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "preferred": {
+            "title": "Preferred",
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "recommendation",
+              "agent"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "text",
+          "answer",
+          "note",
+          "preferred"
+        ],
+        "title": "OfferedOption",
         "type": "object"
       },
       "OpenIssue": {

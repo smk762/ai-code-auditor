@@ -17,3 +17,7 @@
 .decisions .closed p { margin: 0 0 8px; }
 .decisions .err p { margin: 0 0 6px; }
 .decisions .evidence .said { font-size: 13px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.decisions .options h3 { font-size: 13px; margin: 12px 0 6px; }
+.decisions .options .choice { align-items: flex-start; text-align: left; width: 100%; margin: 0 0 6px; }
+.decisions .options .way { display: block; font-size: 12px; overflow-wrap: anywhere; }
+.decisions .options p { margin: 4px 0 8px; font-size: 12px; overflow-wrap: anywhere; }

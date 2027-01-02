@@ -70,6 +70,28 @@ test("an answer is chosen with a key, says which way in a note, and opens the ne
   expect(server.sent.at(-1)).toMatchObject({ id: "pack-forge-0061", body: { answer: "not_a_defect" } });
 });
 
+test("each way the recommendation or an agent offers is saved with one click", async ({ page }) => {
+  const server = await api(page);
+  await page.goto("/ui/decisions?item=pack-forge-0060");
+  const { options, version } = fixture<{ options: { note: string }[]; version: string }>("decisions/pack-forge-0060.json");
+  const agents = answer(page).getByRole("group", { name: "An agent's options" }).getByRole("button");
+  const recommended = answer(page).getByRole("group", { name: "The recommendation" }).getByRole("button");
+  await expect(agents).toHaveCount(2);
+  await expect(recommended).toHaveCount(2);
+  await expect(recommended.nth(1)).toContainText("Refuse the second export.");
+  await recommended.nth(1).click();
+  await expect(pack(page).getByRole("heading", { name: "A cancelled upload keeps its row" })).toBeVisible();
+  await expect(answer(page).getByRole("status")).toContainText("Saved: Fix it.");
+  expect(server.sent).toEqual([{ method: "POST", id: "pack-forge-0060", body: { answer: "fix", note: options[3]?.note, version } }]);
+  // one way only: one button, and a note typed before the click goes with it
+  await page.keyboard.press("1");
+  await note(page).fill("And log it.");
+  await expect(answer(page)).toContainText("Your note goes with it: “And log it.”");
+  await answer(page).getByRole("button", { name: /^Apply recommendation/ }).click();
+  await expect(pack(page).getByRole("heading", { name: "The retry limit" })).toBeVisible();
+  expect(server.sent.at(-1)).toMatchObject({ id: "pack-forge-0061", body: { answer: "fix", note: "Apply the recommendation: Do the thing\n\nAlso: And log it." } });
+});
+
 test("deciding later passes over a pack and stores nothing, and a new visit has it again", async ({ page }) => {
   const server = await api(page);
   await page.goto("/ui/decisions");
