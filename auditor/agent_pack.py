@@ -1781,6 +1781,9 @@ def build_pack_bundle(
     order = {WORLD_ECOSYSTEM_ID: 0, WORLD_MEMORY_ID: 1}
     world_model.sort(key=lambda d: order.get(str(d.get("work_item_id")), 2))
 
+    from auditor import stigmergy
+
+    stig_field = stigmergy.StigmergyField(output_dir)
     specialists: list[dict[str, Any]] = []
     included: list[str] = []
     dropped: list[str] = []
@@ -1798,15 +1801,20 @@ def build_pack_bundle(
             continue
         position += 1
         pack = AgentCodingPack.from_dict(data, fallback_id=entry_id)
+        env = stig_field.for_pack(pack.work_item_id, pack_data=data)
         in_brief = False
         if not budget_exhausted:
             remaining = char_budget - used
-            full = pack.to_brief_md(note=False, link_base=public_base_url)  # note said once, at the top
-            compact = pack.to_compact_md()
+            full = pack.to_brief_md(note=False, link_base=public_base_url) + env.brief_section()  # note said once, at the top
+            compact_base = pack.to_compact_md()
+            env_compact = env.brief_section(compact=True)
+            compact = f"{compact_base}\n{env_compact}" if env_compact else compact_base
             if len(full) <= remaining:
                 md = full
             elif len(compact) <= remaining:
                 md, truncated = compact, True
+            elif len(compact_base) <= remaining:
+                md, truncated = compact_base, True
             else:
                 md = ""
                 budget_exhausted = True  # drop this and every lower-ranked pack
@@ -1820,7 +1828,13 @@ def build_pack_bundle(
         else:
             included.append(pack.work_item_id)
         specialists.append(
-            {**pack.to_dict(), "bundle_rank": position, "rank_score": round(rank, 3), "in_brief": in_brief}
+            {
+                **pack.to_dict(),
+                "environment": env.to_dict(),
+                "bundle_rank": position,
+                "rank_score": round(rank, 3),
+                "in_brief": in_brief,
+            }
         )
 
     base = public_base_url.rstrip("/")

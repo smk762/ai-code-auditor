@@ -699,6 +699,22 @@ def running_comparisons(comps: list[comparisons.Comparison] | None = None) -> li
     return [c for c in comps if c.sample and c.name in trials]
 
 
+def _normalize_cell_standby(cell_raw: Mapping[str, Any]) -> dict[str, Any]:
+    cell_out = dict(cell_raw)
+    standby_raw = cell_raw.get("standby")
+    if isinstance(standby_raw, list):
+        norm_standby: list[Any] = []
+        for arm in standby_raw:
+            if isinstance(arm, Mapping) and "share_pct" in arm and "weight" not in arm:
+                arm_out = {k: v for k, v in arm.items() if k != "share_pct"}
+                arm_out["weight"] = arm["share_pct"]
+                norm_standby.append(arm_out)
+            else:
+                norm_standby.append(arm)
+        cell_out["standby"] = norm_standby
+    return cell_out
+
+
 def _normalize_routing_raw(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Adapt ``config/routing.yaml`` shorthand (``standby[*].share_pct`` and trials omitting ``task_type``) into
     the strict :func:`task_routing.parse_routing_config` schema without weakening any validation checks."""
@@ -712,22 +728,22 @@ def _normalize_routing_raw(raw: Mapping[str, Any]) -> dict[str, Any]:
                 continue
             tiers_out: dict[str, Any] = {}
             for tier_key, cell_raw in tiers_raw.items():
+                if ttype == "bug_security" and str(tier_key).strip() == "subclasses" and isinstance(cell_raw, Mapping):
+                    subs_out: dict[str, Any] = {}
+                    for sub_key, sub_tiers in cell_raw.items():
+                        if isinstance(sub_tiers, Mapping):
+                            subs_out[sub_key] = {
+                                sk: _normalize_cell_standby(sv) if isinstance(sv, Mapping) else sv
+                                for sk, sv in sub_tiers.items()
+                            }
+                        else:
+                            subs_out[sub_key] = sub_tiers
+                    tiers_out[tier_key] = subs_out
+                    continue
                 if not isinstance(cell_raw, Mapping):
                     tiers_out[tier_key] = cell_raw
                     continue
-                cell_out = dict(cell_raw)
-                standby_raw = cell_raw.get("standby")
-                if isinstance(standby_raw, list):
-                    norm_standby: list[Any] = []
-                    for arm in standby_raw:
-                        if isinstance(arm, Mapping) and "share_pct" in arm and "weight" not in arm:
-                            arm_out = {k: v for k, v in arm.items() if k != "share_pct"}
-                            arm_out["weight"] = arm["share_pct"]
-                            norm_standby.append(arm_out)
-                        else:
-                            norm_standby.append(arm)
-                    cell_out["standby"] = norm_standby
-                tiers_out[tier_key] = cell_out
+                tiers_out[tier_key] = _normalize_cell_standby(cell_raw)
             tasks_out[ttype] = tiers_out
         out["tasks"] = tasks_out
 
@@ -812,11 +828,32 @@ def route_with_task_policy(
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}", deal=pinned_deal)
 
+    loaded = _load_task_routing_config(routing_cfg)
+    day = today or datetime.now(UTC).date()
     esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    stig_meta: dict[str, Any] | None = None
     if esc is not None:
         min_sev = esc.min_severity.upper()
         if min_sev in TIER_MODEL and _TIER_RANK[min_sev] > _TIER_RANK[tier]:
             tier = min_sev
+    elif output_dir is not None and tier in ("LOW", "MEDIUM"):
+        in_trial = any(
+            t.task_type == task_type and t.tier == tier and t.active(day) and pick.id in t.sample_ids
+            for t in loaded.trials
+        )
+        if not in_trial:
+            from auditor import stigmergy
+
+            pressure = stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path)
+            if pressure.pre_escalate:
+                orig_tier = tier
+                tier = "MEDIUM" if tier == "LOW" else "HIGH"
+                stig_meta = {
+                    "from_tier": orig_tier,
+                    "to_tier": tier,
+                    "pressure_score": round(pressure.score, 3),
+                    "pressure_tier": pressure.tier,
+                }
 
     from auditor import model_scope
 
@@ -835,7 +872,6 @@ def route_with_task_policy(
             return False
         return provider_usable is None or bool(provider_usable(model))
 
-    loaded = _load_task_routing_config(routing_cfg)
     tr = task_routing.route_task(
         loaded,
         item_id=pick.id,
@@ -859,6 +895,8 @@ def route_with_task_policy(
         "agent": tr.agent,
         "routing_mode": "task_routing",
     }
+    if stig_meta is not None:
+        deal["stigmergic_pre_escalation"] = stig_meta
     if tr.fallback_from:
         deal["fallback_from"] = tr.fallback_from
 
@@ -873,7 +911,13 @@ def route_with_task_policy(
         route_tier = "standby"
     else:
         route_tier = tier_label(tier) if tr.model == TIER_MODEL[tier] else "regular_share"
-    return Route(tr.model, route_tier, f"{pick.severity}, {tr.why}", comparison=trial_name, deal=deal)
+    stig_note = (
+        f"; stigmergic pre-escalation ({stig_meta['from_tier']}->{stig_meta['to_tier']}, "
+        f"pressure={stig_meta['pressure_score']:.2f})"
+        if stig_meta is not None
+        else ""
+    )
+    return Route(tr.model, route_tier, f"{pick.severity}, {tr.why}{stig_note}", comparison=trial_name, deal=deal)
 
 
 def route(
@@ -907,6 +951,7 @@ def route(
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
     esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    stig_meta: dict[str, Any] | None = None
     if esc is not None:
         min_sev = esc.min_severity.upper()
         if min_sev in OPUS_SEVERITIES:
@@ -922,6 +967,24 @@ def route(
             )
         if min_sev in TIER_MODEL and _TIER_RANK[min_sev] > _TIER_RANK[tier]:
             tier = min_sev
+    elif output_dir is not None and tier in ("LOW", "MEDIUM"):
+        in_sample = any(
+            c.sample and any(pid == pick.id for pid, _ in c.sample_ids)
+            for c in comparisons.load()
+        )
+        if not in_sample:
+            from auditor import stigmergy
+
+            pressure = stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path)
+            if pressure.pre_escalate:
+                orig_tier = tier
+                tier = "MEDIUM" if tier == "LOW" else "HIGH"
+                stig_meta = {
+                    "from_tier": orig_tier,
+                    "to_tier": tier,
+                    "pressure_score": round(pressure.score, 3),
+                    "pressure_tier": pressure.tier,
+                }
     seen: dict[str, tuple[str, str]] = {}  # each arm's model asked once: the hold and every arm's code agree
 
     def held(arm: comparisons.Arm) -> tuple[str, str]:
@@ -940,7 +1003,14 @@ def route(
         deal["escalated_from_agent"] = esc.escalated_from_agent
         deal["escalated_from_model"] = esc.escalated_from_model
         deal["escalated_min_severity"] = esc.min_severity
+    if stig_meta is not None:
+        deal["stigmergic_pre_escalation"] = stig_meta
     holds = "".join(f"; {s.comparison}: {s.why.split(': ', 1)[-1]}" for s in got.steps if s.outcome == "held")
+    if stig_meta is not None:
+        holds += (
+            f"; stigmergic pre-escalation ({stig_meta['from_tier']}->{stig_meta['to_tier']}, "
+            f"pressure={stig_meta['pressure_score']:.2f})"
+        )
     if got.arm is not None and got.comparison is not None:
         dealt = got.steps[-1].why
         return Route(got.arm.model, "compare", f"{pick.severity}, {got.comparison.name}: {dealt}{holds}",
@@ -1019,7 +1089,7 @@ def _task_routing_hosted_providers(
     """Providers referenced by active arms (regular_share, standby, or matching trials) in ``task_routing``."""
     loaded = _load_task_routing_config(routing_cfg)
     active_models: set[str] = set()
-    for tiers in loaded.tasks.values():
+    for tiers in (*loaded.tasks.values(), *loaded.bug_security_subclasses.values()):
         for cell in tiers.values():
             for share_arm in cell.regular_share:
                 if not share_arm.stopped(today):
@@ -1053,7 +1123,8 @@ def _task_routing_cell_models(
     loaded = _load_task_routing_config(routing_cfg)
     day = today or datetime.now(UTC).date()
     task_type = task_routing.classify_task_type(kind=pick.kind, finding_class=pick.finding_class)
-    tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
+    raw_tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
+    tier = raw_tier
     escalation = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
     pinned_to_top = not tier
     if escalation is not None and tier and tier != "CRITICAL":
@@ -1062,12 +1133,33 @@ def _task_routing_cell_models(
             pinned_to_top = True
         elif min_sev in TIER_MODEL and _TIER_RANK.get(min_sev, 0) > _TIER_RANK.get(tier, 0):
             tier = min_sev
-    cell = None if pinned_to_top else (loaded.tasks.get(task_type) or {}).get(tier)
+    elif output_dir is not None and tier in ("LOW", "MEDIUM"):
+        in_trial = any(
+            t.task_type == task_type and t.tier == tier and t.active(day) and pick.id in t.sample_ids
+            for t in loaded.trials
+        )
+        if not in_trial:
+            from auditor import stigmergy
+
+            if stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path).pre_escalate:
+                tier = "MEDIUM" if tier == "LOW" else "HIGH"
+    keep_last_resort_out = escalation is not None or raw_tier in ("LOW", "MEDIUM")
+    last_models = {a.model for a in loaded.last_resort} if keep_last_resort_out else set()
+    sub_cls = risk.classify_bug_security_subclass(pick.finding_class) if task_type == "bug_security" else ""
+    cell = (
+        None
+        if pinned_to_top
+        else (
+            (loaded.bug_security_subclasses.get(sub_cls) or {}).get(tier)
+            or (loaded.tasks.get(task_type) or {}).get(tier)
+        )
+    )
     check_tier = "CRITICAL" if pick.severity in OPUS_SEVERITIES or pinned_to_top and escalation is not None else (tier or "HIGH")
     is_public = model_scope.public(pick.repo)
     allow_outside = model_scope.opted_in(pick.repo)
     store = task_routing.CircuitBreakerStore(output_dir) if output_dir is not None else None
     models: list[str] = []
+    fallback_last: list[str] = []
     seen: set[str] = set()
     if cell is None:
         arms: list[tuple[str, str, bool]] = [(session_agent(MODEL), MODEL, False)]
@@ -1095,8 +1187,11 @@ def _task_routing_cell_models(
         if hold is not None and hold(model, pick)[1]:
             continue
         seen.add(model)
-        models.append(model)
-    return models
+        if model in last_models:
+            fallback_last.append(model)
+        else:
+            models.append(model)
+    return models or (fallback_last if escalation is not None else [])
 
 
 # ── the work only one provider may do goes first ─────────────────────────────
@@ -1160,7 +1255,7 @@ def exclusive_first(
                 if routing_cfg is not None
                 else exclusive(p, r, hold, output_dir=output_dir)
             )
-        elif output_dir is not None and pre_escalation.is_pack_escalated(output_dir, p.id):
+        elif output_dir is not None and _needs_escalated_route(output_dir, p):
             r = route(p, cfg=cfg, hold=hold, output_dir=output_dir)
             is_excl = exclusive(p, r, hold, output_dir=output_dir)
         else:
@@ -2543,6 +2638,14 @@ def _result_line(text: str) -> str:
     return ""
 
 
+def _needs_escalated_route(output_dir: str | Path, pick: Pick) -> bool:
+    if pre_escalation.is_pack_escalated(output_dir, pick.id):
+        return True
+    from auditor import stigmergy
+
+    return stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path).pre_escalate
+
+
 def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd: float, stale_days: int,
              model: str | None = None, handed: Route | None = None,
              routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
@@ -2558,7 +2661,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         r = Route(model, "forced", "--model")
     elif handed is not None:
         r = handed
-    elif routing_cfg is not None or use_task_routing() or pre_escalation.is_pack_escalated(output_dir, pick.id):
+    elif routing_cfg is not None or use_task_routing() or _needs_escalated_route(output_dir, pick):
         r = route(pick, routing_cfg=routing_cfg, output_dir=output_dir)
     else:
         r = route(pick)
@@ -4344,7 +4447,7 @@ def reserving(worker: Callable[..., Any], hold: Callable[[float], Any] | None = 
         elif (
             kw.get("routing_cfg") is not None
             or use_task_routing()
-            or (kw.get("output_dir") is not None and pre_escalation.is_pack_escalated(kw.get("output_dir"), pick.id))
+            or (kw.get("output_dir") is not None and _needs_escalated_route(kw["output_dir"], pick))
         ):
             routed_model = route(pick, routing_cfg=kw.get("routing_cfg"), output_dir=kw.get("output_dir")).model
         else:
@@ -4530,7 +4633,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         return model or assign.get(pick.id)
 
     def _route_pick(pick: Pick) -> Route:
-        if routing_cfg is not None or use_task_routing() or pre_escalation.is_pack_escalated(out, pick.id):
+        if routing_cfg is not None or use_task_routing() or _needs_escalated_route(out, pick):
             return route(pick, routing_cfg=routing_cfg, output_dir=out)
         return route(pick)
 
@@ -4555,7 +4658,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         try:
             if routing_cfg is not None or use_task_routing():
                 rep.picks = exclusive_first(rep.picks, routing_cfg=routing_cfg, output_dir=out)
-            elif any(pre_escalation.is_pack_escalated(out, p.id) for p in rep.picks):
+            elif any(_needs_escalated_route(out, p) for p in rep.picks):
                 rep.picks = exclusive_first(rep.picks, output_dir=out)
             else:
                 rep.picks = exclusive_first(rep.picks)
@@ -4961,9 +5064,14 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             """Guardrails 1 & 2: non-RCT/non-trial/non-standby, non-raised, non-CRITICAL, non-sensitive, standard fix kind."""
             if p.severity == "CRITICAL" or p.kind in _SOLO_COASSIGN_KINDS:
                 return False
-            if p.raised or pre_escalation.is_pack_escalated(out, p.id):
+            if p.raised or _needs_escalated_route(out, p):
                 return False
-            if r_p is not None and (r_p.comparison or r_p.handed or r_p.deal.get("pool") in ("trial", "standby")):
+            if r_p is not None and (
+                r_p.comparison
+                or r_p.handed
+                or r_p.deal.get("pool") in ("trial", "standby")
+                or r_p.deal.get("stigmergic_pre_escalation")
+            ):
                 return False
             if security_reason(p, cfg=cfg_sec):
                 return False
