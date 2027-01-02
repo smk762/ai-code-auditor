@@ -119,6 +119,7 @@ NOT_A_DECIDER = {
     "auditor/harm_context.py": "the text shown beside a harm candidate, and a short commit id written out in full",
     "auditor/opened_prs.py": "who registered a PR; decide, the merge route and grants do not read it",
     "auditor/pack_gc.py": "closes packs no scan reports as obsolete, never resolved",
+    "auditor/pack_feedback.py": "keeps what agents and people said of a pack, never its status or a gate",
     "auditor/pack_move.py": "puts a pack on another repo's list and closes this one as its duplicate, never resolved",
     "auditor/pr_audit.py": "the pre-merge audit trial; decide, the merge route and merge trust do not read it",
     "auditor/pr_lease.py": "which session works a PR now",

@@ -60,7 +60,7 @@ SERVED_BY = {
                   "POST /audit/autonomy/tag-grants", "POST /audit/autonomy/tag-grants/{grant_id}/revoke",
                   "GET /audit/autonomy/tag/decide", "POST /audit/autonomy/tag"},
     api_packs: {"POST /audit/packs/{pack_id}/guard", "POST /audit/packs/{pack_id}/status",
-                  "POST /audit/packs/{pack_id}/move"},
+                  "POST /audit/packs/{pack_id}/move", "POST /audit/packs/{pack_id}/feedback"},
 }
 WRITE_AUTH = "api_core._require_mutating_auth"
 PERSON_AUTH = {"api_core._require_person_auth", "api_core._require_person"}
@@ -281,12 +281,12 @@ def _problems(src: str) -> list[str]:
 
 
 def _names(tree: ast.Module) -> Iterator[tuple[ast.AST, str]]:
-    """Each name the file says. Reading an ordinary attribute by a literal name is no way round an import."""
-    plain = {id(c.func) for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func) == "getattr"
+    """Each name the file says, the attributes ``getattr`` reads by a literal name among them."""
+    plain = {id(c.func): str(c.args[1].value) for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func) == "getattr"
              and len(c.args) > 1 and isinstance(c.args[1], ast.Constant) and not str(c.args[1].value).startswith("_")}
     for n in ast.walk(tree):
-        if isinstance(n, ast.Name) and id(n) not in plain:
-            yield n, n.id
+        if isinstance(n, ast.Name):
+            yield n, plain.get(id(n), n.id)
         elif isinstance(n, ast.Attribute):
             yield n, "vars" if n.attr.startswith("__") and n.attr != "__name__" else n.attr
         elif isinstance(n, (ast.Import, ast.ImportFrom)):
@@ -359,6 +359,7 @@ def test_the_ordinary_file_only_declares_routes() -> None:
     "def f():\n    return action_log.set_caller",
     "def f():\n    return [action_log]",
     "def f():\n    import sys\n    return sys.modules",
+    "def f():\n    import sys\n    return getattr(sys, 'modules')",
     "import importlib",
     "import auditor",
     "from . import merge_grants",

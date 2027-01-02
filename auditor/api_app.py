@@ -52,7 +52,7 @@ SERVED_BEFORE = (
     (api_evidence.router, audit_api.repos_status),
     (api_prs.router, audit_api.post_cleanup_run),
     (api_merge.router, audit_api.get_pr_summary),
-    (api_packs.router, audit_api.post_pack_feedback),
+    (api_packs.router, audit_api.get_pack_feedback_json),
 )
 
 

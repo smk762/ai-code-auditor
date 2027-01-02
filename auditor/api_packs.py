@@ -1,4 +1,4 @@
-"""Who may take, close, guard or move a pack, whatever the request's token is allowed to call.
+"""Who may take, close, guard or move a pack, or record a person's answer on it, whatever the request's token is allowed to call.
 
 On the protected list (``auditor/protected_paths.py``). ``auditor/api_app.py`` puts these routes on the app.
 """
@@ -13,6 +13,7 @@ from auditor.agent_pack import PackStatus
 from auditor.api_core import _PERSON_ONLY, _attribution, _output_dir, _refuse_if_suspended, _require_mutating_auth
 from auditor.api_models import answers
 from auditor.api_models.packs import StatusSaved
+from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.routes import UI_TAG
 
 router = APIRouter()
@@ -192,3 +193,46 @@ def post_pack_move(pack_id: str, request: _PackMoveRequest, background_tasks: Ba
     for pid in (pack_id, moved["moved_to"]):
         background_tasks.add_task(refresh_pack_rag, _output_dir(), load_pack(_output_dir(), pid))
     return JSONResponse({**moved, "attribution": _attribution()})
+
+
+class _PackFeedbackRequest(BaseModel):
+    category: FeedbackCategory  # auditor/pack_feedback.py: one list for the route, MCP and the hand-off
+    message: str = Field(..., min_length=10, max_length=2000)
+    agent: str = Field(default="", max_length=100, description="who is reporting: <tool>[:<model>] (#61)")
+    copied_from: str = Field(default="", max_length=300,
+                             description="repo-relative path[:line] of the pattern the flagged code copies "
+                                         "(needed for root_example)")
+    blocked_on: str = Field(default="", max_length=300,
+                            description="with blocked_on_repo: the GitHub PR or issue that unblocks the pack, as its "
+                                        "URL or owner/repo#number")
+    owner_repo: str = Field(default="", max_length=140,
+                            description="with blocked_on_repo: the repo the fix waits on, when there is no PR or issue "
+                                        "to name. For a repo scanned here, move the pack instead")
+
+
+@router.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
+def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONResponse:
+    """Record why an agent couldn't fix a pack (#242). Never changes the pack's status or any gate."""
+    from auditor import agent_tokens, pack_feedback
+    from auditor.agent_pack import pack_file_path
+
+    action_log.note(category=request.category)
+    if not pack_file_path(_output_dir(), pack_id).exists():
+        raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
+    if request.category == "blocked_on_repo" and not (request.blocked_on.strip() or request.owner_repo.strip()):
+        raise HTTPException(status_code=422, detail="blocked_on_repo needs blocked_on (the PR or issue it waits for) or "
+                                                    "owner_repo. If the fix lives in a repo scanned here, move the pack "
+                                                    f"there instead: POST /audit/packs/{pack_id}/move")
+    if request.category == pack_feedback.DECIDED and agent_tokens.launched(action_log.token_sha()):
+        action_log.refuse("decided_unattended")
+        raise HTTPException(status_code=403, detail="decided is a person's answer, and this token is an unattended "
+                                                    "session's: nobody was asked. Send needs_human with the question, "
+                                                    "the options and what each costs")
+    try:
+        entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
+                                     message=request.message, agent=action_log.agent() or request.agent,
+                                     copied_from=request.copied_from, blocked_on=request.blocked_on,
+                                     owner_repo=request.owner_repo)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return JSONResponse({**entry, "count": len(pack_feedback.for_pack(_output_dir(), pack_id))})
