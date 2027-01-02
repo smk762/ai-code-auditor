@@ -181,6 +181,22 @@ def test_emit_packs_groups_by_repo_file_rule_and_skips_cortex(tmp_path: Path) ->
     assert by_id[pid_util_utils]["finding_class"] == "cortex_copy"
 
 
+def test_a_repo_listed_twice_for_one_rule_keeps_the_later_rows_pin_and_reach(tmp_path: Path) -> None:
+    report = _make_report({
+        "cortex-util-copy": [
+            {"repo": "argus-mint", "pin": None, "reaches": False, "copies": ["app/utils.py:12"], "exempt": [], "scanned": True},
+            {"repo": "argus-mint", "pin": "v1.3.0", "reaches": True,
+             "copies": ["app/utils.py:12", "app/utils.py:45"], "exempt": [], "scanned": True},
+        ],
+    })
+    shp.emit_packs(report, tmp_path, registry=SAMPLE_REGISTRY)
+    pack = agent_pack.load_pack(tmp_path, shp.pack_id("argus-mint", "cortex-util-copy", "app/utils.py"))
+    assert pack is not None
+    shared = pack["governance"]["shared_helper"]
+    assert shared["pin"] == "v1.3.0" and shared["reaches"] is True
+    assert shared["lines"] == [12, 45]
+
+
 def test_evidence_and_task_type_classification_align_for_dedupe_refactor(tmp_path: Path) -> None:
     report = _make_report({
         "cortex-fs-copy": [
