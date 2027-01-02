@@ -929,6 +929,25 @@ def test_a_fix_updated_to_dev_keeps_its_conflicts(tmp_path: Path, monkeypatch: p
     assert submit(third, T0 + 33 * minute)["codes"] == ["already_landed"]
 
 
+def test_submitting_on_the_same_base_again_keeps_when_the_pack_last_conflicted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, minute = _stage2_on(tmp_path, monkeypatch), timedelta(minutes=1)
+    patch, rewritten = _make_patch("pkg/a.py"), _make_patch("pkg/a.py", added_count=3)
+
+    def submit(text: str, at: datetime) -> dict:
+        return landing_submissions.submit("demo", patch=text, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                          agent=AGENT, output_dir=tmp_path, cfg=cfg, codeowners="", now=at)
+
+    _validate(tmp_path, rewritten, T0 - 2 * minute)
+    _validate(tmp_path, patch, T0 - minute)
+    sid = submit(patch, T0)["submission"]["id"]
+    landing_submissions.mark_left(sid, code="conflict", why="it conflicts", for_good=True, output_dir=tmp_path, now=T0 + minute)
+    _validate(tmp_path, patch, T0 + 2 * minute)
+    assert submit(patch, T0 + 3 * minute)["submission"]["id"] == sid  # replaces the record that left
+    assert submit(rewritten, T0 + 4 * minute)["codes"] == ["needs_revalidation"]  # validated before the conflict
+
+
 def test_a_validation_made_during_the_pass_is_older_than_its_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -480,14 +480,14 @@ def _conflicts(subs: Mapping[str, Mapping[str, Any]], repo: str, fingerprint: st
                packs: Iterable[str]) -> tuple[int, str]:
     """``(times, when last)`` this fix left the queue because it conflicted with ``dev``: the same change, or any for the
     same packs, whoever sent it, since one updated to ``dev`` often has another fingerprint. Only since a fix for them
-    last landed: a reopened pack starts again."""
+    last landed through the queue. One that landed by a PR doesn't end the count: the next fix then needs a PR too."""
     wanted = set(packs)
     same = [s for s in subs.values() if s.get("repo") == repo and (
         s.get("fingerprint") == fingerprint or wanted & set(s.get("packs") or []))]
     landed = max((at for s in same if (at := str((s.get("stages") or {}).get("landed") or ""))), default="")
     same = [s for s in same if not landed or _after(str((s.get("stages") or {}).get("submitted") or ""), landed)]
     return (max((int(s.get("conflicts") or 0) for s in same), default=0),
-            max((str(s.get("left_at") or "") for s in same if s.get("left_code") == "conflict"), default=""))
+            max((str(s.get("conflicted_at") or "") for s in same), default=""))
 
 
 def _after(at: str, then: str) -> bool:
@@ -751,6 +751,7 @@ def submit(
             "left_reason": "",
             "left_at": "",
             "conflicts": conflicts,
+            "conflicted_at": conflicted_at,  # kept when the same base is submitted again, which replaces the record
             "pr": 0,
             "superseded_by": "",
             "superseded_at": "",
@@ -816,7 +817,7 @@ def decorate_submission(
 ) -> dict[str, Any]:
     """Public JSON view of a submission, without its raw patch. ``stale`` means a newer submission replaces it, never
     that ``dev`` moved: its batch tests it on current ``dev``, so that asks nobody to validate it again."""
-    out = {k: v for k, v in rec.items() if k != "patch"}
+    out = {k: v for k, v in rec.items() if k not in ("patch", "conflicted_at")}
     stale_reasons: list[str] = []
     if rec.get("state") == "superseded":
         stale_reasons.append(f"superseded by {rec.get('superseded_by')}")
@@ -1042,6 +1043,8 @@ def mark_left(
                     else ". Update it to current dev, run validate_patch on it once, then submit it again")
         rec["state"] = "left"
         rec["left_at"] = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if code == "conflict":
+            rec["conflicted_at"] = rec["left_at"]
         rec["left_code"] = code
         rec["left_reason"] = why
     if for_good and repo and fp:
