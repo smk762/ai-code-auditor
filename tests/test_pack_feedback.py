@@ -539,7 +539,7 @@ def test_the_pack_page_says_what_blocks_it_until_an_agent_says_otherwise(tmp_pat
 def test_a_row_a_crash_cut_short_spoils_only_itself(tmp_path: Path) -> None:
     write_pack(_mk_pack("pack-a", repo="argus-assay", kind="nightly"), tmp_path)
     pack_feedback.record(tmp_path, "pack-a", category="too_big", message="Three modules have to change at once.")
-    path = pack_feedback._path(tmp_path, "pack-a")
+    [path] = (tmp_path / "pack_feedback").rglob("*.jsonl")
     with path.open("a", encoding="utf-8") as fh:
         fh.write('{"pack_id": "pack-a", "categ')
     pack_feedback.record(tmp_path, "pack-a", category="unclear", message="Which of the two routes is meant here?")

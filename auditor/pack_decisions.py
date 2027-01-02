@@ -40,7 +40,7 @@ from typing import Any, Literal, get_args
 
 from argus_cortex.hashing import sha256_hex
 
-from auditor import agent_pack, clear_packs, comparisons, pack_feedback, person_packs, work
+from auditor import agent_pack, clear_packs, comparisons, pack_feedback, person_packs, task_routing, work
 
 Answer = Literal["fix", "not_a_defect", "leave"]
 ANSWERS: tuple[str, ...] = get_args(Answer)
@@ -364,7 +364,7 @@ def _kept_off_if_known(out: Path, pack_id: str) -> str:
     """:func:`kept_off` once the answer is stored: failing to work it out must not read as the answer failing."""
     try:
         return kept_off(out, pack_id)
-    except Exception as exc:  # a broken routing state raises its own kind
+    except (OSError, ValueError, task_routing.RoutingStateError) as exc:
         logger.warning("the answer on %s is saved, but whether agents are offered it is unknown: %s", pack_id, exc)
         return ""
 
