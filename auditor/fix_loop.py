@@ -645,7 +645,7 @@ class AgentApi:
 
     def claim(self, pack_id: str) -> None:
         self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id, safe='')}/status",
-                   {"status": "claimed", "take_reserved": True})  # the loop, or a person, dealt it this pack
+                   {"status": "claimed", "take_reserved": True, "take_past_cap": True})  # the loop, or a person, dealt it
 
     def release(self, pack_id: str, note: str) -> None:
         self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id, safe='')}/status",

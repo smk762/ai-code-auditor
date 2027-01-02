@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A cap on open PRs agents can finish (two-week trial):** in a repo with 15 or more of them (`agent_prs.max_open_per_repo`
+  in `config/limits.yaml`), an agent takes no new pack below HIGH. `packs_next`, the bundle, the claim route (409
+  `open_pr_cap`) and the work page answer with the PRs to clear first, oldest first; the night loops skip new packs there and
+  say so. PRs waiting for a person never count, an agent none of them is open to may still claim, and so may anyone while
+  GitHub can't be read. Instructions for an agent: `GET /audit/work/clear-first`. A pack said to be named by a person
+  (`take_past_cap`, `named=1`) passes: that is a record in the action log, not a barrier.
+- **The PRs ready for you to approve, in one list:** the pull requests page (and `GET /audit/prs/approvals.json`) shows the held
+  PRs that miss only the owner's word, with the steps that land each, and counts what the other held ones still miss. It
+  only reads.
 - **Ask an agent to propose a fix for a module cycle:** the cycle page has a "Request proposed fix" button and a list of
   agents. It copies a line for the one picked, which fetches its instructions from `GET /audit/cycles/{id}/handoff?agent=`;
   the proposal it posts shows on the page for a person to approve, edit or dismiss.

@@ -1422,6 +1422,19 @@ def test_a_pack_id_stays_one_segment_of_the_audit_apis_path(monkeypatch, call) -
     assert sent[0].rsplit("/", 1)[0] == "https://audit.example/audit/packs/..%2F..%2Fx%3Fy"
 
 
+def test_its_claim_says_the_loop_dealt_it_the_pack(monkeypatch) -> None:
+    """Else a pack the loop chose is refused by what the loop already weighed: a sample's hold, the cap on open PRs."""
+    sent: list[dict] = []
+
+    def urlopen(req, timeout=60):
+        sent.append(json.loads(req.data))
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
+    fix_loop.AgentApi("https://audit.example", "aat_tok", "s1").claim("pack-x")
+    assert sent == [{"status": "claimed", "take_reserved": True, "take_past_cap": True}]
+
+
 # ── the pre-merge review ─────────────────────────────────────────────────────
 
 def _pr(tree: Path, text: str = "def pages(n, size):\n    return n // size + 1\n") -> str:

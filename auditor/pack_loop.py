@@ -1356,6 +1356,9 @@ class Report:
     # "packs_per_severity", "providers"} (those that may use it)
     room: list[dict[str, Any]] = field(default_factory=list)
     ended: dict[str, str] = field(default_factory=dict)  # a provider, or one model → why it ran no more sessions
+    # repos whose new packs waited for open PRs (auditor/pr_cap.py): repo → {"why", "packs": how many it passed over}
+    held_back: dict[str, dict[str, Any]] = field(default_factory=dict)
+    cap_unknown: dict[str, str] = field(default_factory=dict)  # repos whose open PRs couldn't be counted, so held nothing back → why
 
     @property
     def spent(self) -> float:
@@ -3542,7 +3545,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             break
         sleep(60)
     results = []
-    classes = {str(e.get("id")): str(e.get("finding_class") or "") for e in work._index_entries(out)}
+    classes = finding_classes(out)
     paid: dict[str, float] = {}  # provider → this pass's own fix sessions, which budget_left can't see yet
     synced = sync if sync is not None else MirrorSync()
     box_down = ""  # why the agent box refused a session in this pass
@@ -3554,13 +3557,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     for url, (state, v) in states.items():
         p = live[url]
         p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
-        pr_pack_ids = list(
-            dict.fromkeys(
-                str(x).strip()
-                for x in [p.get("pack_id"), *(p.get("pack_ids") or ())]
-                if str(x or "").strip()
-            )
-        )
+        pr_pack_ids = _pr_packs(p)
         r = CiResult(url=url, pack_id=str(p.get("pack_id")), repo=str(p.get("repo")), state=state)
         if state != "unknown" and pr_labels.BLOCKED_BY_DEV not in {str((lb or {}).get("name") or "").lower()
                                                                    for lb in v.get("labels") or []}:
@@ -3598,7 +3595,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             effective_most = most + 1 if has_bonus else most
             recorded = str(p.get("model") or "") or UNRECORDED_MODEL
             author = pr_author(p)
-            want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
+            want, _ = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
             tried_out = int(p.get(counter) or 0) >= effective_most
             nobodys = not want and author.startswith(f"{OUTSIDE_TOOL}:")
             now = reread(out, url, state, view) if tried_out or nobodys else None
@@ -3691,26 +3688,12 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 r.action, r.error = "needs_human", why[:500]
                 needs_human(url, Path(str(p.get("checkout"))), why, reason=pr_labels.AGENT_UNAVAILABLE)
                 p["needs_human"] = True
-            elif not want:
-                r.action, r.error = "left", left[:500]
-            elif sus := next(
-                (
-                    s
-                    for pid_chk in (pr_pack_ids or [r.pack_id])
-                    for a in dict.fromkeys((author, session_agent(want)))
-                    if (s := suspension.covering(r.repo, classes.get(pid_chk) or UNCLASSIFIED, a, output_dir=out))
-                ),
-                None,
-            ):
-                # the agent fix_pr would run as, in its repo and its pack's class: a suspension there starts nothing
-                r.action, r.error = "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}"[:500]
+            elif (can := session_for(out, p, state, classes=classes, per_pack_usd=per_pack_usd, budget_left=room)).action:
+                r.action, r.error = can.action, can.why[:500]
             elif box_down and _boxable(want, r.pack_id):
                 r.action, r.error = "left", f"the agent box refused a session earlier in this pass: {box_down}"[:500]
-            elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
-                r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
-            elif runs_in_fix_loop(want) and (why := unfunded(want, _LANE.get())):
-                # not the PR's fault, and it may pass (a new month, a key set): no attempt, so no person for it either
-                r.error = f"budget: no {'review' if state == 'review' else 'fix'} session: {why}"[:500]
+            elif can.why:
+                r.error = can.why[:500]
             elif (now := (now if now is not None else reread(out, url, state, view))).why:
                 pass  # told below
             elif late():  # last, so it is said only of a PR that would have had its session
@@ -3747,7 +3730,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                             try:
                                 kw = {} if fixer else {"output_dir": out}
                                 with progress(url, Path(str(p.get("checkout"))), state, v, view):
-                                    r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=cap, model=r.model,
+                                    r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=can.cap, model=r.model,
                                                           max_fixes=max_fixes, **kw)
                                 _note_followup(out, r, author)
                             except Exception as exc:  # one PR's crash must not end the pass for the others
@@ -3892,6 +3875,48 @@ def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float])
     else:
         left, floor = min(per_pack_usd, budget_left(provider_of(model))), OUTSIDE_MIN_SESSION_USD
     return left if left >= floor else None
+
+
+@dataclass(frozen=True)
+class PrSession:
+    """What a session on a PR would run as, or ``why`` none may start now. ``action`` is the CI pass's word for that."""
+    model: str = ""
+    cap: float = 0.0
+    action: str = ""
+    why: str = ""
+
+
+def session_for(output_dir: Path, p: dict[str, Any], state: str, *, classes: Mapping[str, str], per_pack_usd: float,
+                budget_left: Callable[..., float]) -> PrSession:
+    """Whether the loop can start a session on PR *p* (an entry of ``prs.json``) in *state* now: a harness that runs as
+    its author, no suspension of that agent, its repo or its packs' *classes*, and money for it. :func:`ci_pass` asks it
+    before each session, and ``pr_cap.for_loop`` whether waiting for the PR makes sense."""
+    author = pr_author(p)
+    want, left = pr_lease.unattended_model({"author": author, "model": str(p.get("model") or "") or UNRECORDED_MODEL,
+                                            "state": state})
+    if not want:
+        return PrSession(action="left", why=left)
+    for pid in _pr_packs(p) or [str(p.get("pack_id"))]:
+        for agent in dict.fromkeys((author, session_agent(want))):
+            # the agent fix_pr would run as, in its repo and its pack's class: a suspension there starts nothing
+            if sus := suspension.covering(str(p.get("repo")), classes.get(pid) or UNCLASSIFIED, agent, output_dir=output_dir):
+                return PrSession(want, action="suspended", why=f"autonomy suspended ({sus['id']}): {sus['reason']}")
+    none = f"budget: no {'review' if state == 'review' else 'fix'} session"
+    if (cap := _fix_cap(want, per_pack_usd, budget_left)) is None:
+        return PrSession(want, why=none)
+    if runs_in_fix_loop(want) and (why := unfunded(want, _LANE.get())):
+        # not the PR's fault, and it may pass (a new month, a key set): no attempt, so no person for it either
+        return PrSession(want, why=f"{none}: {why}")
+    return PrSession(want, cap)
+
+
+def finding_classes(output_dir: Path) -> dict[str, str]:
+    """Each pack's finding class, as :func:`session_for` reads them."""
+    return {str(e.get("id")): str(e.get("finding_class") or "") for e in work._index_entries(output_dir)}
+
+
+def _pr_packs(p: Mapping[str, Any]) -> list[str]:
+    return list(dict.fromkeys(str(x).strip() for x in [p.get("pack_id"), *(p.get("pack_ids") or ())] if str(x or "").strip()))
 
 
 def _boxable(model: str, pack_id: str) -> bool:
@@ -4562,7 +4587,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
         mirror_dirs: Mapping[str, Path] | None = None,
         max_coassigned: int | None = None,
-        coassign_extra_usd_pct: int | None = None) -> Report:
+        coassign_extra_usd_pct: int | None = None,
+        pr_cap: Callable[..., Any] | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -4599,6 +4625,12 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
       when every model of it that still has packs is among those that missed: what they share is then what is failing.
       Counted per provider alone, a good model's decisions would hide a failing one, whose packs have one session each;
     * a session that raises ends its model's night, and the error is raised once the others are done.
+
+    *pr_cap* answers, for a repo and what this run may still spend, whether its open PRs come before new packs
+    (``pr_cap.for_loop``): one over the cap has
+    its packs below HIGH passed over for the rest of the run (``rep.held_back``), while the CI pass goes on with its PRs.
+    One whose PRs couldn't be counted holds nothing back, and the report says so (``rep.cap_unknown``). Not asked for
+    packs named by *ids* or *assign*.
 
     *hold* reserves a Claude session's cap (:func:`reserving`; the ledger's unless given).
 
@@ -4906,6 +4938,22 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     return answer
             return no
 
+        def behind_prs(pick: Pick) -> str:
+            """Why *pick* waits for its repo's open PRs, or "". Once over, a repo stays so for the run: the CI pass that
+            clears them comes after the packs."""
+            if pr_cap is None or ids or assign or pick.severity in ("CRITICAL", "HIGH") or pick.raised:
+                return ""
+            if pick.repo not in rep.held_back:
+                gate = pr_cap(pick.repo, per_pack_usd=per_pack_usd, budget_left=left)
+                if gate.code == "unknown":
+                    rep.cap_unknown.setdefault(pick.repo, gate.why)
+                if not gate.capped:
+                    return ""
+                logger.info("pack-loop: no new pack in %s: %s", pick.repo, gate.why)
+                rep.held_back[pick.repo] = {"why": gate.why, "packs": 0}
+            rep.held_back[pick.repo]["packs"] += 1
+            return str(rep.held_back[pick.repo]["why"])
+
         def consider(pick: Pick) -> _Flight | _Wait | str:
             """Whether *pick* gets a session now: the flight to start, on its own model or on another when that one is
             down, or _SKIP (passed over), a _Wait (only a running session holds it back) or _STOP (the run stops here)."""
@@ -4915,6 +4963,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             reached.add(pick.id)
             if r is not None and r.deal.get("no_model_left"):  # a skip, not a session: no provider's miss
                 rep.skipped.append({"id": pick.id, "repo": pick.repo, "why": r.why})
+                return _SKIP
+            if pick.id not in handing and (why := behind_prs(pick)):
+                passed_over(pick, r, "open_pr_cap", why)
                 return _SKIP
             got = admit(pick, r)
             if isinstance(got, _No) and got.down and r is not None and may_move(pick, r):
@@ -5505,6 +5556,9 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
             } for o in rep.get("outcomes") or []],
             "ci": [{"url": c.get("url"), "state": c.get("state"), "action": c.get("action"),
                     "cost_usd": c.get("cost_usd") or 0} for c in rep.get("ci") or [] if c.get("action") != "none"],
+            "held_back": [{"repo": repo, "why": str(h.get("why") or ""), "packs": int(h.get("packs") or 0)}
+                          for repo, h in sorted((rep.get("held_back") or {}).items())],
+            "cap_unknown": [{"repo": repo, "why": str(why)} for repo, why in sorted((rep.get("cap_unknown") or {}).items())],
         }
     today = (now or datetime.now(UTC)).date()
     per_day = []
@@ -5569,6 +5623,9 @@ def render(rep: Report, *, show: int = 15, assign: dict[str, str] | None = None)
         lines.append(mirror_sync_line(rep.mirror_sync) + ":")
         lines += mirror_sync_rows(rep.mirror_sync)
     lines += [f"Opened {room_line(r)}" for r in rep.room]
+    lines += [f"No new pack below HIGH in {repo}: {h['why']} ({h['packs']} passed over)"
+              for repo, h in sorted(rep.held_back.items())]
+    lines += [f"Open PRs not counted in {repo}: {why}" for repo, why in sorted(rep.cap_unknown.items())]
     if rep.outcomes:
         taken = sum(o.taken for o in rep.outcomes)
         if taken:

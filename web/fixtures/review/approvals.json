@@ -1,0 +1,163 @@
+{
+  "ready": [
+    {
+      "repo": "lantern",
+      "number": 210,
+      "title": "Close the token cache on logout",
+      "url": "https://github.com/acme/lantern/pull/210",
+      "head": "a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4",
+      "days": 4,
+      "additions": 40,
+      "deletions": 6,
+      "files": 2,
+      "author": "claude-code:sonnet-demo",
+      "draft": true,
+      "ci": "green",
+      "held_for": [
+        {
+          "label": "touches-security",
+          "what": "A security finding class or word, or another sensitive rule matched"
+        }
+      ],
+      "review": {
+        "state": "not_needed",
+        "note": "not needed: under 400 added lines",
+        "reviewer": "",
+        "outcome": "",
+        "findings": null,
+        "fixed": null,
+        "same_agent": false
+      },
+      "how": "label",
+      "why": "",
+      "steps": [
+        "Read the change.",
+        "On GitHub, press Ready for review.",
+        "Take needs-human off, and add hold-lifted so it doesn't come back.",
+        "Last, add approved-to-land."
+      ]
+    },
+    {
+      "repo": "forge",
+      "number": 12,
+      "title": "Ask before the deploy workflow runs",
+      "url": "https://github.com/acme/forge/pull/12",
+      "head": "a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4",
+      "days": 2,
+      "additions": 40,
+      "deletions": 6,
+      "files": 2,
+      "author": "claude-code:sonnet-demo",
+      "draft": false,
+      "ci": "green",
+      "held_for": [
+        {
+          "label": "touches-security",
+          "what": "A security finding class or word, or another sensitive rule matched"
+        }
+      ],
+      "review": {
+        "state": "passed",
+        "note": "reviewed at high on a1b2c3d4",
+        "reviewer": "cursor:grok-demo",
+        "outcome": "corrected",
+        "findings": 3,
+        "fixed": 2,
+        "same_agent": false
+      },
+      "how": "github",
+      "why": "The server won't merge it: it changes a file with a code owner.",
+      "steps": [
+        "Read the change.",
+        "Merge it on GitHub."
+      ]
+    }
+  ],
+  "held": [
+    {
+      "repo": "lantern",
+      "number": 7,
+      "title": "Keep the session id out of the log",
+      "url": "https://github.com/acme/lantern/pull/7",
+      "days": 6,
+      "author": "claude-code:sonnet-demo",
+      "ci": "green",
+      "missing": [
+        "review"
+      ],
+      "why": "held for a person"
+    },
+    {
+      "repo": "harbour",
+      "number": 199,
+      "title": "Drop the old import path",
+      "url": "https://github.com/acme/harbour/pull/199",
+      "days": 3,
+      "author": "claude-code:sonnet-demo",
+      "ci": "green",
+      "missing": [
+        "evidence"
+      ],
+      "why": "held for a person"
+    },
+    {
+      "repo": "lantern",
+      "number": 198,
+      "title": "Retry a read that timed out",
+      "url": "https://github.com/acme/lantern/pull/198",
+      "days": 3,
+      "author": "claude-code:sonnet-demo",
+      "ci": "green",
+      "missing": [
+        "ci",
+        "review"
+      ],
+      "why": "held for a person"
+    }
+  ],
+  "unheld": [
+    {
+      "repo": "harbour",
+      "number": 201,
+      "title": "Read the config once",
+      "url": "https://github.com/acme/harbour/pull/201",
+      "days": 1,
+      "author": "claude-code:sonnet-demo",
+      "ci": "green",
+      "missing": [],
+      "why": "the merge route leaves it to a person: its agent's rank is pr"
+    }
+  ],
+  "unread": [],
+  "missing": [
+    {
+      "key": "ci",
+      "what": "green CI on its newest commit",
+      "count": 1,
+      "only": 0
+    },
+    {
+      "key": "review",
+      "what": "the pre-merge review of its newest commit",
+      "count": 2,
+      "only": 1
+    },
+    {
+      "key": "evidence",
+      "what": "proof from validate_patch",
+      "count": 1,
+      "only": 1
+    }
+  ],
+  "groups": {
+    "agent": 1,
+    "ready": 2,
+    "person": 4,
+    "moving": 3,
+    "other": 0
+  },
+  "notes": [
+    "Approved while needs-human was still on? The server takes approved-to-land off again and says so in a comment. Take needs-human off, then add approved-to-land once more.",
+    "A push after the approval takes it away: add approved-to-land again once you have read the change."
+  ]
+}

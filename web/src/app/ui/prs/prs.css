@@ -45,3 +45,6 @@
 .pr-trust .worked { display: grid; gap: 12px; }
 .pr-trust .credit .legend i, .pr-trust .ended .legend i { width: 10px; height: 10px; border-radius: 3px; border: 0; }
 .pr-trust #fixes th { white-space: nowrap; }
+/* ready for the owner to approve */
+.prs ol.steps { margin: 0; padding-left: 18px; }
+.prs .misses p { margin: 0; } .prs .misses ul { margin: 2px 0 12px; padding-left: 18px; columns: 2 280px; }

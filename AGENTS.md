@@ -45,7 +45,11 @@ connect a client.
 1. **Bundle** — `GET /audit/packs/bundle?repo=<name>` (or `ai-audit packs --bundle --repo <name>`).
 2. **Claim** — `POST /audit/packs/<id>/status {"status":"claimed"}` for the specialist pack you pick. A **409**
    means another agent already holds it (the body names its status and note): pick another pack. `"force": true`
-   takes it over; use it only for your own earlier claim.
+   takes it over; use it only for your own earlier claim. A 409 that lists open PRs means the repo has as many as agents
+   may leave unfinished (`agent_prs.max_open_per_repo`): clear one of those first (`GET /audit/work/clear-first?repo=<name>`,
+   then the unblock flow) and claim again. HIGH and CRITICAL packs are never held back, nor one a person named
+   (`"take_past_cap": true`) or the fix for a red `dev` (`"fixes_dev": true`). `take_past_cap`, like the
+   hand-off's `named=1`, is a record in the action log, not a barrier: nothing checks that a person named the pack.
 3. **Fix** — `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack and injects
    acceptance criteria / tests / constraints; `--audit-api-base` overrides the API base, but rag-chat accepts only its configured audit API or a host in
    its `AUDIT_API_ALLOWED_HOSTS`), **or** implement

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
-from auditor.api_models.prs import CleanupStatus, FixOutcome, OpenedHandoff, OpenedPrs, PrAuditHandoff, PrAuditTrial, PrFixes, ReviewRecords
+from auditor.api_models.prs import Approvals, CleanupStatus, FixOutcome, OpenedHandoff, OpenedPrs, PrAuditHandoff, PrAuditTrial, PrFixes, ReviewRecords
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -60,6 +60,16 @@ def get_reviewed_handoff(
     if format == "text":
         return PlainTextResponse(res["prompt"])
     return JSONResponse(res)
+
+
+@router.get("/audit/prs/approvals.json", responses=answers(Approvals))
+def get_approvals(out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """The PRs held for a person with nothing else missing, each with the steps to land it, and what every other held PR
+    still misses (``auditor/approval_list.py``). Read-only, no auth: an approval is the owner's label on GitHub, and no
+    route here sets it."""
+    from auditor import approval_list
+
+    return JSONResponse(approval_list.build(out_dir))
 
 
 @router.get("/audit/prs/fixes.json", responses=answers(PrFixes))
