@@ -4,11 +4,13 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 import conductor.scanners as sc
+from auditor import vendored
 
 CSS = b":root { --ink: #111; }\n"
 OTHER = hashlib.sha256(b"not any file here").hexdigest()
@@ -79,12 +81,13 @@ def test_a_proved_checksum_is_left_out_and_a_real_hit_is_kept(repo: Path, tmp_pa
 
 @pytest.mark.parametrize("case", ["another value", "no such file", "other manifest", "second value on the line",
                                   "several lines", "line past the end", "no commit", "unknown commit", "option as commit",
-                                  "not json", "no dest", "dest outside the repo"])
+                                  "not json", "nested too deep", "no dest", "dest outside the repo"])
 def test_a_hit_without_the_whole_proof_stands(case: str, repo: Path, tmp_path: Path, monkeypatch) -> None:
     good, file = _manifest(_sha(CSS)), ".dh-shared.json"
     body = {"another value": _manifest(OTHER), "no such file": _manifest(_sha(CSS), name="gone.css"),
             "second value on the line": good.replace(f'"{_sha(CSS)}"', f'"{_sha(CSS)}", "token": "{OTHER}"'),
-            "not json": good + "}", "no dest": _manifest(_sha(CSS), dest=None),
+            "not json": good + "}", "nested too deep": good.rstrip()[:-1] + ', "x": ' + "[" * 200_000,
+            "no dest": _manifest(_sha(CSS), dest=None),
             "dest outside the repo": _manifest(_sha(CSS), dest="../repo/web/vendor/dh")}.get(case, good)
     if case == "other manifest":
         file = "web/vendor/dh/keys.json"
@@ -108,3 +111,11 @@ def test_the_proof_is_read_at_the_hits_own_commit(repo: Path, tmp_path: Path, mo
     _commit(repo, {"web/vendor/dh/dh-tokens.css": CSS + b"/* new */", ".dh-shared.json": _manifest(_sha(CSS + b"/* new */"))})
     assert _kept(repo, tmp_path, [_hit(".dh-shared.json", old)], monkeypatch) == []
     assert _kept(repo, tmp_path, [_hit(".dh-shared.json", bad)], monkeypatch) == [".dh-shared.json"]
+
+
+def test_a_line_padded_with_spaces_is_refused_without_backtracking() -> None:
+    line = f'"dh-tokens.css": "{_sha(CSS)}"' + " " * 200_000 + "x"  # over a minute when the two space runs overlap
+    files = {"manifest.json": line.encode(), "dh-tokens.css": CSS}
+    start = time.monotonic()
+    assert not vendored.is_file_checksum("manifest.json", 1, files.get)
+    assert time.monotonic() - start < 5

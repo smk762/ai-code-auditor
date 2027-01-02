@@ -35,7 +35,7 @@ VENDOR_DIRS = frozenset({"vendor", "third_party"})
 # The source's own list, vendored beside the files it names (no ``dest``: they are in its directory).
 SOURCE_MANIFEST = "manifest.json"
 # One whole line of a manifest: a file's name and its sha256, nothing else on the line.
-_CHECKSUM_LINE = re.compile(r'\s*"([^"\\]+)"\s*:\s*"([0-9a-f]{64})"\s*,?\s*')
+_CHECKSUM_LINE = re.compile(r'\s*"([^"\\]+)"\s*:\s*"([0-9a-f]{64})"\s*(?:,\s*)?')
 
 Reader = Callable[[str], "bytes | None"]
 
@@ -98,7 +98,7 @@ def is_file_checksum(rel: str, line: int, read: Reader) -> bool:
         base = path.parent
         if path.name in MANIFEST_NAMES:
             base /= str(json.loads(raw)["dest"])
-    except (ValueError, TypeError, KeyError, IndexError):
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError):  # deep nesting: not a ValueError
         return False
     data = read(str(base / m[1])) if m else None
     return data is not None and hashlib.sha256(data).hexdigest() == m[2]
