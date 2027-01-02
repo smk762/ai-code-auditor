@@ -1,6 +1,6 @@
 """Thin CLI, HTTP API, and MCP surface wiring for rankings, eval-bot, and Chancellor (#2267, #2268).
 
-Centralizes surface adaptation so ``cli.py``, ``auditor/audit_api.py``, and ``auditor/mcp_server.py``
+Centralizes surface adaptation so ``cli.py``, ``auditor/api_app.py``, and ``auditor/mcp_server.py``
 need only one-line interior mounts. Delegates seamlessly via :func:`importlib.import_module` to
 ``auditor.rankings``, ``auditor.eval_bot``, ``auditor.chancellor``, and ``auditor.chancellor_deferrals``
 whenever those modules are installed, and provides deterministic, read-safe standalone fallbacks when
@@ -2134,7 +2134,7 @@ def run_dependency_sweeper(
     return report
 
 
-# ── HTTP API Router (mounted in auditor/audit_api.py; NO ui tag) ─────────────
+# ── HTTP API Router (mounted in auditor/api_app.py; NO ui tag) ─────────────
 
 
 class ChancellorDeferRequest(BaseModel):

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from auditor import (
     action_log,
     agent_tokens,
-    audit_api,
+    api_prs,
     autonomy,
     opened_prs,
     review_findings,
@@ -57,7 +57,7 @@ def api(client: TestClient, monkeypatch) -> TestClient:
 # ── the reviewer ─────────────────────────────────────────────────────────────
 
 def test_the_reviewer_is_the_tokens_agent_never_a_field_of_the_request(api: TestClient, tmp_path: Path) -> None:
-    src = inspect.getsource(audit_api.post_reviewed_pr)
+    src = inspect.getsource(api_prs.post_reviewed_pr)
     assert "body.agent" not in src and "body.reviewer" not in src and "body.author" not in src
     assert "agent=agent" in src and "action_log.agent()" in src
     _opened(tmp_path, OPUS)
@@ -385,4 +385,4 @@ def test_nothing_that_decides_reads_a_review_record() -> None:
         assert not any(b in text for b in banned), name
     readers = sorted(p.name for p in root.rglob("*.py") if "review_records" in p.read_text(encoding="utf-8")
                      and p.name != "review_records.py")
-    assert readers == ["audit_api.py", "prs.py", "prs.py", "review_findings.py"]
+    assert readers == ["api_prs.py", "prs.py", "prs.py", "review_findings.py"]

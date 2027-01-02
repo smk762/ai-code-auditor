@@ -312,7 +312,7 @@ def _post(client: TestClient, tok: str, pack: str, patch: str = FIX + NEW_TEST) 
 def test_the_same_caller_resending_a_passed_patch_reuses_its_suite_run_and_says_so(mono, recorded_envs,
                                                                                    monkeypatch) -> None:
     from auditor.agent_pack import load_pack
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     trees = _spy(monkeypatch)
     tok = agent_tokens.add("cursor", "work")
@@ -338,7 +338,7 @@ def test_the_same_caller_resending_a_passed_patch_reuses_its_suite_run_and_says_
 
 
 def test_another_caller_sending_the_same_patch_runs_its_own_suite(mono, recorded_envs, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     trees = _spy(monkeypatch)
     client = TestClient(app)
@@ -351,7 +351,7 @@ def test_another_caller_sending_the_same_patch_runs_its_own_suite(mono, recorded
 
 
 def test_a_failed_patch_is_run_again_when_resent(mono, recorded_envs, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     trees = _spy(monkeypatch)
     client = TestClient(app)
@@ -364,7 +364,7 @@ def test_a_failed_patch_is_run_again_when_resent(mono, recorded_envs, monkeypatc
 
 
 def test_the_route_keeps_nothing_when_switched_off(mono, recorded_envs, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_VALIDATE_REUSE_RESULTS", "0")
     tok = agent_tokens.add("cursor", "work")

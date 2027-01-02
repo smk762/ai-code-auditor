@@ -11,7 +11,7 @@
  },
  "test_action_log.py": {
   "auditor.action_log._fact": 1,
-  "auditor.audit_api._validate_slots": 2,
+  "auditor.api_evidence._validate_slots": 2,
   "auditor.mcp_server._explain": 2
  },
  "test_action_record.py": {
@@ -35,41 +35,41 @@
   "auditor.agent_pack._read_pack_yaml": 1
  },
  "test_agent_tokens.py": {
-  "auditor.audit_api._record_attempts": 1
+  "auditor.api_evidence._record_attempts": 1
  },
  "test_api_auth_sweep.py": {
-  "auditor.audit_api._require_mutating_auth": 1
+  "auditor.api_core._require_mutating_auth": 1
  },
  "test_audit_api_batch4.py": {
+  "auditor.api_evidence._load_pack_for_repo": 1,
+  "auditor.api_evidence._resolve_pack_after_validation": 2,
   "auditor.audit_api._cancel_event": 3,
   "auditor.audit_api._db_finish_run_cancelled": 1,
   "auditor.audit_api._db_get_run": 1,
-  "auditor.audit_api._load_pack_for_repo": 1,
-  "auditor.audit_api._resolve_pack_after_validation": 2,
   "auditor.audit_api._run_pipeline": 1,
   "auditor.audit_api._wiki_regen_claimed": 1,
   "auditor.audit_api._wiki_regen_lock": 1
  },
  "test_audit_api_batch5.py": {
-  "auditor.audit_api._export_clean_tree": 2,
-  "auditor.audit_api._lazy_clean_tree": 2
+  "auditor.api_evidence._export_clean_tree": 2,
+  "auditor.api_evidence._lazy_clean_tree": 2
  },
  "test_audit_api_packs.py": {
+  "auditor.api_core._check_mutating_auth": 3,
+  "auditor.api_evidence._patch_paths": 2,
   "auditor.audit_api._active_process": 1,
   "auditor.audit_api._active_run_id": 4,
   "auditor.audit_api._cancel_event": 5,
-  "auditor.audit_api._check_mutating_auth": 3,
   "auditor.audit_api._db_claim_pending_run": 3,
   "auditor.audit_api._db_finish_run_cancelled": 1,
   "auditor.audit_api._db_get_run": 3,
   "auditor.audit_api._db_insert_pending": 1,
   "auditor.audit_api._db_list_runs": 1,
-  "auditor.audit_api._patch_paths": 2,
   "auditor.audit_api._run_pipeline": 3
  },
  "test_audit_api_person_routes.py": {
-  "auditor.audit_api._require_person": 1,
-  "auditor.audit_api._require_person_auth": 1
+  "auditor.api_core._require_person": 1,
+  "auditor.api_core._require_person_auth": 1
  },
  "test_audit_lane_batch.py": {
   "auditor.diff_auditor._batch_queue": 6,
@@ -96,8 +96,8 @@
   "auditor.llm_client._heuristic_findings": 1
  },
  "test_class_pack_done.py": {
-  "auditor.audit_api._load_pack_for_repo": 1,
-  "auditor.audit_api._resolve_pack_after_validation": 1,
+  "auditor.api_evidence._load_pack_for_repo": 1,
+  "auditor.api_evidence._resolve_pack_after_validation": 1,
   "auditor.class_packs._scans_by_repo": 1
  },
  "test_class_packs.py": {
@@ -202,7 +202,7 @@
   "auditor.evidence._read_report": 2
  },
  "test_evidence_skips.py": {
-  "auditor.audit_api._ValidatePatchRequest": 1
+  "auditor.api_evidence._ValidatePatchRequest": 1
  },
  "test_extraction_batch5.py": {
   "auditor.extraction._agent_touches": 2
@@ -217,7 +217,7 @@
   "patterns.extraction_candidate_builder._normalized_ast_repr": 4
  },
  "test_failure_summary.py": {
-  "auditor.audit_api._failed_attempt_reason": 1,
+  "auditor.api_evidence._failed_attempt_reason": 1,
   "auditor.validator._test_python_projects": 1
  },
  "test_finding_class_llm.py": {
@@ -268,10 +268,10 @@
  },
  "test_hot_paths.py": {
   "auditor.agent_pack._load_yaml": 4,
-  "auditor.audit_api._retry_after_s": 2,
-  "auditor.audit_api._slow_requests": 1,
-  "auditor.audit_api._validate_refusals": 1,
-  "auditor.audit_api._validate_slots": 1,
+  "auditor.api_core._slow_requests": 1,
+  "auditor.api_evidence._retry_after_s": 2,
+  "auditor.api_evidence._validate_refusals": 1,
+  "auditor.api_evidence._validate_slots": 1,
   "auditor.ui_topology._ANY_SERVICE_RE": 1,
   "auditor.ui_topology._SERVICE_RE": 2,
   "auditor.ui_topology._scan": 1,
@@ -349,8 +349,8 @@
   "auditor.trust_metrics._parse_ts": 1
  },
  "test_merge_trust.py": {
-  "auditor.audit_api._ValidatePatchRequest": 2,
-  "auditor.audit_api._record_validated_change": 2
+  "auditor.api_evidence._ValidatePatchRequest": 2,
+  "auditor.api_evidence._record_validated_change": 2
  },
  "test_mirror_sync.py": {
   "conductor.mirrors._sync_mirror_item": 1
@@ -438,7 +438,7 @@
   "auditor.prose_rules._prose_rules": 1
  },
  "test_rag_retire.py": {
-  "auditor.audit_api._resolve_pack_after_validation": 1
+  "auditor.api_evidence._resolve_pack_after_validation": 1
  },
  "test_recurrence_labels.py": {
   "auditor.agent_pack._index_entries": 1,

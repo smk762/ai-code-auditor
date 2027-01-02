@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from auditor import pack_savings
 from auditor.agent_pack import build_pack_from_finding, rebuild_index, write_pack
-from auditor.audit_api import app
+from auditor.api_app import app
 from auditor.contracts import Finding
 
 

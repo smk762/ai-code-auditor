@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import (agent_tokens, audit_api, autonomy, landing_entries, landing_queue, merge_grants, merge_trust, pr_labels, profile,
+from auditor import (agent_tokens, api_app, autonomy, landing_entries, landing_queue, merge_grants, merge_trust, pr_labels, profile,
                      repo_readiness, server_merge, suspension)
 from tests.test_landing_queue import CFG, T0, FakeGitHub, _label
 
@@ -622,7 +622,7 @@ def test_the_api_answers_queued_with_202_and_decide_says_where_it_goes(world, mo
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)
     monkeypatch.setattr(server_merge, "GitHubMergeHub", lambda token: world.hub)
     world.pr(1)
-    client = TestClient(audit_api.app, raise_server_exceptions=False)
+    client = TestClient(api_app.app, raise_server_exceptions=False)
     token = agent_tokens.add(AGENT, "work", note="test")
     route = client.get("/audit/autonomy/decide", params={"repo": "demo", "pr": 1}).json()["route"]
     assert route["would_merge"] is True and route["lands"] == "queue"
@@ -637,7 +637,7 @@ def test_an_agents_token_reaches_the_queue_only_through_the_route(world, monkeyp
     from fastapi.testclient import TestClient
 
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)
-    client = TestClient(audit_api.app, raise_server_exceptions=False)
+    client = TestClient(api_app.app, raise_server_exceptions=False)
     token = agent_tokens.add(AGENT, "work", note="test")
     assert client.post("/audit/landing/run", headers={"X-API-Token": token}).status_code == 403
 

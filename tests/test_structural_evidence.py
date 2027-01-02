@@ -10,8 +10,9 @@ from fastapi.testclient import TestClient
 
 from auditor import agent_pack, evidence, pack_classes, revalidate, structure, trust_metrics, validator
 from auditor.agent_pack import AgentCodingPack, load_pack, write_pack
-from auditor.audit_api import app
+from auditor.api_app import app
 from tests.toy_env import toy_python
+from tests.api_config import patch_api_config
 
 BASE = {
     "app/__init__.py": "",
@@ -197,7 +198,7 @@ def mono(tmp_path: Path, monkeypatch):
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(_Cfg.output_dir))
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")

@@ -1,7 +1,7 @@
 """PRs an agent registered opening (#1022): the list the pull requests page shows, and the instruction it copies; and
 what became of the sessions sent to blocked agent PRs (``auditor/pr_fixes.py``).
 
-The write is ``POST /audit/prs/opened`` in ``audit_api``: it needs the agent's own token. So does
+The write is ``POST /audit/prs/opened`` in ``api_prs``: it needs the agent's own token. So does
 ``POST /audit/prs/reviewed``, whose records (who reviewed or corrected a PR, #713) are listed here.
 """
 from __future__ import annotations

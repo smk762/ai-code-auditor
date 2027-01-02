@@ -65,7 +65,7 @@ def test_burn_rate_excludes_manual_and_baseline_one_offs() -> None:
 def test_usage_endpoints() -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     client = TestClient(app)
     assert client.get("/audit/usage.json?range=14d").json()["range"] == "14d"
@@ -75,7 +75,7 @@ def test_usage_endpoints() -> None:
 def test_each_section_is_that_part_of_the_full_answer() -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
     from auditor.usage_dashboard import SECTIONS
 
     get_ledger().record("audit", "claude-haiku-5-5", 1_000_000, 0, note="forge")

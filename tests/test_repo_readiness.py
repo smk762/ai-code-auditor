@@ -442,7 +442,7 @@ def _has_readiness_get(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
             continue
         func = dec.func
         if (dec.args[0].value == "/audit/readiness.json" and isinstance(func, ast.Attribute)
-                and func.attr == "get" and isinstance(func.value, ast.Name) and func.value.id == "app"):
+                and func.attr == "get" and isinstance(func.value, ast.Name) and func.value.id in ("app", "router")):
             return True
     return False
 

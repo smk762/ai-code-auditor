@@ -161,10 +161,10 @@ def test_the_journal_is_asked_only_for_the_messages_a_run_is_read_from() -> None
 def test_the_route_serves_the_snapshot(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     assert client.get("/audit/timers.json").status_code == 404
     (tmp_path / timers.REPORT_NAME).write_text(json.dumps({"generated_at": "t", "run_days": 14, "units": []}))
     assert client.get("/audit/timers.json").json()["units"] == []

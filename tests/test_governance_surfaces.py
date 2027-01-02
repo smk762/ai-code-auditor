@@ -18,7 +18,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 import cli
-from auditor import agent_tokens, audit_api, governance_surfaces, mcp_server
+from auditor import agent_tokens, api_app, governance_surfaces, mcp_server
 
 MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 SHARED_TOKEN = "shared-" + "g" * 25
@@ -131,7 +131,7 @@ def open_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
-    with TestClient(audit_api.app) as client:
+    with TestClient(api_app.app) as client:
         yield client
 
 
@@ -140,7 +140,7 @@ def auth_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED_TOKEN)
     monkeypatch.delenv("AI_AUDIT_AUTH_OPEN", raising=False)
-    with TestClient(audit_api.app) as client:
+    with TestClient(api_app.app) as client:
         yield client
 
 
@@ -168,7 +168,7 @@ def test_governance_routes_are_not_tagged_ui() -> None:
     paths = {"/audit/rankings", "/audit/eval-proposals", "/audit/chancellor", "/audit/chancellor/defer"}
     found = {
         r.path: set(r.tags or ())
-        for r in audit_api.app.routes
+        for r in api_app.app.routes
         if isinstance(r, APIRoute) and r.path in paths
     }
     assert set(found) == paths

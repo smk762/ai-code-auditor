@@ -653,7 +653,7 @@ def test_property_evidence_bar_rejects_dodges_and_accepts_latent_bug_repro(tmp_p
 def test_cross_module_contracts_clean_trees_revalidation_direct_autonomy_and_index_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from auditor import audit_api, autonomy, merge_trust, pack_move
+    from auditor import api_evidence, autonomy, merge_trust, pack_move
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
 
@@ -701,7 +701,7 @@ def test_cross_module_contracts_clean_trees_revalidation_direct_autonomy_and_ind
         )
 
     # 3. REVALIDATE_TO includes 'property', and autonomy.decide_direct accepts LOW-tier 'property' evidence!
-    assert "property" in audit_api.REVALIDATE_TO
+    assert "property" in api_evidence.REVALIDATE_TO
     low_pack = agent_pack.AgentCodingPack.from_dict(
         {
             "work_item_id": "pack-verify-demo-low",

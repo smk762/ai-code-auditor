@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Checksums of vendored files are no longer reported as leaked keys:** a gitleaks hit on a `.dh-shared.json` or vendored
+  `manifest.json` line is left out when the value is the sha256 of the file that line names, at the same commit. Any other
+  hit stands. The frozen rule files in `tests/fixtures/pack_awareness_drift` are no longer scanned as live instructions.
 - **A `torch.load` without `weights_only=True` is reported again:** semgrep's rule for it is left out because it also
   flags the safe calls, and nothing replaced it. The scans now run bandit's B614, which tells them apart.
 - **Trust ranks read every merged agent PR again:** the list came from a GitHub search per repo and month, and a search

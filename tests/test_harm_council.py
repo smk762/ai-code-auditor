@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api, harm_context, harm_council, harm_labels, profile, untrusted
+from auditor import api_app, harm_context, harm_council, harm_labels, profile, untrusted
 from auditor.spend_ledger import BudgetExceeded, get_ledger
 
 PR = "https://github.com/o/demo/pull/7"
@@ -334,7 +334,7 @@ def test_the_score_is_against_the_first_label_with_missed_harm_apart(out: Path) 
 
 def test_the_page_hides_the_council_until_a_person_has_labelled(out: Path) -> None:
     _answers(out, A, {"m1": "incomplete", "m2": "incomplete", "m3": "harmful"})
-    api = TestClient(audit_api.app, raise_server_exceptions=False)
+    api = TestClient(api_app.app, raise_server_exceptions=False)
     path = "/audit/trust/harm-candidates.json"
     for params in ({}, {"all": "1"}, {"id": A}, {"index": "1"}):
         resp = api.get(path, params=params)
