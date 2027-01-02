@@ -440,7 +440,11 @@ def _load_fallback_lifecycles(
 
     Joins initial fix sessions with follow-up sessions and CI cleanup sessions on the same
     ``pack_id`` or ``pr_url`` so models pay full lifecycle cost (initial + cleanup).
+
+    The index's status is the pack's, not an attempt's: it counts as a row's resolve only when the index names that
+    row's PR, or the server credits that row's agent with resolving the pack.
     """
+    from auditor.comparison_report import load_credits
     from auditor.pack_loop import turned_away
 
     raw_loop, raw_ci = _load_pack_loop_logs(output_dir)
@@ -448,6 +452,8 @@ def _load_fallback_lifecycles(
         return []
     initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r) and not turned_away(r)]
     ci_rows = [r for r in raw_ci if not _is_untried(r) and not turned_away(r)]
+
+    credits = load_credits(output_dir)
 
     # Group initial + follow-up sessions per (pack_id, agent, model), preserving chronological order.
     lifecycles: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -485,12 +491,16 @@ def _load_fallback_lifecycles(
         word = _result_word(row)
         pr_url = str(row.get("pr_url") or "").strip()
         now_status = str(idx.get("status") or "").strip().lower()
+        index_pr = str(idx.get("draft_pr_url") or "").strip()
+        own_pr = bool(pr_url) and (
+            pr_url.rstrip("/") == index_pr.rstrip("/") or any(by == agent for _, by in credits.get(pack_id, []))
+        )
 
         row_resolved = bool(
             row.get("resolved") is True
             or status_after == "resolved"
             or word == "resolved"
-            or (pr_url and now_status in _STOOD_RESOLVED)
+            or (own_pr and now_status in _STOOD_RESOLVED)
         )
         row_success = bool(
             row.get("success") is True

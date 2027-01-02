@@ -1267,6 +1267,32 @@ def test_a_pack_another_model_resolved_is_no_resolve_of_the_one_that_failed_it(t
     assert (row["n_total"], row["n_resolved"], row["n_success"], row["accuracy_proven"]) == (40, 20, 20, False)
 
 
+@pytest.mark.parametrize("named_by", ["index_pr", "server_credit", "nothing"])
+def test_fallback_credits_a_packs_index_status_only_to_the_attempt_that_resolved_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named_by: str
+) -> None:
+    """Two models opened a PR for one pack and it resolved later: only the one whose PR or run resolved it is credited."""
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
+    won = "https://github.com/smk762/demo/pull/302"
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-24.jsonl", [
+        _session_row("shared-1", agent=f"fix-loop:{model}", model=model, resolved=False, status_after="unverified",
+                     result_line="RESULT: unverified", pr_url=url, started_at=f"2026-12-24T0{hour}:00:00+00:00")
+        for hour, model, url in ((1, "lost", "https://github.com/smk762/demo/pull/301"), (2, "won", won))])
+    entry = {"id": "shared-1", "status": "resolved", "draft_pr_url": won if named_by == "index_pr" else ""}
+    (tmp_path / "agent_packs").mkdir()
+    (tmp_path / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [entry]}), encoding="utf-8")
+    if named_by == "server_credit":
+        _write_jsonl(tmp_path / "validated_changes.jsonl", [
+            {"agent": "fix-loop:won", "at": "2026-12-25T01:00:00+00:00", "packs": [{"id": "shared-1"}]}])
+
+    rep = rankings.compute_rankings(tmp_path)
+    assert rep["source"] == "pack_loop_fallback"
+    (group,) = rep["groups"]
+    credited = {m["model"]: (m["n_resolved"], m["n_success"]) for m in group["ranked_models"]}
+    won_counts = (0, 0) if named_by == "nothing" else (1, 1)
+    assert credited == {"lost": (0, 0), "won": won_counts}
+
+
 def test_fallback_ci_cleanup_not_misattributed_when_pack_has_multiple_models(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
