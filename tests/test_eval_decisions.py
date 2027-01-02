@@ -102,8 +102,52 @@ def test_it_returns_on_new_evidence_and_says_what_changed(
     assert set(_status(tmp_path).values()) == {"rejected"}
     _run(tmp_path, {**then, "evidence": now})
     (p,) = eval_bot.load_proposals(tmp_path)["proposals"]
-    assert p["status"] == "pending" and says in p["returned_because"]
+    assert p["status"] == "pending" and "decision" not in p and says in p["returned_because"]
     assert p["returned_because"] in _digest(tmp_path)[f"eval:{then['proposal_id']}"].why_needed
+
+
+def test_new_evidence_omits_active_rejection_decision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    secret = "shared-" + "s" * 30
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", secret)
+    headers = {"X-API-Token": secret}
+    client = TestClient(api_app.app)
+
+    def run_trip(tripped_at: str) -> None:
+        (tmp_path / "routing_circuit.json").write_text(json.dumps({
+            "bug_security:LOW:fix-loop:grok-4.7": {
+                "task_type": "bug_security", "tier": "LOW", "agent": "fix-loop:grok-4.7",
+                "tripped": True, "tripped_at": tripped_at, "reason": "consecutive_failures=3 >= 3",
+            }
+        }), encoding="utf-8")
+        eval_bot.run_eval_bot(tmp_path)
+
+    run_trip("2026-12-25")
+    (initial,) = [p for p in client.get("/audit/eval-proposals", headers=headers).json()["proposals"]
+                  if p["kind"] == "investigate_circuit_trip"]
+    pid = initial["proposal_id"]
+
+    rej = client.post("/audit/chancellor/reject", json={"item_id": f"eval:{pid}", "reason": WHY}, headers=headers)
+    assert rej.status_code == 200
+    (rejected,) = [p for p in client.get("/audit/eval-proposals", headers=headers).json()["proposals"]
+                   if p["proposal_id"] == pid]
+    assert rejected["status"] == "rejected" and rejected["decision"]["decision"] == "rejected"
+
+    run_trip("2027-01-02")
+    (returned,) = [p for p in client.get("/audit/eval-proposals", headers=headers).json()["proposals"]
+                   if p["proposal_id"] == pid]
+    assert returned["status"] == "pending"
+    assert "decision" not in returned
+    assert "tripped_at" in returned["returned_because"]
+    card = _digest(tmp_path)[f"eval:{pid}"]
+    assert WHY in card.why_needed and "tripped_at" in card.why_needed
+
+    reopened = client.post("/audit/chancellor/reject", json={"item_id": f"eval:{pid}", "reopen": True}, headers=headers)
+    assert reopened.status_code == 200
+    (cleared,) = [p for p in client.get("/audit/eval-proposals", headers=headers).json()["proposals"]
+                  if p["proposal_id"] == pid]
+    assert "decision" not in cleared and "prior_decision" not in cleared and "returned_because" not in cleared
+    assert "status" not in cleared
 
 
 def test_removed_evidence_is_new_evidence(tmp_path: Path) -> None:
