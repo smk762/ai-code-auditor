@@ -225,6 +225,11 @@ class CycleList(Shape):
     decisions_error: str
 
 
+class ProposalAgent(Shape):
+    id: str
+    name: str
+
+
 class CycleDetail(Shape):
     id: str
     repo: str
@@ -239,6 +244,16 @@ class CycleDetail(Shape):
     proposal_state: ProposalState
     proposal: CycleProposal | None
     note_min: int
+    agents: list[ProposalAgent]  # who may be asked for a proposal
+
+
+class CycleHandoff(Shape):
+    id: str
+    repo: str
+    agent: str
+    prompt: str
+    url: str
+    instruction: str
 
 
 class CycleDecided(Shape):

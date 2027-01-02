@@ -6,6 +6,9 @@ they are now). Its claimed change must leave no circle when simulated on those i
 the imports it says it adds; ``validate_patch`` is what proves a fix. ``edges_key`` covers who imports
 which names from whom, not line numbers, so a proposal goes stale when the imports change.
 
+A person asks for one with ``GET /audit/cycles/{id}/handoff?agent=`` (:func:`handoff`): the page copies a line that
+fetches it. Nothing is started or recorded; the proposal arrives when the agent posts it.
+
 Kept in ``rules/structure_proposals.json`` (``AI_AUDIT_STRUCTURE_PROPOSALS_PATH``), outside git:
 it quotes private repos.
 """
@@ -15,7 +18,9 @@ import hashlib
 import json
 import os
 from typing import Any
+from urllib.parse import quote
 
+from auditor import agent_tokens, untrusted
 from auditor.structure import breaks_every_circle
 
 NOTE_MAX = 2000
@@ -68,3 +73,69 @@ def view(p: dict[str, Any] | None, edges: list[dict[str, Any]]) -> dict[str, Any
     stale = p.get("edges_key") != edges_key(edges)
     return {**p, "stale": stale,
             "offered": not stale and p.get("verdict") == "fix" and p.get("confidence") == "high"}
+
+
+def agents() -> list[dict[str, str]]:
+    """The agents a person may ask for a proposal: the listed models, the only ones that hold a work token."""
+    return [{"id": aid, "name": name} for name, aid, _ in agent_tokens.LISTED_MODELS]
+
+
+def handoff(base_url: str, cycle: dict[str, Any], agent: str) -> dict[str, Any]:
+    """The instruction for *agent* to propose a fix for *cycle* (``structure_packs.one``): the line the page copies, and
+    the text it fetches. ValueError for an agent that isn't listed, or a cycle the latest scan doesn't report."""
+    from auditor.work import AUTH_HEADER
+
+    listed = {aid: (name, var) for name, aid, var in agent_tokens.LISTED_MODELS}
+    if agent not in listed:
+        raise ValueError(f"agent must be one of {sorted(listed)}")
+    if not cycle["reported"]:
+        raise ValueError("the latest structure scan doesn't report this cycle, so there is nothing to propose a fix for")
+    name, var = listed[agent]
+    cid, base = cycle["id"], base_url.rstrip("/")
+    url = f"{base}/audit/cycles/{cid}/handoff?agent={quote(agent, safe='')}"
+    imports = [f"{e['from']} -> {e['to']} ({', '.join(e['names'])})"
+               + (" [inside a function]" if e.get("lazy") else "")
+               + (" [implicit: Python runs the package first]" if e.get("implicit") else "")
+               + f" at {', '.join(e['sites'])}" for e in cycle["edges"]]
+    cuts = [f"{c['from']} -> {c['to']}" for c in cycle["cuts"]]
+    body = {"edges_key": cycle["edges_key"], "verdict": "fix", "confidence": "high|medium|low", "author": agent,
+            "note": "<what to move>", "why": "<why this is the right cut>",
+            "remove": [{"from": "<importing file>", "to": "<imported file>"}],
+            "add": [{"from": "<importing file>", "to": "<imported file>"}]}
+    prompt = "\n".join([
+        f"Propose how to break module cycle {cid} in the repo {cycle['repo']}. You were picked as {name} ({agent}): if "
+        "you are running as any other model, stop and tell the user.",
+        "",
+        "This is an investigation. Change no code, and open no branch or PR: a person reads your proposal and approves, "
+        "edits or dismisses it.",
+        "", untrusted.NOTE, "",
+        "The imports that make the cycle:", untrusted.block("\n".join(imports)), "",
+        "The fewest imports whose removal clears it. A hint only: it counts imports and is often the wrong place to cut.",
+        untrusted.block("\n".join(cuts) or "none found"), "",
+        "1. Run `git fetch origin`, then read the modules as they are on origin/dev (`git show origin/dev:<path>`).",
+        "2. Work out which import is the real dependency and which names sit in the wrong module. Prefer moving names to "
+        "the module they belong in, or to a new one that imports nothing from the cycle. Moving an import inside a "
+        "function is no fix: it still counts. Check who else imports what you would move, tests included.",
+        "3. Simulate it: taking `remove` away from the imports above and adding `add` must leave no circle. List in "
+        "`add` every new import between modules, those of a new module included. The server checks this.",
+        f"4. Write the proposal to a file outside the repo, as JSON. `note` is {cycle['note_min']} to {NOTE_MAX} "
+        "characters: which names move to which module, and which import stays. It becomes the instruction to the agent "
+        "that does the work. `high` confidence fills the approver's box with it, so use it only if you read every module "
+        "involved and would do exactly this. If the cycle is better left alone, send verdict `leave` with empty `remove` "
+        "and `add`, and say why in `note`.",
+        "", "```json", json.dumps(body, indent=2), "```", "",
+        f"5. Post it with your own agent token, loaded in the same command: {agent_tokens.SAME_COMMAND} Never send the "
+        "shared AI_AUDIT_API_TOKEN, and never print the token.",
+        "", "```sh",
+        f"{agent_tokens.suite_token_command(var)} && curl -sS -X POST \"{base}/audit/cycles/{cid}/proposal\" "
+        f"-H 'Content-Type: application/json' {AUTH_HEADER} -H \"{agent_tokens.AGENT_HEADER}: {agent}\" "
+        "--data @<your file>",
+        "```", "",
+        "A 422 says what to correct: fix it and post again. If it says the proposal was written for other imports, the "
+        f"cycle changed: fetch this again (curl -s \"{url}&format=text\") and check your answer. A 404 means the cycle "
+        "is gone: stop and say so. A 401 or 403: " + agent_tokens.TOKEN_ASK,
+        "", "Then tell the user your verdict, your confidence and what you would move, in a few lines.",
+    ])
+    return {"id": cid, "repo": cycle["repo"], "agent": agent, "prompt": prompt, "url": url,
+            "instruction": "Fetch your instructions from the ai-code-auditor and follow them: "
+                           f"curl -s \"{url}&format=text\""}

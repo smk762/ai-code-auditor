@@ -45,6 +45,7 @@ POST /audit/cycles/{id}/decision      Approve (with a note on what to move) or d
 DELETE /audit/cycles/{id}/decision    Withdraw that decision (auth)
 POST /audit/cycles/{id}/proposal      Store an agent's proposed fix for a cycle; decides nothing (auth)
 GET  /audit/cycles/{id}/proposal      One cycle's imports, edges_key, decision and stored proposal
+GET  /audit/cycles/{id}/handoff       The instruction asking an agent to propose a fix (?agent=[&format=text])
 GET  /audit/cycles.json               Cycles and where each one's agent proposal stands (?repo=, ?proposal=)
 GET  /audit/runs.json                 All pipelines' runs + facets (pipeline, status filters)
 GET  /audit/runs/{run_id}/summary.json  Run summary with findings delta vs the previous run
