@@ -166,14 +166,14 @@ class AgentCodingPack:
 
     def apply_status(self, status: str, note: str = "", *, person: str = "") -> None:
         """Set lifecycle status in place and append a bounded history entry. *person* is who does it, when a person
-        does: only they move a pack a person closed (:class:`PersonClosed`), and their wontfix is recorded as theirs."""
+        does: only they move a pack a person closed (:class:`PersonClosed`), and a close they make is recorded as theirs."""
         if not is_pack_status(status):
             raise ValueError(f"invalid pack status {status!r}; expected one of {PACK_STATUSES}")
         if not person and (close := self.person_closed()):
-            raise PersonClosed(self.work_item_id, close, self.status_note)
+            raise PersonClosed(self.work_item_id, self.status, close, self.status_note)
         now = utc_now_iso()
         self.governance.pop(person_close.KEY, None)
-        if person and status == "wontfix":
+        if person and status in person_close.CLOSED:
             self.governance[person_close.KEY] = person_close.new(person, now)
         self.status = status
         self.status_note = note
@@ -763,7 +763,8 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any],
     """Re-emitting a pack must not reset an agent-set status back to ``open``.
 
     With *wontfix_closes* (a scan's re-detection, :func:`wontfix_closes`) a wontfix pack is reported again:
-    see :func:`_reported_again_wontfix`."""
+    see :func:`_reported_again_closed`."""
+    found = pack.status == DEFAULT_PACK_STATUS  # the writer reports the finding, and sets no status of its own
     prev = AgentCodingPack.from_dict(existing, fallback_id=pack.work_item_id)
     # A re-report refreshes detected_at; when the finding was first made is kept (validate_patch asks whether its fix
     # was already on dev by then: audit_api._fixed_before_report).
@@ -812,15 +813,17 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any],
     pack.status_note = prev.status_note
     pack.status_updated_at = prev.status_updated_at
     pack.status_history = prev.status_history
-    if pack.status == "obsolete":
+    closed_by_person = pack.person_closed()
+    if pack.status == "obsolete" and not closed_by_person:
         # Closed because no scan reported it; a scan just did, so it's open work again (#67). The note names
         # GC only when GC closed it: the trust metrics judge GC's rules by these reopenings.
         pack.governance.pop("duplicate_of", None)  # open again, it is nobody's duplicate: GC skips one that is
         closed_by_gc = re.match(r"gc \((\w+)\)", str(prev.status_note or ""))
         pack.apply_status("open", f"reported again after pack GC closed it ({closed_by_gc.group(1)})" if closed_by_gc
                           else "reported again after it was closed as obsolete (not by pack GC)")
-    elif pack.status == "wontfix" and wontfix_closes is not None:
-        _reported_again_wontfix(pack, wontfix_closes)
+    elif pack.status == "obsolete" and (found or wontfix_closes is not None) or (
+            pack.status == "wontfix" and wontfix_closes is not None):
+        _reported_again_closed(pack, wontfix_closes or {})
 
 
 # A wontfix's note → when each wontfix pack with that note was closed, from the index (``note_key``).
@@ -871,8 +874,8 @@ def bulk_wontfix_others(note: str, closed_at: str, closes: WontfixCloses) -> int
     return max(0, sum(abs((t - at).total_seconds()) <= span for t in closes.get(_wontfix_key(note), ())) - 1)
 
 
-def _reported_again_wontfix(pack: AgentCodingPack, closes: WontfixCloses) -> None:
-    """A scan reported a wontfix pack's finding again (#645).
+def _reported_again_closed(pack: AgentCodingPack, closes: WontfixCloses) -> None:
+    """A scan reported the finding of a wontfix pack, or of one a person closed as obsolete, again (#645).
 
     A bulk wontfix (its note closed :data:`BULK_WONTFIX_MAX` other packs at once, so nobody checked this one)
     reopens at :data:`BULK_REOPEN_SEVERITIES`: it is no judgment about this code. Any other wontfix was decided
@@ -898,9 +901,9 @@ def _reported_again_wontfix(pack: AgentCodingPack, closes: WontfixCloses) -> Non
     why = f"a bulk close of {others + 1} packs, left closed at {severity or 'no severity'}" if bulk else (
         "as decided for this pack")
     if close:
-        person_close.add_evidence(close, "scan", person_close.code_key(pack.location), f"{run} reported the finding again")
+        person_close.add_report(close, pack.location, f"{run} reported the finding again")
         why = f"as {close['by']}, a person, decided"
-    entry = {"note": f"{_REPORTED_AGAIN}{run}); still wontfix, {why}", "at": utc_now_iso(), "times": times}
+    entry = {"note": f"{_REPORTED_AGAIN}{run}); still {pack.status}, {why}", "at": utc_now_iso(), "times": times}
     pack.status_history = [*pack.status_history[:-1 if times > 1 else None], entry][-_STATUS_HISTORY_MAX:]
 
 
@@ -937,7 +940,7 @@ def write_pack(
     the last check, for a writer that sets a status without ``apply_status``.
 
     A scan's re-detection passes *wontfix_closes* (:func:`wontfix_closes`): a wontfix pack it repeats is
-    then reported again (:func:`_reported_again_wontfix`)."""
+    then reported again (:func:`_reported_again_closed`)."""
     root = packs_dir(output_dir)
     root.mkdir(parents=True, exist_ok=True)
     path = pack_file_path(output_dir, pack.work_item_id)
@@ -945,7 +948,8 @@ def write_pack(
         existing = _read_pack_yaml(path)
         if existing:
             _carry_over_lifecycle(pack, existing, wontfix_closes)
-    elif not person and (kept := _stored_person_close(path)) and not person_close.same(kept[0], pack.person_closed()):
+    elif not person and (kept := _stored_person_close(path)) and not (
+            kept[0] == pack.status and person_close.same(kept[1], pack.person_closed())):
         raise PersonClosed(pack.work_item_id, *kept)
     if _screen_pack(pack):  # the stored brief was built from text the screen just changed
         pack.repair["intent_markdown"] = ""
@@ -958,8 +962,16 @@ def write_pack(
     return path
 
 
-def _stored_person_close(path: Path) -> tuple[dict[str, Any], str] | None:
-    """The person's close in a stored pack, and their note. Nearly every pack has none, so the YAML is parsed only when
+def reopen_found_back(pack: AgentCodingPack, output_dir: str | Path, why: str) -> None:
+    """Reopen and write *pack*: a check that reads dev itself found its defect there. One a person marked ``resolved`` is
+    reopened too, since what they said no longer holds; one they closed any other way is not (:class:`PersonClosed`)."""
+    who = "found back" if pack.status == "resolved" else ""
+    pack.apply_status("open", why, person=who)
+    write_pack(pack, output_dir, preserve_status=False, person=who)
+
+
+def _stored_person_close(path: Path) -> tuple[str, dict[str, Any], str] | None:
+    """The status a person closed a stored pack with, their close, and their note. Nearly every pack has none, so the YAML is parsed only when
     the text says so."""
     try:
         if f"{person_close.KEY}:" not in path.read_text(encoding="utf-8", errors="replace"):
@@ -968,7 +980,7 @@ def _stored_person_close(path: Path) -> tuple[dict[str, Any], str] | None:
         return None
     data = _read_pack_yaml(path) or {}
     close = person_close.record(data)
-    return (close, str(data.get("status_note") or "")) if close else None
+    return (str(data.get("status")), close, str(data.get("status_note") or "")) if close else None
 
 
 _INDEX_THREAD_LOCK = threading.RLock()
@@ -1225,12 +1237,12 @@ class PersonClosed(PackStatusConflict):
     """A person closed the pack, and only a person moves it. The message is for an agent: who closed it, when and why,
     with the reason in an untrusted-data block, and how to ask."""
 
-    def __init__(self, pack_id: str, close: dict[str, Any], note: str) -> None:
-        super().__init__(pack_id, "wontfix", note, str(close.get("at") or ""))
+    def __init__(self, pack_id: str, status: str, close: dict[str, Any], note: str) -> None:
+        super().__init__(pack_id, status, note, str(close.get("at") or ""))
         self.by = str(close.get("by") or "")
 
     def __str__(self) -> str:
-        return (f"nothing was changed: a person ({self.by}) closed pack {self.pack_id} on {self.at[:16].replace('T', ' ')} "
+        return (f"nothing was changed: a person ({self.by}) closed pack {self.pack_id} as {self.current} on {self.at[:16].replace('T', ' ')} "
                 f"UTC, and only a person reopens it. Their reason:\n{untrusted.block(self.note)}\nDon't work on it. If you have "
                 f"something they didn't, ask them to reconsider: {person_close.how_to_ask(self.pack_id)}")
 
@@ -1493,7 +1505,8 @@ def update_pack_status(
 
     *person* names the person making the change; a route or the CLI passes it only for a person's own credential. A pack a
     person closed moves for nobody else (:class:`PersonClosed`), validate_patch included. *person_closed* puts an earlier
-    close back as it was (its own time and evidence), when they take their reopening back.
+    close back as it was (its own time and evidence), when they take their reopening back: its note was taken then, so
+    nothing about it is asked again.
 
     The pack file, INDEX.json and the bulk-close log change together: when a write fails, those before it are taken back
     and the error is raised, or :class:`PartWritten` when they can't be.
@@ -1506,12 +1519,13 @@ def update_pack_status(
     # A lone surrogate (a JSON "\ud800" escape) is not text: UTF-8 refuses it, and libyaml cannot read it back, so the
     # pack would be stored and then read as missing. Replace it here, in the one writer every route goes through.
     note = note.encode("utf-8", "surrogatepass").decode("utf-8", "replace") if note else note
-    if status == "resolved" and via_validate_patch is None:
+    restoring = bool(person) and person_closed is not None
+    if status == "resolved" and via_validate_patch is None and not restoring:
         reason = (override_reason or "").strip()
         if len(reason) < MIN_OVERRIDE_CHARS:
             raise DirectResolveRefused(f"not resolved: {DIRECT_RESOLVE_REFUSAL}")
         note = OVERRIDE_PREFIX + reason + (f" ({note.strip()})" if note and note.strip() else "")
-    keeper = duplicate_keeper(note) if status == "wontfix" else ""
+    keeper = duplicate_keeper(note) if status == "wontfix" and not restoring else ""
     bulk_log: list[str] | None = None
     # Locked end to end so two writers on one pack can't interleave, and the index is patched in
     # place: a full rebuild per claim took ~12 s of GIL-bound parsing and queued every other agent.
@@ -1544,7 +1558,7 @@ def update_pack_status(
         # The notes lock covers the read, the in-memory filter and the rewrite. pack_lock serialises
         # status updates; this one is the log's own, so an append that takes it cannot land in the gap.
         # No note counts as one shared note: it says nothing about this pack's code either.
-        rewriting_notes = status == "wontfix" and person_closed is None
+        rewriting_notes = status == "wontfix" and not restoring
         with _wontfix_notes_lock(output_dir) if rewriting_notes else nullcontext():
             if rewriting_notes:
                 now = datetime.now(UTC)
@@ -1561,8 +1575,8 @@ def update_pack_status(
                 bulk_log.append(json.dumps({"at": now.isoformat(), "key": key, "pack": pack_id}))
             if not keep_status:
                 pack.apply_status(status, (note or "")[:2000], person=person)
-            if person and person_closed is not None:
-                pack.governance[person_close.KEY] = dict(person_closed)
+            if restoring:
+                pack.governance[person_close.KEY] = dict(person_closed or {})
             if keeper:
                 pack.governance["duplicate_of"] = keeper
             elif duplicate_of is not None:

@@ -69,12 +69,19 @@ def squeeze(line: str) -> str:
     return " ".join(line.split())
 
 
+def numbered_lines(snippet: str) -> list[tuple[int, str]]:
+    """The non-blank lines of a numbered snippet with their numbers, whitespace-normalised."""
+    found = (_SNIPPET_LINE_RE.match(raw) for raw in snippet.splitlines())
+    return [(int(m.group(1)), t) for m in found if m and (t := squeeze(m.group(2)))]
+
+
+def telling(lines: list[str]) -> bool:
+    """Whether *lines* hold more than trivial ones (``}``, ``)``…)."""
+    return any(len(t) >= 4 and re.search(r"\w", t) for t in lines)
+
+
 def cited_core(snippet: str, line: int) -> list[str]:
     """The non-blank lines within ±CORE_RADIUS of *line* in a numbered snippet, whitespace-normalised.
-    Empty when the snippet has no numbered lines there or they are all trivial (``}``, ``)``…)."""
-    core = []
-    for raw in snippet.splitlines():
-        m = _SNIPPET_LINE_RE.match(raw)
-        if m and abs(int(m.group(1)) - line) <= CORE_RADIUS and (t := squeeze(m.group(2))):
-            core.append(t)
-    return core if any(len(t) >= 4 and re.search(r"\w", t) for t in core) else []
+    Empty when the snippet has no numbered lines there or they are all trivial."""
+    core = [t for n, t in numbered_lines(snippet) if abs(n - line) <= CORE_RADIUS]
+    return core if telling(core) else []

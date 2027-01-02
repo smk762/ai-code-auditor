@@ -498,8 +498,9 @@ def build_pack(cid: str, decision: dict[str, Any], copies: list[dict[str, Any]],
 
 
 def _write_approved(output_dir: str | Path, cid: str, decision: dict[str, Any],
-                    repo_paths: dict[str, str | Path], public_base_url: str, run_id: str = "") -> dict[str, Any]:
-    """Write (or refresh) the pack of an approved decision, reopening one closed as obsolete or wontfix.
+                    repo_paths: dict[str, str | Path], public_base_url: str, run_id: str = "", *, person: str = "") -> dict[str, Any]:
+    """Write (or refresh) the pack of an approved decision, reopening one closed as obsolete or wontfix. One a person closed
+    reopens only for *person*, who is approving it now: never in a sync.
     The caller holds ``pack_lock``."""
     from auditor.agent_pack import load_pack, write_pack
 
@@ -507,9 +508,9 @@ def _write_approved(output_dir: str | Path, cid: str, decision: dict[str, Any],
     pack = build_pack(cid, decision, copies, public_base_url=public_base_url, run_id=run_id)
     prev = load_pack(output_dir, pack.work_item_id) or {}
     write_pack(pack, output_dir)  # carries the status over
-    if str(prev.get("status") or "open") in ("obsolete", "wontfix") and not pack.person_closed():
-        pack.apply_status("open", "extraction approved")
-        write_pack(pack, output_dir, preserve_status=False)
+    if person if pack.person_closed() else str(prev.get("status") or "open") in ("obsolete", "wontfix"):
+        pack.apply_status("open", "extraction approved", person=person)
+        write_pack(pack, output_dir, preserve_status=False, person=person)
     return {"pack_id": pack.work_item_id, "status": pack.status, "left": sum(c["state"] != "gone" for c in copies),
             "copies": len(copies), "done": bool(copies) and all(c["state"] == "gone" for c in copies)}
 
@@ -529,8 +530,8 @@ def _candidates(output_dir: str | Path) -> list[dict[str, Any]]:
 def decide(output_dir: str | Path, candidate_id: str, status: str, *, target_repo: str = DEFAULT_TARGET,
            target_module: str = "", units: Iterable[str] | None = None, note: str = "",
            repo_paths: dict[str, str | Path] | None = None, public_base_url: str = "",
-           path: str | Path | None = None) -> dict[str, Any] | None:
-    """Approve or dismiss a candidate. *units* are ``repo:path:symbol`` keys to include (default:
+           path: str | Path | None = None, person: str = "") -> dict[str, Any] | None:
+    """Approve or dismiss a candidate, as *person* when a person's own credential asks. *units* are ``repo:path:symbol`` keys to include (default:
     the suggested ones). Returns None when the candidate isn't in the latest report or decisions.
     Raises ValueError on a bad request and DecisionConflict when its pack is someone's work."""
     from auditor.agent_pack import pack_lock, reindex_pack
@@ -579,9 +580,10 @@ def decide(output_dir: str | Path, candidate_id: str, status: str, *, target_rep
         }
         pid = pack_id(candidate_id)
         if status == "approved":
-            out = _write_approved(output_dir, candidate_id, decision, repo_paths or {}, public_base_url)
+            out = _write_approved(output_dir, candidate_id, decision, repo_paths or {}, public_base_url, person=person)
         else:
-            had = close_idle(output_dir, pid, "wontfix", f"extraction dismissed{': ' + note if note else ''}")
+            had = close_idle(output_dir, pid, "wontfix", f"extraction dismissed{': ' + note if note else ''}",
+                             person=person)
             out = {"pack_id": pid if had else None, "status": "wontfix" if had else None}
         decisions[candidate_id] = decision
         save_decisions(p, decisions)
@@ -590,7 +592,7 @@ def decide(output_dir: str | Path, candidate_id: str, status: str, *, target_rep
 
 
 def withdraw(output_dir: str | Path, candidate_id: str, *, public_base_url: str = "",
-             path: str | Path | None = None) -> dict[str, Any] | None:
+             path: str | Path | None = None, person: str = "") -> dict[str, Any] | None:
     """Undo a decision: the candidate is a plain proposal again and its pack (if idle) is obsolete."""
     from auditor.agent_pack import pack_lock, reindex_pack
 
@@ -599,7 +601,7 @@ def withdraw(output_dir: str | Path, candidate_id: str, *, public_base_url: str 
         decisions = load_decisions(p)
         if candidate_id not in decisions:
             return None
-        had = close_idle(output_dir, pack_id(candidate_id), "obsolete", "extraction approval withdrawn")
+        had = close_idle(output_dir, pack_id(candidate_id), "obsolete", "extraction approval withdrawn", person=person)
         del decisions[candidate_id]
         save_decisions(p, decisions)
         reindex_pack(output_dir, pack_id(candidate_id), public_base_url=public_base_url)

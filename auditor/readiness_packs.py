@@ -38,7 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from auditor import limits
+from auditor import limits, person_close
 from auditor.repo_readiness import CHECKS, FAIL, MERGE_SIGNAL_CHECKS, PASS, load_report
 
 logger = logging.getLogger(__name__)
@@ -180,8 +180,8 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
             if c.get("status") == PASS and st in ACTIVE:
                 resolve.append(pid)
             elif c.get("status") == FAIL:
-                if st in ACTIVE:
-                    refresh.append(pid)
+                if st in ACTIVE or (st == "obsolete" and person_close.record(existing[pid])):
+                    refresh.append(pid)  # one a person closed as obsolete stays so, and a changed verdict asks them
                 elif st is None or st in REOPEN:
                     if str(c["id"]) in held:
                         held_now.append(pid)
@@ -237,6 +237,7 @@ def sync_packs(output_dir: str | Path | None = None, *, dry_run: bool = False, p
         pack_lock,
         rebuild_index,
         refresh_pack_rag,
+        reopen_found_back,
         write_pack,
     )
 
@@ -281,8 +282,7 @@ def sync_packs(output_dir: str | Path | None = None, *, dry_run: bool = False, p
             pack = build_pack(repo, c, sha, public_base_url=public_base_url, run_id=run_id)
             if pid in existing:  # resolved or obsolete, failing again
                 write_pack(pack, out)
-                pack.apply_status("open", f"readiness check {c['id']} fails on dev again ({sha[:12]})")
-                write_pack(pack, out, preserve_status=False)
+                reopen_found_back(pack, out, f"readiness check {c['id']} fails on dev again ({sha[:12]})")
             else:
                 write_pack(pack, out, preserve_status=False)
             refresh_pack_rag(out, pack.to_dict())

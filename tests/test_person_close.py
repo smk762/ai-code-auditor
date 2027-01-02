@@ -34,10 +34,17 @@ from auditor.agent_pack import (
     write_pack,
 )
 from auditor.contracts import Finding
-from tests import test_pack_decisions as page, test_pack_gc as gc
+from tests import (
+    test_extraction as extr,
+    test_pack_decisions as page,
+    test_pack_gc as gc,
+    test_readiness_packs as ready,
+    test_spin_workflow as spin,
+    test_structure_packs as cyc,
+)
 from tests.test_agent_pack import _mk_pack
 
-out, api, live = page.out, page.api, gc.live
+out, api, live, world, caps = page.out, page.api, gc.live, extr.world, ready.caps
 WHY = "Intended: the route is public on purpose."
 ASK = "The route now returns private rows as well."
 AGENT = "claude-code:claude-opus-5.5"
@@ -78,9 +85,42 @@ def test_no_agent_token_moves_it_by_the_status_route(out: Path, api: TestClient,
     assert got.status_code == 403 and stored(out) == before
     if not body.get("force"):  # a work token may not force at all
         said = got.json()["detail"]
-        assert "a person (token) closed pack med on" in said and untrusted.block(WHY) in said  # who, when, why
+        assert "a person (token) closed pack med as wontfix on" in said and untrusted.block(WHY) in said  # who, when, why
         assert '"reconsider"' in said and "/audit/packs/med/feedback" in said  # and the way to ask
         assert got.headers["X-Person-Only"]
+
+
+@pytest.mark.parametrize("how", person_close.CLOSED)
+def test_every_closed_status_a_person_sets_is_theirs_to_end(out: Path, api: TestClient, how: str) -> None:
+    def post(status: str, token: str = page.SHARED, **kw):
+        return api.post("/audit/packs/med/status", headers={"X-API-Token": token}, json={"status": status, **kw})
+    why = "Fixed by hand in the release branch."
+    assert post(how, note=why, **({"override_reason": why} if how == "resolved" else {})).status_code == 200
+    before, agent = stored(out), agent_tokens.add(AGENT, "work")
+    assert before[3]["by"] == "token"
+    for status in ("open", "claimed", "in_progress", "wontfix", "obsolete"):
+        got = post(status, agent, note="An agent's own reason.")
+        assert got.status_code == 403 and f"closed pack med as {how} on" in got.json()["detail"] and stored(out) == before
+    with pytest.raises(PersonClosed):
+        update_pack_status(out, "med", "resolved", via_validate_patch=ValidatedPass(repo=page.REPO, tool="pytest", pack_id="med"))
+    moved = AgentCodingPack.from_dict(load_pack(out, "med"))
+    moved.status = next(s for s in person_close.CLOSED if s != how)  # by hand, with their record left on it
+    with pytest.raises(PersonClosed):
+        write_pack(moved, out, preserve_status=False)
+    # asked about, reopened, taken back and kept closed like any other
+    ask(api)
+    assert page.post(api, "med", "reopen").json()["status"] == "open" == load_pack(out, "med")["status"]
+    assert page.undo(api, "med").status_code == 200
+    after = stored(out)
+    assert (*after[:2], *after[3:]) == (*before[:2], *before[3:])
+    assert page.post(api, "med", "keep_closed").status_code == 200 and page.undo(api, "med").status_code == 200
+    assert stored(out) == after and post("open").status_code == 200
+    assert post("claimed", agent).status_code == 200
+
+
+def test_a_validation_pass_is_no_persons_close(out: Path) -> None:
+    got = update_pack_status(out, "med", "resolved", via_validate_patch=ValidatedPass(repo=page.REPO, tool="pytest", pack_id="med"))
+    assert got and person_close.KEY not in got["governance"]
 
 
 def test_the_jobs_token_releases_nothing_a_person_closed(out: Path, api: TestClient, monkeypatch) -> None:
@@ -211,6 +251,228 @@ def test_a_later_report_neither_reopens_it_nor_makes_a_second_pack_and_asks_once
     page.post(api, pid, "keep_closed")
     _emit(out, AGAIN, "run-7")  # the first lines again: they have answered about those too
     assert pack_decisions.waiting(out) == []
+
+
+# Two-sided: the same code stays quiet wherever the report points and wherever it moved; changed code there asks.
+
+CODE = [f"    step_{n}(row, {n})" for n in range(1, 61)]
+
+
+def _report(out: Path, run: int, line: int, code: list[str]) -> bool:
+    """A scan reports the pack's finding at *line* of *code*, read from the file as a scan reads it. Whether it waits."""
+    (out / "cfg.py").write_text("\n".join(code) + "\n")
+    f = Finding(id=f"llm:{TITLE}", type="bug", severity="HIGH", repo=page.REPO, file_path="cfg.py", line=line,
+                title=TITLE if run == 1 else AGAIN, description="d", evidence="e", recommendation="r", source="llm")
+    emit_packs_from_findings([f], output_dir=out, repo_path=out, kind="nightly", run_id=f"run-{run}")
+    return bool(pack_decisions.waiting(out))
+
+
+def _kept_closed(out: Path, api: TestClient, *lines: int) -> None:
+    """Closed by a person after the first report, reported again at *lines*, and kept closed."""
+    _report(out, 1, lines[0], CODE)
+    (pid,) = _ids(out) - {"low", "med", "high", "quiet"}
+    close(out, pid)
+    for n, line in enumerate(lines):
+        assert _report(out, 2 + n, line, CODE)
+    assert page.post(api, pid, "keep_closed").status_code == 200
+
+
+@pytest.mark.parametrize("seen,then", [((21,), (22, 23, 21, 24)), ((26, 29), (26, 29, 27)), ((21,), (30, 39, 48, 21))])
+def test_the_same_code_reported_at_another_line_asks_nothing_more(out: Path, api: TestClient, seen: tuple, then: tuple) -> None:
+    _kept_closed(out, api, *seen)
+    assert not any(_report(out, 10 + n, line, CODE) for n, line in enumerate(then))
+
+
+def test_code_that_moved_down_or_was_only_reindented_asks_nothing_more(out: Path, api: TestClient) -> None:
+    _kept_closed(out, api, 21)
+    for run, (line, code) in enumerate([(24, ["import os", "import sys", "", *CODE]), (25, [*CODE[:10], "", "x = 1", "y = 2", "z = 3", *CODE[10:]]),
+                                        (21, [f"    {c}" for c in CODE]), (22, [*CODE[:17], "a = 1", *CODE[17:]]), (20, CODE[1:]),
+                                        (21, [*CODE[:30], "later = 1"])], 10):
+        assert not _report(out, run, line, code), (line, code)
+
+
+@pytest.mark.parametrize("seen,line,code", [
+    ((21,), 21, [*CODE[:20], "    step_21(row, all=True)", *CODE[21:]]),   # the line itself
+    ((21,), 21, [*CODE[:21], *CODE[22:]]),                                 # the line after it is gone
+    ((21,), 22, [*CODE[:20], "    row = other", *CODE[20:]]),              # a line came right before it
+    ((26, 29), 29, [*CODE[:25], "    step_26(row, all=True)", *CODE[26:]]),  # the line an earlier report named
+    ((21,), 25, [*CODE[:20], "    step_21(row, all=True)", *CODE[21:]]),
+])
+def test_changed_code_at_the_defect_asks_once_and_every_version_seen_is_remembered(
+        out: Path, api: TestClient, seen: tuple, line: int, code: list[str]) -> None:
+    _kept_closed(out, api, *seen)
+    assert _report(out, 10, line, code)
+    (row,) = pack_decisions.waiting(out)
+    assert page.post(api, row["id"], "keep_closed").status_code == 200
+    for run, (at, now) in enumerate([(line, code), (line + 1, code), (seen[0] + 1, CODE), (seen[0], CODE), (line, code)], 11):
+        assert not _report(out, run, at, now)
+
+
+def test_what_was_found_before_the_answer_is_remembered_too(out: Path) -> None:
+    shut = {"by": "token", "at": "2027-01-01T00:00:00+00:00"}
+    for key in ("a", "b"):
+        person_close.add_evidence(shut, "recheck", key, "changed")
+    first = shut["evidence"]["recheck"]["first_at"]
+    person_close.add_evidence(shut, "recheck", "a", "changed back")
+    assert shut["evidence"]["recheck"]["first_at"] == first and reconsider.evidence_keys(shut) == ["recheck:b"]
+
+
+def test_a_report_with_no_snippet_or_only_brackets_still_compares(out: Path) -> None:
+    def keys(*locations: dict) -> int:
+        shut: dict = {"by": "token", "at": ""}
+        for loc in locations:
+            person_close.add_report(shut, loc, "run")
+        return len(shut["evidence"]["scan"]["keys"])
+    brackets = ["a = call(", "b,", "c,", ")", "}", "}", "}", "}", "}", "d = 1"]
+    snippet = "\n".join(f"{n:>5}| {t}" for n, t in enumerate(brackets, 1))
+    assert keys({}, {"line": 3}, {"line": "4-5"}) == 1
+    assert keys({}, {"code_snippet": snippet, "line": 7}) == 2
+    assert keys({"code_snippet": snippet, "line": 7}, {"code_snippet": snippet, "line": 6}) == 1
+    assert keys({"code_snippet": snippet, "line": 7}, {"code_snippet": snippet.replace("d = 1", "d = 2"), "line": 7}) == 2
+    assert keys({"code_snippet": "a = 1\nb = 2"}, {"code_snippet": "a = 1\n  b  = 2"}, {"code_snippet": "a = 1\nb = 3"}) == 2
+
+
+def test_the_index_holds_no_code_of_a_close(out: Path, api: TestClient) -> None:
+    _kept_closed(out, api, 21)
+    (e,) = [e for e in json.loads(index_path(out).read_text())["packs"] if e.get(person_close.KEY)]
+    assert set(e[person_close.KEY]["evidence"]["scan"]) == {"key", "first_at", "at", "why"}
+
+
+def test_a_report_of_one_a_person_closed_as_obsolete_keeps_it_closed_and_asks(out: Path) -> None:
+    pid = _emit(out, TITLE, "run-1")
+    update_pack_status(out, pid, "obsolete", "That module goes next week.", person="token")
+    had = _ids(out)
+    assert _emit(out, AGAIN, "run-2") == pid and _ids(out) == had and load_pack(out, pid)["status"] == "obsolete"
+    assert [r["id"] for r in pack_decisions.waiting(out)] == [pid]
+    update_pack_status(out, pid, "open", person="token")
+    update_pack_status(out, pid, "obsolete", "An agent's own reason.")
+    assert _emit(out, AGAIN, "run-3") == pid and load_pack(out, pid)["status"] == "open"  # an agent's, as before
+
+
+def test_a_report_of_one_a_person_resolved_opens_a_fresh_pack_as_before(out: Path) -> None:
+    pid = _emit(out, TITLE, "run-1")
+    update_pack_status(out, pid, "resolved", override_reason="Fixed by hand in the release branch.", person="token")
+    new = _emit(out, AGAIN, "run-2")
+    assert new != pid and load_pack(out, new)["status"] == "open" and load_pack(out, pid)["status"] == "resolved"
+    assert load_pack(out, new)["governance"]["recurrence_of"] == pid
+
+
+def test_a_readiness_check_reopens_what_a_person_resolved_and_nothing_else_they_closed(tmp_path: Path, caps) -> None:
+    def sync(detail: str = "fail") -> None:
+        ready._write_report(tmp_path, {"demo": {"ci_tests": ready.FAIL, "linter": ready.FAIL}})
+        report = tmp_path / ready.rr.REPORT_NAME
+        report.write_text(report.read_text().replace("says fail", f"says {detail}"))
+        ready.rp.sync_packs(tmp_path)
+    sync()
+    tests, linter = ready.rp.pack_id("demo", "ci_tests"), ready.rp.pack_id("demo", "linter")
+    update_pack_status(tmp_path, tests, "resolved", override_reason="Green on dev since this morning.", person="token")
+    update_pack_status(tmp_path, linter, "obsolete", "This repo wants no linter.", person="token")
+    sync()
+    assert load_pack(tmp_path, tests)["status"] == "open" and load_pack(tmp_path, linter)["status"] == "obsolete"
+    assert person_close.KEY not in load_pack(tmp_path, tests)["governance"] and pack_decisions.waiting(tmp_path) == []
+    sync("fail in another way")
+    assert load_pack(tmp_path, linter)["status"] == "obsolete"
+    assert [r["id"] for r in pack_decisions.waiting(tmp_path)] == [linter]
+    with pytest.raises(PersonClosed):  # whoever calls it
+        agent_pack.reopen_found_back(AgentCodingPack.from_dict(load_pack(tmp_path, linter)), tmp_path, "fails again")
+
+
+# ── a proposal a person approved, dismissed or withdrew ──────────────────────
+
+def _extraction(world: dict, monkeypatch) -> tuple:
+    kw = {"repo_paths": world["paths"], "path": world["decisions"]}
+    o, cid = world["out"], "ext-shar-005"
+    return (o, extr.ex.pack_id(cid), lambda status, person="": extr.ex.decide(o, cid, status, person=person, **kw),
+            lambda person="": extr.ex.withdraw(o, cid, path=world["decisions"], person=person),
+            lambda: extr.ex.sync_packs(o, world["paths"], path=world["decisions"]))
+
+
+def _cycle(world: dict, monkeypatch) -> tuple:
+    monkeypatch.setenv("AI_AUDIT_STRUCTURE_DECISIONS_PATH", str(world["out"] / "s.json"))
+    o = world["out"]
+    cyc._report(o, cyc.BASE)
+    return (o, cyc.PID, lambda status, person="": cyc.sp.decide(o, cyc.CID, status, note=cyc.NOTE, person=person),
+            lambda person="": cyc.sp.withdraw(o, cyc.CID, person=person), lambda: cyc.sp.sync_packs(o))
+
+
+def _private_import(world: dict, monkeypatch) -> tuple:
+    monkeypatch.setenv("AI_AUDIT_PRIVATE_IMPORT_DECISIONS_PATH", str(world["out"] / "p.json"))
+    o = world["out"]
+    cyc._report(o, spin.PRIVATE_BASE)
+    iid = cyc.sp.private_import_id("mono", "app/user.py", "app/core.py", "_secret")
+    return (o, cyc.sp.pack_id(iid), lambda status, person="": cyc.sp.decide_private_import(
+        o, iid, status, note="Expose a public helper in app/core.py", person=person), None,
+        lambda: cyc.sp.sync_private_import_packs(o))
+
+
+@pytest.mark.parametrize("kind", [_extraction, _cycle, _private_import])
+def test_a_persons_dismissal_is_their_close_and_only_their_approval_ends_it(world: dict, monkeypatch, kind) -> None:
+    o, pid, decide, withdraw, sync = kind(world, monkeypatch)
+
+    def now() -> tuple[str, str]:
+        d = load_pack(o, pid)
+        return d["status"], (d["governance"].get(person_close.KEY) or {}).get("by", "")
+    decide("approved", "token")
+    decide("dismissed")
+    assert now() == ("wontfix", "")
+    decide("approved")
+    assert now() == ("open", "")  # an agent's or a job's, as before
+    decide("dismissed")
+    decide("dismissed", "token")  # a person says so too: now it is theirs
+    assert now() == ("wontfix", "token")
+    with pytest.raises(PersonClosed):
+        update_pack_status(o, pid, "claimed")
+    decide("approved")
+    assert now() == ("wontfix", "token")
+    sync()
+    assert now() == ("wontfix", "token")
+    decide("dismissed")
+    assert now() == ("wontfix", "token")
+    decide("approved", "token")
+    assert now() == ("open", "")
+    for how in ("obsolete", "resolved"):  # closed another way: a sync leaves it, and so does a dismissal not theirs
+        update_pack_status(o, pid, how, "Not now, maybe later.", person="token", override_reason="Done by hand on that branch.")
+        counts = sync()
+        assert now() == (how, "token") and not counts.get("reopened")
+        if how == "obsolete":  # a decision moves no resolved pack, whoever closed it
+            decide("dismissed")
+            assert now() == (how, "token")
+        decide("approved", "token")
+        assert now() == ("open", "")
+    if withdraw:
+        withdraw("token")
+        assert now() == ("obsolete", "token")
+
+
+def test_the_routes_and_the_cli_say_who_decides(world: dict, monkeypatch, set_limits) -> None:
+    import cli
+    from auditor import extraction, structure_packs
+
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.5": "admin"}})
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", page.SHARED)
+    monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "0")
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(world["out"]))
+    seen: list[tuple[str, str]] = []
+    for mod in (extraction, structure_packs):
+        for name in ("decide", "withdraw"):
+            monkeypatch.setattr(mod, name, lambda *_a, person, _n=f"{mod.__name__}.{name}", **_k: seen.append((_n, person)))  # None: unknown
+    client, agent = TestClient(audit_api.app), agent_tokens.add(AGENT, "admin")
+    for token, who in ((page.SHARED, "token"), (agent, "")):
+        for path, mod in (("extraction", extraction), ("cycles", structure_packs)):
+            if path == "extraction" and not who:
+                continue  # takes no agent token
+            seen.clear()
+            url, head = f"/audit/{path}/x/decision", {"X-API-Token": token}
+            client.post(url, headers=head, json={"status": "dismissed"})
+            client.delete(url, headers=head)
+            assert seen == [(f"{mod.__name__}.decide", who), (f"{mod.__name__}.withdraw", who)]
+    seen.clear()
+    monkeypatch.delenv("AI_AUDIT_API_TOKEN")
+    monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)
+    monkeypatch.setattr("sys.argv", ["ai-audit", "approve-extraction", "--candidate-id", "x", "--dismiss"])
+    with pytest.raises(SystemExit, match="not found"):
+        cli.main()
+    assert seen[0][1].startswith("cli:")
 
 
 def test_a_report_with_a_status_of_its_own_does_not_replace_the_close(out: Path) -> None:
@@ -377,6 +639,30 @@ def test_reopening_sends_it_back_with_the_note_and_can_be_taken_back(out: Path, 
     assert [r["id"] for r in pack_decisions.waiting(out)] == ["med"]  # it asks again
     with pytest.raises(PersonClosed):
         update_pack_status(out, "med", "claimed")
+
+
+def test_reopening_a_duplicate_can_be_taken_back_when_its_keeper_is_gone(out: Path, api: TestClient) -> None:
+    write_pack(_mk_pack("pack-keeper", repo=page.REPO, kind="nightly", severity="LOW"), out)
+    rebuild_index(out)
+    close(out, note="Duplicate of pack-keeper, which has the fix.")
+    before = stored(out)
+    ask(api)
+    page.post(api, "med", "reopen")
+    agent_pack.pack_file_path(out, "pack-keeper").unlink()
+    assert page.undo(api, "med").status_code == 200
+    after = stored(out)
+    assert (*after[:2], *after[3:]) == (*before[:2], *before[3:])
+    assert load_pack(out, "med")["governance"]["duplicate_of"] == "pack-keeper"
+
+
+def test_one_action_reopens_what_they_called_not_a_defect(out: Path, api: TestClient) -> None:
+    page.refuse(out, "med")
+    page.refuse(out, "med", "false_positive", "The caller checks it.")
+    page.post(api, "med", "not_a_defect", WHY)
+    got = api.post("/audit/packs/med/status", headers={"X-API-Token": page.SHARED}, json={"status": "open"})
+    assert got.status_code == 200 and pack_decisions.waiting(out) == [] and pack_feedback.refused(out, "med") is None
+    page.refuse(out, "med", "false_positive", "Still fine as it is.")  # an agent's own, since: a person decides
+    assert [r["id"] for r in pack_decisions.waiting(out)] == ["med"]
 
 
 def test_keeping_it_closed_ends_the_request_and_only_newer_evidence_asks_again(out: Path, api: TestClient) -> None:

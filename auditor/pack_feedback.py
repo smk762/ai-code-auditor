@@ -600,8 +600,9 @@ def standing(output_dir: str | Path, pack_id: str, *, now: datetime | None = Non
 
 
 def since_decided(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """*entries* after a person's last ``decided`` answer, which ends every stop before it."""
-    return entries[max((i for i, e in enumerate(entries) if e.get("category") == DECIDED), default=-1) + 1:]
+    """*entries* after a person's last answer, which ends every stop before it. "Not a defect" is one too, though its
+    category is ``false_positive``: it closed the pack, so on a pack at work again a person reopened it since."""
+    return entries[max((i for i, e in enumerate(entries) if e.get("category") == DECIDED or e.get("answer")), default=-1) + 1:]
 
 
 def refusals(entries: list[dict[str, Any]], *, raised_at: datetime | None = None) -> list[dict[str, Any]]:

@@ -561,7 +561,7 @@ def emit_packs(
                 continue
             if str(prev.get("status") or "open") == "obsolete":
                 agent_pack.write_pack(pack, out, preserve_status=True)
-                reopened += 1
+                reopened += pack.status == "open"  # one a person closed stays closed
                 continue
             if prev.get("status") == "resolved" and not str(prev.get("status_note") or "").startswith(
                     agent_pack.OVERRIDE_PREFIX):

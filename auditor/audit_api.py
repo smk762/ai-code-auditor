@@ -1648,7 +1648,7 @@ def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) ->
     return _decision_call(lambda: decide(
         _output_dir(), candidate_id, request.status, target_repo=request.target_repo.strip(),
         target_module=request.target_module.strip(), units=request.units, note=request.note,
-        repo_paths=_repo_paths(), public_base_url=public_base_url()), candidate_id, "extraction", decisions_path())
+        repo_paths=_repo_paths(), public_base_url=public_base_url(), person=_person_by()), candidate_id, "extraction", decisions_path())
 
 
 @app.delete("/audit/extraction/{candidate_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
@@ -1658,7 +1658,7 @@ def delete_extraction_decision(candidate_id: str) -> JSONResponse:
     from auditor.extraction import decisions_path, withdraw
     from conductor.publish import public_base_url
 
-    return _decision_call(lambda: withdraw(_output_dir(), candidate_id, public_base_url=public_base_url()),
+    return _decision_call(lambda: withdraw(_output_dir(), candidate_id, public_base_url=public_base_url(), person=_person_by()),
                           candidate_id, "extraction", decisions_path())
 
 
@@ -1675,7 +1675,7 @@ def post_cycle_decision(cycle_id: str, request: _CycleDecision) -> JSONResponse:
     from conductor.publish import public_base_url
 
     return _decision_call(lambda: decide(_output_dir(), cycle_id, request.status, note=request.note,
-                                         public_base_url=public_base_url()), cycle_id, "cycle", decisions_path())
+                                         public_base_url=public_base_url(), person=_person_by()), cycle_id, "cycle", decisions_path())
 
 
 @app.delete("/audit/cycles/{cycle_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
@@ -1685,7 +1685,7 @@ def delete_cycle_decision(cycle_id: str) -> JSONResponse:
     from auditor.structure_packs import decisions_path, withdraw
     from conductor.publish import public_base_url
 
-    return _decision_call(lambda: withdraw(_output_dir(), cycle_id, public_base_url=public_base_url()),
+    return _decision_call(lambda: withdraw(_output_dir(), cycle_id, public_base_url=public_base_url(), person=_person_by()),
                           cycle_id, "cycle", decisions_path())
 
 

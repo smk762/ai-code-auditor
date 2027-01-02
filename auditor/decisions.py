@@ -51,8 +51,9 @@ def save_decisions(path: Path, decisions: dict[str, dict[str, Any]], key: str = 
     atomic_write_text(path, json.dumps({key: decisions}, indent=2, sort_keys=True) + "\n")
 
 
-def close_idle(output_dir: str | Path, pid: str, status: str, note: str) -> str | None:
-    """Close an idle pack; raise DecisionConflict if someone holds it. Returns the status it had.
+def close_idle(output_dir: str | Path, pid: str, status: str, note: str, *, person: str = "") -> str | None:
+    """Close an idle pack; raise DecisionConflict if someone holds it. Returns the status it had. *person* is who decided it,
+    when a person did: the close is recorded as theirs (:mod:`auditor.person_close`), also on a pack closed already.
 
     The load, check and write are one step under ``pack_lock`` (re-entrant, so callers that already
     hold it are fine): a claim landing between them would otherwise be overwritten."""
@@ -66,7 +67,8 @@ def close_idle(output_dir: str | Path, pid: str, status: str, note: str) -> str 
         current = pack.status or "open"
         if current not in _IDLE:
             raise DecisionConflict(f"{pid} is {current}: an agent is working on it. Finish or release it first.")
-        if current != status and not pack.person_closed():  # one a person closed stays as they left it
-            pack.apply_status(status, note)
-            write_pack(pack, output_dir, preserve_status=False)
+        theirs = pack.person_closed()  # for anyone else it stays as they left it
+        if (current != status or not theirs) if person else (current != status and not theirs):
+            pack.apply_status(status, note, person=person)
+            write_pack(pack, output_dir, preserve_status=False, person=person)
     return current

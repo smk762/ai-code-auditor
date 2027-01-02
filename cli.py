@@ -4189,6 +4189,13 @@ def _run_profile(args: argparse.Namespace) -> None:
     print(json.dumps(profile.describe(p), indent=2))
 
 
+def _person_here() -> str:
+    """Who runs this command, as a person's close or reopening names them: "" in an agent's session."""
+    import getpass
+
+    return "" if os.getenv("AI_AUDIT_AGENT_TOKEN") else f"cli:{getpass.getuser()}"
+
+
 def _run_approve_extraction(args: argparse.Namespace, cfg) -> None:
     from auditor import extraction
     from auditor.repo_resolver import resolve_repo_path
@@ -4197,7 +4204,7 @@ def _run_approve_extraction(args: argparse.Namespace, cfg) -> None:
     out = extraction.decide(cfg.output_dir, args.candidate_id, "dismissed" if args.dismiss else "approved",
                             target_repo=args.target_repo, target_module=args.target_module, units=args.unit,
                             note=args.note, repo_paths={r.name: resolve_repo_path(r) for r in cfg.repos},
-                            public_base_url=public_base_url())
+                            public_base_url=public_base_url(), person=_person_here())
     if out is None:
         raise SystemExit(f"Candidate id not found: {args.candidate_id}")
     print(json.dumps(out, indent=2))
@@ -4452,8 +4459,6 @@ def main() -> None:
         elif args.set_status:
             from auditor.agent_pack import refresh_pack_rag, update_pack_status
 
-            import getpass
-
             if not args.pack_id:
                 raise SystemExit("--set-status requires --id PACK_ID")
             from auditor.agent_pack import (
@@ -4471,7 +4476,7 @@ def main() -> None:
                     args.note,
                     public_base_url=public_base_url(),
                     override_reason=args.override_reason,
-                    person="" if os.getenv("AI_AUDIT_AGENT_TOKEN") else f"cli:{getpass.getuser()}",
+                    person=_person_here(),
                 )
             except (PersonClosed, DirectResolveRefused, BulkWontfixRefused, DuplicateKeeperRefused) as exc:
                 raise SystemExit(str(exc)) from exc

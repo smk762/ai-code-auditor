@@ -207,7 +207,9 @@ def _can_undo(said: dict[str, Any], status: str, pack: dict[str, Any] | None) ->
     """Whether the pack is still as the answer left it: closed by it, or not taken by anyone, with no status change and no
     validation attempt since. The state alone can't tell: an agent may have claimed it, failed and released it, or
     reopened it and closed it for a reason of its own. A scan reporting a closed pack again changes no status."""
-    if not (status in work.HANDED_OVER if said["answer"].get("answer") in _WORKED_ON else status == "wontfix"):
+    given = said["answer"]
+    left = (given.get("was"),) if given.get("answer") == "keep_closed" else ("wontfix",)
+    if status not in (work.HANDED_OVER if given.get("answer") in _WORKED_ON else left):
         return False
     at = pack_feedback.when(said.get("at"))
     if pack is None or at is None:
@@ -438,7 +440,7 @@ def answer(output_dir: str | Path, pack_id: str, *, answer: str, note: str, by: 
             entry = say()  # the pack's state is right already
         else:
             entry = _both_or_neither(out, pack_id, status, note, say, by=by, public_base_url=public_base_url,
-                                     expect=("wontfix",) if answer == "reopen" else work.HANDED_OVER,
+                                     expect=(was,) if answer == "reopen" else work.HANDED_OVER,
                                      duplicate_of="" if answer == "reopen" else None)
     return {"id": pack_id, "answer": answer, "note": entry["message"], "by": entry["by"], "at": entry["at"],
             "status": status,
@@ -471,7 +473,7 @@ def undo(output_dir: str | Path, pack_id: str, *, by: str, public_base_url: str 
             return pack_feedback.take_back(out, pack_id, by=by)
         given = said["answer"]
         if given.get("answer") == "reopen" and isinstance(given.get("closed"), dict):
-            status = "wontfix"
+            status = str(given.get("was") or "wontfix")
             _both_or_neither(out, pack_id, status, str(given.get("closed_note") or ""), say, by=by,
                              expect=work.HANDED_OVER, public_base_url=public_base_url,
                              duplicate_of=given.get("was_duplicate_of"), person_closed=given["closed"])

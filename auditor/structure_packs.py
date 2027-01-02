@@ -173,22 +173,24 @@ def build_pack(cid: str, d: dict[str, Any], *, public_base_url: str = "", run_id
     )
 
 
-def _write(output_dir: str | Path, cid: str, d: dict[str, Any], reopen: tuple[str, ...], why: str, **kw: Any) -> str:
-    """Write an approved cycle's pack and reopen it from a status in *reopen*. The caller holds ``pack_lock``."""
+def _write(output_dir: str | Path, cid: str, d: dict[str, Any], reopen: tuple[str, ...], why: str, *,
+           person: str = "", **kw: Any) -> str:
+    """Write an approved cycle's pack and reopen it from a status in *reopen*, or one a person closed when *person*
+    approves it again. The caller holds ``pack_lock``."""
     from auditor.agent_pack import load_pack, write_pack
 
     prev = load_pack(output_dir, pack_id(cid)) or {}
     pack = build_pack(cid, d, **kw)
     write_pack(pack, output_dir)  # carries the status over
-    if str(prev.get("status") or "open") in reopen and not pack.person_closed():
-        pack.apply_status("open", why)
-        write_pack(pack, output_dir, preserve_status=False)
+    if person if pack.person_closed() else str(prev.get("status") or "open") in reopen:
+        pack.apply_status("open", why, person=person)
+        write_pack(pack, output_dir, preserve_status=False, person=person)
     return pack.status or "open"
 
 
 def decide(output_dir: str | Path, cid: str, status: str, *, note: str = "", public_base_url: str = "",
-           path: str | Path | None = None) -> dict[str, Any] | None:
-    """Approve or dismiss a cycle. None when it is neither reported nor decided; ValueError on a bad
+           path: str | Path | None = None, person: str = "") -> dict[str, Any] | None:
+    """Approve or dismiss a cycle, as *person* when a person's own credential asks. None when it is neither reported nor decided; ValueError on a bad
     request; ``DecisionConflict`` when an agent holds its pack."""
     from auditor.agent_pack import load_pack, pack_lock, reindex_pack
 
@@ -220,9 +222,11 @@ def decide(output_dir: str | Path, cid: str, status: str, *, note: str = "", pub
             if held in ("claimed", "in_progress", "unverified"):
                 close_idle(output_dir, pack_id(cid), "obsolete", "")  # raises DecisionConflict
             out = {"pack_id": pack_id(cid), "status": _write(
-                output_dir, cid, d, ("obsolete", "wontfix", "resolved"), "cycle approved", public_base_url=public_base_url)}
+                output_dir, cid, d, ("obsolete", "wontfix", "resolved"), "cycle approved", person=person,
+                public_base_url=public_base_url)}
         else:
-            had = close_idle(output_dir, pack_id(cid), "wontfix", f"cycle dismissed{': ' + note if note else ''}")
+            had = close_idle(output_dir, pack_id(cid), "wontfix", f"cycle dismissed{': ' + note if note else ''}",
+                             person=person)
             out = {"pack_id": pack_id(cid) if had else None, "status": "wontfix" if had else None}
         decisions[cid] = d
         save_decisions(p, decisions)
@@ -231,7 +235,7 @@ def decide(output_dir: str | Path, cid: str, status: str, *, note: str = "", pub
 
 
 def withdraw(output_dir: str | Path, cid: str, *, public_base_url: str = "",
-             path: str | Path | None = None) -> dict[str, Any] | None:
+             path: str | Path | None = None, person: str = "") -> dict[str, Any] | None:
     """Undo a decision: the cycle is a proposal again and its pack (if idle) is obsolete."""
     from auditor.agent_pack import pack_lock, reindex_pack
 
@@ -240,7 +244,7 @@ def withdraw(output_dir: str | Path, cid: str, *, public_base_url: str = "",
         decisions = load_decisions(p)
         if cid not in decisions:
             return None
-        had = close_idle(output_dir, pack_id(cid), "obsolete", "cycle approval withdrawn")
+        had = close_idle(output_dir, pack_id(cid), "obsolete", "cycle approval withdrawn", person=person)
         del decisions[cid]
         save_decisions(p, decisions)
         reindex_pack(output_dir, pack_id(cid), public_base_url=public_base_url)
@@ -270,9 +274,9 @@ def sync_packs(output_dir: str | Path, *, public_base_url: str = "", run_id: str
                 d["gone_at"] = utc_now_iso()  # the fix has merged
                 changed = True
             elif reported and status in (None, "obsolete"):
-                _write(output_dir, cid, d, ("obsolete",), "the cycle is on dev again",
-                       public_base_url=public_base_url, run_id=run_id)
-                out["written" if status is None else "reopened"] += 1
+                now = _write(output_dir, cid, d, ("obsolete",), "the cycle is on dev again",
+                             public_base_url=public_base_url, run_id=run_id)
+                out["written" if status is None else "reopened"] += now == "open"  # one a person closed stays closed
             elif not reported and status == "open":
                 close_idle(output_dir, pack_id(cid), "obsolete", "the structure scan no longer finds this cycle on dev")
                 out["gone"] += 1
@@ -541,17 +545,18 @@ def build_private_import_pack(item_id: str, d: dict[str, Any], *, public_base_ur
 
 
 def _write_private_import(output_dir: str | Path, item_id: str, d: dict[str, Any], reopen: tuple[str, ...], why: str,
-                          *, public_base_url: str = "", run_id: str = "") -> str:
-    """Write a ``private_import`` pack preserving status unless in *reopen*. Caller holds ``pack_lock``."""
+                          *, public_base_url: str = "", run_id: str = "", person: str = "") -> str:
+    """Write a ``private_import`` pack preserving status unless in *reopen*, or closed by a person and *person* approves it
+    again. Caller holds ``pack_lock``."""
     from auditor.agent_pack import load_pack, write_pack
 
     pid = pack_id(item_id)
     prev = load_pack(output_dir, pid) or {}
     pack = build_private_import_pack(item_id, d, public_base_url=public_base_url, run_id=run_id)
     write_pack(pack, output_dir)
-    if str(prev.get("status") or "open") in reopen and not pack.person_closed():
-        pack.apply_status("open", why)
-        write_pack(pack, output_dir, preserve_status=False)
+    if person if pack.person_closed() else str(prev.get("status") or "open") in reopen:
+        pack.apply_status("open", why, person=person)
+        write_pack(pack, output_dir, preserve_status=False, person=person)
     return str(pack.status or "open")
 
 
@@ -589,8 +594,8 @@ def emit_private_import_pack(output_dir: str | Path, repo: str, entry: dict[str,
 
 def decide_private_import(output_dir: str | Path, item_id: str, status: str, *, note: str = "",
                           public_base_url: str = "", path: str | Path | None = None,
-                          report: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """Approve or dismiss a ``private_import`` finding. None when unknown; ValueError on bad input;
+                          report: dict[str, Any] | None = None, person: str = "") -> dict[str, Any] | None:
+    """Approve or dismiss a ``private_import`` finding, as *person* when a person's own credential asks. None when unknown; ValueError on bad input;
     ``DecisionConflict`` when an agent holds its pack."""
     from auditor.agent_pack import load_pack, pack_lock, reindex_pack
 
@@ -628,11 +633,12 @@ def decide_private_import(output_dir: str | Path, item_id: str, status: str, *, 
                 close_idle(output_dir, pid, "obsolete", "")
             pack_status = _write_private_import(
                 output_dir, item_id, d, ("obsolete", "wontfix", "resolved"),
-                "private import approved", public_base_url=public_base_url,
+                "private import approved", public_base_url=public_base_url, person=person,
             )
             out: dict[str, Any] = {"pack_id": pid, "status": pack_status}
         else:
-            had = close_idle(output_dir, pid, "wontfix", f"private import dismissed{': ' + note if note else ''}")
+            had = close_idle(output_dir, pid, "wontfix", f"private import dismissed{': ' + note if note else ''}",
+                             person=person)
             out = {"pack_id": pid if had else None, "status": "wontfix" if had else None}
         decisions[item_id] = d
         save_decisions(p, decisions)
@@ -691,12 +697,11 @@ def sync_private_import_packs(output_dir: str | Path, *, public_base_url: str = 
                     d["gone_at"] = utc_now_iso()
                     changed = True
             elif reported and status in (None, "obsolete"):
-                if not dry_run:
-                    _write_private_import(
-                        output_dir, iid, d, ("obsolete",), "the private import is on dev again",
-                        public_base_url=public_base_url, run_id=run_id,
-                    )
-                out["written" if status is None else "reopened"] += 1
+                now = "open" if dry_run else _write_private_import(
+                    output_dir, iid, d, ("obsolete",), "the private import is on dev again",
+                    public_base_url=public_base_url, run_id=run_id,
+                )
+                out["written" if status is None else "reopened"] += now == "open"
             elif reported:
                 if not dry_run:
                     _write_private_import(
@@ -734,12 +739,11 @@ def sync_private_import_packs(output_dir: str | Path, *, public_base_url: str = 
                     "source": "spin_private_import",
                 }
                 if status in (None, "obsolete"):
-                    if not dry_run:
-                        _write_private_import(
-                            output_dir, iid, payload, ("obsolete",), "private import reported on dev",
-                            public_base_url=public_base_url, run_id=run_id,
-                        )
-                    out["written" if status is None else "reopened"] += 1
+                    now = "open" if dry_run else _write_private_import(
+                        output_dir, iid, payload, ("obsolete",), "private import reported on dev",
+                        public_base_url=public_base_url, run_id=run_id,
+                    )
+                    out["written" if status is None else "reopened"] += now == "open"
                 else:
                     if not dry_run:
                         _write_private_import(
