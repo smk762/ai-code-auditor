@@ -40,12 +40,13 @@ from starlette.routing import Route
 
 from auditor import agent_tokens, clear_packs, governance_surfaces, trailers, untrusted
 from auditor.validate_client import request_timeout_s
-from auditor.pack_feedback import Category as FeedbackCategory
+from auditor.pack_feedback import AgentCategory as FeedbackCategory
 
 logger = logging.getLogger(__name__)
 
 PATH = "/mcp"
 FORWARDED_HEADERS = ("x-api-token", "x-auth-code", "authorization",
+                     agent_tokens.AGENT_HEADER.lower(),
                      "x-audit-origin", "x-audit-session", "user-agent")  # the last three: the action log's origin
 CALL_TIMEOUT_S = 60.0
 
@@ -57,6 +58,7 @@ ANNOTATIONS: dict[Risk, ToolAnnotations] = {
                              open_world_hint=False),
 }
 
+# Claude Code cuts this at 4096 characters: its own models must be listed before that (test_mcp_server).
 INSTRUCTIONS = """ai-code-auditor's agent coding packs: each pack is one finding (or a guard task) in a scanned repo,
 with a brief that says what to change and what proves it.
 
@@ -74,6 +76,7 @@ Tools that change state need your own agent token (AI_AUDIT_AGENT_TOKEN) as an X
 server's connection, never the shared AI_AUDIT_API_TOKEN, which is for people and the CLI. pack_set_status and
 validate_patch answer with `attribution`, the agent the server credits: a `warning` there means this connection
 carries no agent token, and nothing you validate through it will count toward merge trust. Stop and say so.
+If that token is refused or credits another model, write with curl and your own (work_handoff has the commands).
 
 """ + agent_tokens.LISTED_ONLY + " " + agent_tokens.SUITE_OTHER_NOTE[0].upper() + agent_tokens.SUITE_OTHER_NOTE[1:] + "."
 
@@ -165,6 +168,8 @@ async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] 
     request = ctx.request_context.request
     if request is not None:
         headers = {h: v for h in FORWARDED_HEADERS if (v := request.headers.get(h))}
+        if (named := request.headers.get(agent_tokens.AGENT_HEADER)) is not None:
+            headers[agent_tokens.AGENT_HEADER.lower()] = named  # a blank one too: the route refuses it, as over HTTP
     # The action log's origin: the MCP client's own label when it sent one, else that it came through MCP.
     headers.setdefault("x-audit-origin", "mcp")
     params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
@@ -200,8 +205,11 @@ async def packs_bundle(ctx: Context, repo: str, token_budget: int = 2500, q: str
     # had its agent read those from the top and never reach the briefs
     packs = got.pop("specialists")
     # paths and titles are the scanned repos' text: they go in one untrusted block, as in triage_list
-    titles = "\n".join(f"{p['bundle_rank']}. {' '.join(str(p['location'].get('file_path') or '').split())} | "
-                       f"{' '.join(str(p['narrative'].get('title') or '').split())}" for p in packs)
+    def said(text: Any) -> str:
+        return " ".join(untrusted.unwrap(str(text or "")).split())
+
+    titles = "\n".join(f"{p['bundle_rank']}. {said(p['location'].get('file_path'))} | {said(p['narrative'].get('title'))}"
+                       for p in packs)
     return {
         "briefs_markdown": got.pop("briefs_markdown"),
         **got,
@@ -245,16 +253,22 @@ async def work_handoff(ctx: Context, ids: str, repo: str = "") -> dict[str, Any]
 
 
 @_tool("read")
-async def triage_list(ctx: Context, repo: str = "", kind: Literal["", "urgent", "file", "person"] = "",
+async def triage_list(ctx: Context, repo: str = "", kind: Literal["", "urgent", "file", "person", "decide"] = "",
                       limit: int = 10) -> dict[str, Any]:
     """The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL
-    or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make).
+    or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make),
+    decide (a pack agents refused, which nothing offers again until the user decides: put the options and what each
+    costs to them, as its hand-off says; they answer on the page its decide_url names).
     Any task with a why, urgent ones included, needs a person and a harness-change record: agree it with the user
-    first. reported counts a task's packs an agent already called false_positive, too_big or blocked_by_env: read the
-    brief's feedback before taking one. Each task has its pack ids; about describes the tasks by number. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
+    first. reported has the categories a decide task's pack was refused with. Each task has its pack ids; about describes the tasks by number, with the latest
+    refusal of a decide task. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
     got = (await _call(ctx, "GET", "/audit/work/triage", params={"repo": repo, "kind": kind, "limit": limit})).json()
-    # paths and titles are the scanned repos' text: they leave the tasks and go in one untrusted block
-    about = "\n".join(f"{n}. {' '.join(t.pop('path').split())} | {' '.join(t.pop('title').split())}"
+    # paths and titles are the scanned repos' text, and a refusal quotes it: each comes in its own untrusted block, and
+    # they leave the tasks for a single one
+    def said(task: dict[str, Any], key: str) -> str:
+        return " ".join(untrusted.unwrap(task.pop(key)).split())
+
+    about = "\n".join(f"{n}. {said(t, 'path')} | {said(t, 'title')}" + (f" | {asked}" if (asked := said(t, "asked")) else "")
                       for n, t in enumerate(got["tasks"], start=1))
     for n, t in enumerate(got["tasks"], start=1):
         t["task"] = n
@@ -266,9 +280,10 @@ async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical
                      skip: list[str] | None = None) -> dict[str, Any]:
     """The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop
     would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back
-    (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list). none
-    says why there is nothing to take. It claims nothing: claim it with pack_set_status, and on a 409 ask again with
-    the pack in skip."""
+    (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list).
+    needs_decision counts the packs agents refused, never offered here: triage_list(repo, kind="decide") has them, to go
+    through with the user. none says why there is nothing to take. It claims nothing: claim it with pack_set_status, and
+    on a 409 ask again with the pack in skip."""
     return (await _call(ctx, "GET", "/audit/work/next", params={
         "repo": repo, "severity": severity, "skip": ",".join(skip or [])})).json()
 
@@ -286,7 +301,8 @@ async def pack_set_status(ctx: Context, pack_id: str, status: Literal["claimed",
     """Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it
     as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another.
     force takes a claim over; use it only for your own earlier claim. A claim also fails on a pack reserved for a
-    comparison between models; take_reserved takes it, only when a person named that pack to you. A pack resolves only through
+    comparison between models; take_reserved takes it, only when a person named that pack to you. A pack a person closed
+    is refused whatever you send: ask with pack_feedback (reconsider). A pack resolves only through
     validate_patch, never here."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/status",
                         body={"status": status, "note": note, "force": force,
@@ -495,18 +511,26 @@ async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: in
 async def pack_feedback(ctx: Context, pack_id: str,
                         category: FeedbackCategory,
                         message: str, agent: str = "", copied_from: str = "",
-                        blocked_on: str = "", owner_repo: str = "") -> dict[str, Any]:
+                        blocked_on: str = "", owner_repo: str = "", evidence: str = "",
+                        evidence_at: str = "") -> dict[str, Any]:
     """Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test
     could reproduce it, the tests can't run (blocked_by_env), the fix waits on something elsewhere (blocked_on_repo:
     with blocked_on the URL of the PR or issue it waits for, or owner_repo when there is none; hand-offs leave the pack
     out until that closes, or for two weeks; when the fix lives in another scanned repo, call pack_move instead), it needs more than one PR (too_big), dev already has the
-    fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
-    brief. It never changes the pack's status, so release your claim separately.
+    fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear.
+    needs_human: what to do is a person's choice and you have nobody to ask; put the question, the options and what
+    each costs in message. The pack is then offered to no agent until the user decides, on the decision page
+    (/ui/decisions?item= and its id): only they record that answer, so give them the link. message (10-2000 chars) says
+    what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately.
     Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category
-    root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy."""
+    root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy.
+    A pack a person closed is only theirs to reopen: category reconsider asks them, with message saying why and
+    evidence they didn't have (a commit, a PR or issue, path:line). Once they have kept it closed, only newer evidence
+    asks again: evidence_at says when it came about."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/feedback",
                         body={"category": category, "message": message, "agent": agent,
-                              "copied_from": copied_from, "blocked_on": blocked_on, "owner_repo": owner_repo})).json()
+                              "copied_from": copied_from, "blocked_on": blocked_on, "owner_repo": owner_repo,
+                              **({"evidence": evidence, "evidence_at": evidence_at} if evidence or evidence_at else {})})).json()
 
 
 @_tool("write")

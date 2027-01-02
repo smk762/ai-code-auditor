@@ -98,3 +98,19 @@ def test_without_the_base_a_path_is_judged_by_its_name() -> None:
     pack = {"location": {"file_path": f"/m/r/{NAMED}"}}
     assert evidence.cited_in_patch(pack, ["app/test_env.py", NAMED]) == NAMED
     assert evidence.cited_in_patch(pack, ["other.py"]) == f"/m/r/{NAMED}"
+
+
+@pytest.mark.parametrize("path, by_name", [
+    ("svc/app/test_conftest.py", True), ("test_conftest.py", True), ("svc/conftest.py", False), ("conftest.py", False)])
+def test_only_conftest_itself_is_left_out_of_the_files_named_like_a_test(path: str, by_name: bool) -> None:
+    # pack-ai-code-auditor-dc552eceb0: a name that only ends in conftest.py was taken for pytest's own file
+    assert change_kinds.named_like_a_test(path) is by_name
+
+
+@pytest.mark.parametrize("path, by_name", [
+    ("tests/test_conftest.py", False),
+    ("tests/conftest.py", False),
+])
+def test_conftest_under_tests_directory(path: str, by_name: bool) -> None:
+    # Files under a tests directory are test files by directory location, so they are not named_like_a_test (which excludes tests/ dir)
+    assert change_kinds.named_like_a_test(path) is by_name

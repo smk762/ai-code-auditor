@@ -8,16 +8,20 @@ import re
 from collections import Counter
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import ConfigDict
 
 from auditor import ui_contract
+from auditor.agent_pack import PACK_STATUSES
+from auditor.agent_tokens import WORK_ROUTES
 from auditor.api_models import Shape, answers
 from auditor.api_models.search import SearchAnswer, SearchHit
-from auditor.audit_api import app
+from auditor.audit_api import PERSON_ROUTES, app
+from auditor.merge_grants import MAX_DAYS
+from auditor.providers import BY_ID
 from scripts import ui_contract as script
 
 FIXTURES = script.ROOT / "web" / "fixtures"
@@ -95,6 +99,127 @@ def test_every_fixture_has_the_shape_of_the_route_it_stands_for(name: str) -> No
 def test_every_fixture_file_is_listed() -> None:
     files = {str(p.relative_to(FIXTURES)) for p in FIXTURES.rglob("*.json") if p.name != "index.json"}
     assert files == set(_fixtures()) and files
+
+
+def _operations() -> list[tuple[str, str, dict]]:
+    return [(method.upper(), path, op) for path, ops in ui_contract.document(app)["paths"].items()
+            for method, op in ops.items()]
+
+
+def test_the_contract_says_which_credentials_each_route_takes() -> None:
+    """pack-ai-code-auditor-072d5728f3, pack-ai-code-auditor-c6e2684eef: every auth header was optional and nothing
+    said which routes need one."""
+    schemes = ui_contract.document(app)["components"]["securitySchemes"]
+    person = {"SharedToken", "AuthCode", "AdminJwt"}
+    seen = set()
+    for method, path, op in _operations():
+        takes = {name: scopes for alternative in op["security"] for name, scopes in alternative.items()}
+        assert set(takes) <= set(schemes), path
+        if method == "GET" and path != "/audit/agents/tokens.json":
+            assert takes == {}, path
+        elif (method, path) in PERSON_ROUTES:
+            assert set(takes) == person, path
+        else:
+            assert set(takes) == person | {"AgentToken"}, path
+            assert takes["AgentToken"] == ["work" if (method, path) in WORK_ROUTES else "admin"], path
+        seen.add((method == "GET", tuple(sorted(takes))))
+    assert len(seen) == 4  # an open read, the admin's read, a person's write, a write an agent may make
+
+
+@pytest.mark.parametrize("name", ["write_auth", "person_auth"])
+def test_no_contract_is_written_when_the_app_does_not_name_its_auth_checks(
+        monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """pack-ai-code-auditor-40b5d1e402: without write_auth every write was documented as an open read, and without
+    person_auth a person's route was documented as taking an agent token."""
+    monkeypatch.delattr(app.state, name)
+    with pytest.raises(AttributeError, match=name):
+        ui_contract.document(app)
+
+
+def test_a_write_that_runs_no_known_auth_check_is_refused_not_called_open() -> None:
+    """pack-ai-code-auditor-40b5d1e402"""
+    def named_check() -> None: ...
+
+    def other_check() -> None: ...
+
+    probe = FastAPI()
+    probe.state.write_auth = named_check
+    probe.state.person_auth = frozenset()
+
+    @probe.get("/read", tags=["ui"])
+    def read() -> dict:
+        return {}
+
+    assert ui_contract.document(probe)["paths"]["/read"]["get"]["security"] == []
+
+    @probe.post("/write", tags=["ui"], dependencies=[Depends(other_check)])
+    def write() -> dict:
+        return {}
+
+    with pytest.raises(ValueError, match="POST /write"):
+        ui_contract.document(probe)
+
+
+def test_a_new_token_is_in_the_answer_to_issuing_or_rotating_it_and_no_other() -> None:
+    """pack-ai-code-auditor-460cc600c4"""
+    schemas = ui_contract.document(app)["components"]["schemas"]
+
+    def reached(node: object, seen: set[str]) -> set[str]:
+        for name in re.findall(r'"#/components/schemas/([^"]+)"', json.dumps(node)):
+            if name not in seen:
+                seen.add(name)
+                reached(schemas[name], seen)
+        return seen
+
+    shown = {"TokenIssued", "TokenRotated"}
+    for name in shown:
+        assert all("in this answer only" in schemas[name]["properties"][f].get("description", "")
+                   for f in ("token", "suite_line"))
+    assert {path for _, path, op in _operations() if reached(op["responses"], set()) & shown} == {
+        "/audit/agents/tokens", "/audit/agents/tokens/{sha_prefix}/rotate"}
+
+
+def test_a_grant_names_its_tiers_and_its_expiry_and_a_revoke_its_shortest_prefix() -> None:
+    """pack-ai-code-auditor-1143345cd1, pack-ai-code-auditor-2a128a3c52, pack-ai-code-auditor-ae41cdb102,
+    pack-ai-code-auditor-c26ed0e218"""
+    schemas = {k: v["properties"] for k, v in ui_contract.document(app)["components"]["schemas"].items()
+               if "properties" in v}
+    assert schemas["_GrantAdd"]["tier_ceiling"].get("enum") == ["LOW", "MEDIUM", "HIGH", ""]
+    for request in ("_GrantAdd", "_TagGrantAdd"):
+        expires = schemas[request]["expires"]
+        assert expires.get("format") == "date-time" and f"at most {MAX_DAYS} days" in expires["description"]
+    allowed = re.compile(schemas["_TokenRevoke"]["sha_prefix"].get("pattern", ""))
+    assert [bool(allowed.search(p)) for p in ("", "a" * 7, "a" * 8, "a" * 64)] == [True, False, True, True]
+
+
+def _field(schema: str, field: str) -> dict:
+    return ui_contract.document(app)["components"]["schemas"][schema]["properties"][field]
+
+
+@pytest.mark.parametrize("schema, field", [
+    ("PackDetail", "status"), ("WorkRow", "status"), ("FindingRow", "severity"), ("PackDetail", "severity"),
+    ("WorkRow", "severity")])
+def test_a_pack_status_and_a_severity_name_their_values_wherever_they_are_served(schema: str, field: str) -> None:
+    """pack-ai-code-auditor-c59fe3c8e4: free strings here, while the status request named every value."""
+    want = list(PACK_STATUSES) if field == "status" else ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+    assert _field(schema, field).get("enum") == want
+
+
+def test_a_decision_request_names_the_statuses_its_answer_can_hold() -> None:
+    """pack-ai-code-auditor-f897f218b9"""
+    for asked, answered in (("_CycleDecision", "CycleDecided"), ("_ExtractionDecision", "ExtractionDecided")):
+        assert _field(asked, "status").get("enum") == _field(answered, "decision")["enum"] == ["approved", "dismissed"]
+
+
+def test_the_credit_request_names_the_provider_accounts() -> None:
+    """pack-ai-code-auditor-5e451e7cbe, pack-ai-code-auditor-e9ac67f640: any string passed the contract, and the
+    server refuses all but these."""
+    assert _field("_CreditReading", "provider").get("enum") == list(BY_ID)
+
+
+def test_an_answer_and_a_refusal_say_which_they_are() -> None:
+    """pack-ai-code-auditor-d2060747d5"""
+    assert (_field("AskAnswer", "status")["const"], _field("AskRefused", "status")["const"]) == ("answered", "refused")
 
 
 class _Seeded(Shape):
@@ -194,3 +319,12 @@ def test_an_answer_that_does_not_fit_its_model_fails_the_test_that_reads_it(clie
     monkeypatch.setattr(ui_contract, "mismatch", lambda _route, _body: "the shape changed")
     with pytest.raises(AssertionError, match="the shape changed"):
         client.get(path)
+
+
+def test_the_regenerate_route_declares_its_409_in_the_contract() -> None:
+    """The route raises 409 while a refresh runs or wiki.refresh_paused is set: the spec the app and the committed
+    web/openapi.json give clients must list it."""
+    path = "/audit/wiki/{repo}/regenerate"
+    assert "409" in app.openapi()["paths"][path]["post"]["responses"]
+    committed = json.loads((script.ROOT / "web" / "openapi.json").read_text(encoding="utf-8"))
+    assert "409" in committed["paths"][path]["post"]["responses"]

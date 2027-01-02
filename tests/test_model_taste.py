@@ -128,10 +128,27 @@ def test_a_model_named_only_by_dots_keeps_its_results_in_its_own_folder(tmp_path
     assert p.parent.name not in ("..", ".")
 
 
+def test_distinct_model_names_do_not_collide_on_result_path(tmp_path):
+    a = model_taste.result_path(tmp_path, "org/model", "pack-x")
+    b = model_taste.result_path(tmp_path, "org_model", "pack-x")
+    assert a != b and a.parent != b.parent
+    assert a.parent.parent == b.parent.parent == tmp_path / model_taste.DIR
+
+
 def test_eligible_needs_public_and_opted_in(monkeypatch):
     monkeypatch.setattr(model_scope, "opted_in", lambda r: r != "closed")
     vis = {"pub": "public", "priv": "private", "closed": "public", "lost": None}
     assert model_taste.eligible(list(vis), visibility=vis.get) == ["pub"]
+
+
+def test_a_replays_files_include_names_with_spaces_and_quoted_ones(env, mirror, tmp_path):
+    # pack-ai-code-auditor-b8387952d9
+    case = model_taste.cases(["r"], env)[0]
+    router = Router([_call("write_file", path="page count.py", content="x = 1\n")],
+                    [_call("write_file", path="caf\u00e9.py", content="x = 1\n")],
+                    [_call("validate", summary="two files")])
+    res = model_taste.replay(case, MODEL, output_dir=tmp_path / "out", mirror=env, post=router)
+    assert res["files"]["model"] == ["caf\u00e9.py", "page count.py"] and res["files"]["fix"] == ["m.py"]
 
 
 def test_replay_works_the_case_and_sends_only_the_chat(env, mirror, tmp_path):

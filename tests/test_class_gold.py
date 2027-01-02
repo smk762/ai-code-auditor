@@ -1,6 +1,7 @@
 """Fresh blind held-out set for the finding classifier: sampling, blindness, gold rows, promotion. Synthetic data."""
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 
@@ -144,6 +145,13 @@ def test_the_routes(client, monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret-token-value")
     assert client.post("/audit/class-gold", json={"id": pid, "label": ""}).status_code == 401
     assert client.post("/audit/class-gold/recheck", json={"id": pid, "label": ""}).status_code == 401
+
+
+def test_settle_hoists_missed_membership_set() -> None:
+    source = inspect.getsource(cg.build_settle)
+    assert "missed_set = set(missed)" in source
+    assert "pid not in missed_set" in source
+    assert "pid not in set(missed)" not in source
 
 
 def test_settling_mixes_misses_with_as_many_agreed_and_is_blind(client, monkeypatch, tmp_path: Path) -> None:

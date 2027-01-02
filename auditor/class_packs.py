@@ -63,7 +63,7 @@ from pathlib import Path
 from tokenize import COMMENT, NAME, TokenError, generate_tokens
 from typing import Any
 
-from auditor import limits
+from auditor import limits, person_close
 from auditor.class_coverage import (
     _bad_guard_record,
     _stored_affected,
@@ -706,14 +706,17 @@ def judge_child(child: Any, proof: dict[str, Any], scans: list[Any], mirror: Any
     if still:
         return "exception", f"rule {still[0].code} still fires on dev (or is waived by a noqa): {where}"
     merged = _ts(proof.get("merged_at") or "")
-    after = [s for s in scans if merged and s.at > merged]
+    reopened = person_close.reopened_at(child.history)  # what was so before a person reopened it closes nothing
+    after = [s for s in scans if merged and s.at > max(merged, reopened or merged)]
     clause = ""
     if nightly_covers(child.path, repo_root=mirror.path, repo=child.repo):
         if not after:
-            return "wait", "no nightly scan since the guard merged"
+            return "wait", "no nightly scan since the guard merged" + (" and a person reopened it" if reopened else "")
         if _reported(child, after[-1]):
             return "exception", f"still reported by scan {after[-1].run_id} after the guard merged"
         clause = f"; scan {after[-1].run_id} doesn't report it"
+    elif reopened and not ((changed := mirror.last_change(child.path)) and changed > reopened):
+        return "wait", "a person reopened it, and its file hasn't changed since"
     return "close", f"rule {where} fired before the guard and not on dev{clause}"
 
 
@@ -852,7 +855,8 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
             # Done when every repo with open findings in the class is covered (#771): one repo's guard is progress.
             fgov = fresh.get("governance") or {}
             cov = coverage(fgov, _affected(out, fgov.get("children") or []))
-            resolve = fresh.get("status") in ACTIVE and cov["done"]
+            resolve = fresh.get("status") in ACTIVE and cov["done"] and not person_close.reopened_after(
+                fresh.get("status_history"), _covered_at(fgov))
             if resolve or fgov.get("class_coverage") != cov:
                 pack = AgentCodingPack.from_dict(fresh, fallback_id=v.id)
                 pack.governance["class_coverage"] = cov
@@ -922,6 +926,13 @@ def _child_pack(out: Path, cid: str) -> dict[str, Any] | None:
     if data is not None:
         return data
     return {} if pack_file_path(out, cid).exists() else None
+
+
+def _covered_at(gov: dict[str, Any]) -> datetime | None:
+    """When the class last got more coverage: its newest proof or exemption."""
+    times = [_ts((g.get("proof") or {}).get("at") or "") for g in (gov.get("class_guard") or {}).values() if isinstance(g, dict)]
+    times += [_ts(e.get("at") or "") for e in (gov.get("class_exemptions") or {}).values() if isinstance(e, dict)]
+    return max((t for t in times if t), default=None)
 
 
 def _scans_by_repo(session, load_scans) -> dict[str, list[Any]]:

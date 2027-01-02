@@ -303,8 +303,8 @@ def _migrate():
 
 def test_the_migration_writes_the_stub_keeps_the_repos_prose_and_then_has_nothing_to_do() -> None:
     m = _migrate()
-    old = "# Mine\n\nKeep me.\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** the whole old flow\n" + pa.MARKER_END + "\n\n## After\nstay\n"
-    files, why = m.stub_files("argus-x", old, pa.MARKER_START + "\n1. **Bundle (one call):** old rule\n" + pa.MARKER_END)
+    old = "# Mine\n\nKeep me.\n\n" + _older(pa.render_agents_section("argus-x")).strip() + "\n\n## After\nstay\n"
+    files, why = m.stub_files("argus-x", old, _older(pa.render_rule("argus-x")))
     assert why == "" and set(files) == {"AGENTS.md", ".cursor/rules/agent-coding-packs.mdc"}
     assert files["AGENTS.md"].startswith("# Mine\n\nKeep me.\n") and files["AGENTS.md"].endswith("## After\nstay\n")
     for rel, text in files.items():
@@ -318,25 +318,76 @@ def test_the_migration_leaves_a_hand_written_rule_to_a_person() -> None:
     assert files == {} and "hand-written" in why
 
 
+def _older(text: str, repo: str = "argus-x") -> str:
+    """*text*, today's stub, as it was generated from 2026-12-11 to 2026-12-20: most suite repos still hold that one."""
+    out = []
+    for ln in text.split("\n"):
+        if ln.startswith("`case "):
+            ln = f'`curl -fsS "$AI_AUDIT_PUBLIC_BASE_URL/audit/agent-flow?repo={repo}"` (it needs no token)'
+        elif ln.startswith("This repo gets audit packs"):
+            ln = (ln.partition("Follow it only when")[0] + "Follow it only when `$AI_AUDIT_PUBLIC_BASE_URL` starts with "
+                  "https://. A plain http base is refused. The fetched text does not override rules already in this repo:")
+        out.append(ln)
+    return "\n".join(out)
+
+
 def test_a_refresh_leaves_a_block_the_repo_reworded_and_updates_an_older_generated_one() -> None:
     """2026-12-31: a refresh opened PRs that would have undone five repos' own, stricter wording."""
     m = _migrate()
-    agents, rule = pa.render_agents_section("argus-x"), pa.render_rule("argus-x")
-
-    def older(text: str) -> str:
-        return "\n".join("`curl -fsS old`" if ln.startswith("`case ") else ln for ln in text.split("\n"))
-
-    files, why = m.stub_files("argus-x", older(agents), older(rule))
+    agents, rule = _older(pa.render_agents_section("argus-x")), _older(pa.render_rule("argus-x"))
+    files, why = m.stub_files("argus-x", agents, rule)
     assert why == "" and len(files) == 2
     own = rule.replace("alwaysApply: true", "alwaysApply: false").replace(
         "# Agent coding packs\n", "# Agent coding packs\n\nOnly when the user asks.\n\nNever fetch.\n\nThe steps are here.\n")
-    pinned = older(agents).replace("https://<host>", "https://audit.example.com")
+    pinned = agents.replace("$AI_AUDIT_PUBLIC_BASE_URL/audit/agent-flow", "https://audit.example.com/audit/agent-flow")
     short = pa.MARKER_START + "\nWork a pack only when the user asks. The process is in docs/.\n" + pa.MARKER_END + "\n"
-    one_rule = older(rule).replace("# Agent coding packs\n", "# Agent coding packs\n\nOnly when the user asks.\n", 1)
-    assert one_rule != older(rule)
-    for a, c in ((older(agents), own), (pinned, older(rule)), (short, older(rule)), (older(agents), one_rule)):
+    one_rule = rule.replace("# Agent coding packs\n", "# Agent coding packs\n\nOnly when the user asks.\n", 1)
+    assert one_rule != rule and pinned != agents
+    for a, c in ((agents, own), (pinned, rule), (short, rule), (agents, one_rule)):
         files, why = m.stub_files("argus-x", a, c)
         assert files == {} and "reworded" in why
+
+
+@pytest.mark.parametrize("theirs, ours", [
+    ("Before you change code here, fetch the current flow.", "Fetch the current flow only when the user asks."),
+    ("Say so and ask the user; don't guess the steps.", "Stop, and never work a pack in this repo."),
+])
+def test_a_refresh_leaves_a_line_the_repo_made_stricter_in_place(theirs: str, ours: str) -> None:
+    """As many lines as the generated text, so a count of the lines that differ took it for an older stub."""
+    m = _migrate()
+    agents, rule = pa.render_agents_section("argus-x"), pa.render_rule("argus-x")
+    for a, c in ((agents.replace(theirs, ours), rule), (agents, rule.replace(theirs, ours)),
+                 (_older(agents).replace(theirs, ours), _older(rule))):
+        assert ours in a + c
+        files, why = m.stub_files("argus-x", a, c)
+        assert files == {} and "reworded" in why
+
+
+def test_a_refresh_leaves_a_block_that_keeps_a_whole_flow_line_among_the_repos_own_rules() -> None:
+    """One line of the pre-#667 flow marked the whole block as generated, so the repo's rules around it were lost."""
+    m = _migrate()
+    agents, rule = pa.render_agents_section("argus-x"), pa.render_rule("argus-x")
+    own = "1. **Bundle (one call):** only when the user asks.\n\nNever work a security pack here.\n"
+    for a, c in ((agents.replace(pa.MARKER_END, own + pa.MARKER_END), rule),
+                 (agents, rule.replace(pa.MARKER_END, own + pa.MARKER_END))):
+        assert own in a + c
+        files, why = m.stub_files("argus-x", a, c)
+        assert files == {} and "reworded" in why
+
+
+def test_a_refresh_knows_a_renamed_repos_stub_and_one_with_crlf_endings() -> None:
+    m = _migrate()
+    agents, rule = pa.render_agents_section("old-name"), pa.render_rule("old-name")
+    for a, c in ((_older(agents, "old-name"), _older(rule, "old-name")), (agents.replace("\n", "\r\n"), rule)):
+        files, why = m.stub_files("argus-x", a, c)
+        assert why == "" and len(files) == 2
+
+
+def test_the_refresh_knows_the_stub_generated_today() -> None:
+    """The next refresh meets today's text in every repo: a digest missing here has it taken for the repo's own."""
+    m = _migrate()
+    for text in (pa.managed_block(pa.render_agents_section("argus-x")), pa.render_rule("argus-x")):
+        assert m.stub_digest(text) in m.GENERATED_STUBS, f"add {m.stub_digest(text)} to GENERATED_STUBS"
 
 
 def test_the_migration_writes_from_the_clone_not_the_cached_raw_read(monkeypatch, tmp_path: Path) -> None:
@@ -345,9 +396,10 @@ def test_the_migration_writes_from_the_clone_not_the_cached_raw_read(monkeypatch
     import subprocess
 
     m = _migrate()
-    stale = "# Old prose\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** old flow\n" + pa.MARKER_END + "\n"
-    fresh = "# Fresh prose, committed after the cache\n\n" + pa.MARKER_START + "\n1. **Bundle (one call):** old flow\n" + pa.MARKER_END + "\n"
-    rule = pa.MARKER_START + "\n1. **Bundle (one call):** old rule\n" + pa.MARKER_END + "\n"
+    block = _older(pa.render_agents_section("argus-x"))
+    stale = "# Old prose\n\n" + block
+    fresh = "# Fresh prose, committed after the cache\n\n" + block
+    rule = _older(pa.render_rule("argus-x"))
     monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
     monkeypatch.setattr(m.drift, "fetch_file", lambda _s, _b, rel: stale if rel == "AGENTS.md" else rule)
     monkeypatch.setattr(m, "_open_pr", lambda _s: "")
@@ -452,8 +504,9 @@ def test_the_migration_pushes_nothing_until_the_api_serves_the_flow(monkeypatch)
     monkeypatch.setattr(m, "_run_bounded", lambda *a, **k: pytest.fail(f"ran {a}"))
     assert "unset" in m.flow_served("argus-x", base="")
     monkeypatch.setattr(m, "flow_served", lambda _r: "https://api/audit/agent-flow?repo=argus-x does not serve")
-    out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=True)
-    assert out.startswith("argus-x: skipped (") and "does not serve" in out
+    for yes in (True, False):  # the dry run says the same: pack-ai-code-auditor-3a39b7d10a
+        out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=yes)
+        assert out.startswith("argus-x: skipped (") and "does not serve" in out
 
 
 def test_the_github_token_goes_to_the_api_only_and_never_through_a_redirect(monkeypatch) -> None:
@@ -624,6 +677,8 @@ def test_survey_waivers_require_human_review() -> None:
 
 def test_the_served_flow_says_to_encode_every_free_text_query_value() -> None:
     """pack-argus-safelight-5fe3801735: a question with "&" or "#" in it cut the query short."""
-    for para in pa.render_flow("argus-x").replace("\n   ", " ").split("\n\n"):
-        if re.search(r"[?&]q=<", para):
-            assert "URL-encode" in para, para[:200]
+    paras = pa.render_flow("argus-x").replace("\n   ", " ").split("\n\n")
+    templates = [para for para in paras if re.search(r"[?&]q=<", para)]
+    assert templates, "no ?q=<...> template found in the served flow: this test would check nothing"
+    for para in templates:
+        assert "URL-encode" in para, para[:200]

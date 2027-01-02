@@ -645,10 +645,9 @@ def last_activity_at(
 ) -> datetime | None:
     """Most recent activity timestamp across *issue* metadata, trusted comments, and merged PRs mentioning it."""
     stamps: list[datetime] = []
-    for key in ("created_at", "updated_at"):
-        ts = _parse_timestamp(issue.get(key))
-        if ts is not None:
-            stamps.append(ts)
+    ts = _parse_timestamp(issue.get("created_at"))
+    if ts is not None:
+        stamps.append(ts)
     for c in _people(list(comments)):
         ts = _parse_timestamp(c.get("updated_at") or c.get("created_at"))
         if ts is not None:

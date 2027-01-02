@@ -378,6 +378,56 @@ def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
     assert all(aid in mcp_server.INSTRUCTIONS for _, aid, _ in agent_tokens.LISTED_MODELS)
 
 
+def test_every_agent_surface_says_to_load_the_token_with_each_write() -> None:
+    """Exported once, the token was gone in the next command's shell, and a background validate_patch loop resolved
+    three packs under the model the settings file names."""
+    from auditor import agent_tokens
+
+    for name, text in _agent_surfaces().items():
+        if name != "mcp 401":  # that one is about the connection's header, not a shell's
+            flat = " ".join(text.split())
+            assert agent_tokens.SAME_COMMAND in flat and agent_tokens.AGENT_HEADER in flat, name
+
+
+def test_an_interactive_handoff_names_its_agent_on_every_write(tmp_path: Path) -> None:
+    """The pack loop's sessions hold their own model's token, so theirs doesn't ask."""
+    from auditor import agent_tokens, unblock
+
+    write_index(tmp_path, [entry("f1")])
+    text = work.handoff(tmp_path, "r", ["f1"], base_url="http://h")["prompt"]
+    for part in (text, "\n".join(unblock.steps("http://h"))):
+        posts = [ln for ln in part.splitlines() if "curl -s -X POST" in ln and work.AUTH_HEADER in ln]
+        assert posts and all(work.WRITE_HEADERS in ln for ln in posts), posts
+    assert f'-H "{agent_tokens.AGENT_HEADER}:' not in work.handoff(tmp_path, "r", ["f1"], base_url="http://h",
+                                                                  loop=True)["prompt"]
+
+
+def test_the_other_handoffs_and_the_agents_md_examples_name_the_agent_too() -> None:
+    from auditor import agent_tokens, opened_prs, review_records
+
+    for mod in (opened_prs, review_records):
+        assert work.WRITE_HEADERS in mod.handoff("http://h", "r", 7)["prompt"], mod.__name__
+    text = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")
+    curls = [c for block in text.split("```bash")[1:]
+             for c in block.split("```")[0].replace("\\\n", " ").splitlines() if "X-API-Token" in c]
+    assert curls and all(f"{agent_tokens.AGENT_HEADER}: <your listed agent id>" in c for c in curls), curls
+
+
+def test_an_unblock_session_doesnt_take_a_wrong_token_for_a_pr_that_isnt_its_own() -> None:
+    """Both answer 403: read as "not yours", a session on another model's token would pass over its whole list."""
+    from auditor import agent_tokens, unblock
+
+    claim = unblock.steps("http://h")[0]
+    assert f"A 403 that names {agent_tokens.AGENT_HEADER} means your token is another model's" in claim
+    assert "Any other 403 means it isn't yours" in claim
+
+
+def test_the_loop_hand_off_never_tells_a_session_to_replace_its_own_token() -> None:
+    """In the agent box there is no suite file: loading from it would empty the token the loop gave the session."""
+    note = work.api_note("http://h", loop=True)
+    assert "So load your line" not in note and "So where you load your line" in note
+
+
 def test_each_listed_model_names_the_line_its_token_is_issued_under() -> None:
     from auditor import agent_tokens
 
@@ -459,15 +509,19 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     assert trailers.LOOP_PR_STEP in loop["prompt"] and trailers.PR_STEP not in loop["prompt"]
     for said in ("watch CI,", "GET /audit/house-rules", "/audit/autonomy/decide"):
         assert said not in loop["prompt"]
-    # only the claim (the loop dealt it the pack: tests/test_reserved_packs.py), the last step and the several-packs note
-    # differ, and the page's copy line and URL are the same
+    # only the claim (the loop dealt it the pack: tests/test_reserved_packs.py), the last step, the several-packs note,
+    # whom to ask about a person's choice and the header naming the agent (the loop's session holds its own model's
+    # token) differ, and the page's copy line and URL are the same
     claim = '{"status":"claimed","take_reserved":true}'
     assert claim in loop["prompt"] and "take_reserved" not in page["prompt"]
     assert work.SEVERAL_PACKS in page["prompt"] and work.SEVERAL_PACKS not in loop["prompt"]
-    assert (loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP).replace(claim, '{"status":"claimed"}')
-            .replace(" take_reserved is for the pack you were given: claim any other pack without it, and leave one that "
-                     "gets a 409.", "")
-            == page["prompt"].replace(work.SEVERAL_PACKS, "").replace(", or it is reserved for a comparison", ""))
+    as_page = (loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP)
+               .replace(work.LOOP_CHOICE, work.USER_CHOICE)
+               .replace(claim, '{"status":"claimed"}')
+               .replace(" take_reserved is for the pack you were given: claim any other pack without it, and leave one that "
+                        "gets a 409.", ""))
+    assert as_page == (page["prompt"].replace(work.SEVERAL_PACKS, "").replace(", or it is reserved for a comparison", "")
+                       .replace(work.WRITE_HEADERS, work.AUTH_HEADER).replace(work.NAMED, ""))
     assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
@@ -539,7 +593,7 @@ def test_a_pack_an_agent_said_is_blocked_on_another_repo_is_not_handed_out_again
     res = work._handoff(entries, "demo", ["pack-a", "pack-b"], base_url="http://api", output_dir=tmp_path)
     assert res["ids"] == ["pack-b"]
     why = next(s["why"] for s in res["skipped"] if s["id"] == "pack-a")
-    assert why.startswith("blocked on another repo") and "ai-code-auditor" in why
+    assert why.startswith("blocked on another repo") and "architecture_rules" not in why  # its words stay in the brief
     # a later word from an agent that it isn't blocked any more puts it back
     pack_feedback.record(tmp_path, "pack-a", category="unclear", message="the auditor fix landed; recheck it")
     assert work._handoff(entries, "demo", ["pack-a"], base_url="http://api", output_dir=tmp_path)["ids"] == ["pack-a"]

@@ -25,6 +25,45 @@ SECURITY_TITLE = re.compile(r"\b(auth\w*|login|password|credential\w*|secrets?|t
                             r"role checks?|csrf|xss|injection|traversal|ssrf|signatures?|replay|sandbox\w*)\b",
                             re.IGNORECASE)
 
+BugSecuritySubclass = Literal[
+    "concurrency_async",
+    "boundary_validation",
+    "resource_lifecycle",
+    "test_repair",
+    "general",
+]
+BUG_SECURITY_SUBCLASSES: tuple[BugSecuritySubclass, ...] = get_args(BugSecuritySubclass)
+SPECIALIZED_BUG_SECURITY_SUBCLASSES: tuple[BugSecuritySubclass, ...] = tuple(
+    s for s in BUG_SECURITY_SUBCLASSES if s != "general"
+)
+
+_CONCURRENCY_ASYNC_CLASSES = frozenset({"race_condition", "blocking_io_async", "stale_state"})
+_BOUNDARY_VALIDATION_CLASSES = frozenset({
+    "missing_validation",
+    "undecodable_input",
+    "path_traversal",
+    "ssrf",
+    "injection",
+    "fail_open",
+    "untrusted_instructions",
+})
+_RESOURCE_LIFECYCLE_CLASSES = frozenset({"resource_leak", "unbounded_resource", "missing_timeout"})
+_TEST_REPAIR_CLASSES = frozenset({"test_quality"})
+
+
+def classify_bug_security_subclass(finding_class: str) -> BugSecuritySubclass:
+    """Deterministic ``bug_security`` sub-class family from a pack's ``finding_class`` id."""
+    fc = str(finding_class or "").strip().lower().replace("-", "_")
+    if fc in _CONCURRENCY_ASYNC_CLASSES:
+        return "concurrency_async"
+    if fc in _BOUNDARY_VALIDATION_CLASSES:
+        return "boundary_validation"
+    if fc in _RESOURCE_LIFECYCLE_CLASSES:
+        return "resource_lifecycle"
+    if fc in _TEST_REPAIR_CLASSES:
+        return "test_repair"
+    return "general"
+
 
 def is_tier(v: object) -> TypeGuard[Tier]:
     return v in TIERS

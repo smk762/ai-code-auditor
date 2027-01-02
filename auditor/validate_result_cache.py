@@ -172,6 +172,8 @@ def keepable(result: ValidationResult, envs: list[Path]) -> bool:
         if not isinstance(lists, dict) or lists.get("flaky"):
             return False
         confirmed += len(lists.get("failed") or []) + len(lists.get("errored") or [])
+    if confirmed and (len(envs) > 1 or len(result.base_failures or {}) > 1):
+        return False
     if int(tests.get("failed") or 0) + int(tests.get("errors") or 0) > confirmed:
         return False
     return bool(envs) and all(p != EPHEMERAL_SENTINEL and env_identity(p) for p in envs)

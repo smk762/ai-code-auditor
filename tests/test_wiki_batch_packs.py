@@ -60,13 +60,35 @@ def test_a_custom_id_never_reads_a_result_outside_the_results_dir(
     planted = tmp_path / "wiki" / "planted.json"
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_text('{"custom_id": "../planted", "text": "LEAK", "stop_reason": "end_turn"}')
+    import builtins
+
     opened: list[Path] = []
     real_read_text = Path.read_text
+    real_read_bytes = Path.read_bytes
+    real_path_open = Path.open
+    real_open = builtins.open
 
-    def spy(self: Path, *args: Any, **kwargs: Any) -> str:
-        opened.append(self.resolve())  # every read a runner makes goes through here
+    def spy_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        opened.append(self.resolve())
         return real_read_text(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "read_text", spy)
+
+    def spy_read_bytes(self: Path) -> bytes:
+        opened.append(self.resolve())
+        return real_read_bytes(self)
+
+    def spy_path_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        opened.append(self.resolve())
+        return real_path_open(self, *args, **kwargs)
+
+    def spy_open(file: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(file, (str, Path)):
+            opened.append(Path(file).resolve())
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", spy_read_text)
+    monkeypatch.setattr(Path, "read_bytes", spy_read_bytes)
+    monkeypatch.setattr(Path, "open", spy_path_open)
+    monkeypatch.setattr(builtins, "open", spy_open)
     with pytest.raises(ValueError):
         runner.run("t", [Request("../planted", {"model": "m", "messages": []}, 0.0, "n")])
     assert planted.resolve() not in opened, "the runner read the file its custom_id points at"

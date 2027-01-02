@@ -620,6 +620,68 @@ def test_a_given_up_pr_takes_a_place_only_after_the_others(tmp_path):
     assert [o["url"] for o in rep["outcomes"]] == [free["url"]]
 
 
+def _queue():
+    held = (ae.LABEL, ae.NEEDS_HUMAN, "touches-secrets")
+    rows = [(1, (*held, "agent-cant-fix"), "2026-12-01"), (2, held, "2026-12-02"), (3, held, "2026-12-30"),
+            (4, (ae.LABEL,), "2026-12-31"), (5, (ae.LABEL,), "2026-12-29"), (6, (ae.LABEL,), "")]
+    return [{**_pr(number=n, labels=labels), "waiting_since": since} for n, labels, since in rows]
+
+
+def test_the_longest_waiting_pr_nobody_holds_goes_first(tmp_path):
+    """2027-01-01: 34 PRs were eligible for 5 places, taken newest first, so #2735, which no person held, never got one."""
+    rep = _run(tmp_path, FakeHub(_queue()), lambda b: _passed(PACK))
+    assert [o["number"] for o in rep["outcomes"]] == [5, 4, 6, 2, 3, 1] and rep["not_reached"] == 0
+
+
+def test_no_pr_is_started_once_the_time_is_used(tmp_path, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(ae.time, "monotonic", lambda: now[0])
+
+    def post(body):
+        now[0] += 50 * 60
+        return _passed(PACK)
+
+    rep = _run(tmp_path, FakeHub(_queue()), post, minutes=90)
+    assert [o["number"] for o in rep["outcomes"]] == [5, 4] and rep["not_reached"] == 4
+
+
+def test_no_pr_is_started_too_late_in_the_night(tmp_path, monkeypatch):
+    """2026-12-31: the sweep began 5 h 52 min into a night that is stopped at 8 h, with the trust steps still to come."""
+    now, hub = [0.0], FakeHub(_queue())
+    monkeypatch.setattr(ae.time, "monotonic", lambda: now[0])
+    run = ae.run
+
+    def post(body):
+        now[0] += 14 * 60
+        return _passed(PACK)
+
+    monkeypatch.setattr(ae, "run", lambda out, **kw: run(out, hub=hub, post=post, repos={"ai-code-auditor"}, **kw))
+    now[0] = began = 1000.0
+    now[0] += (5 * 60 + 52) * 60
+    assert ae.run_quietly(tmp_path, began=began) == {"proven": 3, "not_reached": 3}
+    now[0] = began + 7 * 3600
+    assert ae.run_quietly(tmp_path, began=began) == {"not_reached": 6}
+
+
+def test_the_nightly_run_gives_the_sweep_its_start(tmp_path, monkeypatch):
+    import re
+    import time
+    from pathlib import Path
+
+    import pipelines.nightly_repo_audit as nightly
+    from tests.test_nightly_repo_audit_batch4 import _harness
+
+    _harness(tmp_path, monkeypatch, lambda *a, **k: [])
+    got = {}
+    monkeypatch.setattr(ae, "run_quietly", lambda out, **kw: got.update(kw))
+    before = time.monotonic()
+    nightly.run()
+    assert before <= got["began"] <= time.monotonic()
+    unit = Path(__file__).resolve().parents[1] / "contrib/systemd/user/ai-audit-batch-review.service"
+    hours = int(re.search(r"^TimeoutStartSec=(\d+)h$", unit.read_text(), re.M)[1])
+    assert ae.NIGHT_LAST_START_S <= (hours - 1.5) * 3600
+
+
 def test_a_verdict_nobody_saw_is_tried_again(tmp_path):
     class Hub(FakeHub):
         def comment(self, slug, number, body):
@@ -887,6 +949,19 @@ def _search_pr(number: int) -> dict:
     }
 
 
+def test_open_prs_says_when_the_evidence_label_last_went_on(monkeypatch) -> None:
+    def event(at, name):
+        return {"createdAt": at, "label": {"name": name}}
+
+    relabelled = {**_search_pr(1), "createdAt": "2026-12-20", "timelineItems": {"nodes": [
+        event("2026-12-21", ae.LABEL), event("2026-12-25", ae.LABEL), event("2026-12-28", "touches-auth"), None]}}
+    no_events = {**_search_pr(2), "createdAt": "2026-12-22"}
+    hub = ae.GitHubHub(token="t")
+    monkeypatch.setattr(hub, "_graphql", lambda _query, _variables: {
+        "search": {"pageInfo": {"hasNextPage": False}, "nodes": [relabelled, no_events]}})
+    assert [p["waiting_since"] for p in hub.open_prs("smk762", ae.LABEL)] == ["2026-12-25", "2026-12-22"]
+
+
 def test_open_prs_follows_search_pages_past_ten(monkeypatch) -> None:
     """The old ``range(10)`` stop dropped every later PR and returned the rest as if it were the full list.
     The nightly selection then never saw them. Page 11 must still be read."""
@@ -962,6 +1037,8 @@ def test_a_failed_label_removal_undoes_the_add_so_the_pr_stays_selectable(monkey
 
     def call(method, path, body=None, accept="application/vnd.github+json"):
         calls.append((method, path))
+        if method == "GET":
+            return [{"name": ae.LABEL}]
         if method == "DELETE" and path.endswith("/labels/needs-evidence"):
             raise urllib.error.HTTPError("u", 500, "down", {}, io.BytesIO(b""))
         return {}
@@ -994,24 +1071,59 @@ def test_a_failed_label_removal_does_not_strip_a_label_already_on_the_pr(monkeyp
     assert ("DELETE", "/repos/o/r/issues/7/labels/needs-evidence") in calls
 
 
+def test_a_failed_label_removal_undoes_nothing_when_the_labels_could_not_be_read(monkeypatch) -> None:
+    """Which labels the PR had is then unknown, and one of them may be a person's hold."""
+    hub = ae.GitHubHub(token="t")
+    calls: list[tuple[str, str]] = []
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        calls.append((method, path))
+        if method == "GET" or path.endswith("/labels/needs-evidence"):
+            raise urllib.error.HTTPError("u", 502, "down", {}, io.BytesIO(b""))
+        return {}
+
+    monkeypatch.setattr(hub, "_call", call)
+    with pytest.raises(urllib.error.HTTPError):
+        hub.labels("o/r", 7, add=[ae.NEEDS_HUMAN, ae.SWEEP_FAILED], remove=[ae.LABEL])
+    assert [path for method, path in calls if method == "DELETE"] == ["/repos/o/r/issues/7/labels/needs-evidence"]
+
+
+def test_the_hub_sends_its_token_only_where_nobody_can_read_it(monkeypatch) -> None:
+    from auditor import http_credential, http_open
+
+    sent: list[str | None] = []
+
+    def urlopen(req, timeout=60):
+        sent.append(req.get_header("Authorization"))
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
+    with pytest.raises(http_credential.CredentialRefused):
+        ae.GitHubHub("t", api="http://github.example").pr_state("o/r", 1)
+    assert sent == []
+    ae.GitHubHub("t").pr_state("o/r", 1)
+    assert sent == ["Bearer t"]
+
+
+def test_the_hub_refuses_an_answer_over_its_cap(monkeypatch) -> None:
+    from argus_cortex.limits import TooLarge
+
+    from auditor import http_open
+
+    monkeypatch.setattr(ae, "MAX_GITHUB_RESPONSE_BYTES", 10)
+    monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=60: io.BytesIO(b'{"state": "open"}'))
+    with pytest.raises(TooLarge):
+        ae.GitHubHub("t").pr_state("o/r", 1)
+
+
 def test_removing_a_label_encodes_its_name(monkeypatch) -> None:
     from auditor import http_open
 
     seen: list[tuple[str, str]] = []
 
-    class _Resp:
-        def read(self) -> bytes:
-            return b""
-
-        def __enter__(self) -> _Resp:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
     def urlopen(req, timeout=60):
         seen.append((req.method, req.full_url))
-        return _Resp()
+        return io.BytesIO(b"")
 
     monkeypatch.setattr(http_open, "urlopen", urlopen)
     ae.GitHubHub("t").labels("o/r", 3, add=[], remove=["awaiting evidence", "a/b"])
@@ -1027,3 +1139,54 @@ def test_a_sweep_is_blind_only_when_no_label_search_answered(tmp_path, monkeypat
     monkeypatch.setattr(ae.GitHubHub, "open_prs", open_prs)
     rep = ae.run(tmp_path, hub=ae.GitHubHub(token="t"), post=lambda body: {}, repos={"x"})
     assert (rep["blind"], rep["counts"]) == (blind, {"error": 1})
+
+
+@pytest.mark.parametrize("skipped_reason", [
+    "network isolation failed: container finished in time",
+    "network isolation failed in timestamp setup",
+    "isolation is unavailable in timely mode",
+    "network isolation failed with timeout_s=1200",
+])
+def test_escalated_env_failure_with_in_time_phrase_is_not_labelled_timeout(tmp_path, skipped_reason):
+    """Non-timeout env failures mentioning 'in time'/'in timestamp'/'timeout_s' must label test-env-error, not test-timeout."""
+    hub = FakeHub([_pr(labels=(ae.LABEL, "test-env-error"))])
+    skipped = {"passed": False, "skipped": True, "patch_applied": True, "errors": [],
+               "skipped_reason": skipped_reason}
+    for _ in range(ae.MAX_ENV_FAILURES):
+        rep = _run(tmp_path, hub, lambda body: skipped)
+    assert rep["counts"] == {"escalated": 1}
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN, ae.SWEEP_FAILED], [])]
+
+
+def test_client_timeout_without_message_still_escalates_as_test_timeout(tmp_path):
+    """A message-less TimeoutError still carries an explicit timeout phrase in detail and labels test-timeout."""
+    hub = FakeHub([_pr()])
+
+    def post(body):
+        raise TimeoutError()
+
+    for _ in range(ae.MAX_ENV_FAILURES):
+        rep = _run(tmp_path, hub, post)
+    assert rep["counts"] == {"escalated": 1}
+    assert hub.label_calls == _handed("test-timeout")
+
+
+@pytest.mark.parametrize(("detail", "expected_reason"), [
+    ("tests timed out after 600s", "test-timeout"),
+    ("HTTP Error 504: Gateway Timeout", "test-timeout"),
+    ("network isolation failed in timestamp check", "test-env-error"),
+    ("finished in time", "test-env-error"),
+    ("in timely cleanup", "test-env-error"),
+    ("timeout_s=1200", "test-env-error"),
+])
+def test_verdict_labels_matches_timeout_phrases_on_word_boundaries(detail, expected_reason):
+    outcome = ae.Outcome(url=_pr()["url"], repo="ai-code-auditor", number=7, head=HEAD,
+                         result="escalated", detail=detail)
+    add, remove = ae.verdict_labels(outcome, [ae.LABEL, "test-env-error"])
+    if expected_reason == "test-env-error":
+        assert add == [ae.NEEDS_HUMAN, ae.SWEEP_FAILED]
+        assert remove == []
+    else:
+        assert add == [ae.NEEDS_HUMAN, expected_reason, ae.SWEEP_FAILED]
+        assert remove == ["test-env-error"]
+

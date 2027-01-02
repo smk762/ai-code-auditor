@@ -170,3 +170,41 @@ def test_remote_embedder_does_not_retry_non_transport_errors(tmp_path: Path, mon
     with pytest.raises(RuntimeError, match="returned no vector"):
         idx.rebuild([unit])
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("body", [
+    ValueError("not JSON"), [], {"data": {}}, {"data": [{"embedding": [None, 1.0]}]}, {"data": [{"embedding": ["x"]}]},
+    {"data": [{"embedding": 3}]}, {"data": [{"embedding": {"0": 0.1, "1": 0.2, "2": 0.3, "3": 0.4}}]},
+    {"data": [{"embedding": "1234"}]}, {"data": [{"embedding": [10 ** 400, 1.0]}]}])
+def test_an_answer_without_a_readable_vector_is_reported_not_raised(tmp_path: Path, monkeypatch, body: object) -> None:
+    class Answer(_Resp):
+        def json(self) -> object:
+            if isinstance(body, Exception):
+                raise body
+            return body
+
+    monkeypatch.setattr(ei.requests, "post", lambda url, **kw: Answer(200))
+    index = _remote(tmp_path)
+    assert index.health_check() == (False, "embedding endpoint unavailable")
+    with pytest.raises(RuntimeError, match="returned no vector"):
+        index.rebuild([_unit(1, "a")])
+
+
+@pytest.mark.parametrize("endpoint, sent", [("http://embed.example/v1/embeddings", False),
+                                            ("https://embed.example/v1/embeddings", True),
+                                            ("http://127.0.0.1:9/v1/embeddings", True)])
+def test_the_embedder_key_never_goes_over_plain_http(tmp_path: Path, monkeypatch, endpoint: str, sent: bool) -> None:
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    monkeypatch.setenv("PACK_TEST_EMBEDDER_KEY", "k-test")
+    given: list[dict[str, str]] = []
+
+    def post(url: str, *, headers: dict[str, str], **kw: object) -> _Resp:
+        given.append(headers)
+        return _Resp(200, {"data": [{"embedding": [1.0, 0.0, 0.0, 0.0]}]})
+
+    monkeypatch.setattr(ei.requests, "post", post)
+    ok, why = EmbeddingIndex(path=str(tmp_path / "idx.faiss"), provider_config=EmbedderProviderConfig(
+        provider="openai-compatible", model="m", dim=4, endpoint=endpoint,
+        api_key_env="PACK_TEST_EMBEDDER_KEY")).health_check()
+    assert ok is sent and [h.get("Authorization") for h in given] == (["Bearer k-test"] if sent else [])
+    assert sent or "plain http" in why

@@ -362,12 +362,14 @@ def test_the_api_docstring_lists_the_route() -> None:
 
 def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
     root = Path(vt.__file__).resolve().parent
-    allowed = {root / "verification_targets.py", root / "audit_api.py"}
+    allowed = {root / "verification_targets.py", root / "verification_packs.py", root / "audit_api.py"}
     for f in [*root.rglob("*.py"), *(root.parent / "conductor").rglob("*.py"), *(root.parent / "pipelines").rglob("*.py")]:
         if f in allowed:
             continue
         src = f.read_text(encoding="utf-8")
-        assert not re.search(r"verification_targets", src), f"{f} reads the verification-targets report"
+        assert not re.search(r"verification_targets|verification_packs", src), (
+            f"{f} reads the verification-targets report or pack emitter"
+        )
     api = (root / "audit_api.py").read_text(encoding="utf-8")
     readers = []
     for fn in ast.walk(ast.parse(api)):
@@ -718,6 +720,22 @@ def test_a_switch_beside_a_write_or_a_returned_state_is_still_a_target(case: str
     path, symbol, src = MOVES[case]
     r = vt.assess(DictTree({path: src}))
     assert [(t["symbol"], t["kind"]) for t in r["targets"]] == [(symbol, vt.STATE_MACHINE)]
+
+
+@pytest.mark.parametrize("header", [
+    "def advance(status: Status, paid: bool) -> Status:  # the next one",
+    "def advance(\n    status:\n        Status,\n    paid: bool,\n) -> Status:",  # a colon ends a line in the parameters
+    "async def advance(\n    status: Status,\n    limits: Annotated[slice, x[1:\n        2]],\n) -> Status:",
+    "def advance[T: (int, str)](status: Status, paid: T) -> Status:",
+    "def advance(status: Status, paid: bool) -> tuple[\n    Status,\n    bool,\n]:",
+])
+def test_a_python_return_type_is_read_from_the_whole_signature(header: str) -> None:
+    # the body names no state it returns, so only the declared return type says the state moves
+    body = "\n    match status:\n        case 1:\n            return after(status)\n    return status\n"
+    assert _score("core/flow.py", header + body, "advance") >= vt.MIN_SCORE
+    # the same signature returning something else only reads the state
+    before, _, _ = header.rpartition("->")
+    assert _score("core/flow.py", before + "-> str:" + body, "advance") < vt.MIN_SCORE
 
 
 BRACED_TYPE_PARAMS = {
