@@ -272,18 +272,32 @@ class Mirror:
         except ValueError:
             return None
 
-    def lines_at(self, path: str, when: datetime) -> list[str] | None:
-        """The file's lines as the ref's first-parent line had them at *when* (what dev held then), or None when
-        unknown: no commit that old, the file absent then, or git failing."""
+    def _commit_at(self, when: datetime) -> str:
+        """The commit the ref's first-parent line was at, at *when*; "" when unknown."""
         if not self.ok:
-            return None
+            return ""
         cache: dict[datetime, str] = self.__dict__.setdefault("_rev_at", {})
         if when not in cache:
             r = self._git("rev-list", "-1", "--first-parent", f"--before={when.isoformat()}", self.ref)
             cache[when] = r.stdout.strip() if r.returncode == 0 else ""
-        if not cache[when]:
+        return cache[when]
+
+    def files_at(self, when: datetime) -> set[str] | None:
+        """The paths the ref's first-parent line had at *when*, or None when unknown."""
+        if not (rev := self._commit_at(when)):
             return None
-        r = self._git("show", f"{cache[when]}:{path}")
+        cache: dict[str, set[str] | None] = self.__dict__.setdefault("_files_at", {})
+        if rev not in cache:
+            r = self._git("ls-tree", "-r", "-z", "--name-only", rev)
+            cache[rev] = set(filter(None, r.stdout.split("\0"))) if r.returncode == 0 else None
+        return cache[rev]
+
+    def lines_at(self, path: str, when: datetime) -> list[str] | None:
+        """The file's lines as the ref's first-parent line had them at *when* (what dev held then), or None when
+        unknown: no commit that old, the file absent then, or git failing."""
+        if not (rev := self._commit_at(when)):
+            return None
+        r = self._git("show", f"{rev}:{path}")
         return r.stdout.splitlines() if r.returncode == 0 else None
 
     def last_change(self, path: str) -> datetime | None:
@@ -609,8 +623,9 @@ def _reason_changed(p: PackView, m: Mirror | None) -> str:
     a change to a line range it cites (``x.py:12-14``, ±CORE_RADIUS) or to a line naming, or the body defining, a
     code name the note mentions (:func:`note_names`). A file cited without lines or names counts for nothing, so
     "controls.py builds it" alone never reopens, and a note that cites no other file never does. The pack's own
-    code is the scanner's to judge: a re-detection merges into the pack. When a cited file's text at the decision
-    can't be read, any change to it counts, as before."""
+    code is the scanner's to judge: a re-detection merges into the pack. When a cited file's text, at the
+    decision or now, can't be read, any change to it counts where the note cites lines or names a code name the file
+    has (had, when it is gone). A cited file deleted since is one: it is resolved on the files at the decision."""
     note, at = _decision(p)
     if not (m is not None and m.ok and note and at) or _DUPLICATE_NOTE_RE.match(note):
         return ""  # "duplicate of <pack>" rests on that pack, not on the files it mentions
@@ -621,14 +636,20 @@ def _reason_changed(p: PackView, m: Mirror | None) -> str:
     def landed(f: str) -> bool:
         return (t := m.last_landed(f)) is not None and t > at
 
-    lines, names, why = cited_lines(note, files), note_names(note), []
-    for f in (f for f in cited_files(note, files, p.path) if landed(f)):
+    cited, lines, names, why = cited_files(note, files, p.path), cited_lines(note, files), note_names(note), []
+    # A file deleted since the decision resolves only on the files the ref had then.
+    if _CITED_FILE_RE.search(note) and (gone := (then := m.files_at(at) or set()) - files):
+        cited += [f for f in cited_files(note, then, p.path) if f in gone]
+        lines |= {f: spans for f, spans in cited_lines(note, then).items() if f in gone}
+    for f in (f for f in cited if landed(f)):
         old, new = m.lines_at(f, at), m.lines(f)
         if old is None or new is None:
             # any change counts only where the note cites lines or names a code name the file has: a bare file
             # citation ("controls.py builds it") counts for nothing, readable or not
-            if lines.get(f) or _name_spans(new or [], names):
-                why.append(f"{f} (its text at the decision is unreadable)")
+            if lines.get(f) or _name_spans(old if old is not None else new or [], names):
+                what = ("deleted" if f not in files else
+                        "its text at the decision is unreadable" if old is None else "its text now is unreadable")
+                why.append(f"{f} ({what})")
             continue
         changed = changed_spans(old, new)
         hit = [f"{f}:{lo}" + (f"-{hi}" if hi != lo else "") for lo, hi in lines.get(f, [])

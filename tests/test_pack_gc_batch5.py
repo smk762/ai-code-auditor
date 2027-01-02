@@ -10,6 +10,7 @@ import pytest
 
 from auditor import pack_gc
 from auditor.pack_gc import Mirror
+from auditor.trust_metrics import PackView
 
 
 def _git(cwd: Path, *args: str, date: str = "") -> None:
@@ -53,8 +54,6 @@ def test_a_listing_that_fails_never_closes_a_pack_as_file_gone(tmp_path: Path) -
     m = Mirror(repo)
     m.ref = "refs/heads/no-such-branch"  # ls-tree fails; the mirror still looks usable
     assert m.files() is None
-    from auditor.trust_metrics import PackView
-
     p = PackView(id="p1", kind="nightly", repo="r", path="a.py", line=1, title="t", status="open",
                  detected_at=None, run_id="")
     assert pack_gc._file_gone(p, m.files()) is False
@@ -94,3 +93,50 @@ def test_an_unreadable_mirror_lists_as_unknown_not_empty(tmp_path: Path, where: 
     m = Mirror(repo)
     assert not m.ok
     assert m.files() is None  # unknown: never the empty listing of a repo with no files
+
+
+@pytest.mark.parametrize(("note", "reopens"), [
+    ("Already handled: `check_value` in controls.py refuses it", True),
+    ("Already handled: app/controls.py:1-2 refuses it", True),
+    ("Not caller-supplied: controls.py builds it", False),  # a bare file citation counts for nothing
+    ("Already handled: `other_name` in controls.py refuses it", False),  # a name the file never had
+], ids=["name", "lines", "bare", "absent_name"])
+def test_deleting_the_file_a_wontfix_rests_on_reopens_it(tmp_path: Path, note: str, reopens: bool) -> None:
+    """pack-ai-code-auditor-c4f517c554: a deleted file was dropped before its text was read, and its names were
+    looked for only in the text it no longer has."""
+    repo = tmp_path / "m"
+    (repo / "app").mkdir(parents=True)
+    _git(repo, "init", "-q")
+    (repo / "app" / "controls.py").write_text("def check_value(v):\n    return v > 0\n", encoding="utf-8")
+    _commit(repo, "calc.py", "2026-11-01T00:00:00+00:00")
+    p = PackView(id="w", kind="nightly", repo="x", path="calc.py", line=1, title="t", status="wontfix",
+                 detected_at=datetime(2026, 11, 1, tzinfo=UTC), run_id="",
+                 history=[{"status": "wontfix", "note": note, "at": "2026-11-02T00:00:00+00:00"}])
+    now = datetime(2026, 11, 5, tzinfo=UTC)
+    assert pack_gc.plan([p], [], {"x": Mirror(repo)}, now=now)["closures"] == []  # the file is still there
+    _git(repo, "rm", "-q", "app/controls.py")
+    _git(repo, "commit", "-q", "-m", "drop controls", date="2026-11-03T00:00:00+00:00")
+    closures = pack_gc.plan([p], [], {"x": Mirror(repo)}, now=now)["closures"]
+    assert [(c.rule, c.to_status) for c in closures] == ([("wontfix_reason_changed", "open")] if reopens else [])
+    assert all("app/controls.py (deleted)" in c.reason for c in closures)
+
+
+def test_a_cited_file_whose_text_now_cannot_be_read_is_checked_by_its_text_at_the_decision(
+        tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "m"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _commit(repo, "calc.py", "2026-11-01T00:00:00+00:00")
+    (repo / "controls.py").write_text("def check_value(v):\n    return v > 0\n", encoding="utf-8")
+    _commit(repo, "a.py", "2026-11-01T01:00:00+00:00")
+    (repo / "controls.py").write_text("def check_value(v):\n    return True\n", encoding="utf-8")
+    _commit(repo, "b.py", "2026-11-03T00:00:00+00:00")
+    p = PackView(id="w", kind="nightly", repo="x", path="calc.py", line=1, title="t", status="wontfix",
+                 detected_at=datetime(2026, 11, 1, tzinfo=UTC), run_id="",
+                 history=[{"status": "wontfix", "note": "Already handled: `check_value` in controls.py",
+                           "at": "2026-11-02T00:00:00+00:00"}])
+    m = Mirror(repo)
+    real = m.lines
+    monkeypatch.setattr(m, "lines", lambda path: None if path == "controls.py" else real(path))
+    [c] = pack_gc.plan([p], [], {"x": m}, now=datetime(2026, 11, 5, tzinfo=UTC))["closures"]
+    assert c.rule == "wontfix_reason_changed" and "controls.py (its text now is unreadable)" in c.reason
