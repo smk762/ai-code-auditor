@@ -549,6 +549,7 @@ def test_wanted_follows_the_env_then_the_config():
     on = agent_box.BoxConfig(enabled=True)
     assert agent_box.wanted(on, {}) and not agent_box.wanted(CFG, {})
     assert not agent_box.wanted(on, {agent_box.ENV_VAR: "0"}) and agent_box.wanted(CFG, {agent_box.ENV_VAR: "1"})
+    assert agent_box.wanted(on, {agent_box.ENV_VAR: "ture"})  # a typo never runs a session as the owner
     assert agent_box.load_config().enabled  # a person turned it on (2026-12-16); turning it off is a person's commit too
 
 
@@ -1043,6 +1044,55 @@ def test_smoke_is_not_ok_when_nothing_was_proven_reachable():
     assert blocked["ok"] is False
     only_api = agent_box.smoke(CFG, ["api.anthropic.com"], run=_smoke_run(22))
     assert only_api["reach"] == {} and only_api["ok"] is False
+
+
+def test_a_lan_host_reached_with_a_certificate_curl_refuses_is_not_a_refusal():
+    """A router's own certificate made curl exit 60, which read as "refused" though the proxy had let the box through."""
+    def run(argv, **_kw):
+        url, via_proxy = argv[-1], any(a.startswith("HTTPS_PROXY=") for a in argv)
+        if url == "https://192.168.1.1/":
+            code = 0 if "-k" in argv else 60
+        else:
+            code = 0 if via_proxy and url == "https://github.com/" and "-k" not in argv else 7
+        return subprocess.CompletedProcess(argv, code, stdout="", stderr="")
+
+    got = agent_box.smoke(CFG, ["github.com"], run=run)
+    assert got["reach"] == {"github.com": "reached"}
+    assert got["refused"]["LAN gateway via proxy"] == "reached" and got["ok"] is False
+
+
+def test_a_container_or_box_dir_that_could_not_be_removed_is_said(tmp_path, monkeypatch, caplog):
+    box = agent_box.Box(name="b", dir=tmp_path / "b", branch="", slug="")
+    box.dir.mkdir()
+
+    def docker(argv, *, check=True, **_kw):
+        got = subprocess.CompletedProcess(argv, 1, stdout="", stderr="removal is already in progress")
+        if check:
+            raise subprocess.CalledProcessError(1, argv, "", got.stderr)
+        return got
+
+    monkeypatch.setattr(agent_box.shutil, "rmtree", lambda *_a, **_k: None)
+    agent_box.discard(box, run=docker)
+    assert "couldn't remove container argus-box-b" in caplog.text and "already in progress" in caplog.text
+    assert f"couldn't remove all of {box.dir}" in caplog.text
+
+
+def test_a_kept_box_whose_git_could_not_be_moved_says_so(tmp_path, monkeypatch):
+    box = agent_box.Box(name="b", dir=tmp_path / "b", branch="", slug="")
+    (box.work / ".git").mkdir(parents=True)
+    (box.dir / agent_box.UNTRUSTED_GIT / "from-before").mkdir(parents=True)  # the rename fails: the target isn't empty
+    agent_box.keep(box, "no PR", run=_no_docker)
+    said = (box.dir / agent_box.KEPT).read_text()
+    assert (box.work / ".git").is_dir() and "could not be moved" in said and "git clone" not in said
+
+
+def test_the_sessions_token_is_never_configured_for_a_plain_http_address(tmp_path, monkeypatch):
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    box = agent_box.Box(name="b", dir=tmp_path / "b", branch="", slug="")
+    box.cfg.mkdir(parents=True)
+    with pytest.raises(ValueError, match="plain http"):
+        agent_box.write_session_files(box, agent_token="aat_x", base_url="http://audit.example", blank=())
+    assert not list(box.cfg.iterdir())
 
 
 def test_smoke_is_ok_when_an_allowed_host_answers_and_the_rest_are_refused():

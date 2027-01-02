@@ -120,7 +120,7 @@ def test_endpoint_records_the_reach_of_a_repro_resolution(mono) -> None:
 def test_endpoint_refuses_a_way_in_for_a_pack_not_in_the_request(mono) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     resp = TestClient(app).post("/audit/validate_patch", json={
         "repo": "mono", "patch": FIX, "pack_id": mono["pack"], "way_in": {"pack-other": "a route"}})
@@ -132,8 +132,8 @@ def test_nothing_that_decides_reads_the_reach() -> None:
     gate, trust metric, retention set or merge decision may read it."""
     root = Path(repro_reach.__file__).resolve().parent
     reads = re.compile(r"""repro_reach|\[\s*["']reach["']\s*\]|\.get\(\s*["']reach["']""")
-    writers = {"audit_api.py": {"from auditor import repro_reach", "repro_reach.record(",
-                                "d.evidence[\"reach\"] ="}}
+    writers = {"api_evidence.py": {"from auditor import repro_reach", "repro_reach.record(",
+                                   "d.evidence[\"reach\"] ="}}
     for f in sorted([*root.glob("*.py"), *(root.parent / "scripts").glob("*.py")]):
         if f.name == "repro_reach.py":
             continue

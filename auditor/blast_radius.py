@@ -518,6 +518,18 @@ class BlastRadiusTracker:
             self._mirror_dirs = repo_paths.mirror_paths()
         return self._mirror_dirs.get(repo)
 
+    def register_mirror(self, repo: str, path: str | Path) -> None:
+        """Bind or override *repo*'s git mirror directory and invalidate stale cached empty graphs."""
+        if self._mirror_dirs is None:
+            self._mirror_dirs = repo_paths.mirror_paths()
+        resolved = Path(path)
+        if self._mirror_dirs.get(repo) != resolved:
+            self._mirror_dirs[repo] = resolved
+            self._graphs.pop(repo, None)
+            self._pack_cache = {k: v for k, v in self._pack_cache.items() if k[0] != repo}
+            if self._open_prs is not None:
+                self._open_prs.pop(repo, None)
+
     def _graph(self, repo: str) -> _RepoGraph | None:
         if repo in self._graphs:
             return self._graphs[repo]
@@ -670,8 +682,8 @@ class BlastRadiusTracker:
                 branch = str(info.get("branch") or "").strip()
                 if branch and _PLAIN_BRANCH.match(branch) and ".." not in branch:
                     rec["branch"] = branch
-                for pid in [info.get("pack_id"), *(info.get("pack_ids") or [])]:
-                    pid_s = str(pid or "").strip()
+                for raw_pid in [info.get("pack_id"), *(info.get("pack_ids") or [])]:
+                    pid_s = str(raw_pid or "").strip()
                     if pid_s:
                         rec["pack_ids"].add(pid_s)
                         if pid_s in pack_files and pack_files[pid_s][0] == repo and pack_files[pid_s][1]:

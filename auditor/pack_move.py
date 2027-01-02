@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 # Packs about more than one place, or about the repo itself: none is a finding another repo can take over.
 # A moved pack is a plain finding there, so one with its own judge or for a person only would lose both.
 NOT_MOVED = frozenset({"world_model", "class_guard", "readiness", "architecture", "module_cycle", "private_import",
-                       "extraction", "cortex_dedupe", "rule_fix"})
+                       "extraction", "cortex_dedupe", "rule_fix", "verification"})
 MIN_REASON = 20
 MAX_REASON = 1000
 

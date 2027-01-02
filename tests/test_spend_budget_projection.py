@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from auditor.audit_api import app
+from auditor.api_app import app
 from auditor.spend_ledger import get_ledger
 
 FIXTURE = Path(__file__).resolve().parents[1] / "web" / "fixtures" / "spend" / "budget.json"

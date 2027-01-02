@@ -58,7 +58,7 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
     """#546: the merge route is the only way an agent merges, and `dev` refuses everything else but an admin bypass.
     `gh pr merge` is named once, in the prohibition the house rules state (trailers.NO_OTHER_MERGE); any other
     mention in a text an agent reads is an instruction to merge around the route, or a hint that it may."""
-    from auditor import agent_pack, audit_api, fix_loop, mcp_server, pack_awareness, pack_loop, server_merge, trailers
+    from auditor import agent_pack, api_merge, fix_loop, mcp_server, pack_awareness, pack_loop, server_merge, trailers
     from auditor import work
 
     root = Path(__file__).resolve().parents[1]
@@ -72,7 +72,7 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
                                                   "repo": {"name": "demo"}, "narrative": {"title": "t"}})
     # A route with no docstring (python -OO, or a refactor that drops it) would read as the text "None" below and
     # the check would pass on nothing: fail here instead.
-    for route in (audit_api.get_autonomy_decide, audit_api.post_autonomy_merge):
+    for route in (api_merge.get_autonomy_decide, api_merge.post_autonomy_merge):
         if not route.__doc__:
             raise AssertionError(f"{route.__name__} has no docstring: the merge-text check would read it as None")
     surfaces = {
@@ -90,7 +90,7 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
         "fix-loop prompts": fix_loop.SYSTEM + fix_loop.CI_SYSTEM,
         "pack briefs": brief.to_brief_md() + cycle.to_brief_md(),
         "decide's route block": json.dumps(server_merge.preview("demo", 7, output_dir=tmp_path)),
-        "decide and merge routes": f"{audit_api.get_autonomy_decide.__doc__} {audit_api.post_autonomy_merge.__doc__}",
+        "decide and merge routes": f"{api_merge.get_autonomy_decide.__doc__} {api_merge.post_autonomy_merge.__doc__}",
         "trust policy": client.get("/audit/trust/policy.json").text,
     }
     told = [name for name, text in surfaces.items() if _has_merge_command_outside_rule(text, rule)]
@@ -99,9 +99,9 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
 
 def test_a_route_without_a_docstring_fails_the_merge_text_check(client, tmp_path: Path, monkeypatch) -> None:
     """The check must not pass vacuously when a merge route's docstring is gone: the surface would read as "None"."""
-    from auditor import audit_api
+    from auditor import api_merge
 
-    monkeypatch.setattr(audit_api.get_autonomy_decide, "__doc__", None)
+    monkeypatch.setattr(api_merge.get_autonomy_decide, "__doc__", None)
     with pytest.raises(AssertionError, match="no docstring"):
         test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path)
 
@@ -238,7 +238,7 @@ def test_no_agent_text_tells_an_agent_to_make_a_tag(client, tmp_path: Path) -> N
     """#608: nightly-* and v* tags come only from the tag route under a person's grant. A way to make a tag by hand is
     named once, in the house rules' prohibition (trailers.NO_OTHER_TAG); every text an agent reads that tells it how
     to merge says when it may ask the tag route (trailers.TAG_RULE)."""
-    from auditor import agent_pack, audit_api, fix_loop, mcp_server, pack_awareness, pack_loop, server_tag, trailers
+    from auditor import agent_pack, api_merge, fix_loop, mcp_server, pack_awareness, pack_loop, server_tag, trailers
     from auditor import work
 
     root = Path(__file__).resolve().parents[1]
@@ -264,7 +264,7 @@ def test_no_agent_text_tells_an_agent_to_make_a_tag(client, tmp_path: Path) -> N
         "fix-loop prompts": fix_loop.SYSTEM + fix_loop.CI_SYSTEM,
         "pack brief": brief.to_brief_md(),
         "tag decide": json.dumps(server_tag.decide("demo", "nightly", output_dir=tmp_path)),
-        "tag routes": f"{audit_api.get_tag_decide.__doc__} {audit_api.post_autonomy_tag.__doc__}",
+        "tag routes": f"{api_merge.get_tag_decide.__doc__} {api_merge.post_autonomy_tag.__doc__}",
         "trust policy": client.get("/audit/trust/policy.json").text,
     }
     # argv, not substrings: options and a remote between the words still name a tag (pack-ai-code-auditor-6637977fd0)

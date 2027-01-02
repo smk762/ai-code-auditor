@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, diff_auditor, limits, opened_prs, pr_audit, validate_base
+from auditor import agent_tokens, api_app, diff_auditor, limits, opened_prs, pr_audit, validate_base
 from auditor.contracts import Finding
 from auditor.pr_audit import AUDITED, CONTROL, Facts
 
@@ -169,7 +169,7 @@ def test_a_restart_queues_again_every_pr_left_unsettled_in_both_arms(tmp_path: P
         _run(tmp_path, cut, review=_killed)
     jobs = _restarted(monkeypatch)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    with TestClient(audit_api.app):  # the API starting
+    with TestClient(api_app.app):  # the API starting
         pass
     assert {j[2] for j in jobs} == {("lantern", n) for n in (yes, no, cut)} and len(jobs) == 3
     assert all(j[3:] == (OPUS, True) for j in jobs)
@@ -220,7 +220,7 @@ def test_a_trial_that_is_off_resumes_nothing_and_a_bad_log_never_stops_the_api(
         b'{"agent":"a","arm":"control","kind":"queued","pack_backed":false,"pr":2,"repo":"lantern"}\n'
         b'{not json\n'
         b'\xff\n')
-    with TestClient(audit_api.app) as client:
+    with TestClient(api_app.app) as client:
         assert client.get("/audit/house-rules").status_code == 200
     assert [j[2] for j in jobs] == [("lantern", 1), ("lantern", 2)]
     assert pr_audit.resume(tmp_path) == []  # already queued by startup
@@ -387,7 +387,7 @@ def test_the_answers_route_takes_only_an_agents_token(tmp_path: Path, monkeypatc
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)
     pr = _pr(AUDITED)
     _run(tmp_path, pr)
-    client, url = TestClient(audit_api.app), "/audit/prs/audit/answers"
+    client, url = TestClient(api_app.app), "/audit/prs/audit/answers"
     body = {"repo": "lantern", "pr": pr, "answers": [{"id": "f1", "answer": "fixed"}]}
     assert client.post(url, json=body, headers={"X-API-Token": "shared-" + "t" * 25}).status_code == 403
     mine = {"X-API-Token": agent_tokens.add(OPUS, "work")}
@@ -403,7 +403,7 @@ def test_a_registration_stands_when_the_audit_cannot_be_queued(tmp_path: Path, m
     monkeypatch.setenv("AI_AUDIT_PR_LABELS", "0")
     monkeypatch.setattr(opened_prs, "lookup", lambda *_: opened_prs.ForgePr(head=HEAD, pack_backed=False))
     monkeypatch.setattr(pr_audit, "start", _never)
-    got = TestClient(audit_api.app).post("/audit/prs/opened", json={"repo": "lantern", "pr": 7},
+    got = TestClient(api_app.app).post("/audit/prs/opened", json={"repo": "lantern", "pr": 7},
                                          headers={"X-API-Token": agent_tokens.add(OPUS, "work")}).json()
     assert got["recorded"] is True and got["pr_audit"]["state"] == "error"
 

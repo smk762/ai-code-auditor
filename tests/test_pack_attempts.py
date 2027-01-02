@@ -17,9 +17,10 @@ from auditor.agent_pack import (
     BRIEF_ATTEMPTS, MAX_ATTEMPTS, AgentCodingPack, load_pack, record_validation_attempt, update_pack_status,
     write_pack,
 )
-from auditor.audit_api import app
+from auditor.api_app import app
 from tests.test_agent_pack import _mk_pack
 from tests.toy_env import toy_python
+from tests.api_config import patch_api_config
 
 
 def _attempt(i: int, outcome: str = "failed", **kw) -> dict:
@@ -162,7 +163,7 @@ def _endpoint(tmp_path: Path, monkeypatch) -> tuple[TestClient, Path]:
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)

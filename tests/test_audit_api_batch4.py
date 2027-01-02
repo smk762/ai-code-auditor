@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api
+from auditor import api_app, api_evidence, audit_api
+from tests.api_config import patch_api_config
 
 
 def _one_repo(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -17,7 +18,7 @@ def _one_repo(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 
     cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], auth_mode=False,
                           output_dir=str(tmp_path))
-    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
+    patch_api_config(monkeypatch, lambda: cfg)
     monkeypatch.setattr(config, "load_ecosystem_config", lambda *a, **k: cfg)
     monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
 
@@ -39,7 +40,7 @@ def test_second_regenerate_is_refused_until_the_first_ends(monkeypatch: pytest.M
     # Before refresh() takes its file lock, is_running() can't see the first request.
     monkeypatch.setattr(wiki.refresh, "is_running", lambda out: False)
     monkeypatch.setattr(wiki.refresh, "refresh", slow_refresh)
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     assert client.post("/audit/wiki/r1/regenerate").status_code == 202
     assert client.post("/audit/wiki/r1/regenerate").status_code == 409
     for path in ("/audit/wiki/refresh", "/audit/wiki/r1/refresh.json"):  # or the page would never start polling
@@ -73,7 +74,7 @@ def test_raw_diff_failures_are_not_200(monkeypatch: pytest.MonkeyPatch, tmp_path
         return outcome
 
     monkeypatch.setattr(audit_api.subprocess, "run", run)
-    r = TestClient(audit_api.app).post("/audit/git/diff", json={"repo": "r1", "compare_branch": "nope"})
+    r = TestClient(api_app.app).post("/audit/git/diff", json={"repo": "r1", "compare_branch": "nope"})
     assert r.status_code == status
     assert r.json()["reason"] == reason
 
@@ -82,7 +83,7 @@ def test_raw_diff_success_is_200(monkeypatch: pytest.MonkeyPatch, tmp_path) -> N
     _one_repo(monkeypatch, tmp_path)
     monkeypatch.setattr(audit_api.subprocess, "run",
                         lambda *a, **k: SimpleNamespace(returncode=0, stdout="diff --git a/x b/x\n", stderr=""))
-    r = TestClient(audit_api.app).post("/audit/git/diff", json={"repo": "r1", "compare_branch": "dev"})
+    r = TestClient(api_app.app).post("/audit/git/diff", json={"repo": "r1", "compare_branch": "dev"})
     assert r.status_code == 200 and r.json()["is_empty"] is False
 
 
@@ -133,7 +134,7 @@ def _pack_update(monkeypatch: pytest.MonkeyPatch, tmp_path, updated, rag):
 
     calls: list = []
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    monkeypatch.setattr(audit_api, "_load_pack_for_repo", lambda pid, repo: ({"id": pid}, ""))
+    monkeypatch.setattr(api_evidence, "_load_pack_for_repo", lambda pid, repo: ({"id": pid}, ""))
     monkeypatch.setattr(auditor.agent_pack, "update_pack_status", lambda *a, **k: updated)
     monkeypatch.setattr(auditor.agent_pack, "refresh_pack_rag", lambda out, p: (calls.append(p), rag(p)))
     monkeypatch.setattr(conductor.publish, "public_base_url", lambda: "")
@@ -145,13 +146,13 @@ def test_rag_failure_after_the_update_still_reports_updated(monkeypatch: pytest.
         raise ConnectionError("qdrant down")
 
     _pack_update(monkeypatch, tmp_path, {"id": "p1", "status": "resolved"}, down)
-    res = audit_api._resolve_pack_after_validation("p1", repo="r1", tool="pytest")
+    res = api_evidence._resolve_pack_after_validation("p1", repo="r1", tool="pytest")
     assert res["updated"] is True and res["status"] == "resolved"
     assert res["rag_refreshed"] is False
 
 
 def test_no_rag_refresh_when_nothing_was_updated(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     calls = _pack_update(monkeypatch, tmp_path, None, lambda p: None)
-    res = audit_api._resolve_pack_after_validation("p1", repo="r1", tool="pytest", expect=frozenset({"claimed"}))
+    res = api_evidence._resolve_pack_after_validation("p1", repo="r1", tool="pytest", expect=frozenset({"claimed"}))
     assert res["updated"] is False
     assert calls == []

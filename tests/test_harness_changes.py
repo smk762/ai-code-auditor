@@ -201,10 +201,10 @@ def test_report_and_endpoint(tmp_path: Path, monkeypatch) -> None:
     assert [c["change"] for c in rep["changes"]] == ["newer", old["change"]]  # newest first
     assert rep["counts"]["waiting"] == 1 and rep["counts"]["no_change"] == 1
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    body = TestClient(audit_api.app).get("/audit/trust/harness-changes.json").json()
+    body = TestClient(api_app.app).get("/audit/trust/harness-changes.json").json()
     assert len(body["changes"]) == 2
 
 

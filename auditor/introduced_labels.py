@@ -24,7 +24,7 @@ range's PRs). A PR is an agent's when :func:`trust_metrics.is_agent_pr` says so 
 
 The labels are ``<output_dir>/introduced_labels.jsonl``: append-only, the latest line for a pack is its label.
 Each line keeps the pack's severity and the PR's agent side at labelling time, so the summary reads no git. Only
-a person labels: the API route refuses every agent token (``audit_api._require_person_auth``).
+a person labels: the API route refuses every agent token (``api_core._require_person_auth``).
 
 This is a measurement. Nothing here changes a pack, a metric, a gate or a rank.
 """
@@ -352,14 +352,16 @@ def origin_of(entry: dict[str, Any], output_dir: str | Path, pack: dict[str, Any
 
 def shown_file(mirror_path: str, repo: str, repo_root: str) -> str:
     """The item's file as the page shows it, relative to its repo. The page is public, so a host path never shows:
-    without the pack's repo path, the part after the repo's own directory name, else the file name alone."""
-    base = repo_root.rstrip("/")
-    if base and mirror_path.startswith(base + "/"):  # with its slash: argus-cortex is no root of argus-cortex-tools
-        return mirror_path[len(base) + 1:].lstrip("/")
+    without the pack's repo path, the part after the last directory named like the repo (a host directory above it
+    can have that name too), else the file name alone."""
+    path = Path(mirror_path)
+    base = repo_root.rstrip("/")  # a root of "/" places nothing: every host path is under it
+    if base and path.is_relative_to(base):  # whole directories: demo is no root of demo-tools
+        return path.relative_to(base).as_posix()
     marker = f"/{repo}/"
     if repo and marker in mirror_path:
-        return mirror_path.split(marker, 1)[1]
-    return Path(mirror_path).name
+        return mirror_path.rsplit(marker, 1)[1]
+    return path.name
 
 
 # --- the page's queue ---------------------------------------------------------------------------------------------

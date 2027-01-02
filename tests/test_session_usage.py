@@ -657,6 +657,21 @@ def test_messages_after_cutoff_are_not_counted(host: Host) -> None:
     assert host.usage() == [(A, "2026-12-21", "main", 2, 30), (A, "2026-12-22", "main", 1, 30)]
 
 
+@pytest.mark.parametrize(("worktree", "where"), [("..", "parent"), (".", "root")])
+def test_a_cut_short_line_whose_worktree_is_a_dot_folder_names_no_session_outside_its_folder(
+        host: Host, monkeypatch: pytest.MonkeyPatch, worktree: str, where: str) -> None:
+    """A worktree of ``..`` is the transcripts root's parent and ``.`` the root itself: one transcript in either is
+    not the cut-short session's."""
+    monkeypatch.setattr(su, "transcripts_root", lambda: host.root)
+    host.root.mkdir(parents=True, exist_ok=True)
+    folder = host.root.parent if where == "parent" else host.root
+    (folder / f"{LOOP}.jsonl").write_text(json.dumps(said("l1", o=9)) + "\n", encoding="utf-8")
+    (host.out / "pack_loop").mkdir(parents=True)
+    (host.out / "pack_loop" / "2026-12-20.jsonl").write_text(
+        '{"worktree": "' + worktree + '", "session_id": "cu', encoding="utf-8")
+    with pytest.raises(su.CollectError, match="cut short"):  # the line names no session it can trust: say so
+        su.own_sessions(host.out, host.ledger)
+
 
 def test_an_existing_store_an_older_version_left_looser_is_tightened_to_0600(host: Host) -> None:
     """The mode in os.open applies only on creation: a store left 0644 must be made private on the next collection."""

@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import cli
-from auditor import audit_api, tally_client, ui_contract
+from auditor import api_app, tally_client, ui_contract
 from auditor.api_models.spend import PlanWindows
 
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
@@ -275,9 +275,9 @@ def test_usage_windows_route_matches_ui_contract(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
     monkeypatch.setattr(tally_client, "open_peer", lambda req, timeout=30.0: _FakeResp(_sample_windows_payload()))
 
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     resp = client.get("/audit/usage/windows.json")
     assert resp.status_code == 200
-    route = ui_contract.route_for(audit_api.app, "GET", "/audit/usage/windows.json")
+    route = ui_contract.route_for(api_app.app, "GET", "/audit/usage/windows.json")
     assert route is not None
     assert ui_contract.mismatch(route, resp.json()) == ""

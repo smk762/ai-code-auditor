@@ -1607,6 +1607,27 @@ def test_each_model_gets_one_try_at_a_raised_pack_then_the_loop_stops(tmp_path, 
     assert "no model is left" in skipped[0]["why"]
 
 
+def test_a_report_from_before_the_raise_does_not_take_the_stronger_models_tries(tmp_path, monkeypatch, set_limits):
+    """The lower model's own trouble plus one stronger model's isn't two refusals: the models after it still get a try.
+    Two since the raise are, and a question for a person stands whenever it was asked."""
+    from auditor import pack_feedback
+
+    out, _, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    log = out / pack_feedback.DIR_NAME / f"{agent_pack.pack_file_path(out, PACK_LOW).stem}.jsonl"
+    log.parent.mkdir()
+
+    def said(*reports: tuple[str, str, int]) -> bool:
+        log.write_text("".join(json.dumps({
+            "pack_id": PACK_LOW, "category": category, "agent": agent, "message": "the brief names no input",
+            "at": (RAISED_AT + timedelta(hours=hours)).isoformat()}) + "\n" for category, agent, hours in reports))
+        return bool(chosen()[0])
+
+    low, opus, grok = "fix-loop:gpt-5.6-luna", "claude-code:claude-opus-5.6", "fix-loop:grok-4.7"
+    assert said(("unclear", low, -30), ("unclear", low, -5), ("cant_reproduce", opus, 3))
+    assert not said(("unclear", low, -5), ("cant_reproduce", opus, 3), ("unclear", grok, 5))
+    assert not said(("needs_human", low, -5))
+
+
 def test_a_session_that_never_validated_was_a_try(tmp_path, monkeypatch, set_limits):
     out, _, chosen = _raised(tmp_path, monkeypatch, set_limits)
 
@@ -1910,6 +1931,14 @@ def test_a_tier_up_never_closes_a_pr_an_interactive_agent_opened_or_one_with_no_
         pack = "pr-demo-90"
     got = _tier_up(tmp_path, ["open", "closed"], close=lambda _b: pytest.fail("not the loop's to close"), pack_id=pack)
     assert got.action == "escalate_human" and pre_escalation.get_pack_escalation(tmp_path, pack) is None
+
+
+@pytest.mark.parametrize("url", ["http://github.com/o/demo/pull/90", _url(90) + "/", "https://git.example.test/o/demo/pull/90"])
+def test_a_tier_up_never_closes_a_pr_whose_url_it_cannot_place(tmp_path, url) -> None:
+    _seed_pack(tmp_path, PACK_LOW)
+    ok, why = pre_escalation.can_tier_up(tmp_path, pr_url=url, author="claude-code:claude-haiku-5.5",
+                                         model="claude-haiku-5-5", pack_ids=[PACK_LOW], routing_cfg=_routing_cfg())
+    assert not ok and "not the loop's to close" in why
 
 
 @pytest.mark.parametrize("url, targets, action", [

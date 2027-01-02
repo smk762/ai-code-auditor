@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, Callable, cast
 
 import pytest
 import yaml
@@ -822,3 +823,17 @@ def test_unit_metric_came_back_pack_id_wins_over_evidence() -> None:
     got = tm.unit_metric(packs, [], came_back, pr_rows)
     unit = next(iter(got.values()))
     assert unit["prs"][0]["came_back"][0]["pack"] == "p1"
+
+
+@pytest.mark.parametrize("bad", [-1, -3, 2.5, "2", None, True])
+def test_a_run_that_is_not_a_count_of_prs_is_refused_before_the_interval(bad: object) -> None:
+    """pack-ai-code-auditor-e0f13f32fa: `if run` is truthy for a negative int, so the run went to
+    `binomial.interval(0, -1)`, whose error said `need 0 <= k <= n and n > 0` without naming the nonsense argument;
+    `interval(0, "2")` raised a bare TypeError from the comparison. A run is a count of PRs: only a non-negative
+    integer is one. (The record's `run_bounds_harm_below`/`n_bounds_harm_below` in `compute` both come through
+    here.)"""
+    upper_bound = cast(Callable[[Any], float], au.upper_bound)  # the point is the argument the type checker forbids
+    with pytest.raises(ValueError, match="run must be a non-negative integer"):
+        upper_bound(bad)
+    assert au.upper_bound(0) == 1.0  # no PR yet: nothing bounds the rate
+    assert au.upper_bound(3) == pytest.approx(1 - 0.05 ** (1 / 3), abs=5e-4)  # 0 of 3: 63.2% at 95%

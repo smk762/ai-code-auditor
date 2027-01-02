@@ -60,6 +60,14 @@ def test_double_star_ruleset_covers_nested_refs(monkeypatch) -> None:
     # **/ matches zero directories too, so an exclude written that way still excludes a top-level tag
     assert merge_enforcement.ref_matches("refs/heads/**/release-*", "refs/heads/release-1")
     assert merge_enforcement.ref_matches("refs/tags/**/v*", "refs/tags/v1.2.3")
+    # **/ only means zero or more directories at a segment boundary (start or after /); in the middle of a segment
+    # the / stays required
+    assert not merge_enforcement.ref_matches("refs/heads/qa**/**/*", "refs/heads/qa-foo")
+    assert not merge_enforcement.ref_matches("refs/heads/qa**/**/*", "refs/heads/qafoo")
+    assert merge_enforcement.ref_matches("refs/heads/qa**/**/*", "refs/heads/qa-foo/bar")
+    assert merge_enforcement.ref_matches("refs/heads/qa**/**/*", "refs/heads/qa/bar")
+    assert not merge_enforcement.ref_matches("refs/heads/release**/x", "refs/heads/releasex")
+    assert merge_enforcement.ref_matches("refs/heads/release**/x", "refs/heads/release-1/x")
     # [...] is a character class, never crossing /
     assert merge_enforcement.ref_matches("refs/tags/v[0-9]*", "refs/tags/v1.2.3")
     assert not merge_enforcement.ref_matches("refs/tags/v[0-9]*", "refs/tags/vx")

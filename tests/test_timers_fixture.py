@@ -27,11 +27,11 @@ def test_merge_poll_median_s_is_within_its_own_run_durations(tmp_path: Path, mon
     """pack-ai-code-auditor-e5601a3c47: median_s 41 was below every merge-poll duration_s (48..202)."""
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     (tmp_path / "timers.json").write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
-    snap = TestClient(audit_api.app).get("/audit/timers.json").json()
+    snap = TestClient(api_app.app).get("/audit/timers.json").json()
     assert snap["units"], "fixture did not come back from GET /audit/timers.json"
 
     for unit in snap["units"]:

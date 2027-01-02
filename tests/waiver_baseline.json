@@ -9,8 +9,11 @@
  "auditor/agent_usage.py": {
   "noqa: BLE001": 3
  },
+ "auditor/api_evidence.py": {
+  "noqa: BLE001": 1
+ },
  "auditor/audit_api.py": {
-  "noqa: BLE001": 4
+  "noqa: BLE001": 3
  },
  "auditor/awaiting_evidence.py": {
   "noqa: BLE001": 2

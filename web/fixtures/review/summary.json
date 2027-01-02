@@ -96,6 +96,11 @@
    "text": "1 decision waits for you from the last night"
   },
   {
+   "kind": "pack_decisions",
+   "level": "warn",
+   "text": "4 refused packs wait for your decision, 1 critical or high, 2 for over 14 days"
+  },
+  {
    "kind": "prs_blocked",
    "level": "warn",
    "text": "2 pull requests are blocked"
