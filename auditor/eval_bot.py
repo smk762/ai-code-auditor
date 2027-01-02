@@ -1345,7 +1345,8 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
     missing = object()
     for p in proposals:
         row = dict(p)
-        if row.pop("superseded_because", None):  # worked out by an earlier read and saved: work it out again
+        was_superseded = bool(row.pop("superseded_because", None))
+        if was_superseded:  # worked out by an earlier read and saved: work it out again
             row.pop("status", None)
         # A decision or return on the row was put on by an earlier read and saved. ``base_status``, when it was
         # recorded, is what the proposal had before the status written beside that decision. Work both out again here.
@@ -1353,10 +1354,11 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
         had_return = row.pop("returned_because", None) is not None
         had_prior = row.pop("prior_decision", None) is not None
         base_status = row.pop("base_status", missing)
-        was_decided = had_decision or had_return or had_prior or base_status is not missing
+        was_decided = had_decision or had_return or had_prior or was_superseded or base_status is not missing
         # A missing ``base_status`` was never recorded: the status on the row is the proposal's own, so keep it.
         # A recorded None means it had no status. Those are not the same. Only strip the status written beside a
-        # saved decision when a recorded base_status is there to put back, and never replace a recorded one with None.
+        # saved decision or superseded marker when a recorded base_status is there to put back, and never replace a
+        # recorded one with None.
         if was_decided and base_status is not missing:
             row.pop("status", None)
             if base_status is not None:
@@ -1378,6 +1380,9 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
                 row["decision"] = decided
                 row["status"] = "rejected"
         if row.get("status") != "rejected" and (stale := _superseded(row, cell_arms, subclass_arms)):
+            if base_status is missing:
+                base_status = row.get("status")
+            row["base_status"] = base_status
             row.update(status="superseded", superseded_because=stale)
         out.append(row)
     return out
