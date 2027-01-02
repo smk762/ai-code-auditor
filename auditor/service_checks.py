@@ -196,7 +196,7 @@ def dependencies() -> list[Dependency]:
     if base := public_base_url():
         out.append(Dependency("api", "Audit API, at the address agents use",
                               lambda: http_problem(f"{base}/audit/health"), (*PACK_LOOPS, *BOTS, "tag-nightly"),
-                              "docker compose up -d audit-api audit-web; if both are up, the reverse proxy's entry for "
+                              "docker compose up -d --build audit-api audit-web; if both are up, the reverse proxy's entry for "
                               "AI_AUDIT_PUBLIC_BASE_URL is the fault"))
     if github_token():
         out.append(Dependency("github", "GitHub API", _github,

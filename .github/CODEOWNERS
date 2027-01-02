@@ -124,6 +124,12 @@ harm_labels.jsonl @smk762
 /auditor/api_prs.py @smk762
 /auditor/api_hooks.py @smk762
 /tests/test_api_authority.py @smk762
+/auditor/validator.py @smk762
+/auditor/validate_node.py @smk762
+/auditor/validate_base_cache.py @smk762
+/auditor/validate_result_cache.py @smk762
+/auditor/structure.py @smk762
+/auditor/shared_helpers.py @smk762
 # The judges: what measures a change, a model or a guard (protected_paths.JUDGES).
 /auditor/harness_changes.py @smk762
 /auditor/harness_metrics.py @smk762
