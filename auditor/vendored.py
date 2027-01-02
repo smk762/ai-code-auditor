@@ -80,12 +80,14 @@ def load(manifests: Iterable[str], read: Reader) -> Vendoring:
     return v
 
 
-def is_file_checksum(rel: str, line: int, read: Reader) -> bool:
-    """Line *line* of the manifest *rel* is the sha256 of the file it names, proved by hashing that file.
+def is_file_checksum(rel: str, line: int, end_column: int, read: Reader) -> bool:
+    """The hit ending at *end_column* (in bytes) of line *line* of the manifest *rel* is the sha256 of the file that
+    line names, proved by hashing that file.
 
     A secret scanner reads ``"dh-tokens.css": "<sha256>"`` as a key named "token". The hash of a file the same commit
     holds can't be a secret; anything short of that proof (another file, a value that doesn't match, a named file that
-    isn't there or can't be read) is False, so the hit stands."""
+    isn't there or can't be read, a hit on the name alone: a file can be named after a key) is False, so the hit
+    stands."""
     path = PurePosixPath(rel)
     if path.name not in MANIFEST_NAMES | {SOURCE_MANIFEST}:
         return False
@@ -100,7 +102,9 @@ def is_file_checksum(rel: str, line: int, read: Reader) -> bool:
             base /= str(json.loads(raw)["dest"])
     except (ValueError, TypeError, KeyError, IndexError, RecursionError):  # deep nesting: not a ValueError
         return False
-    data = read(str(base / m[1])) if m else None
+    if m is None or end_column < len(m.string[:m.end(2)].encode()):
+        return False
+    data = read(str(base / m[1]))
     return data is not None and hashlib.sha256(data).hexdigest() == m[2]
 
 

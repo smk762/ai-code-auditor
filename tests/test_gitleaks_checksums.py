@@ -48,9 +48,10 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _hit(file: str, commit: str, line: int = 4, **region: int) -> dict:
+    """A result as gitleaks 8.30.1 writes it; column 88 is where its match on the entry ends, past the checksum."""
     return {"ruleId": "generic-api-key", "message": {"text": f"generic-api-key in {file} at {commit}"},
             "locations": [{"physicalLocation": {"artifactLocation": {"uri": file},
-                                                "region": {"startLine": line, "endLine": line, **region}}}],
+                                                "region": {"startLine": line, "endLine": line, "endColumn": 88, **region}}}],
             "partialFingerprints": {"commitSha": commit}}
 
 
@@ -80,8 +81,8 @@ def test_a_proved_checksum_is_left_out_and_a_real_hit_is_kept(repo: Path, tmp_pa
 
 
 @pytest.mark.parametrize("case", ["another value", "no such file", "other manifest", "second value on the line",
-                                  "several lines", "line past the end", "no commit", "unknown commit", "option as commit",
-                                  "not json", "nested too deep", "no dest", "dest outside the repo"])
+                                  "several lines", "the name alone", "no column", "line past the end", "no commit",
+                                  "unknown commit", "option as commit", "not json", "nested too deep", "no dest", "dest outside the repo"])
 def test_a_hit_without_the_whole_proof_stands(case: str, repo: Path, tmp_path: Path, monkeypatch) -> None:
     good, file = _manifest(_sha(CSS)), ".dh-shared.json"
     body = {"another value": _manifest(OTHER), "no such file": _manifest(_sha(CSS), name="gone.css"),
@@ -95,6 +96,8 @@ def test_a_hit_without_the_whole_proof_stands(case: str, repo: Path, tmp_path: P
     hit = _hit(file, commit)
     if case == "several lines":
         hit = _hit(file, commit, endLine=5)
+    elif case in ("the name alone", "no column"):
+        hit = _hit(file, commit, endColumn=21 if case == "the name alone" else 0)
     elif case == "line past the end":
         hit = _hit(file, commit, line=99)
     elif case == "no commit":
@@ -117,5 +120,5 @@ def test_a_line_padded_with_spaces_is_refused_without_backtracking() -> None:
     line = f'"dh-tokens.css": "{_sha(CSS)}"' + " " * 200_000 + "x"  # over a minute when the two space runs overlap
     files = {"manifest.json": line.encode(), "dh-tokens.css": CSS}
     start = time.monotonic()
-    assert not vendored.is_file_checksum("manifest.json", 1, files.get)
+    assert not vendored.is_file_checksum("manifest.json", 1, 84, files.get)
     assert time.monotonic() - start < 5

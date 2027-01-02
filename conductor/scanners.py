@@ -192,7 +192,8 @@ _GIT_TIMEOUT_S = 30
 
 def checksum_hits(repo_path: Path) -> Callable[[dict[str, Any]], bool]:
     """Whether a gitleaks result is a vendoring manifest's checksum (:func:`auditor.vendored.is_file_checksum`), read
-    at the commit the result names. A result on several lines, or with no commit (``dir`` mode), is never one."""
+    at the commit the result names. A result on several lines, with no end column, or with no commit
+    (``dir`` mode), is never one."""
     blobs: dict[tuple[str, str], bytes | None] = {}
 
     def at(commit: str) -> vendored.Reader:
@@ -219,7 +220,8 @@ def checksum_hits(repo_path: Path) -> Callable[[dict[str, Any]], bool]:
         line = _int_or_zero(region.get("startLine"))
         if _int_or_zero(region.get("endLine") or line) != line:
             return False
-        return vendored.is_file_checksum(str(_dict(phys.get("artifactLocation")).get("uri") or ""), line, at(commit))
+        return vendored.is_file_checksum(str(_dict(phys.get("artifactLocation")).get("uri") or ""), line,
+                                         _int_or_zero(region.get("endColumn")), at(commit))
 
     return skip
 
