@@ -106,3 +106,11 @@ test("an old address leads to its page with its query, and an unknown one to the
   await page.goto("/ui/not-a-page");
   await expect(page.getByRole("heading", { name: "No such page" })).toBeVisible();
 });
+
+test("every page names the app's icon, and the icon is served as an image", async ({ page }) => {
+  await page.goto("/ui/runs");
+  const href = await page.locator('link[rel="icon"]').getAttribute("href");
+  const icon = await page.request.get(href ?? "");
+  expect(icon.status()).toBe(200);
+  expect(icon.headers()["content-type"]).toContain("image/svg+xml");
+});

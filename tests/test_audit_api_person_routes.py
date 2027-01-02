@@ -1,6 +1,6 @@
 """A person's decisions on the API (``audit_api.PERSON_ROUTES``): grants, harm labels, issuing, revoking and
-rotating agent tokens, a timeout circuit clear, a credit reading and an extraction decision refuse every agent
-token, admin scope included, and still take a person's credential (the shared token the UI pages send)."""
+rotating agent tokens, a timeout circuit clear, a credit reading, an extraction decision and the answer to a refused
+pack refuse every agent token, admin scope included, and still take a person's credential (the shared token the UI pages send)."""
 from __future__ import annotations
 
 import sys
@@ -26,7 +26,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
 
 def _url(route: str) -> str:
     return (route.replace("{sha_prefix}", "abcdef123456").replace("{candidate_id}", "ext-none")
-            .replace("{grant_id}", "mg-none"))
+            .replace("{grant_id}", "mg-none").replace("{pack_id}", "pack-none"))
 
 
 def _person_gated(route: APIRoute) -> bool:
@@ -55,7 +55,9 @@ def test_the_gating_guard_fails_when_both_sets_are_empty(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("method, route", sorted(audit_api.PERSON_ROUTES))
-def test_an_admin_agent_token_is_refused_and_a_person_is_not(api: TestClient, method: str, route: str) -> None:
+def test_an_admin_agent_token_is_refused_and_a_person_is_not(api: TestClient, set_limits, method: str,
+                                                              route: str) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.5": "admin"}})  # an unlisted model gets no admin token
     admin = agent_tokens.add("claude-code:claude-opus-5.5", "admin")
     body = None if method == "DELETE" else BAD_BODY
     r = api.request(method, _url(route), json=body, headers={"X-API-Token": admin})
@@ -85,13 +87,14 @@ def test_a_work_tokens_refused_override_asks_for_a_person(api: TestClient) -> No
     assert r.headers.get("x-person-only") == "1"
 
 
-def test_an_admin_agent_token_can_still_read_the_token_list(api: TestClient) -> None:
+def test_an_admin_agent_token_can_still_read_the_token_list(api: TestClient, set_limits) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.5": "admin"}})  # an unlisted model gets no admin token
     admin = agent_tokens.add("claude-code:claude-opus-5.5", "admin")
     assert api.get("/audit/agents/tokens.json", headers={"X-API-Token": admin}).status_code == 200
 
 
 ADMIN_FORBIDDEN = ("a grant", "a harm label", "issuing, revoking or rotating a token", "a credit reading",
-                   "a timeout circuit clear", "an extraction decision")
+                   "a timeout circuit clear", "an extraction decision", "the answer to a refused pack")
 
 
 def _admin_scope_says_never(text: str) -> None:

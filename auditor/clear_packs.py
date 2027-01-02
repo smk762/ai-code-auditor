@@ -25,6 +25,12 @@ What it holds back, and why:
   its session, the pack is ordinary work again.
 * a **stale claim** the nightly loop would release: a work token can't take a held pack over (no ``force``), so
   offering one would only earn a 409.
+* a pack **the asking agent itself gave up** in the last :data:`HOLD_DAYS` days: one it left stop feedback on
+  (``pack_feedback.STOP_CATEGORIES``) and that is open again. The hold ends because its reason may: a broken tool or a
+  thin brief gets fixed, and an agent id is a tool and model, so it covers that model's later sessions too. The
+  server knows this from the agent's own token, so a long run needn't carry every pack it passed over in ``skip``, a
+  list a URL cuts short (and :data:`MAX_SKIP` caps). Another agent, a person and the nightly loop are still offered
+  it: the hold is the asker's alone.
 
 A pack the open-ended hash splits deal (the outside models' shares, the Haiku/Sonnet LOW trial) is handed out: those
 comparisons deal every pack of their tier for as long as they run and count only sessions the pack loop ran, so an
@@ -35,13 +41,13 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterable
-from datetime import UTC, datetime
+from collections.abc import Collection, Iterable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, get_args
 from urllib.parse import quote
 
-from auditor import untrusted, work
+from auditor import pack_feedback, untrusted, work
 
 logger = logging.getLogger(__name__)
 
@@ -166,13 +172,54 @@ def _sampled(output_dir: str | Path) -> dict[str, tuple[str, str]]:
     return out
 
 
+HOLD_DAYS = 14
+GAVE_UP = f"you gave it up in the last {HOLD_DAYS} days: your feedback is on it"
+
+
+def _recent(at: Any, now: datetime) -> bool:
+    """Whether feedback stamped *at* is under :data:`HOLD_DAYS` old. A stamp that can't be read isn't: a hold that
+    could never end is worse than one more offer."""
+    try:
+        when = datetime.fromisoformat(str(at))
+    except ValueError:
+        return False
+    return now - (when if when.tzinfo else when.replace(tzinfo=UTC)) < timedelta(days=HOLD_DAYS)
+
+
+def gave_up(output_dir: str | Path, pack_id: str, agent: str, *, now: datetime | None = None) -> bool:
+    """Whether *agent* (the asking token's) left stop feedback on the pack in the last :data:`HOLD_DAYS` days. A report that isn't a
+    verdict (``root_example``) doesn't count: it may come with a fix. Nor does one a person has since ``decided``, or a
+    block that has ended: the agent's reason to stop is gone."""
+    now = now or datetime.now(UTC)
+    stops = pack_feedback.since_decided(pack_feedback.standing(output_dir, pack_id, now=now))
+    return bool(agent) and any(f.get("agent") == agent and f.get("category") in pack_feedback.STOP_CATEGORIES
+                               and _recent(f.get("at"), now) for f in stops)
+
+
+def to_decide(output_dir: str | Path, repo: str = "", *, sampled: Collection[str] | None = None,
+              entries: list[dict[str, Any]] | None = None) -> dict[str, list[dict[str, Any]]]:
+    """The packs of *repo* (every repo's when empty) that wait for a person's decision, each with the refusals it
+    waits on: the ``decide`` tasks, and the ``needs_decision`` count of ``packs_next``. A claimed one isn't among them:
+    somebody holds it, or the nightly step releases the claim once it is dead (:mod:`auditor.release_stuck`). *entries*:
+    index entries already read, to ask about only those."""
+    out = Path(output_dir)
+    sampled = awaiting_sample(out) if sampled is None else sampled
+    ids = [str(e["id"]) for e in (work.work_entries(out) if entries is None else entries)
+           if e.get("id") and (not repo or e["repo"] == repo) and str(e.get("status") or "open") in work.HANDED_OVER]
+    return {pid: stops for pid in ids
+            if pid not in sampled and pack_feedback.for_person(stops := pack_feedback.pack_refusals(out, pid))}
+
+
 def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip: list[str] | None = None,
-              mirrors: dict[str, Path] | None = None) -> dict[str, Any]:
+              mirrors: dict[str, Path] | None = None, agent: str = "") -> dict[str, Any]:
     """The next pack an interactive agent should take in *repo*, or ``none`` with why; never claims it.
 
     ``pack`` is the most severe eligible pack, ``remaining`` how many eligible packs are left per severity (this one
-    included, *skip* left out), ``held_back`` what was left out on purpose and why, and ``not_eligible`` how many of
-    the repo's open packs the nightly loop's own rules skip (feedback said blocked, out of tries, a harness file...).
+    included, *skip* left out), ``held_back`` what was left out on purpose and why (a pack *agent* gave up among
+    them, :func:`gave_up`), ``not_eligible`` how many of
+    the repo's open packs the nightly loop's own rules skip (feedback said blocked, out of tries, a harness file...), and
+    ``needs_decision`` how many of the repo's packs, of any severity, agents refused and a person has to decide
+    (:func:`to_decide`: the triage list's ``decide`` tasks).
     Raises ValueError for a bad severity."""
     from auditor import comparisons, pack_loop
     from auditor.repo_paths import mirror_paths
@@ -181,7 +228,8 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
     sevs = severities(severity)
     skip_ids = {s.strip() for s in (skip or []) if s and s.strip()}
     res: dict[str, Any] = {"repo": repo, "severity": (severity or "all").lower(), "pack": None, "brief": "",
-                           "remaining": {"total": 0, "by_severity": {}}, "held_back": {}, "not_eligible": 0}
+                           "remaining": {"total": 0, "by_severity": {}}, "held_back": {}, "not_eligible": 0,
+                           "needs_decision": 0}
     if repo not in known_repos(out):
         return {**res, "known": False,
                 "none": f"the ai-code-auditor has no packs for a repo named {repo!r}: stop, and check the name"}
@@ -207,16 +255,19 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
             held["a stale claim: the nightly loop releases it first"] += 1
         elif p.id in sampled:
             held[f"in the fixed comparison sample {sampled[p.id]}: its arm works it once"] += 1
+        elif gave_up(out, p.id, agent):
+            held[GAVE_UP] += 1
         else:
             eligible.append(p)
     by_sev = Counter(p.severity or "UNKNOWN" for p in eligible)
     res.update({"known": True, "held_back": dict(held), "not_eligible": len(skipped),
+                "needs_decision": len(to_decide(out, repo, sampled=sampled)),
                 "remaining": {"total": len(eligible), "by_severity": dict(by_sev)}})
     if not eligible:
         return {**res, "none": f"no eligible {res['severity']} pack is left in {repo}"}
     p = eligible[0]
     res["pack"] = {"id": p.id, "severity": p.severity, "title": untrusted.block(p.title) if p.title else "",
-                   "status": p.status, "path": work._rel(repo, p.file_path) if p.file_path else "",
+                   "status": p.status, "path": untrusted.block(work._rel(repo, p.file_path)) if p.file_path else "",
                    "finding_class": p.finding_class}
     return res
 
@@ -264,13 +315,17 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         f"`git fetch origin && git worktree add ../{name}-<id> -b fix/<id> origin/dev`.",
         "",
         "For each pack:",
-        f"1. Get the next one: MCP packs_next(repo, severity=\"{sev}\", skip=[...]) or curl -s "
-        f"\"{base}/audit/work/next?{next_q}\". It answers the most severe open pack the nightly loop would pick, "
+        f"1. Get the next one: MCP packs_next(repo, severity=\"{sev}\", skip=[...]) or curl -s {work.AUTH_HEADER} "
+        f"\"{base}/audit/work/next?{next_q}\" (your token only says who asks, so the packs you gave up are left "
+        "out). It answers the most severe open pack the nightly loop would pick, "
         "with its brief, and how many are left per severity (`remaining`). It claims nothing. It never hands out a "
         "pack a fixed comparison sample is waiting to work. An answer with `none` means stop.",
         *[f"{i}. {step}" for i, step in enumerate(steps, start=2)],
-        f"{len(steps) + 2}. Then the next pack, from step 1. A pack whose claim in step 2 got a 409, or that you "
-        "released or gave up, goes into skip, so packs_next doesn't offer it again.",
+        f"{len(steps) + 2}. Then the next pack, from step 1. A pack you gave feedback on and released is not "
+        f"offered to you again for {HOLD_DAYS} days: the server knows it from your token (`held_back` counts them), so it "
+        "needn't go into skip. A pack goes into skip when its claim in step 2 got a 409, when you left it without feedback or with only a "
+        "root_example report, or when it is offered to you again all the same. "
+        f"skip takes at most {MAX_SKIP} ids (`skip_dropped` says how many it ignored).",
         "",
         "Stop when any of these holds, and say which:",
         (f"- You have taken {n} pack{'s' if n != 1 else ''} (each claim counts, whatever its result)." if n else
@@ -280,12 +335,15 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "and the pack released or set wontfix. A crash, a timeout or giving up without feedback is not.",
         "- A claim or validate_patch answer's `attribution` carries a `warning`: your connection has no agent token, "
         "so nothing you validate counts toward merge trust. Stop and say so; don't work on under the shared token.",
-        "- A 401, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
+        "- A 401 to your own model's line, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
         "commit): open what you have as the draft that step 5 says (registering it labels it needs-evidence), set the pack back to "
         "open with blocked_by_env feedback, and stop. Don't retry.",
         "",
         "End with a short tally: resolved (ids), PRs opened (URLs, and which merged), wontfix (ids), released with "
-        "feedback (ids), what packs_next said is left per severity, and why you stopped.",
+        "feedback (ids), what packs_next said is left per severity, and why you stopped. If its `needs_decision` isn't 0, "
+        "say how many packs agents refused and wait for the user's decision, and offer to go through them: MCP "
+        f"triage_list(repo, kind=\"decide\") or curl -s \"{base}/audit/work/triage?repo={quote(name, safe='<>')}&kind=decide&format=text\", "
+        "then each task's hand-off.",
         "",
         untrusted.NOTE,
     ]

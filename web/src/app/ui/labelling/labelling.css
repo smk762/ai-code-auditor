@@ -47,7 +47,7 @@
 .labelling .choice.unsaved { border-color: var(--critical); box-shadow: inset 3px 0 0 var(--critical); }
 .labelling [aria-disabled="true"] { opacity: .6; cursor: default; }
 .labelling kbd {
-  font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px;
+  margin-left: 0; font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px;
   background: var(--surface-0); color: var(--text-secondary);
 }
 .labelling .note { margin-bottom: 10px; }

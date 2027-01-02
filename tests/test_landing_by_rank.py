@@ -211,6 +211,21 @@ def test_a_live_grant_queues_and_lands_and_its_end_drops_the_entry(world) -> Non
     assert world.hub.dev == ("c1",) and world.entries == {} and world.events("left")[-1]["code"] == "decide"
 
 
+def test_a_grant_that_ends_while_the_batch_lands_stops_the_prs_not_merged_yet(world, monkeypatch) -> None:
+    world.rank("pr")
+    merge_grants.add(agent=AGENT, repos=["demo"], by="owner", reason="a trial of the queue, said the owner",
+                     expires=world.now + timedelta(minutes=5), output_dir=world.out, now=world.now)
+    for n in (1, 2):
+        world.pr(n)
+        assert world.ask(n).outcome == "queued"
+    world.run()  # three minutes: the grant has two left
+    real, waited = landing_queue.time.monotonic, [0.0]
+    monkeypatch.setattr(landing_queue.time, "monotonic", lambda: real() + waited[0])
+    world.hub.before_merge = lambda number: waited.__setitem__(0, 180.0)
+    world.run()
+    assert world.hub.dev == ("c1",) and [r["code"] for r in world.events("left")] == ["decide"]
+
+
 def test_an_entry_the_route_writes_while_a_pass_runs_isnt_lost_and_doesnt_wait_for_it(world) -> None:
     world.pr(1)
     world.pr(2)
@@ -643,5 +658,58 @@ def test_the_drop_is_said_on_the_pr_and_no_label_is_touched(world, monkeypatch) 
     world.pr(1)
     world.ask(1)
     world.hub.prs[1]["labels"].append("needs-human")
+    labels_before = list(world.hub.prs[1]["labels"])
     landing_queue.run(world.out, cfg=ON, hub=world.hub, now=world.now)
     assert len(calls) == 1 and calls[0][0] == "comment" and landing_queue.LABEL not in calls[0][1]
+    assert world.hub.prs[1]["labels"] == labels_before  # read from the forge's own PR, not only the calls it saw
+
+
+def test_two_by_rank_prs_with_hop1_import_overlap_land_in_consecutive_batches_while_hub_sharers_share_a_batch(
+    world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from auditor import limits
+
+    mirror = tmp_path / "mirror-demo"
+    mirror.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(mirror), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            check=True, capture_output=True, text=True,
+        )
+
+    git("init", "-q", "-b", "dev")
+    (mirror / "utils.py").write_text("def helper(x: int) -> int:\n    return x\n", encoding="utf-8")
+    (mirror / "orders.py").write_text("import utils\n\ndef order(x: int) -> int:\n    return utils.helper(x)\n", encoding="utf-8")
+    (mirror / "shipments.py").write_text("import orders\n\ndef ship(x: int) -> int:\n    return orders.order(x)\n", encoding="utf-8")
+    for idx in range(4):
+        (mirror / f"leaf_{idx}.py").write_text(f"import utils\n\ndef f_{idx}() -> int:\n    return utils.helper({idx})\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "init")
+
+    monkeypatch.setattr(limits, "blast_radius_hub_importers", lambda: 3)
+
+    # PR 1 (orders.py) and PR 2 (shipments.py, 1-hop importer of orders.py) must split across two batches;
+    # PR 3 (leaf_1.py) only shares high-fan-in hub utils.py, so it shares Batch 1 with PR 1!
+    world.pr(1, files={"orders.py"})
+    world.pr(2, files={"shipments.py"})
+    world.pr(3, files={"leaf_1.py"})
+    for n in (1, 2, 3):
+        assert world.ask(n).outcome == "queued"
+
+    # First pass builds Batch 1: PR 1 and PR 3 share Batch 1, while PR 2 waits for Batch 2
+    landing_queue.run(world.out, cfg=ON, hub=world.hub, now=world.now, sleep=lambda _s: None, mirror_dirs={"demo": mirror})
+    built = world.events("built")
+    assert len(built) == 1 and built[0]["prs"] == [1, 3]
+
+    # Second pass lands Batch 1 (PR 1 + PR 3) and builds Batch 2 (PR 2)
+    world.minute += 3
+    landing_queue.run(world.out, cfg=ON, hub=world.hub, now=world.now, sleep=lambda _s: None, mirror_dirs={"demo": mirror})
+    built = world.events("built")
+    assert len(built) == 2 and built[1]["prs"] == [2]
+
+    # Third pass lands Batch 2 (PR 2)
+    world.minute += 3
+    landing_queue.run(world.out, cfg=ON, hub=world.hub, now=world.now, sleep=lambda _s: None, mirror_dirs={"demo": mirror})
+    assert world.hub.dev == ("c1", "c3", "c2")

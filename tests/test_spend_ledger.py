@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -345,3 +346,30 @@ def test_reserve_does_not_credit_held_usd_from_another_lane_or_provider(ledger_e
     led.reserve("classes", {"k2": 1.00}, model="claude-haiku-5-5")
     with pytest.raises(BudgetExceeded):
         led.reserve("classes", {"k2": 0.80}, model="grok-4.7")
+
+
+@pytest.mark.parametrize("write", [
+    lambda led: led.record("audit", "claude-opus-5-5", 1000, 1000),
+    lambda led: led.record_manual("audit", 1.0),
+    lambda led: led.release(["k"]),
+    lambda led: led.rename_holds({"k": "k2"}),
+    lambda led: led.record_credit("anthropic", 5.0),
+], ids=["record", "record_manual", "release", "rename_holds", "record_credit"])
+def test_a_failed_write_never_hides_what_another_process_spends_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write: Any,
+) -> None:
+    """A write that found the ledger locked left its transaction open: every later read in it saw the old spend."""
+    connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: connect(*a, **{**kw, "timeout": 0.05}))
+    path = tmp_path / "spend.db"
+    ours, theirs = SpendLedger(path), SpendLedger(path)
+    lock = connect(path, isolation_level=None)
+    lock.execute("BEGIN IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        write(ours)
+    assert ours.spent() == 0
+    lock.execute("ROLLBACK")
+    lock.close()
+    theirs.record_manual("audit", 50.0)
+    assert ours.spent() == 50.0
+    write(ours)  # and it can write again

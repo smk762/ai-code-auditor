@@ -86,12 +86,18 @@ def _jsonable(v: Any) -> Any:
     return v
 
 
+def _shown(path: Path) -> str:
+    """*path* as the page names it: relative to the checkout, or only the file's name when it is outside (a profile's
+    own file). The page needs no login, so it never shows where on the host a file is."""
+    real, root = path.resolve(), Path(__file__).resolve().parents[1]
+    return str(real.relative_to(root)) if real.is_relative_to(root) else path.name
+
+
 def _autonomy_config_path() -> str:
-    """The file ``autonomy.load_config`` reads, relative to the checkout when inside it (the page needs no login)."""
+    """The file ``autonomy.load_config`` reads, as the page names it."""
     from auditor import autonomy
 
-    path, root = autonomy.config_file(), Path(autonomy.__file__).resolve().parents[1]
-    return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+    return _shown(autonomy.config_file())
 
 
 def _ranks(cfg: Any) -> list[dict[str, Any]]:
@@ -271,21 +277,16 @@ def _tokens() -> dict[str, Any]:
         "max_scope_by_model": [{"model": m, "max_scope": s,
                                 "source": f"{_limits_files()}: tokens.max_scope_by_model"}
                                for m, s in sorted(limits.max_scope_by_model().items())],
-        "unlisted_model": f"A model not listed may hold any scope (up to {agent_tokens.SCOPES[-1]}).",
+        "unlisted_model": f"A model not listed, or an agent's tool with no model, may hold at most "
+                          f"{agent_tokens.UNLISTED_MODEL_SCOPE}.",
     }
 
 
 def _limits_files() -> str:
-    """The limits files read, relative to the working directory where they are under it."""
+    """The limits files that can set a token scope (the host's spend file can't), as the page names them."""
     from auditor import limits
 
-    def rel(p: Path) -> str:
-        try:
-            return str(p.resolve().relative_to(Path.cwd().resolve()))
-        except ValueError:
-            return str(p)
-
-    return " + ".join(rel(p) for p in limits.paths())
+    return " + ".join(_shown(p) for p in limits.paths() if p != limits.local_path())
 
 
 def _routed_rules(row: Callable[[str, tuple[str, ...], str, str], dict[str, Any]]) -> list[dict[str, Any]]:
@@ -318,6 +319,29 @@ def _routed_rules(row: Callable[[str, tuple[str, ...], str, str], dict[str, Any]
                             f"mod {len(t.arms)} indexes its arms" + (f", from {t.start}" if t.start else "")
                             + ". A pack whose arm is stopped, or may not take it, goes on to the shares",
                             arms, "trial", f"trials[{name}]", name))
+    overridden_by_tier: dict[str, list[str]] = {}
+    sub_cells: dict[tuple[Any, ...], list[str]] = {}
+    for tier in pack_loop.TIER_MODEL:
+        for sub, sub_by_tier in cfg.bug_security_subclasses.items():
+            if (sc := sub_by_tier.get(tier)) is not None:
+                active_reg = tuple(a for a in sc.regular_share if not a.stopped(today))
+                active_stb = tuple(a for a in sc.standby if not a.stopped(today))
+                if not active_reg and not (sc.standby_pct and active_stb):
+                    continue
+                overridden_by_tier.setdefault(tier, []).append(sub)
+                sub_cells.setdefault((tier, sc.standby_pct, active_reg, active_stb), []).append(sub)
+    for (tier, standby_pct, regular, standby), subs in sub_cells.items():
+        which = f"task type bug_security (subclass {', '.join(subs)})"
+        key = f"tasks.bug_security.subclasses.{','.join(subs)}.{tier}"
+        slice_pct = standby_pct if standby else 0.0
+        if slice_pct:
+            out.append(rule(f"{tier_text(tier)}, {which}: the standby slice, {slice_pct:g}% of the packs by "
+                            f"sha256(<salt>:<pack id>): {shares(list(standby), [a.weight for a in standby])}",
+                            list(standby), "standby", f"{key}.standby"))
+        if regular:
+            out.append(rule(f"{tier_text(tier)}, {which}: the {'other ' if slice_pct else ''}{100 - slice_pct:g}% of the "
+                            f"packs, in shares: {shares(list(regular), [a.share_pct for a in regular])}",
+                            list(regular), "regular_share", f"{key}.regular_share"))
     cells: dict[tuple[Any, ...], list[str]] = {}
     for tier in pack_loop.TIER_MODEL:
         for task, by_tier in cfg.tasks.items():
@@ -325,7 +349,17 @@ def _routed_rules(row: Callable[[str, tuple[str, ...], str, str], dict[str, Any]
                 cells.setdefault((tier, c.standby_pct, tuple(a for a in c.regular_share if not a.stopped(today)),
                                   tuple(a for a in c.standby if not a.stopped(today))), []).append(task)
     for (tier, standby_pct, regular, standby), tasks in cells.items():
-        which = "any task type" if len(tasks) == len(cfg.tasks) else f"task type {', '.join(tasks)}"
+        over_subs = overridden_by_tier.get(tier, [])
+        except_note = (
+            f" (except bug_security subclass {', '.join(over_subs)})"
+            if over_subs and "bug_security" in tasks
+            else ""
+        )
+        which = (
+            f"any task type{except_note}"
+            if len(tasks) == len(cfg.tasks)
+            else f"task type {', '.join(tasks)}{except_note}"
+        )
         key = f"tasks.{'*' if len(tasks) == len(cfg.tasks) else ','.join(tasks)}.{tier}"
         slice_pct = standby_pct if standby else 0.0
         if slice_pct:

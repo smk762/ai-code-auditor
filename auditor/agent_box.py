@@ -56,7 +56,7 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from auditor import agent_tokens, merge_app
+from auditor import agent_tokens, http_credential, merge_app
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,7 @@ CONFIG_PATH = ROOT / "config" / "agent_box.yaml"
 DOCKER_DIR = ROOT / "docker" / "agent-box"
 ENV_VAR = "AI_AUDIT_AGENT_BOX"
 BASE_URL_VAR = "AI_AUDIT_PUBLIC_BASE_URL"
+CACHE_TTL_VAR, CACHE_TTLS = "CLAUDE_CODE_PROMPT_CACHE_TTL", ("5m", "1h")  # the values Claude Code takes
 
 APP_ID_ENV = "AI_AUDIT_AGENT_APP_ID"
 APP_KEY_FILE_ENV = "AI_AUDIT_AGENT_APP_KEY_FILE"
@@ -140,11 +141,14 @@ def load_config(path: Path | None = None) -> BoxConfig:
 
 
 def wanted(cfg: BoxConfig | None = None, environ: Mapping[str, str] | None = None) -> bool:
-    """Whether Claude sessions run in the box: ``AI_AUDIT_AGENT_BOX`` (1/0) when set, else the config."""
+    """Whether Claude sessions run in the box: ``AI_AUDIT_AGENT_BOX`` (1/0) when set, else the config. A value that is
+    neither means on: a typo must not run sessions as the owner."""
     env = os.environ if environ is None else environ
     flag = (env.get(ENV_VAR) or "").strip().lower()
     if flag:
-        return flag in ("1", "true", "yes", "on")
+        if flag not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
+            logger.warning("agent-box: %s is neither 1 nor 0, so the box stays on", ENV_VAR)
+        return flag not in ("0", "false", "no", "off")
     return (cfg or load_config()).enabled
 
 
@@ -375,6 +379,27 @@ def _git(cwd: Path, *args: str) -> str:
                           timeout=600).stdout
 
 
+def _clone(box: Box, checkout: Path, start: str, identity: tuple[str, str]) -> None:
+    """The git part of :func:`prepare`."""
+    _git(checkout, "fetch", "-q", "origin")
+    _git(box.work, "init", "-q")
+    refs = ["+refs/remotes/origin/dev:refs/remotes/origin/dev"]
+    if start:
+        _git(checkout, "fetch", "-q", "origin", start)
+        refs.append(f"+refs/remotes/origin/{start}:refs/remotes/origin/{start}")
+    _git(box.work, "fetch", "-q", "--no-tags", str(checkout.resolve()), *refs)
+    _git(box.work, "checkout", "-q", "-b", box.branch, f"refs/remotes/origin/{start or 'dev'}")
+    if start:  # `git push` from the PR branch updates the PR, with no -u needed
+        _git(box.work, "config", f"branch.{box.branch}.remote", "origin")
+        _git(box.work, "config", f"branch.{box.branch}.merge", f"refs/heads/{start}")
+    _git(box.work, "remote", "add", "origin", f"https://github.com/{box.slug}.git")
+    _git(box.work, "config", "user.name", identity[0])
+    _git(box.work, "config", "user.email", identity[1])
+    # the token is the box's GH_TOKEN; the helper only reads it, so the clone's config holds no secret
+    _git(box.work, "config", "credential.helper",
+         '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f')
+
+
 def prepare(checkout: str | Path, pack_id: str, slug: str, branch: str, cfg: BoxConfig, *,
             identity: tuple[str, str], start: str = "") -> Box:
     """A fresh clone of *checkout*'s ``origin/dev`` on *branch*, in a new box dir, its remote the forge's https
@@ -397,32 +422,22 @@ def prepare(checkout: str | Path, pack_id: str, slug: str, branch: str, cfg: Box
     box.dir.mkdir(mode=0o700)
     for d in (box.work, box.state, box.cfg):
         d.mkdir(mode=0o700)
-    _git(checkout, "fetch", "-q", "origin")
-    _git(box.work, "init", "-q")
-    refs = ["+refs/remotes/origin/dev:refs/remotes/origin/dev"]
-    if start:
-        _git(checkout, "fetch", "-q", "origin", start)
-        refs.append(f"+refs/remotes/origin/{start}:refs/remotes/origin/{start}")
-    _git(box.work, "fetch", "-q", "--no-tags", str(checkout.resolve()), *refs)
-    _git(box.work, "checkout", "-q", "-b", branch, f"refs/remotes/origin/{start or 'dev'}")
-    if start:  # `git push` from the PR branch updates the PR, with no -u needed
-        _git(box.work, "config", f"branch.{branch}.remote", "origin")
-        _git(box.work, "config", f"branch.{branch}.merge", f"refs/heads/{start}")
-    _git(box.work, "remote", "add", "origin", f"https://github.com/{slug}.git")
-    _git(box.work, "config", "user.name", identity[0])
-    _git(box.work, "config", "user.email", identity[1])
-    # the token is the box's GH_TOKEN; the helper only reads it, so the clone's config holds no secret
-    _git(box.work, "config", "credential.helper",
-         '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f')
+    try:
+        _clone(box, checkout, start, identity)
+    except BaseException:  # a box no session will start in: nothing else would remove it
+        shutil.rmtree(box.dir, ignore_errors=True)
+        raise
     return box
 
 
 def write_session_files(box: Box, *, agent_token: str, base_url: str, blank: tuple[str, ...]) -> tuple[str, str]:
     """The box's ``--settings`` and ``--mcp-config`` files (0600, mounted read-only at ``/box-cfg``): the agent
-    token as the MCP header and env, the shared secrets blank. Returns their paths inside the box."""
+    token as the MCP header and env, the shared secrets blank. Returns their paths inside the box. A *base_url* the
+    token may not be sent to is refused (:class:`~auditor.http_credential.CredentialRefused`)."""
+    url = base_url.rstrip("/") + "/mcp"
     settings = {"env": {"AI_AUDIT_AGENT_TOKEN": agent_token, **dict.fromkeys(blank, "")}}
-    mcp = {"mcpServers": {"ai-audit": {"type": "http", "url": base_url.rstrip("/") + "/mcp",
-                                       "headers": {"X-API-Token": agent_token}}}}
+    headers = http_credential.with_header(url, "X-API-Token", agent_token, what="the session's audit API token")
+    mcp = {"mcpServers": {"ai-audit": {"type": "http", "url": url, "headers": headers}}}
     for fname, body in (("settings.json", settings), ("mcp.json", mcp)):
         p = box.cfg / fname
         fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -447,17 +462,20 @@ def open_box(repo: str, checkout: str | Path, pack_id: str, branch: str, *, lock
 
 
 def session_command(box: Box | None, binary: str, args: list[str], *, token: str, billing: str, settings: str | Path,
-                    host_env: Mapping[str, str], extra: Mapping[str, str]) -> tuple[list[str], dict[str, str]]:
+                    host_env: Mapping[str, str], cache_ttl: str) -> tuple[list[str], dict[str, str]]:
     """What starts a Claude session, and its environment: the one place that says box or host. Without a *box* it is
     *binary* on the host with *settings* and *host_env*, refused while the box is on (:func:`wanted`). With one it is the
     ``docker run`` and the docker client's env: the host's PATH and docker settings, plus the box's own variables,
-    which ``-e NAME`` passes on by name. *extra*: what the box gets beside those."""
+    which ``-e NAME`` passes on by name. *cache_ttl*, how long the session's prompt cache lives, is all a caller adds
+    to those."""
     if box is None:
         if wanted():
             raise BoxRefused("the box is on, so no Claude session runs on the host")
         return [binary, *args, "--settings", str(settings)], dict(host_env)
     if billing != "api":
         raise BoxRefused("plan billing would need the owner's claude.ai login in the box: box sessions bill the API key")
+    if cache_ttl not in CACHE_TTLS:
+        raise BoxRefused(f"the prompt cache time is one of {', '.join(CACHE_TTLS)}, not {cache_ttl[:20]!r}")
     api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     if not api_key:
         raise BoxRefused("ANTHROPIC_API_KEY is unset: a box session bills the API key")
@@ -469,7 +487,8 @@ def session_command(box: Box | None, binary: str, args: list[str], *, token: str
     gh_token = push_token(box.slug)
     settings_path, mcp_path = write_session_files(box, agent_token=token, base_url=base,
                                                   blank=tuple(agent_tokens.SHARED_SECRET_VARS))
-    benv = box_env(cfg, gh_token=gh_token, agent_token=token, api_key=api_key, base_url=base, extra=extra)
+    benv = box_env(cfg, gh_token=gh_token, agent_token=token, api_key=api_key, base_url=base,
+                   cache_ttl=cache_ttl)
     argv = command(box, cfg, [*args, "--settings", settings_path, "--mcp-config", mcp_path, "--strict-mcp-config"],
                    sorted(benv), claude_bin=claude_bin)
     host = {k: v for k, v in os.environ.items() if k in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT")}
@@ -480,14 +499,14 @@ def session_command(box: Box | None, binary: str, args: list[str], *, token: str
 
 
 def box_env(cfg: BoxConfig, *, gh_token: str, agent_token: str, api_key: str, base_url: str,
-            extra: Mapping[str, str] | None = None) -> dict[str, str]:
+            cache_ttl: str = "") -> dict[str, str]:
     """Everything the box's environment holds: :data:`FIXED_ENV`, the proxy, and the session's own credentials.
     Nothing is inherited from the host."""
     proxy = f"http://{cfg.proxy}:{PROXY_PORT}"
     env = {**FIXED_ENV, "HTTPS_PROXY": proxy, "HTTP_PROXY": proxy, "https_proxy": proxy, "http_proxy": proxy,
            "NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost,127.0.0.1",
            "GH_TOKEN": gh_token, "AI_AUDIT_AGENT_TOKEN": agent_token, BASE_URL_VAR: base_url,
-           "ANTHROPIC_API_KEY": api_key, **(extra or {})}
+           "ANTHROPIC_API_KEY": api_key, CACHE_TTL_VAR: cache_ttl}
     return {k: v for k, v in env.items() if v}
 
 
@@ -549,34 +568,48 @@ def branch_prs(branch: str, *, slug: str = "", cwd: Path | None = None, of: str 
         return None
 
 
-def pr_for(slug: str, branch: str, *, since: datetime | None = None, cwd: Path | None = None) -> str:
+def pr_for(slug: str, branch: str, *, since: datetime | None = None, cwd: Path | None = None) -> str | None:
     """The PR this session opened from *branch*, asked of GitHub (never of the box's clone). Every attempt at a pack
     uses the same branch name, so only a PR from *slug* itself (not a fork's branch of that name) created at or
     after *since*, the session's start, counts: an earlier attempt's closed PR isn't this session's, and taking it
-    for one would discard the clone and keep the claim. Not proven means "": the box is kept. A session on the host
-    asks the same with its worktree as *cwd* (``pack_loop.pr_for``)."""
+    for one would discard the clone and keep the claim. "" means GitHub shows none; None means it couldn't say, so a PR may
+    exist. The box is kept either way. A session on the host asks the same with its worktree as *cwd*
+    (``pack_loop.pr_for``)."""
+    rows = branch_prs(branch, slug=slug, cwd=cwd)
+    if rows is None:
+        return None
     try:
-        for row in branch_prs(branch, slug=slug, cwd=cwd) or []:
+        for row in rows:
             created = datetime.fromisoformat(str(row["createdAt"]))
             if since is None or created >= since - PR_CLOCK_SKEW:
                 return str(row["url"])
         return ""
     except (ValueError, KeyError, TypeError):
-        return ""
+        return None
 
 
 def stop(box: Box, *, run: Runner = subprocess.run) -> None:
     """Remove the session's container: killing the docker client on a timeout leaves it running."""
-    try:
-        _docker(["rm", "-f", box.container], run=run, check=False, timeout=60)
-    except (subprocess.SubprocessError, OSError):
-        logger.warning("agent-box: couldn't remove container %s", box.container)
+    try:  # docker exits 0 for a container that is already gone
+        _docker(["rm", "-f", box.container], run=run, timeout=60)
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("agent-box: couldn't remove container %s, which may still run: %s", box.container,
+                       str(getattr(exc, "stderr", "") or type(exc).__name__).strip()[:300])
+
+
+def _remove_dir(path: Path) -> bool:
+    """Remove a box dir. Whether it is gone: a session can leave a read-only directory in it."""
+    shutil.rmtree(path, ignore_errors=True)
+    if gone := not os.path.lexists(path):
+        return gone
+    logger.warning("agent-box: couldn't remove all of %s: remove the rest by hand", path)
+    return False
 
 
 def discard(box: Box, *, run: Runner = subprocess.run) -> None:
     """The container and the whole box dir. ``rmtree`` doesn't follow the symlinks a session may have left."""
     stop(box, run=run)
-    shutil.rmtree(box.dir, ignore_errors=True)
+    _remove_dir(box.dir)
 
 
 KEPT = "KEPT"  # in the box dir, outside every mount: the host wrote it, so the session can't fake or remove it
@@ -585,6 +618,8 @@ KEPT = "KEPT"  # in the box dir, outside every mount: the host wrote it, so the 
 UNTRUSTED_GIT = "git.untrusted"  # where keep() moves the session's .git, outside the work tree
 KEPT_HOW = (f"the session's .git (its config and hooks) is {UNTRUSTED_GIT}, untrusted: don't run git in it or "
             f"under work/; look at its commits in a copy, `git clone --no-local <box>/{UNTRUSTED_GIT} <dest>`")
+KEPT_IN_PLACE = ("the session's .git (its config and hooks) could not be moved out of work/: run no git command there, "
+                 "and open work/ in no editor that does")
 
 
 def keep(box: Box, why: str, *, run: Runner = subprocess.run) -> None:
@@ -594,13 +629,15 @@ def keep(box: Box, why: str, *, run: Runner = subprocess.run) -> None:
     The ``.git`` is moved out of the work tree (a rename, which never follows a symlink) and :data:`KEPT` says how
     to look at it safely."""
     stop(box, run=run)
+    how = KEPT_HOW
     try:
         if (box.work / ".git").is_symlink() or (box.work / ".git").exists():
             os.rename(box.work / ".git", box.dir / UNTRUSTED_GIT)
     except OSError:
+        how = KEPT_IN_PLACE
         logger.warning("agent-box: couldn't move %s/.git aside: don't run git there", box.work)
     try:
-        (box.dir / KEPT).write_text(f"{datetime.now(UTC).isoformat(timespec='seconds')} {why}\n{KEPT_HOW}\n",
+        (box.dir / KEPT).write_text(f"{datetime.now(UTC).isoformat(timespec='seconds')} {why}\n{how}\n",
                                     encoding="utf-8")
     except OSError:
         logger.warning("agent-box: couldn't mark %s kept", box.dir)
@@ -646,8 +683,8 @@ def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = N
                 _docker(["rm", "-f", f"argus-box-{d.name}"], run=run, check=False, timeout=60)
                 if before is not None:
                     before(Box(name=d.name, dir=d, branch="", slug=""))
-                shutil.rmtree(d, ignore_errors=True)
-                removed.append(d.name)
+                if _remove_dir(d):
+                    removed.append(d.name)
             except (subprocess.SubprocessError, OSError) as exc:
                 logger.warning("agent-box: sweep skipped %s: %s", d.name, type(exc).__name__)
     return removed
@@ -659,12 +696,12 @@ def smoke(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run) -> 
     docker itself exited 125/126/127 — its own failure, not curl's). ``ok`` only when at least one allowed host
     was reached and every other probe was refused: an error isn't a refusal, and an empty reach set (no hosts,
     or only api.anthropic.com, which isn't probed) isn't proof anything was tested."""
-    def probe(url: str, proxy: bool, *, fail: bool = False) -> str:
+    def probe(url: str, proxy: bool, *, flags: tuple[str, ...] = ()) -> str:
         p = f"http://{cfg.proxy}:{PROXY_PORT}"
         env = ["-e", f"HTTPS_PROXY={p}", "-e", f"HTTP_PROXY={p}"] if proxy else []
         try:
             r = _docker(["run", "--rm", "--network", cfg.network, "--cap-drop", "ALL", "--security-opt",
-                         "no-new-privileges", *env, cfg.image, "curl", "-sS", *(["-f"] if fail else []), "-m", "10",
+                         "no-new-privileges", *env, cfg.image, "curl", "-sS", *flags, "-m", "10",
                          "-o", "/dev/null", url], run=run, check=False, timeout=60)
         except (subprocess.SubprocessError, OSError) as exc:
             logger.warning("agent-box: smoke probe %s failed to run: %s", url, type(exc).__name__)
@@ -676,11 +713,12 @@ def smoke(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run) -> 
         return "reached" if r.returncode == 0 else "refused"
 
     reach = {h: probe(f"https://{h}/", True) for h in hosts if h not in ("api.anthropic.com",)}
-    refused = {"example.com via proxy": probe("https://example.com/", True),
-               "github.com direct": probe("https://github.com/", False),
+    # -k: a router answers with a certificate curl refuses, which would read as "refused" though the box reached it
+    refused = {"example.com via proxy": probe("https://example.com/", True, flags=("-k",)),
+               "github.com direct": probe("https://github.com/", False, flags=("-k",)),
                # the proxy's refusal of a plain request is an HTTP 403, hence -f
-               "plain http to an allowed host via proxy": probe("http://github.com/", True, fail=True),
-               "LAN gateway via proxy": probe("https://192.168.1.1/", True)}
+               "plain http to an allowed host via proxy": probe("http://github.com/", True, flags=("-f",)),
+               "LAN gateway via proxy": probe("https://192.168.1.1/", True, flags=("-k",))}
     ok = (bool(reach) and all(v == "reached" for v in reach.values())
           and all(v == "refused" for v in refused.values()))
     return {"reach": reach, "refused": refused, "ok": ok}

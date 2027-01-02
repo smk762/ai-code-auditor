@@ -19,7 +19,9 @@
 #   term            until: the last day (UTC), by when it must end with a verdict; stop_after_failures: failed runs in
 #                   a row that stop it; spend_cap_usd: model spend over the whole term, in USD, 0 or more. 0 is a cap
 #                   of zero, not an absent cap: the job may make no call to a paid model, and any spend recorded
-#                   against it stops it (auditor/standing_agents.py). Give a number for a job that may spend.
+#                   against it stops it (auditor/standing_agents.py). A job that may spend has the
+#                   default, 10: this repo is public, so a host's own cap goes in
+#                   ~/.config/ai-code-auditor/limits/agent_caps.yaml (`<id>: <USD>`), which can't raise a 0.
 #
 # `started` is when counting begins (a date or time, UTC; a date is its midnight). To restart a stopped job, fix the
 # cause, move it to a time after the last run, and rebuild the API.
@@ -56,9 +58,9 @@ agents:
       stop_after_failures: 3
       spend_cap_usd: 0
 
-  # The cleanup crew's three PR bots. Not chat sessions: each one's timer runs `ai-audit pr-scanner --bot NAME` every 5
+  # The cleanup crew's three PR bots. Not chat sessions: each one's timer runs `ai-audit pr-scanner --bot NAME` every 15
   # minutes, which records its passes here itself (auditor/pr_scanner.py) and starts no session once its job is stopped,
-  # ended or expired, or its term spend is over its cap below ($295 together, to 31 January 2027). Opt-in:
+  # ended or expired, or its term spend is over its cap. They end on 31 January 2027. Opt-in:
   # `install_overnight_timers.sh --cleanup-crew`.
   conflict-resolution-bot:
     started: 2026-12-19
@@ -81,8 +83,8 @@ agents:
       ask_first: Running a session on any model but the PR author's, opening a second PR, merging, or spending past
         spend.pr_scanner_day_usd, which the three bots share.
     cadence:
-      every_hours: 1
-      when: hourly, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
+      every_hours: 0.25
+      when: every 15 minutes, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
       # a pass is recorded when it ends, and one with two sessions (max_sessions) runs up to ~3 hours
       grace_hours: 3
     key_result:
@@ -95,10 +97,10 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 65
+      spend_cap_usd: 10
 
   red-ci-bot:
-    started: 2026-12-19
+    started: 2027-01-01T01:00:00+00:00  # restarted: CI logs it could not read stopped it on 2026-12-31
     archetype: pr_lifecycle_worker
     aliases:
       - red_ci_bot
@@ -119,8 +121,8 @@ agents:
       ask_first: Running a session on any model but the PR author's, opening a second PR, merging, or spending past
         spend.pr_scanner_day_usd, which the three bots share.
     cadence:
-      every_hours: 1
-      when: hourly, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
+      every_hours: 0.25
+      when: every 15 minutes, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
       # a pass is recorded when it ends, and one with two sessions (max_sessions) runs up to ~3 hours
       grace_hours: 3
     key_result:
@@ -133,7 +135,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 125
+      spend_cap_usd: 10
 
   review-bot:
     started: 2026-12-19
@@ -157,8 +159,8 @@ agents:
       ask_first: Running a session on any model but the PR author's, opening a second PR, merging, or spending past
         spend.pr_scanner_day_usd, which the three bots share.
     cadence:
-      every_hours: 1
-      when: hourly, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
+      every_hours: 0.25
+      when: every 15 minutes, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
       # a pass is recorded when it ends, and one with two sessions (max_sessions) runs up to ~3 hours
       grace_hours: 3
     key_result:
@@ -171,7 +173,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 105
+      spend_cap_usd: 10
 
   merge-bot:
     # Not a chat session either: `ai-audit merge-bot` every 20 minutes (auditor/merge_bot.py). It runs no model.
@@ -240,7 +242,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 25
+      spend_cap_usd: 10
 
   memory-audit:
     started: 2026-12-27
@@ -275,7 +277,7 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 15
+      spend_cap_usd: 10
 
   # Formalized fleet roles (#2259 / #2265): scheduled contracts for the deterministic sweepers, pack loop, eval-bot,
   # and chancellor. Each starts on 2027-01-01 (waiting until its timer is enabled) and carries the full six-part
@@ -288,20 +290,29 @@ agents:
       retry_minutes: 60
       max_sessions: 1
     responsibility: Open agent PRs waiting only on validate_patch evidence are re-validated deterministically and
-      marked ready once proven, without holding sensitive drafts open to auto-merge.
+      marked ready once proven, without holding sensitive drafts open to auto-merge. Open agent PRs idle for
+      nightly.stale_pr_days are closed when merging them would change nothing on dev, told when other commits fixed
+      their packs, brought up to date with dev, or listed for the
+      cleanup crew, and what is still stuck is reported.
     operations:
       look_at: |
         Each pass: open agent PRs labelled awaiting-evidence or needs-evidence via auditor/awaiting_evidence.run,
         skipping PRs held by pr_labeller.held_for (sensitive or touches-harness) and respecting per-commit attempt caps.
-      ask_first: Marking any sensitive or touches-harness draft ready, changing validation rules, or merging a PR.
+        Before that: every open agent PR with no commit, review or comment for nightly.stale_pr_days, via
+        auditor/stale_prs.run, at most nightly.stale_prs of them acted on, the oldest first. Never one with
+        approved-to-land, human-only, an in-progress label or a live lease.
+      ask_first: Marking any sensitive or touches-harness draft ready, changing validation rules, merging a PR, lifting a
+        hold, or closing a PR that would still change dev.
     cadence:
       every_hours: 24
       when: daily at 00:30 Australia/Perth
       grace_hours: 6
     key_result:
       done_when: Proven non-sensitive drafts are promoted to ready and unprovable PRs stop retrying once their commit
-        attempt budget is spent.
-      checked_by: awaiting_evidence sweep report and validate_patch attribution records on each promoted PR.
+        attempt budget is spent. No agent PR stays idle past nightly.stale_pr_days without an update, a session's
+        turn, or a comment saying what it needs from a person.
+      checked_by: awaiting_evidence sweep report, stale_prs.json, and validate_patch attribution records on each promoted
+        PR.
     engagement: The sweeper messages no one. A failed pass is recorded as failed, and three in a row stop it; the
       watchdog alerts the user if it stops or goes missing.
     term:
@@ -349,7 +360,7 @@ agents:
     operations:
       look_at: |
         Each run: open specialist packs routed by config/routing.yaml and config/comparisons.yaml across enabled repos,
-        respecting repo opt-ins, spend caps in config/limits.yaml, agent-box isolation, and per-file concurrency locks.
+        respecting repo opt-ins, spend caps (docs/cost-control.md), agent-box isolation, and per-file concurrency locks.
       ask_first: Raising spend caps, merging PRs outside the server autonomy route, or modifying germline configs.
     cadence:
       every_hours: 24
@@ -365,7 +376,7 @@ agents:
     term:
       until: 2027-06-30
       stop_after_failures: 3
-      spend_cap_usd: 500
+      spend_cap_usd: 10
 
   eval-bot:
     started: 2027-01-01
@@ -424,7 +435,7 @@ agents:
     term:
       until: 2027-06-30
       stop_after_failures: 3
-      spend_cap_usd: 25
+      spend_cap_usd: 10
 
   # A chat session, not a timer: it runs only where a person has scheduled the line that fetches it.
   dragonhound-seo:
@@ -470,4 +481,4 @@ agents:
     term:
       until: 2027-02-28
       stop_after_failures: 3
-      spend_cap_usd: 25
+      spend_cap_usd: 10
