@@ -426,7 +426,7 @@ def expires_at(p: PackView, *, ttl_days: int, expiry_from: datetime | None = Non
     """When the ``expired`` rule may close *p*, or None for a pack age never closes. The one clock pack GC closes by and
     the triage list shows. *expiry_from* is the pack's entry in ``blocked_packs.expiry_from``."""
     seen = p.detected_at
-    if p.kind not in TTL_KINDS or not seen:
+    if p.kind not in TTL_KINDS or not seen or p.status != "open" or p.duplicate_of:  # plan() expires no other
         return None
     clocks = (seen, person_close.reopened_at(p.history), expiry_from, release_clock(p.history, seen))
     return max(t for t in clocks if t) + timedelta(days=ttl_days)

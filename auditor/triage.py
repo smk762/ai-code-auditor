@@ -44,12 +44,17 @@ _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 
 def _task(kind: str, repo: str, entries: list[dict[str, Any]], base_url: str, why: str = "",
           refusals: list[dict[str, Any]] | None = None, expiry: dict[str, datetime] | None = None) -> dict[str, Any]:
-    """One task: *entries* in work order, of which a hand-off takes the first ``work.MAX_HANDOFF``. *refusals* is
+    """One task: *entries* in work order, of which a hand-off takes the first ``work.MAX_HANDOFF``, the last of them
+    giving way to the first pack to expire when that one comes later. *refusals* is
     the feedback a ``decide`` task's pack was refused with; *expiry* when each pack that can expire does."""
     packs = sorted(entries, key=work.work_order)
     sev = Counter(str(e.get("severity") or "").upper() for e in packs)
     first = packs[0]
-    ids = [str(e["id"]) for e in packs[:work.MAX_HANDOFF]]
+    ids = [str(e["id"]) for e in packs]
+    soonest = min((i for i in ids if i in (expiry or {})), key=(expiry or {}).__getitem__, default="")
+    ids, later = ids[:work.MAX_HANDOFF], ids[work.MAX_HANDOFF:]
+    if soonest in later:  # the pack expires_at speaks of: picking the task up for its date must hand it over
+        ids[-1] = soonest
     return {"kind": kind, "repo": repo, "path": work.repo_path(first), "title": str(first.get("title") or first["id"]),
             "why": why, "severity": next((s for s in _SEVERITIES if sev[s]), ""),
             "by_severity": {s: sev[s] for s in _SEVERITIES if sev[s]}, "packs": len(packs), "ids": ids,

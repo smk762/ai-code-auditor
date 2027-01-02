@@ -6,7 +6,8 @@ on dev since the finding was last reported, for an agent to read and judge. It c
 changed function is a reason to look, not a fix (on 2027-01-02 most of them were still open).
 
 *Changed* means, in a Python file, the innermost function the pack cites, or, outside one and in any other file, the
-:data:`WINDOW` lines on either side of the cited line. Spacing doesn't count. A fix made in another function or file isn't seen.
+:data:`WINDOW` lines on either side of the cited line. Spacing doesn't count, except a function's indentation, which can
+be the fix. A fix made in another function or file isn't seen.
 
 What was read and is still open is kept (:func:`still_open`, ``triage_prescan.json``) with the commit it was read at, so
 the next run lists a pack again only when its code changed after that.
@@ -16,6 +17,7 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import textwrap
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -55,6 +57,11 @@ def _squeezed(lines: list[str]) -> list[str]:
     return [t for t in (squeeze(x) for x in lines) if t]
 
 
+def _body(lines: list[str]) -> list[str]:
+    """A function's lines as compared: how deep each is indented counts, how deep the whole function is doesn't."""
+    return [f"{x[:len(x) - len(x.lstrip())]}{squeeze(x)}" for x in textwrap.dedent("\n".join(lines)).split("\n") if x.strip()]
+
+
 def _functions(lines: list[str]) -> dict[str, tuple[int, int]] | None:
     """Each function's dotted name and its lines; None when the file doesn't parse."""
     try:
@@ -91,7 +98,7 @@ def compare(path: str, line: int, old: list[str] | None, new: list[str] | None) 
         if name not in after:
             return f"{name} is gone"
         now_lo, now_hi = after[name]
-        return SAME if _squeezed(old[lo - 1:hi]) == _squeezed(new[now_lo - 1:now_hi]) else f"{name} changed"
+        return SAME if _body(old[lo - 1:hi]) == _body(new[now_lo - 1:now_hi]) else f"{name} changed"
     window = _squeezed(old[max(0, line - 1 - WINDOW):line + WINDOW])
     return SAME if pack_gc.code_still_there(window, new) else f"the lines around L{line} changed"
 
@@ -191,5 +198,7 @@ def render(looks: list[Look]) -> str:
 
 
 def as_json(looks: list[Look]) -> dict[str, Any]:
-    return {"packs": len(looks), "changed": [vars(x) for x in looks if x.change not in (SAME, UNKNOWN)],
+    """The same for a program. An agent may read it too, so the scanned repos' words are in untrusted blocks here as well."""
+    return {"packs": len(looks), "changed": [untrusted.fields(vars(x), "path", "title", "change") for x in looks
+                                             if x.change not in (SAME, UNKNOWN)],
             "unknown": [x.pack_id for x in looks if x.change == UNKNOWN]}

@@ -93,3 +93,15 @@ def test_the_list_keeps_the_repos_words_in_one_untrusted_block(repo: Repo) -> No
     ("a\nb\nc\n", "x\na\n  b\nc\n", triage_prescan.SAME), ("a\nb\nc\n", "a\nB\nc\n", "the lines around L2 changed")])
 def test_other_files_are_compared_by_the_lines_around_the_pack(old: str, new: str, said: str) -> None:
     assert triage_prescan.compare("a.md", 2, old.splitlines(), new.splitlines()) == said
+
+
+def test_a_statement_moved_out_of_a_loop_is_a_change_and_a_function_moved_whole_is_not() -> None:
+    old = ["def f(x):", "    for i in x:", "        pass", "        return i"]
+    assert triage_prescan.compare("a.py", 4, old, [*old[:3], "    return i"]) == "f changed"
+    assert triage_prescan.compare("a.py", 4, ["if 1:", *(f"    {x}" for x in old)], old) == triage_prescan.SAME
+
+
+def test_the_json_keeps_the_repos_words_in_untrusted_blocks(repo: Repo) -> None:
+    repo.commit(OLD.replace("x[1]", "x[1] if x else None"), 20)
+    (row,) = triage_prescan.as_json(triage_prescan.scan(repo.root.parent / "out", mirrors=repo.mirrors()))["changed"]
+    assert all(row[k].startswith("```untrusted-repo-data") for k in ("path", "change"))

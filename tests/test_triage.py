@@ -235,6 +235,27 @@ def test_a_task_says_when_it_expires_by_pack_gcs_own_clock(out: Path) -> None:
         assert [c.rule for c in pack_gc.plan([pack], [], {}, now=now)["closures"]] == closes
 
 
+def test_a_pack_gc_never_expires_has_no_date(out: Path) -> None:
+    _dated(out, a=("diff_audit", _days_ago(40)), b=("diff_audit", _days_ago(40)))
+    for pid, extra in (("a", {"status": "unverified"}), ("b", {"governance": {"duplicate_of": "a"}})):
+        f = out / "agent_packs" / f"{pid}.yaml"
+        f.write_text(yaml.safe_dump({**yaml.safe_load(f.read_text()), **extra}))
+    assert pack_gc.plan(trust_metrics.load_packs(out), [], {}, now=datetime.now(UTC))["closures"] == []
+    assert [t["expires_at"] for t in triage.listing(out, base_url=BASE)["tasks"]] == ["", ""]
+
+
+def test_a_big_tasks_hand_off_has_the_pack_that_expires_first(out: Path) -> None:
+    packs = {f"p{i:02}": ("diff_audit", _days_ago(20 if i == 39 else 2)) for i in range(40)}
+    _dated(out, **packs)
+    write_index(out, [at_path(pid, "a.py", severity="MEDIUM", kind=kind, seen=seen) for pid, (kind, seen) in packs.items()])
+    (t,) = triage.listing(out, base_url=BASE)["tasks"]
+    dates = triage.expiries(out, [{"id": pid, "kind": "diff_audit"} for pid in packs])
+    assert t["expires_at"] == dates["p39"].isoformat() and min(dates, key=dates.__getitem__) == "p39"
+    assert len(t["ids"]) == work.MAX_HANDOFF and t["ids"][-1] == "p39"
+    hand = work.handoff(out, "r", t["ids"], base_url=BASE)
+    assert set(hand["ids"]) == set(t["ids"]) and not hand["skipped"]
+
+
 def test_the_whole_list_sorts_by_either_date_before_it_is_cut_into_pages(out: Path) -> None:
     _dated(out, a=("nightly", _days_ago(25)), b=("diff_audit", _days_ago(3)), c=("diff_audit", _days_ago(9)))
 
