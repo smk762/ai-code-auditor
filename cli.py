@@ -1056,11 +1056,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     vt = sub.add_parser("verification-targets", help="Where each repo would gain from a property test or a formal "
                         "check (#917): state machines, retries, leases, round trips, money, from its mirror's dev; "
-                        "the tool and the property per language (report-only, no LLM)")
+                        "the tool and the property per language; --packs opens verification packs (no LLM)")
     vt.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
     vt.add_argument("--top", type=int, default=3, help="Targets per repo (default 3)")
     vt.add_argument("--json", action="store_true", help="Print the full report as JSON")
     vt.add_argument("--cached", action="store_true", help="Show the last report instead of re-reading the mirrors")
+    vt.add_argument("--packs", action="store_true",
+                    help="Then open, refresh or mark obsolete verification packs (kind=verification) from the report")
+    vt.add_argument("--dry-run", action="store_true", help="With --packs: say what would change, write no pack")
 
     gh = sub.add_parser("guard-check", help="Write-time guard rules on one file (the Claude Code PostToolUse hook; "
                         "advice, never evidence)")
@@ -2122,12 +2125,26 @@ def _run_verification_targets(args) -> None:
         raise SystemExit(str(exc)) from exc
     if rep is None:
         raise SystemExit("No verification-targets report yet; run `ai-audit verification-targets` first.")
+    pack_sync = None
+    if getattr(args, "packs", False):
+        from auditor import verification_packs as vp
+
+        pack_sync = vp.sync_packs(out, rep, repos=args.repo or None, dry_run=bool(getattr(args, "dry_run", False)))
     if args.json:
         repos = rep.get("repos") or {}
-        print(json.dumps({**rep, "repos": {n: r for n, r in repos.items() if not args.repo or n in args.repo}},
-                         indent=2, default=str))
+        payload = {**rep, "repos": {n: r for n, r in repos.items() if not args.repo or n in args.repo}}
+        if pack_sync is not None:
+            payload["packs"] = pack_sync
+        print(json.dumps(payload, indent=2, default=str))
         return
     print(vt.render(rep, args.repo))
+    if pack_sync is not None:
+        tag = " [dry-run]" if pack_sync["dry_run"] else ""
+        print(
+            f"verification packs{tag}: {len(pack_sync['opened'])} opened · {len(pack_sync['updated'])} updated · "
+            f"{len(pack_sync['reopened'])} reopened · {len(pack_sync['obsoleted'])} obsoleted · "
+            f"{len(pack_sync['kept_closed'])} kept closed"
+        )
 
 
 def _run_prose_rules(args) -> None:

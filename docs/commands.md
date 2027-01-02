@@ -119,7 +119,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit readiness` | Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, Documented, Guarded, beside its waived and unverified rates; --packs opens readiness packs (no LLM) |
 | `ai-audit replay` | History replay (#63): re-emit the stored repo-audit runs' findings into a scratch dir with the real lifecycle applied, and compare pack identity, recurrence links and which fixes stuck with what happened (no LLM, no network; never writes the packs or the DB) |
 | `ai-audit prose-rules` | Rules in each repo's AGENTS.md/CLAUDE.md and the check that enforces each, from its mirror's dev (#59): enforced, unenforced, judgment, no check (report-only; model pass opt-in) |
-| `ai-audit verification-targets` | Where each repo would gain from a property test or a formal check (#917): state machines, retries, leases, round trips, money, from its mirror's dev; the tool and the property per language (report-only, no LLM) |
+| `ai-audit verification-targets` | Where each repo would gain from a property test or a formal check (#917): state machines, retries, leases, round trips, money, from its mirror's dev; the tool and the property per language; --packs opens verification packs (no LLM) |
 | `ai-audit guard-check` | Write-time guard rules on one file (the Claude Code PostToolUse hook; advice, never evidence) |
 | `ai-audit eval` | Reliability evals (#63) |
 | `ai-audit eval trust` | Gates for the trust upgrade: what passes, fails, lacks data, or isn't built |

@@ -52,6 +52,7 @@ Before all of these: a patch that re-lands what a recent revert removed (``audit
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
 import json
@@ -64,7 +65,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -84,7 +85,7 @@ REPRO_KINDS = frozenset({"bug", "security", ""})  # "" = a finding pack from bef
 STRUCTURE_KINDS = frozenset({"module_cycle", "private_import"})  # judged by structure.judge (#154)
 # Resolved only on a scan's verdict that what the pack cites is gone with the patch.
 SCAN_JUDGED_KINDS = STRUCTURE_KINDS | {"cortex_dedupe"}  # cortex_dedupe: shared_helpers.judge
-FINDING_PACK_EXCLUDE = frozenset({"world_model", "architecture", "extraction", "invariants"}) | SCAN_JUDGED_KINDS
+FINDING_PACK_EXCLUDE = frozenset({"world_model", "architecture", "extraction", "invariants", "verification"}) | SCAN_JUDGED_KINDS
 MIN_WAIVER_CHARS = 20
 _OUTPUT_LIMIT = 6000
 # What a repro decision keeps of the tests it rested on (#261), so a reader later judges the test the bar ran.
@@ -235,7 +236,7 @@ def repro_test_sources(tree: Path, repro_ids: list[str], changed_tests: list[str
     return out
 
 
-TEST_KINDS = frozenset({"repro", "tests", "test_only", "structure"})  # the kinds that rest on tests
+TEST_KINDS = frozenset({"repro", "property", "tests", "test_only", "structure"})  # the kinds that rest on tests
 NOT_RECORDED = "not_recorded"
 
 
@@ -1730,8 +1731,308 @@ def _repro_done(done: Callable[[str, str, str], Decision], repro: ReproResult) -
                 + ", ".join(repro.repro[:5]))
 
 
+_TRIVIAL_HYPOTHESIS_STRATEGIES = frozenset({"just", "none", "nothing"})
+_JS_COMMENT_STR_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`"
+)
+_RS_GO_COMMENT_STR_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\])*\""
+)
+
+
+def _attr_tail(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return ""
+
+
+def _is_nontrivial_strategy(node: ast.AST) -> bool:
+    """True when *node* is a Hypothesis strategy expression beyond a single constant (``st.just``/``st.none``)."""
+    if isinstance(node, ast.Constant):
+        return False
+    if isinstance(node, ast.Call):
+        fn_name = _attr_tail(node.func)
+        if fn_name in _TRIVIAL_HYPOTHESIS_STRATEGIES:
+            return False
+        if fn_name == "sampled_from" and node.args and isinstance(node.args[0], (ast.Tuple, ast.List, ast.Set)):
+            return len(node.args[0].elts) >= 2
+        return True
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _is_nontrivial_strategy(node.left) or _is_nontrivial_strategy(node.right)
+    if isinstance(node, ast.Name):
+        return True
+    return False
+
+
+def _body_has_assertion(node: ast.AST, helper_funcs: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}) -> bool:
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Assert):
+            return True
+        if isinstance(sub, ast.Call):
+            tail = _attr_tail(sub.func)
+            if tail == "raises" or tail.startswith("assert"):
+                return True
+            if isinstance(sub.func, ast.Name) and sub.func.id in helper_funcs and sub.func.id != getattr(node, "name", ""):
+                target_fn = helper_funcs[sub.func.id]
+                if any(isinstance(x, ast.Assert) for x in ast.walk(target_fn)):
+                    return True
+    return False
+
+
+def _low_max_examples(decorators: list[ast.expr]) -> int | None:
+    """Return ``max_examples`` if an explicit ``@settings(max_examples=N)`` sets ``N < 5``, else ``None``."""
+    for dec in decorators:
+        if isinstance(dec, ast.Call) and _attr_tail(dec.func) == "settings":
+            for kw in dec.keywords:
+                if kw.arg == "max_examples" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, int):
+                    if not isinstance(kw.value.value, bool) and kw.value.value < 5:
+                        return kw.value.value
+    return None
+
+
+def _python_property_units(source: str) -> tuple[dict[str, str], list[str]]:
+    """Extract ``({unit_name: ast_dump}, rejections)`` of valid Hypothesis ``@given`` / ``RuleBasedStateMachine`` tests."""
+    import ast as _ast
+
+    try:
+        tree_root = _ast.parse(source)
+    except SyntaxError as exc:
+        return {}, [f"syntax error in test file: {exc.msg}"]
+
+    helpers: dict[str, _ast.FunctionDef | _ast.AsyncFunctionDef] = {
+        n.name: n
+        for n in tree_root.body
+        if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef))
+    }
+    valid: dict[str, str] = {}
+    reasons: list[str] = []
+
+    has_sm_runner = any(
+        (
+            isinstance(n, _ast.Call)
+            and _attr_tail(n.func) == "run_state_machine_as_test"
+        )
+        or (
+            isinstance(n, _ast.Attribute)
+            and n.attr == "TestCase"
+        )
+        for n in _ast.walk(tree_root)
+    )
+
+    for node in _ast.walk(tree_root):
+        if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+            given_calls = [
+                d for d in node.decorator_list
+                if isinstance(d, _ast.Call) and _attr_tail(d.func) == "given"
+            ]
+            if not given_calls:
+                continue
+            low_n = _low_max_examples(node.decorator_list)
+            if low_n is not None:
+                reasons.append(f"{node.name} sets max_examples={low_n} (< 5)")
+                continue
+            strat_exprs = [
+                *(arg for gc in given_calls for arg in gc.args),
+                *(kw.value for gc in given_calls for kw in gc.keywords if kw.arg is not None),
+            ]
+            if not strat_exprs or not any(_is_nontrivial_strategy(s) for s in strat_exprs):
+                reasons.append(f"{node.name} uses only trivial constant strategy arguments in @given")
+                continue
+            if not _body_has_assertion(node, helpers):
+                reasons.append(f"{node.name} has @given but no assertion or pytest.raises check")
+                continue
+            valid[f"given:{node.name}"] = _ast.dump(node)
+        elif isinstance(node, _ast.ClassDef):
+            if not any(_attr_tail(b) == "RuleBasedStateMachine" for b in node.bases):
+                continue
+            methods = [m for m in node.body if isinstance(m, (_ast.FunctionDef, _ast.AsyncFunctionDef))]
+            rule_methods = [
+                m for m in methods
+                if any(
+                    _attr_tail(d.func if isinstance(d, _ast.Call) else d) in ("rule", "precondition")
+                    for d in m.decorator_list
+                )
+            ]
+            inv_or_assert = any(
+                any(_attr_tail(d.func if isinstance(d, _ast.Call) else d) == "invariant" for d in m.decorator_list)
+                or _body_has_assertion(m, helpers)
+                for m in methods
+            )
+            if not rule_methods:
+                reasons.append(f"{node.name} inherits RuleBasedStateMachine without @rule transitions")
+                continue
+            if not inv_or_assert:
+                reasons.append(f"{node.name} inherits RuleBasedStateMachine without @invariant or assertions")
+                continue
+            if not has_sm_runner:
+                reasons.append(f"{node.name} defines RuleBasedStateMachine without TestCase or run_state_machine_as_test")
+                continue
+            valid[f"stateful:{node.name}"] = _ast.dump(node)
+
+    return valid, reasons
+
+
+def _non_py_property_lines(rel_path: str, source: str) -> tuple[str, set[str]]:
+    """Return ``(framework, normalized_property_lines)`` for TS/JS, Rust, or Go property tests."""
+    suffix = PurePosixPath(rel_path).suffix.lower()
+    if suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
+        stripped = _JS_COMMENT_STR_RE.sub(" ", source)
+        has_assert = bool(re.search(r"\bfc\s*\.\s*assert\s*\(", stripped))
+        prop_lines = {
+            " ".join(ln.split())
+            for ln in stripped.splitlines()
+            if re.search(r"\bfc\s*\.\s*(?:asyncProperty|property|modelRun|asyncModelRun|commands)\s*\(", ln)
+        }
+        return ("fast-check", prop_lines if has_assert else set())
+    if suffix == ".rs":
+        stripped = _RS_GO_COMMENT_STR_RE.sub(" ", source)
+        has_macro = bool(re.search(r"\bproptest!\s*\{|\#\[\s*kani\s*::\s*proof\s*\]", stripped))
+        has_check = bool(re.search(r"\bprop_assert(?:_eq|_ne)?!|\bassert(?:_eq|_ne)?!", stripped))
+        if not (has_macro and has_check):
+            return ("proptest", set())
+        lines = {
+            " ".join(ln.split())
+            for ln in stripped.splitlines()
+            if re.search(r"\bproptest!\s*\{|\#\[\s*kani\s*::\s*proof\s*\]|\bfn\s+\w+", ln)
+        }
+        return ("proptest", lines)
+    if rel_path.endswith("_test.go"):
+        stripped = _RS_GO_COMMENT_STR_RE.sub(" ", source)
+        lines = {
+            " ".join(ln.split())
+            for ln in stripped.splitlines()
+            if re.search(r"\brapid\s*\.\s*(?:Check|MakeCheck)\s*\(", ln)
+        }
+        return ("rapid", lines)
+    return ("", set())
+
+
+def judge_property_tests(
+    tree: Path,
+    changed_tests: list[str],
+    pack: dict[str, Any],
+    *,
+    named: list[str] | None = None,
+    base_tree: Path | None = None,
+) -> dict[str, Any]:
+    """Verify that *changed_tests* in *tree* add or modify a non-trivial property/stateful test for *pack*."""
+    if not changed_tests:
+        return {
+            "verified": False,
+            "framework": "",
+            "targets": [],
+            "reason": "no test file added or changed: add a property or stateful test (hypothesis, fast-check, proptest, rapid)",
+        }
+
+    root = tree.resolve()
+    base_root = base_tree.resolve() if base_tree is not None and base_tree.is_dir() else None
+    wanted = {str(n).strip().split("::", 1)[0] for n in (named or ()) if str(n).strip()}
+    pat = None if wanted else _module_pattern(pack)
+
+    scoped_files: list[tuple[str, str]] = []
+    unscoped_files: list[str] = []
+    for rel in changed_tests:
+        clean_rel = rel.removeprefix("./").lstrip("/")
+        if not clean_rel or Path(clean_rel).is_absolute() or ".." in Path(clean_rel).parts:
+            continue
+        cand = (tree / clean_rel).resolve()
+        if not cand.is_relative_to(root) or not cand.is_file():
+            continue
+        try:
+            src = cand.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if wanted:
+            if clean_rel in wanted or any(clean_rel.endswith("/" + w) for w in wanted):
+                scoped_files.append((clean_rel, src))
+            else:
+                unscoped_files.append(clean_rel)
+        elif pat is not None:
+            if pat.search(src) or pat.search(clean_rel):
+                scoped_files.append((clean_rel, src))
+            else:
+                unscoped_files.append(clean_rel)
+        else:
+            scoped_files.append((clean_rel, src))
+
+    if not scoped_files:
+        cited_mod = PurePosixPath(cited_path(pack)).name or "the cited module"
+        return {
+            "verified": False,
+            "framework": "",
+            "targets": [],
+            "reason": (
+                f"changed test file(s) ({', '.join(unscoped_files[:3])}) do not reference {cited_mod} "
+                "or appear in pack_tests"
+            ),
+        }
+
+    matched_targets: list[str] = []
+    frameworks: list[str] = []
+    rejections: list[str] = []
+
+    for clean_rel, src in scoped_files:
+        base_src = ""
+        if base_root is not None:
+            base_cand = (base_root / clean_rel).resolve()
+            if base_cand.is_relative_to(base_root) and base_cand.is_file():
+                try:
+                    base_src = base_cand.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    base_src = ""
+
+        if clean_rel.endswith(".py"):
+            new_units, py_reasons = _python_property_units(src)
+            old_units, _ = _python_property_units(base_src) if base_src else ({}, [])
+            added_or_changed = [
+                f"{clean_rel}::{uname}"
+                for uname, dump in sorted(new_units.items())
+                if old_units.get(uname) != dump
+            ]
+            if added_or_changed:
+                if "hypothesis" not in frameworks:
+                    frameworks.append("hypothesis")
+                matched_targets.extend(added_or_changed)
+            elif new_units and old_units:
+                rejections.append(f"{clean_rel} leaves existing Hypothesis property tests unchanged")
+            else:
+                rejections.extend(f"{clean_rel}: {r}" for r in py_reasons)
+        else:
+            fw, new_lines = _non_py_property_lines(clean_rel, src)
+            _, old_lines = _non_py_property_lines(clean_rel, base_src) if base_src else ("", set())
+            added_lines = new_lines - old_lines
+            if fw and added_lines:
+                if fw not in frameworks:
+                    frameworks.append(fw)
+                matched_targets.append(clean_rel)
+            elif fw and new_lines and old_lines:
+                rejections.append(f"{clean_rel} leaves existing {fw} property tests unchanged")
+
+    if matched_targets:
+        fw_str = "+".join(frameworks) or "property"
+        return {
+            "verified": True,
+            "framework": fw_str,
+            "targets": matched_targets[:10],
+            "reason": f"{len(matched_targets)} {fw_str} property/stateful test(s) verified ({', '.join(matched_targets[:3])})",
+        }
+
+    detail = "; ".join(rejections[:3]) if rejections else (
+        "no non-trivial property or stateful test (@given, RuleBasedStateMachine, fc.property, proptest!, rapid.Check) added"
+    )
+    return {
+        "verified": False,
+        "framework": "",
+        "targets": [],
+        "reason": detail,
+    }
+
+
 def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproResult | None,
            waiver: str = "", base_sha: str = "", structure: dict[str, Any] | None = None,
+           property_check: dict[str, Any] | None = None,
            tests: dict[str, Any] | None = None, relands: list[dict[str, Any]] | None = None,
            relands_check: str = "", reland_reviewed: str = "",
            lint_only_why: list[str] | None = None, sources: frozenset[str] = frozenset()) -> Decision:
@@ -1776,11 +2077,39 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         if not waiver:  # only a waiver stands in for the tests: not the docs/config or test-only shortcuts
             return done("unverified", "none", f"{verdict.get('reason')}, but "
                         + _no_tests(tests, lint_only_why))
+    if pack.get("kind") == "verification":
+        if ch["code"] and repro is not None and repro.repro:
+            return _repro_done(done, repro)
+        p_verdict = property_check or {
+            "verified": False,
+            "reason": "no property or stateful test check ran for this verification pack",
+        }
+        ev["property"] = p_verdict
+        if not ch["tests"]:
+            if not waiver:
+                return done(
+                    "unverified",
+                    "none",
+                    "verification pack requires an executable property or stateful test "
+                    "(hypothesis, fast-check, proptest, rapid), not code or docs alone",
+                )
+        elif p_verdict.get("verified") is not True:
+            if not waiver:
+                return done(
+                    "unverified",
+                    "none",
+                    str(p_verdict.get("reason") or "no non-trivial property or stateful test found"),
+                )
+        elif tests_ran(tool, tests):
+            return done("resolved", "property", f"{p_verdict.get('reason')}; tests ran and passed")
+        elif not waiver:
+            return done("unverified", "none", f"{p_verdict.get('reason')}, but " + _no_tests(tests, lint_only_why))
     if waiver:
         # A waiver is the last resort: what the run itself shows is stronger and is what gets recorded. A
         # waiver passed "to be safe", or one waiver over a multi-pack patch, used to label every pack waived,
         # the test-only and docs-only ones included (about four in ten of the waivers counted on 2026-12-12).
         shown = decide(pack, tool=tool, changed=changed, repro=repro, base_sha=base_sha, structure=structure,
+                       property_check=property_check,
                        tests=tests, relands=relands, relands_check=relands_check, reland_reviewed=reland_reviewed,
                        lint_only_why=lint_only_why, sources=sources)
         if shown.status == "resolved":

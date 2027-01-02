@@ -2982,10 +2982,18 @@ def _shared_repro(
     # for nothing.
     # Not for packs whose decision never reads one: those a scan judges, ones citing a test, and the kinds that stay
     # in progress whatever the evidence (below).
-    wants_repro = evidence.needs_repro(pack) or (
-        pack.get("kind") not in evidence.SCAN_JUDGED_KINDS | {"extraction", "readiness"}
-        and not evidence.is_test_file(evidence.cited_rel(pack, changed, sources), sources)
-        and not evidence.tests_ran(tool, tests))
+    wants_repro = (
+        bool(ch["code"])
+        if pack.get("kind") == "verification"
+        else (
+            evidence.needs_repro(pack)
+            or (
+                pack.get("kind") not in evidence.SCAN_JUDGED_KINDS | {"extraction", "readiness"}
+                and not evidence.is_test_file(evidence.cited_rel(pack, changed, sources), sources)
+                and not evidence.tests_ran(tool, tests)
+            )
+        )
+    )
     if not (wants_repro and ch["tests"] and (ch["code"] or ch["non_code"])):
         return ch, None
     if "repro" not in cache:
@@ -3029,6 +3037,7 @@ def _judge_evidence(
             repro = evidence.for_pack(repro, pack, tree, named=named)
             matched = not named
     verdict = None
+    prop_verdict = None
     if pack.get("kind") in evidence.STRUCTURE_KINDS and structure_scans is not None:
         from auditor.structure import judge
 
@@ -3041,6 +3050,15 @@ def _judge_evidence(
         dev_tree, patched_tree = judge_trees()
         verdict = (shared_helpers.judge(pack, dev_tree, patched_tree) if dev_tree and patched_tree else
                    {"gone": False, "reason": "couldn't check for the copy: no dev or patched tree to scan"})
+    elif pack.get("kind") == "verification":
+        base_for_prop = (
+            judge_trees()[0]
+            if judge_trees is not None
+            else (fresh_base() if callable(fresh_base) else (fresh_base if isinstance(fresh_base, Path) else None))
+        )
+        prop_verdict = evidence.judge_property_tests(
+            tree, ch["tests"], pack, named=named, base_tree=base_for_prop
+        )
     relands: list[dict[str, Any]] = []
     relands_check = ""
     if reland_scan is not None:
@@ -3052,7 +3070,8 @@ def _judge_evidence(
     if (wire := tripwire.active()) is not None and wire.tripped:  # the repro runs read a decoy: nothing moves
         return {"pack": {"id": pid, "updated": False, "reason": wire.reason()}}
     d = evidence.decide(pack, tool=tool, changed=changed, repro=repro, waiver=request.evidence_waiver or "",
-                        base_sha=base_sha, structure=verdict, tests=tests, relands=relands,
+                        base_sha=base_sha, structure=verdict, property_check=prop_verdict,
+                        tests=tests, relands=relands,
                         relands_check=relands_check, reland_reviewed=request.reland_reviewed or "",
                         lint_only_why=lint_only_why, sources=sources)
     if request.base_ref:
