@@ -352,7 +352,9 @@ def test_nothing_else_decides_by_a_marker() -> None:
     """They agree because only the status is read. A module that starts to read markers has to ask ``carry`` too."""
     readers = {p.name for p in (ROOT / "auditor").rglob("*.py")
                if any(name in p.read_text(encoding="utf-8") for name in ("review_marker(", "earlier_markers(", "pre_merge_review.MARKER_RE"))}
-    assert readers == {"pre_merge_review.py", "review_records.py"}  # a record says what one commit carries
+    # a record says what one commit carries; the stale-PR duty dates progress by a marker and leaves the head it names
+    # alone, and reads whether a review is needed from the status (``unblock.state_of``)
+    assert readers == {"pre_merge_review.py", "review_records.py", "stale_prs.py"}
 
 
 def test_an_untrusted_marker_carries_nothing(forge: Forge, status, monkeypatch: pytest.MonkeyPatch) -> None:
