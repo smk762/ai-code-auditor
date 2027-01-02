@@ -211,13 +211,13 @@ def test_the_queue_sorts_by_last_moved_or_newest_found(tmp_path: Path) -> None:
 
 
 def test_the_web_apps_work_routes_answer_one_part_each(tmp_path: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
 
     write_index(tmp_path, [entry("f1")])
     (tmp_path / work.TREND_NAME).write_text(json.dumps({"generated_at": "2026-01-02", "repos": {"r": {
         "closed": [{"week": "2025-12-29", "resolved": 1, "wontfix": 0, "obsolete": 0}], "backlog": []}}}))
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    c = TestClient(audit_api.app)
+    c = TestClient(api_app.app)
     every = c.get("/audit/work/queue.json").json()
     assert [r["repo"] for r in every["repos"]] == ["r"] and [i["id"] for i in every["rows"]] == ["f1"]
     assert c.get("/audit/work/queue.json", params={"sort": "found", "cls": "x", "layer": "world_model"}).json()["total"] == 0
@@ -231,7 +231,7 @@ def test_the_web_apps_work_routes_answer_one_part_each(tmp_path: Path, monkeypat
 
 
 def test_the_work_panel_renders_a_brief_with_raw_html_escaped(tmp_path: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
     from auditor.agent_pack import AgentCodingPack
 
     write_index(tmp_path, [entry("f1")])
@@ -240,7 +240,7 @@ def test_the_work_panel_renders_a_brief_with_raw_html_escaped(tmp_path: Path, mo
     monkeypatch.setattr(AgentCodingPack, "to_brief_md", lambda *_, **__: "# Title\n\n<script>alert(1)</script>\n\n## Why\n")
     monkeypatch.setattr("auditor.pack_feedback.for_pack", lambda *_: [
         {"category": "blocked_on_repo", "agent": "a:b", "at": "2026-01-02", "message": "fix <b>elsewhere</b>"}])
-    html = TestClient(audit_api.app).get("/audit/work/pack.json", params={"id": "f1"}).json()["brief_html"]
+    html = TestClient(api_app.app).get("/audit/work/pack.json", params={"id": "f1"}).json()["brief_html"]
     assert "<script" not in html and "&lt;script&gt;" in html and "Title" not in html and "Why" in html
     assert "Agent feedback" in html and "blocked_on_repo" in html and "<b>elsewhere" not in html
 
@@ -317,7 +317,8 @@ def test_the_token_command_reads_the_first_suite_file_that_has_the_models_line(t
     (home / ".config/argus").mkdir(parents=True)
     user = home / ".config/argus/suite.env"
     user.write_text("AI_AUDIT_API_TOKEN=shared\nAUDIT_WORK_OPUS=\"aat_user_opus\"\nXAUDIT_WORK_FABLE=no\n")
-    etc.write_text("AUDIT_WORK_OPUS=aat_etc_opus\nAUDIT_WORK_FABLE='aat_etc_fable'\nAUDIT_WORK_FABLE=second\n")
+    etc.write_text("AI_AUDIT_API_TOKEN=shared\nAUDIT_WORK_OPUS=aat_etc_opus\n"
+                   "AUDIT_WORK_FABLE='aat_etc_fable'\nAUDIT_WORK_FABLE=second\n")
     assert _load(tmp_path, home, "AUDIT_WORK_OPUS", etc).stdout == "aat_user_opus"   # the user's file first, unquoted
     assert _load(tmp_path, home, "AUDIT_WORK_FABLE", etc).stdout == "aat_etc_fable"  # not there: the next file
     user.unlink()
@@ -375,6 +376,56 @@ def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
     # An MCP session that already holds a token never sees the 401: the server's instructions say it first.
     assert agent_tokens.LISTED_ONLY in mcp_server.INSTRUCTIONS
     assert all(aid in mcp_server.INSTRUCTIONS for _, aid, _ in agent_tokens.LISTED_MODELS)
+
+
+def test_every_agent_surface_says_to_load_the_token_with_each_write() -> None:
+    """Exported once, the token was gone in the next command's shell, and a background validate_patch loop resolved
+    three packs under the model the settings file names."""
+    from auditor import agent_tokens
+
+    for name, text in _agent_surfaces().items():
+        if name != "mcp 401":  # that one is about the connection's header, not a shell's
+            flat = " ".join(text.split())
+            assert agent_tokens.SAME_COMMAND in flat and agent_tokens.AGENT_HEADER in flat, name
+
+
+def test_an_interactive_handoff_names_its_agent_on_every_write(tmp_path: Path) -> None:
+    """The pack loop's sessions hold their own model's token, so theirs doesn't ask."""
+    from auditor import agent_tokens, unblock
+
+    write_index(tmp_path, [entry("f1")])
+    text = work.handoff(tmp_path, "r", ["f1"], base_url="http://h")["prompt"]
+    for part in (text, "\n".join(unblock.steps("http://h"))):
+        posts = [ln for ln in part.splitlines() if "curl -s -X POST" in ln and work.AUTH_HEADER in ln]
+        assert posts and all(work.WRITE_HEADERS in ln for ln in posts), posts
+    assert f'-H "{agent_tokens.AGENT_HEADER}:' not in work.handoff(tmp_path, "r", ["f1"], base_url="http://h",
+                                                                  loop=True)["prompt"]
+
+
+def test_the_other_handoffs_and_the_agents_md_examples_name_the_agent_too() -> None:
+    from auditor import agent_tokens, opened_prs, review_records
+
+    for mod in (opened_prs, review_records):
+        assert work.WRITE_HEADERS in mod.handoff("http://h", "r", 7)["prompt"], mod.__name__
+    text = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")
+    curls = [c for block in text.split("```bash")[1:]
+             for c in block.split("```")[0].replace("\\\n", " ").splitlines() if "X-API-Token" in c]
+    assert curls and all(f"{agent_tokens.AGENT_HEADER}: <your listed agent id>" in c for c in curls), curls
+
+
+def test_an_unblock_session_doesnt_take_a_wrong_token_for_a_pr_that_isnt_its_own() -> None:
+    """Both answer 403: read as "not yours", a session on another model's token would pass over its whole list."""
+    from auditor import agent_tokens, unblock
+
+    claim = unblock.steps("http://h")[0]
+    assert f"A 403 that names {agent_tokens.AGENT_HEADER} means your token is another model's" in claim
+    assert "Any other 403 means it isn't yours" in claim
+
+
+def test_the_loop_hand_off_never_tells_a_session_to_replace_its_own_token() -> None:
+    """In the agent box there is no suite file: loading from it would empty the token the loop gave the session."""
+    note = work.api_note("http://h", loop=True)
+    assert "So load your line" not in note and "So where you load your line" in note
 
 
 def test_each_listed_model_names_the_line_its_token_is_issued_under() -> None:
@@ -449,7 +500,7 @@ def test_handoff_many_gives_each_repo_its_part_and_one_instruction(tmp_path: Pat
 
 def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tmp_path: Path, monkeypatch) -> None:
     """#417: the pack loop's session must not be told both "watch CI" (the hand-off) and "don't" (its preamble)."""
-    from auditor import audit_api, trailers
+    from auditor import api_app, trailers
 
     write_index(tmp_path, [entry("f1")])
     page = work.handoff(tmp_path, "r", ["f1"], base_url="http://h")
@@ -458,20 +509,24 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     assert trailers.LOOP_PR_STEP in loop["prompt"] and trailers.PR_STEP not in loop["prompt"]
     for said in ("watch CI,", "GET /audit/house-rules", "/audit/autonomy/decide"):
         assert said not in loop["prompt"]
-    # only the claim (the loop dealt it the pack: tests/test_reserved_packs.py), the last step and the several-packs note
-    # differ, and the page's copy line and URL are the same
+    # only the claim (the loop dealt it the pack: tests/test_reserved_packs.py), the last step, the several-packs note,
+    # whom to ask about a person's choice and the header naming the agent (the loop's session holds its own model's
+    # token) differ, and the page's copy line and URL are the same
     claim = '{"status":"claimed","take_reserved":true}'
     assert claim in loop["prompt"] and "take_reserved" not in page["prompt"]
     assert work.SEVERAL_PACKS in page["prompt"] and work.SEVERAL_PACKS not in loop["prompt"]
-    assert (loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP).replace(claim, '{"status":"claimed"}')
-            .replace(" take_reserved is for the pack you were given: claim any other pack without it, and leave one that "
-                     "gets a 409.", "")
-            == page["prompt"].replace(work.SEVERAL_PACKS, "").replace(", or it is reserved for a comparison", ""))
+    as_page = (loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP)
+               .replace(work.LOOP_CHOICE, work.USER_CHOICE)
+               .replace(claim, '{"status":"claimed"}')
+               .replace(" take_reserved is for the pack you were given: claim any other pack without it, and leave one that "
+                        "gets a 409.", ""))
+    assert as_page == (page["prompt"].replace(work.SEVERAL_PACKS, "").replace(", or it is reserved for a comparison", "")
+                       .replace(work.WRITE_HEADERS, work.AUTH_HEADER).replace(work.NAMED, ""))
     assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h")
-    c = TestClient(audit_api.app)
+    c = TestClient(api_app.app)
     assert c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1", "loop": 1}).json()["prompt"] == loop["prompt"]
     assert c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1"}).json()["prompt"] == page["prompt"]
 
@@ -479,7 +534,7 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
 def test_only_the_interactive_hand_off_says_to_send_several_packs_in_one_call() -> None:
     """Agents sent one patch once per pack because the step showed only ``pack_id``. The loop's session works one pack,
     and its prompt is under test in running trials: its validate step is pinned word for word."""
-    from auditor import audit_api
+    from auditor import api_evidence
 
     loop = work.pack_steps("https://api", "r", loop=True)[3]
     assert loop == (
@@ -492,7 +547,7 @@ def test_only_the_interactive_hand_off_says_to_send_several_packs_in_one_call() 
     page = work.pack_steps("https://api", "r")[3]
     assert page.replace(work.SEVERAL_PACKS, "") == loop
     for said in ('"pack_ids": ["<id>", "<id>"] in place of "pack_id"',
-                 f"{audit_api.MAX_PACKS_PER_VALIDATION} packs at most",
+                 f"{api_evidence.MAX_PACKS_PER_VALIDATION} packs at most",
                  'a pack that cites no file needs its tests named in "pack_tests"',
                  '"evidence_waiver" applies to every pack, so send a pack that needs a waiver in its own call',
                  'each pack\'s result in the answer\'s "packs"', 'top-level "pack" and "evidence" describe only the first'):
@@ -511,12 +566,12 @@ def test_a_hand_off_of_several_packs_asks_for_a_commit_per_root_cause_and_gated_
 
 
 def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
 
     write_index(tmp_path, [entry("f1")])
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h:8765")
-    c = TestClient(audit_api.app)
+    c = TestClient(api_app.app)
     assert [i["id"] for i in c.get("/audit/work.json", params={"repo": "r"}).json()["items"]] == ["f1"]
     j = c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1"}).json()
     assert j["ids"] == ["f1"]
@@ -538,7 +593,7 @@ def test_a_pack_an_agent_said_is_blocked_on_another_repo_is_not_handed_out_again
     res = work._handoff(entries, "demo", ["pack-a", "pack-b"], base_url="http://api", output_dir=tmp_path)
     assert res["ids"] == ["pack-b"]
     why = next(s["why"] for s in res["skipped"] if s["id"] == "pack-a")
-    assert why.startswith("blocked on another repo") and "ai-code-auditor" in why
+    assert why.startswith("blocked on another repo") and "architecture_rules" not in why  # its words stay in the brief
     # a later word from an agent that it isn't blocked any more puts it back
     pack_feedback.record(tmp_path, "pack-a", category="unclear", message="the auditor fix landed; recheck it")
     assert work._handoff(entries, "demo", ["pack-a"], base_url="http://api", output_dir=tmp_path)["ids"] == ["pack-a"]

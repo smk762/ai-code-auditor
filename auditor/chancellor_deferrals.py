@@ -37,7 +37,7 @@ PRESET_DAYS: dict[str, int | None] = {
     "14d": 14,
     "until-change": None,
 }
-CANONICAL_PREFIXES = ("pr:", "adr:", "harness:", "approval:", "eval:")
+CANONICAL_PREFIXES = ("pr:", "adr:", "harness:", "approval:", "eval:", "pack:")
 
 
 class DeferralError(ValueError):

@@ -18,7 +18,7 @@ agent can hold its own token. The file (``AI_AUDIT_AGENT_TOKENS``, default
 
 Scopes: ``read`` writes nothing; ``work`` is the pack loop (claim and status, feedback, validate_patch, a
 cycle proposal, asking the server to merge its own PR), never ``force`` or an ``override_reason``; ``admin`` is
-every route but a person's, decisions and overrides included (``audit_api.PERSON_ROUTES`` refuse every agent token:
+every route but a person's, decisions and overrides included (``api_core.PERSON_ROUTES`` refuse every agent token:
 grants, harm labels, issuing, revoking or rotating a token, a credit reading, a circuit clear, an extraction decision). The shared token keeps working as ``admin`` until the agents have moved, then is retired by
 unsetting it. The file is re-read when it changes, so a revocation takes effect on the next request.
 
@@ -87,8 +87,8 @@ SCOPE_PERMITS = {
             "merge its own PR (merged only where decide or a person's grant allows). Never force, an override "
             "reason, a reland review or a merge grant.",
     "admin": "Every route but a person's: decisions, overrides and the token list; never a grant, a harm label, "
-             "issuing, revoking or rotating a token, a credit reading, a timeout circuit clear or an extraction "
-             "decision.",
+             "issuing, revoking or rotating a token, a credit reading, a timeout circuit clear, an extraction "
+             "decision or the answer to a refused pack.",
 }
 SHA_SHOWN = 12  # hex characters of a token's sha256 that lists, logs and the action log show
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -106,7 +106,7 @@ def refuse_agent_session(what: str) -> None:
                          "from a shell without it")
 SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
 SESSION_EXPIRES_DAYS = 30
-MAX_EXPIRES_DAYS = 3650  # the API's cap on expires_days (audit_api.py); beyond it timedelta can overflow
+MAX_EXPIRES_DAYS = 3650  # the API's cap on expires_days (api_tokens.py); beyond it timedelta can overflow
 SESSION_NOTE = "minted for the agent sessions this host launches (pack loop)"
 # The audit API's people-and-CLI secrets, which an agent never holds: not in a pack-loop session's env
 # (pack_loop.session_env), nor in a checkout's settings the awareness install rewrites
@@ -164,13 +164,23 @@ def suite_token_command(var: str = "AUDIT_WORK_OPUS", files: tuple[str, ...] = (
 
 
 SUITE_TOKEN_COMMAND = suite_token_command()
+# The agent a write says it is (its listed agent id). Optional; when sent, the API refuses the write if the token is
+# another agent's (api_core._refuse_other_agent), instead of crediting that agent.
+AGENT_HEADER = "X-Audit-Agent"
+# Without it an agent exported its token once and its next command, a fresh shell, was back on the one its settings set.
+# "Where you load": a pack-loop session already holds its own, and in the agent box has no suite file to load from.
+SAME_COMMAND = (
+    "A shell variable may not last: Claude Code runs each command in a fresh shell, back on the token its settings "
+    "set. So where you load your line, load it in the same command as every write, and inside every script and "
+    "background loop.")
 SUITE_TOKEN_STEP = (
     "Use the work token of the model you are running as. Say which model that is. " + LISTED_ONLY + " Then check "
     "the token you hold: every claim and validate_patch answer names the agent it credits (`attribution.agent`), which "
-    "must be your own tool and model. If AI_AUDIT_AGENT_TOKEN is empty or credits another model, load your model's "
+    "must be your own tool and model. If AI_AUDIT_AGENT_TOKEN is empty, refused (settings may hold a placeholder) or "
+    "credits another model, load your model's "
     "line from the Argus suite file (your own ~/.config/argus/suite.env first, then " + SUITE_FILE + "), reading only "
     "that one line and never printing it: `" + SUITE_TOKEN_COMMAND + "`, with AUDIT_WORK_OPUS replaced by your line ("
-    + SUITE_OTHER_NOTE + "). Don't source the whole file: it also holds the shared token and provider keys. "
+    + SUITE_OTHER_NOTE + "). " + SAME_COMMAND + " Don't source the whole file: it also holds the shared token and provider keys. "
     + TOKEN_ASK
 )
 
@@ -178,9 +188,11 @@ SUITE_TOKEN_STEP = (
 WORK_ROUTES = frozenset({
     ("POST", "/audit/packs/{pack_id}/status"),
     ("POST", "/audit/packs/{pack_id}/feedback"),
+    ("POST", "/audit/packs/{pack_id}/move"),  # to the repo that owns the fix: a wontfix here, a pack there
     ("POST", "/audit/validate_patch"),
     ("POST", "/audit/cycles/{cycle_id}/proposal"),
     ("POST", "/audit/autonomy/merge"),  # the server merges only what decide (or a person's grant) allows (#546)
+    ("POST", "/audit/landing/submit"),  # Stage 2 PR-free submit: server checks decide_direct & queues (#2660)
     ("POST", "/audit/autonomy/tag"),  # the server tags only what a person's tag grant and the forge allow (#608)
     ("POST", "/audit/prs/opened"),  # who opened a PR, from this token; the record never feeds merge trust (#1022)
     ("POST", "/audit/prs/audit/answers"),  # answers to a pre-merge audit's findings; information only (#617)
@@ -200,6 +212,7 @@ JOB_ROUTES = frozenset({
     ("POST", "/audit/validate_patch"),  # revalidate, awaiting-evidence
     ("POST", "/audit/packs/{pack_id}/status"),  # the pack loop releasing a stale or abandoned claim
     ("POST", "/audit/merge"),  # merge-poll / merge-refresh: re-score after a merge into dev
+    ("POST", "/audit/landing/run"),  # landing-queue: the server lands only what a person labelled (#2660)
 })
 
 
@@ -233,6 +246,10 @@ class TokenRefused(Exception):
     """A known agent token that may not act: revoked, expired, or outside its scope."""
 
 
+class StoreUnreadable(TokenRefused):
+    """The token store is there and can't be read, so no agent token is known or accepted."""
+
+
 @dataclass(frozen=True)
 class Grant:
     agent: str
@@ -252,6 +269,25 @@ _cache_lock = threading.Lock()
 _cache: dict[str, Any] = {"key": None, "rows": []}
 
 
+def _parse(p: Path) -> list[dict[str, Any]]:
+    """The store's rows. ValueError when the file isn't ``tokens:`` with a list of mappings: read as fewer rows (or
+    none), a malformed file would turn auth off (:func:`configured`), and the next edit would write it back without
+    the entries it couldn't read. The message names the file and never quotes it."""
+    try:
+        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, ValueError) as exc:  # not YAML, not UTF-8, or an impossible date
+        # `from None`: these errors quote the file, and a traceback would show them
+        raise ValueError(f"agent token file {p} can't be read ({type(exc).__name__}); fix it by hand") from None
+    if data is None:  # an empty file
+        return []
+    rows = None
+    if isinstance(data, dict) and ("tokens" in data or not data):  # another key alone is a misspelt `tokens:`
+        rows = [] if data.get("tokens") is None else data["tokens"]
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ValueError(f"agent token file {p} is malformed: want `tokens:` with a list of mappings; fix it by hand")
+    return rows
+
+
 def _load() -> list[dict[str, Any]]:
     p = path()
     try:
@@ -259,17 +295,16 @@ def _load() -> list[dict[str, Any]]:
     except FileNotFoundError:
         return []
     except OSError as exc:  # there but unreadable (a directory it can't search): auth stays on, no token passes
-        raise TokenRefused(f"agent token file unreadable: {exc.__class__.__name__}") from exc
+        raise StoreUnreadable(f"agent token file unreadable: {exc.__class__.__name__}") from exc
     key = (str(p), st.st_mtime_ns, st.st_size)
     with _cache_lock:
         if _cache["key"] == key:
             return _cache["rows"]
     try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError) as exc:
+        rows = _parse(p)
+    except (OSError, ValueError) as exc:
         # An unreadable file must not open the API: no agent token is accepted until it is fixed.
-        raise TokenRefused(f"agent token file unreadable: {exc.__class__.__name__}") from exc
-    rows = [r for r in (data.get("tokens") or []) if isinstance(r, dict)]
+        raise StoreUnreadable(f"agent token file unreadable: {exc.__class__.__name__}") from exc
     with _cache_lock:
         _cache.update(key=key, rows=rows)
     return rows
@@ -293,14 +328,38 @@ def _when(v: Any) -> datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
+def _is_persons(h: str) -> bool:
+    """Whether *h* is the digest of a person's own secret: the shared token or, with auth mode on, the auth code, which
+    the web app sends as ``X-API-Token`` too. It says only "no agent's token": the caller still checks the credential."""
+    from auditor.config import CONFIG_ERRORS, load_ecosystem_config
+
+    held = [os.getenv("AI_AUDIT_API_TOKEN", "")]
+    try:
+        cfg = load_ecosystem_config()
+        if cfg.auth_mode:
+            held.append(os.getenv(cfg.auth_code_env or "AI_AUDIT_AUTH_CODE", ""))
+    except CONFIG_ERRORS as exc:  # the shared token still counts
+        logger.warning("agent tokens: no auth code read, the config is unreadable: %s", type(exc).__name__)
+    return any(s.strip() and secrets.compare_digest(h, digest(s)) for s in held)
+
+
 def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
     """The grant for *token*, None when it is no agent token. Raises TokenRefused when it is one that may not
-    act at all (revoked or expired)."""
+    act at all (revoked or expired), and StoreUnreadable for any token but a person's (:func:`_is_persons`) when the
+    store can't be read: a broken store refuses agents, not the person who has to fix it."""
     if not token or not token.strip():
         return None
     h = digest(token)
     now = now or datetime.now(UTC)
-    for row in _load():
+    if now.tzinfo is None:  # a caller clock without a zone is UTC; aware-vs-naive raises in the checks below
+        now = now.replace(tzinfo=UTC)
+    try:
+        rows = _load()
+    except StoreUnreadable:
+        if _is_persons(h):
+            return None
+        raise
+    for row in rows:
         if not secrets.compare_digest(str(row.get("sha256") or ""), h):
             continue
         if _when(row.get("revoked")):
@@ -354,8 +413,7 @@ def _rows_for_edit() -> list[dict[str, Any]]:
     p = path()
     if not p.exists():
         return []
-    return [dict(r) for r in (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get("tokens") or []
-            if isinstance(r, dict)]
+    return [dict(r) for r in _parse(p)]
 
 
 def _record(action: str, row: dict[str, Any], by: str, **extra: Any) -> None:
@@ -384,20 +442,61 @@ def _model_key(model: str) -> str:
     return model.strip().lower().replace(".", "-")
 
 
+# A new or misspelt model id gets no more than this: ``admin`` takes its own line in tokens.max_scope_by_model
+UNLISTED_MODEL_SCOPE = "work"
+
+
+# The agents' tools the issue form offers: a listed model's, and those with none listed
+FORM_TOOLS = frozenset({"claude-code", "cursor", "codex", *(aid.partition(":")[0] for _, aid, _ in LISTED_MODELS)})
+
+
+def agent_tools() -> frozenset[str]:
+    """The tools agents run in (:data:`FORM_TOOLS` and the fix loop). An id that is only one of these is an agent's,
+    whichever model it runs, never a person's."""
+    from auditor.providers import OUTSIDE_TOOL
+
+    return FORM_TOOLS | {OUTSIDE_TOOL}
+
+
+def _capped_model(agent: str) -> str:
+    """The key *agent*'s cap is looked up by, "" for an id with no cap: its model, or the tool of an id that names
+    none, when that is a model id given where the tool goes (``claude-opus-5.5``) or an agent's tool
+    (:func:`agent_tools`)."""
+    from auditor.providers import model_vendor_of
+    from auditor.trailers import canonical_model
+
+    if is_job(agent):
+        return ""
+    if model := _model_key(model_of(agent)):
+        return model
+    tool = canonical_model(agent.partition(":")[0].strip().lower())
+    # a priced model may be one whose maker providers.py has no name for (glm-5.3)
+    capped = tool in agent_tools() or model_vendor_of(tool) or tool in {canonical_model(m) for m in REGISTRY.prices}
+    return _model_key(tool) if capped else ""
+
+
 def max_scope(agent: str) -> str:
-    """The highest scope ``tokens.max_scope_by_model`` (config/limits.yaml) lets *agent*'s model hold."""
+    """The highest scope ``tokens.max_scope_by_model`` (config/limits.yaml) lets *agent*'s model hold: for a model it
+    doesn't list, :data:`UNLISTED_MODEL_SCOPE`. An agent's tool with no model (``claude-code``) gets no more than that
+    even with a line of its own there: the line would cover every model run in it. Any other id that names no model
+    (a person, the host's jobs, which :func:`add` keeps to ``work``) has no cap here."""
     from auditor import limits
 
     policy = {_model_key(m): s for m, s in limits.max_scope_by_model().items()}
-    return policy.get(_model_key(model_of(agent)), SCOPES[-1])
+    model = _capped_model(agent)
+    if not model:
+        return SCOPES[-1]
+    cap = policy.get(model, UNLISTED_MODEL_SCOPE)
+    return min(cap, UNLISTED_MODEL_SCOPE, key=SCOPES.index) if model in agent_tools() else cap
 
 
 def check_scope(agent: str, scope: str) -> None:
     """ValueError when *scope* is above what the policy lets *agent*'s model hold."""
     cap = max_scope(agent)
     if SCOPES.index(scope) > SCOPES.index(cap):
-        raise ValueError(f"{agent} may hold at most {cap!r} (tokens.max_scope_by_model in config/limits.yaml), "
-                         f"not {scope!r}")
+        why = ("an agent's tool with no model: name the model too" if _capped_model(agent) in agent_tools()
+               else "tokens.max_scope_by_model in config/limits.yaml")
+        raise ValueError(f"{agent} may hold at most {cap!r} ({why}), not {scope!r}")
 
 
 def unlisted(agent: str) -> bool:
@@ -478,6 +577,11 @@ def revoke_matching(*, agent: str = "", sha_prefix: str = "", label: str = "", n
     a rotated one still in its grace period included. Returns the revoked tokens' sha256 prefixes."""
     sha_prefix = sha_prefix.strip().lower()
     agent = (agent or "").strip()  # a blank agent is no filter: refused below, never "every agent"
+    if label and not label.strip():
+        # a blank label given is refused, not read as "no label": with an agent it would revoke every token of that agent
+        raise ValueError("a blank label is no filter: name an agent, a label, or at least 8 characters of a token's "
+                         "sha256 (from `list`)")
+    label = (label or "").strip()  # a padded label matches its trimmed value
     if not (agent or label or sha_prefix):
         raise ValueError("name an agent, a label, or at least 8 characters of a token's sha256 (from `list`)")
     if sha_prefix and len(sha_prefix) < 8:
@@ -548,7 +652,8 @@ def rotate(sha_prefix: str, *, grace_hours: float | None = None, now: datetime |
         days = None
         created, expires = _when(old.get("created")), _when(old.get("expires"))
         if expires:
-            days = max(1.0, round((expires - created).total_seconds() / 86400, 3)) if created else 30.0
+            ran_for = (expires - created).total_seconds() / 86400 if created else 0.0
+            days = ran_for if ran_for > 0 else 30.0
         token, row = _new_row(str(old.get("agent") or ""), str(old.get("scope") or ""), expires_days=days,
                               label=label_of(old), note=str(old.get("note") or ""), now=now)
         row["rotated_from"] = str(old.get("sha256", ""))[:SHA_SHOWN]
@@ -681,8 +786,12 @@ def session_token(agent: str, *, now: datetime | None = None) -> str:
                 note=SESSION_NOTE)
     store[aid] = token
     p = session_store_path()
-    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    atomic_write_text(p, yaml.safe_dump({"sessions": store}, sort_keys=True), mode=0o600)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write_text(p, yaml.safe_dump({"sessions": store}, sort_keys=True), mode=0o600)
+    except OSError:  # not stored, so nobody would use it or know to revoke it
+        revoke(sha_prefix=digest(token), now=now, by="pack-loop")
+        raise
     return token
 
 
@@ -739,8 +848,7 @@ def report(output_dir: str | Path | None = None, *, model: str = "", scope: str 
         "tokens": shown,
         "total": len(out),
         "facets": {k: sorted({str(r.get(k)) for r in out if r.get(k)}) for k in ("model", "scope", "label", "agent")},
-        "issue": {"tools": sorted({"claude-code", "cursor", "codex", *(aid.partition(":")[0] for _, aid, _ in LISTED_MODELS),
-                                   *(r["tool"] for r in out if r["tool"] and not is_job(str(r.get("agent"))))}),
+        "issue": {"tools": sorted({*FORM_TOOLS, *(r["tool"] for r in out if r["tool"] and not is_job(str(r.get("agent"))))}),
                   "models": model_choices(), "scopes": list(SCOPES),
                   "max_scope_by_model": limits.max_scope_by_model(),
                   "rotate_grace_hours": limits.number("tokens.rotate_grace_hours")},

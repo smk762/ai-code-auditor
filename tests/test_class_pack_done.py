@@ -212,13 +212,13 @@ def test_a_pass_on_a_resolved_class_pack_leaves_a_persons_override(tmp_path: Pat
 
 
 def test_the_api_reports_the_status_a_class_pack_got(tmp_path: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_evidence
 
     three_repos(tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    monkeypatch.setattr(audit_api, "_load_pack_for_repo", lambda pid, repo: (load_pack(tmp_path, pid), ""))
+    monkeypatch.setattr(api_evidence, "_load_pack_for_repo", lambda pid, repo: (load_pack(tmp_path, pid), ""))
     monkeypatch.setattr("auditor.agent_pack.refresh_pack_rag", lambda *a, **k: None)
-    out = audit_api._resolve_pack_after_validation(PID, repo="r1", tool="pytest")
+    out = api_evidence._resolve_pack_after_validation(PID, repo="r1", tool="pytest")
     assert out["updated"] and out["status"] == "in_progress"
 
 

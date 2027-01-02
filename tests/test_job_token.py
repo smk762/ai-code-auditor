@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, audit_api, pack_loop
+from auditor import action_log, agent_tokens, api_app, api_core, pack_loop
 from auditor.agent_pack import load_pack, rebuild_index, write_pack
 from tests.test_agent_pack import _mk_pack
 
@@ -26,7 +26,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     rebuild_index(tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def _h(token: str) -> dict[str, str]:
@@ -42,7 +42,7 @@ def test_the_job_token_is_logged_as_the_job_and_credits_no_agent(api: TestClient
     row = action_log.read()[-1]
     assert row["caller"] == "job:host:jobs" and not row.get("agent")
     assert row.get("token_sha") == agent_tokens.digest(job)[:agent_tokens.SHA_SHOWN]
-    assert r.json()["attribution"] == {"agent": "", "caller": "job:host:jobs", "warning": audit_api.JOB_NO_AGENT_NOTE}
+    assert r.json()["attribution"] == {"agent": "", "caller": "job:host:jobs", "warning": api_core.JOB_NO_AGENT_NOTE}
 
 
 @pytest.mark.parametrize(("status", "refusal"), [("claimed", "job_token_claim"), ("in_progress", "job_token_claim"),
@@ -238,8 +238,11 @@ def test_the_hosts_jobs_never_read_the_shared_token_themselves() -> None:
                 "auditor/awaiting_evidence.py", "auditor/merge_poll.py"):
         assert not _SHARED_READ.search((ROOT / rel).read_text(encoding="utf-8")), rel
     text = (ROOT / "cli.py").read_text(encoding="utf-8")
-    apis = re.findall(r"pack_loop\.Api\(([^)]*\))", text)
-    assert apis and all("job_token()" in a for a in apis), apis
+    # every call parsed, so a nested call before the token argument can't cut the match short
+    apis = [node for node in ast.walk(ast.parse(text))
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "pack_loop.Api"]
+    assert apis and all(any(ast.unparse(a).endswith("job_token()") for a in node.args) for node in apis), \
+        [ast.unparse(node) for node in apis]
     poll = _merge_poll_block(text)
     assert "_post_merge_refresh(" in poll, "merge-poll block should call _post_merge_refresh"
     assert "job=True" in poll, "merge-poll block should pass the job token"
@@ -303,7 +306,7 @@ def test_a_job_validation_attempt_names_the_job_not_the_bodys_agent(tmp_path: Pa
     write_pack(_mk_pack("pack-fixme"), out)
     rebuild_index(out)
     job = agent_tokens.add(agent_tokens.JOB_AGENT, "work")
-    r = TestClient(audit_api.app).post("/audit/validate_patch", headers=_h(job), json={
+    r = TestClient(api_app.app).post("/audit/validate_patch", headers=_h(job), json={
         "repo": "argus-cortex", "patch": PATCH, "pack_id": "pack-fixme", "agent": "claude-code:claude-opus-5.5"})
     assert r.status_code == 200, r.text
     [attempt] = load_pack(out, "pack-fixme")["verification"]["attempts"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -32,7 +33,7 @@ def test_a_judge_is_never_merged_by_the_server_and_is_labelled(path: str, tmp_pa
 
 
 @pytest.mark.parametrize("path", ["auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py",
-                                  "auditor/pr_state.py"])
+                                  "auditor/pr_state.py", "auditor/validation_progress.py"])
 def test_what_writes_a_prs_labels_and_card_is_labelled(path: str) -> None:
     assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up")
 
@@ -40,6 +41,10 @@ def test_what_writes_a_prs_labels_and_card_is_labelled(path: str) -> None:
 def test_an_ordinary_file_still_merges_at_that_rank(tmp_path: Path) -> None:
     assert _rank("auditor/work.py", tmp_path) == "merge"
     assert not pr_labeller.sensitive(["auditor/work.py"], "tidy up")
+
+
+def test_the_models_shares_are_never_merged_by_the_server(tmp_path: Path) -> None:
+    assert _rank("config/comparisons.yaml", tmp_path) == "pr"
 
 
 def test_the_list_protects_itself() -> None:
@@ -66,14 +71,18 @@ def test_each_gate_is_built_from_the_one_list() -> None:
 
 # ── what the gates import ────────────────────────────────────────────────────
 
-AUDIT_API = "auditor/audit_api.py"  # every route: only what its autonomy routes use is walked
+# It imports every route module to serve them, the ordinary ones too. What each may be: tests/test_api_authority.py.
+API_APP = "auditor/api_app.py"
 # What a gate module imports that decides no merge or tag (the last group aside), so an agent may still change it. Each
 # was read, and has the reason. A module that holds a verdict, a threshold, an identity or a credential rule the merge or tag decision relies
 # on belongs in MERGE_POLICY instead.
 NOT_A_DECIDER = {
     # reads or carries data; the gate judges it
+    "auditor/blast_radius.py": "splits 1-hop neighbors across landing batches; files & p.files and server_merge.recheck still decide every merge",
+    "auditor/pack_loop.py": "what the agent box's boundary test checks, not a part of the check",
     "auditor/bombadil.py": "a source name the trust metrics leave out of the scans",
     "auditor/contracts.py": "the shape of a parsed diff",
+    "auditor/person_close.py": "the record of a close a person made: a flag pack GC reads, no metric does",
     "auditor/db.py": "the findings tables",
     "auditor/github_schema.py": "reads a PR body's status card, for the PR report",
     "auditor/linchpin.py": "the PR report's cross-repo blockers",
@@ -106,9 +115,31 @@ NOT_A_DECIDER = {
     "auditor/ui.py": "the DB session the trust metrics read with",
     "auditor/usage_store.py": "a report people read; no rank or tag does",
     "auditor/work.py": "the work page's trend",
+    # records and work lists the API's protected routes write or read beside the decision
+    "auditor/clear_packs.py": "which packs a comparison's sample holds back, and the clear-packs loop's text",
+    "auditor/harm_context.py": "the text shown beside a harm candidate, and a short commit id written out in full",
+    "auditor/opened_prs.py": "who registered a PR; decide, the merge route and grants do not read it",
+    "auditor/pack_gc.py": "closes packs no scan reports as obsolete, never resolved",
+    "auditor/pack_feedback.py": "keeps what agents and people said of a pack, never its status or a gate",
+    "auditor/pack_move.py": "puts a pack on another repo's list and closes this one as its duplicate, never resolved",
+    "auditor/pr_audit.py": "the pre-merge audit trial; decide, the merge route and merge trust do not read it",
+    "auditor/pr_lease.py": "which session works a PR now",
+    "auditor/reconsider.py": "an agent's request that a person looks at a closed pack again; changes no status",
+    "auditor/repro_reach.py": "where a repro's input comes from, recorded and read by nothing that decides",
+    "auditor/review_records.py": "who reviewed a PR; decide, the merge route and grants do not read it",
+    "auditor/unblock.py": "which agent takes a blocked PR next",
+    "auditor/validate_circuit.py": "refuses a validation that would time out again, never passes one",
     # labels, messages and response shapes
     "auditor/api_models/__init__.py": "response shapes",
+    "auditor/api_models/agents.py": "response shapes",
+    "auditor/api_models/labelling.py": "response shapes",
+    "auditor/api_models/packs.py": "response shapes",
+    "auditor/api_models/review.py": "response shapes",
     "auditor/api_models/trust.py": "response shapes",
+    "auditor/pr_card.py": "a PR's status card; in AGENT_TEXT, so a PR on it is labelled needs-human",
+    "auditor/pr_labeller.py": "puts the labels on; in AGENT_TEXT, so a PR on it is labelled needs-human",
+    "auditor/untrusted.py": "wraps repo text in blocks that say it is data",
+    "auditor/validation_progress.py": "a label while a validation runs; in AGENT_TEXT, so a PR on it is labelled needs-human",
     "auditor/pr_labels.py": "label names and texts; in AGENT_TEXT, so a PR on it is labelled needs-human",
     "auditor/pre_escalation.py": "the evidence sweep's diagnosis before it asks a person",
     "auditor/standing_agents.py": "the evidence sweep records that it ran; no merge or tag reads that record",
@@ -118,7 +149,18 @@ NOT_A_DECIDER = {
     # not held although part of each is read by a gate: agents change them most weeks, so holding one is the owner's call
     "auditor/agent_pack.py": "loads a pack's YAML; also links a finding that came back to the pack it repeats",
     "auditor/limits.py": "loads config/limits.yaml, which holds a few of the gates' thresholds",
+    "auditor/equivalence.py": "says which of a patch's changes claim no change in behaviour (opt-in)",
+    "auditor/own_outputs.py": "refuses a patch that writes the auditor's own reports",
+    "auditor/pack_decisions.py": "records a person's answer on a refused pack, and the status it means; its routes check the person",
+    "auditor/proposal_approval.py": "sets a pack's status for the status route, which checks the caller, and approves a "
+                                     "proposal again when a person reopens its pack",
+    "auditor/readiness_shown.py": "runs a readiness pack's check on the patched files, for the PR's labels",
+    "auditor/shared_helpers.py": "says whether a patch ends a repo's own copy of a cortex helper",
+    "auditor/structure.py": "says whether a patch ends a module cycle or a private import",
+    "auditor/validate_base_cache.py": "keeps what a repo's tests did on a dev commit",
     "auditor/validate_node.py": "installs and runs node projects, and says whether their tests passed",
+    "auditor/validate_result_cache.py": "keeps a patch's passing run for the same caller sending it again",
+    "auditor/validate_slots.py": "says which validation starts now and which waits, never what one finds",
     "auditor/validator.py": "builds the test environments, and says whether a patch's tests passed",
 }
 
@@ -143,36 +185,11 @@ def _imports(*nodes: ast.AST) -> set[str]:
     return out - {""}
 
 
-def _autonomy_routes(tree: ast.Module) -> list[ast.stmt]:
-    """The ``/audit/autonomy`` routes of the API and every top-level definition and import they use, followed through."""
-    defs: dict[str, ast.stmt] = {}
-    for n in tree.body:
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            defs[n.name] = n
-        elif isinstance(n, (ast.Assign, ast.AnnAssign)):
-            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-            defs |= {t.id: n for t in targets if isinstance(t, ast.Name)}
-        elif isinstance(n, ast.Import):
-            defs |= {(a.asname or a.name).split(".")[0]: ast.Import(names=[a]) for a in n.names}
-        elif isinstance(n, ast.ImportFrom):
-            defs |= {a.asname or a.name: ast.ImportFrom(module=n.module, names=[a], level=n.level) for a in n.names}
-    defs.pop("app")  # its start-up code serves every route
-    todo = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and any("/audit/autonomy" in ast.unparse(d) for d in n.decorator_list)]
-    seen: list[ast.stmt] = []
-    while todo:
-        if (n := todo.pop()) not in seen:
-            seen.append(n)
-            todo += [defs[x.id] for x in ast.walk(n) if isinstance(x, ast.Name) and x.id in defs]
-    return seen
-
-
 def _gate_imports() -> dict[str, set[str]]:
     """Each module of ``MERGE_POLICY`` and the first-party files it imports."""
     out = {}
-    for path in (g for g in pp.MERGE_POLICY if g.endswith(".py")):
-        tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
-        out[path] = _imports(*_autonomy_routes(tree)) if path == AUDIT_API else _imports(tree)
+    for path in (g for g in pp.MERGE_POLICY if g.endswith(".py") and g != API_APP):
+        out[path] = _imports(ast.parse((ROOT / path).read_text(encoding="utf-8")))
     return out
 
 
@@ -198,8 +215,8 @@ def test_the_walk_sees_each_way_a_gate_imports() -> None:
     assert "auditor/finding_match.py" in got["auditor/trust_metrics.py"]  # from auditor.x import y
     assert "auditor/cost_efficiency.py" in got["auditor/trust_recompute.py"]  # by name, at run time
     assert {"auditor/server_merge.py", "auditor/server_tag.py", "auditor/merge_grants.py", "auditor/tag_grants.py",
-            "auditor/auth.py"} <= got[AUDIT_API]  # the routes, and the person check they depend on
-    assert "auditor/pack_gc.py" not in got[AUDIT_API]  # another route's
+            "auditor/api_core.py"} <= got["auditor/api_merge.py"]  # the routes, and where the person check is
+    assert "auditor/auth.py" in got["auditor/api_core.py"]
 
 
 def test_the_pre_merge_review_check_is_protected() -> None:
@@ -227,6 +244,59 @@ def test_the_dockerfile_is_protected() -> None:
     assert (ROOT / "Dockerfile").is_file()
     assert autonomy.policy_reason(["Dockerfile"])
     assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive(["Dockerfile"], "tidy up")
+
+
+def test_the_image_and_compose_helper_files_are_protected() -> None:
+    """What the Dockerfile installs with and compose confines the container by, so they count as much as those two."""
+    used = (ROOT / "Dockerfile").read_text(encoding="utf-8") + (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    for path in ("docker/seccomp-userns.json", "docker/semgrep.sh", "docker/semgrep-requirements.txt",
+                 "scripts/install_locked.sh"):
+        assert (ROOT / path).is_file(), path
+        assert path in used, f"{path} is no longer used by the image or compose: take it off the list"
+        assert autonomy.policy_reason([path]), path
+        assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
+
+
+def test_what_the_images_are_built_from_is_protected() -> None:
+    """The API's locked dependencies and geo tools, the web image with the proxy rules that reach the API, and the agent
+    box with its egress proxy: each sets what runs beside the merge credential or what an agent's session can reach."""
+    built = {"Dockerfile": ("uv.lock", "docker/geo/geo-linux-64.lock", "docker/geo/proj-grids.sha256", "docker/geo/wrap.sh"),
+             "web/Dockerfile": ("web/nginx.conf", "web/nginx-headers.conf", "web/nginx-proxy.conf")}
+    for image, inputs in built.items():
+        used = (ROOT / image).read_text(encoding="utf-8")
+        for path in inputs:
+            assert path.removeprefix("web/") in used, f"{path} is no longer used by {image}: take it off the list"
+    images = ("Dockerfile", "web/Dockerfile", "docker/agent-box/Dockerfile", "docker/agent-box/proxy.Dockerfile")
+    for path in (*images, *(p for inputs in built.values() for p in inputs)):
+        assert (ROOT / path).is_file(), path
+        assert autonomy.policy_reason([path]), path
+        assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
+
+
+def test_what_sets_the_web_images_routes_and_the_agent_boxs_reach_is_protected() -> None:
+    """What the web image's build runs and writes its nginx routes from, and what decides which hosts a boxed session
+    reaches: the proxy's allowlist, the config that names the hosts, and the module that makes the box."""
+    for path, user in (("web/package.json", "web/Dockerfile"), ("web/package-lock.json", "web/Dockerfile"),
+                       ("web/scripts/nginx-routes.mjs", "web/Dockerfile"), ("web/routes.mjs", "web/scripts/nginx-routes.mjs"),
+                       ("web/scripts/csp.mjs", "web/package.json"),
+                       ("docker/agent-box/proxy-entry.sh", "docker/agent-box/proxy.Dockerfile"),
+                       ("config/agent_box.yaml", "auditor/agent_box.py")):
+        used = (ROOT / user).read_text(encoding="utf-8")
+        # the name as a reference, not inside a longer name: "routes.mjs" is inside "nginx-routes.mjs"
+        assert re.search(rf"(?<![\w-]){re.escape(Path(path).name)}(?![\w-])", used), \
+            f"{path} is no longer used by {user}: take it off the list"
+    for path in ("web/package.json", "web/package-lock.json", "web/routes.mjs", "web/scripts/nginx-routes.mjs",
+                 "web/scripts/csp.mjs", "docker/agent-box/proxy-entry.sh", "config/agent_box.yaml", "auditor/agent_box.py"):
+        assert (ROOT / path).is_file(), path
+        assert autonomy.policy_reason([path]), path
+        assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
+
+
+def test_every_config_next_build_would_run_is_protected() -> None:
+    """Next takes the first of these names it finds, so a new ``next.config.js`` would win over the one there is."""
+    assert (ROOT / "web/next.config.ts").is_file()
+    for ending in ("js", "mjs", "ts", "mts"):
+        assert autonomy.policy_reason([f"web/next.config.{ending}"]), ending
 
 
 def test_what_picks_the_repo_the_policy_file_and_devs_tip_is_protected() -> None:

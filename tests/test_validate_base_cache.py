@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,8 +49,11 @@ class _Runner:
         self.calls.append(("base" if on_base else "patched", only))
         out = self.base_out if on_base else self.patched_out
         if only:  # a selection reports only the selected tests' lines
-            lines = [ln for ln in out.splitlines() if any(t in ln for t in only)]
-            n = len(lines)
+            # a test id matches only as a whole: `test_a` must not select `test_a_extended`, and only FAILED lines count
+            wanted = [re.compile(re.escape(t) + r"(?![\w\[])") for t in only]
+            lines = [ln for ln in out.splitlines() if any(w.search(ln) for w in wanted)]
+            failed = [ln for ln in lines if ln.startswith("FAILED")]
+            n = len(failed)
             out = "".join(f"{ln}\n" for ln in lines) + (f"{n} failed in 0.1s\n" if n else "1 passed in 0.1s\n")
         failed = validator._failed_ids(out)
         return "ran", _result(out, passed=not failed)
@@ -248,7 +252,7 @@ def _second_pack(mono_: dict) -> str:
 
 
 def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_itself(mono, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     repo = Path(mono["out"]).parent / "mono"
     _commit_env_failure(repo)
@@ -299,7 +303,7 @@ def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_i
 
 
 def test_the_route_keeps_nothing_when_switched_off(mono, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_VALIDATE_KEEP_BASE_RUNS", "0")
     _commit_env_failure(Path(mono["out"]).parent / "mono")

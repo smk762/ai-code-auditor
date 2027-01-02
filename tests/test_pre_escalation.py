@@ -29,6 +29,12 @@ BASE_SHA = "b" * 40
 HEAD_SHA = "a" * 40
 
 
+@pytest.fixture(autouse=True)
+def _demo_is_mirrored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``demo`` mirror is of ``SLUG``, as config/repo_mirrors.yaml would say."""
+    monkeypatch.setattr("auditor.merge_poll.list_poll_targets", lambda *_a: [("demo", SLUG)])
+
+
 def _url(n: int) -> str:
     return f"https://github.com/{SLUG}/pull/{n}"
 
@@ -572,6 +578,9 @@ class _ClosableHub:
 
     def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None:
         self.label_calls.append((number, add, remove))
+
+    def drop_label(self, slug: str, number: int, name: str) -> bool:
+        return False
 
     def mark_ready(self, node_id: str) -> None:
         self.ready.append(node_id)
@@ -1598,6 +1607,27 @@ def test_each_model_gets_one_try_at_a_raised_pack_then_the_loop_stops(tmp_path, 
     assert "no model is left" in skipped[0]["why"]
 
 
+def test_a_report_from_before_the_raise_does_not_take_the_stronger_models_tries(tmp_path, monkeypatch, set_limits):
+    """The lower model's own trouble plus one stronger model's isn't two refusals: the models after it still get a try.
+    Two since the raise are, and a question for a person stands whenever it was asked."""
+    from auditor import pack_feedback
+
+    out, _, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    log = out / pack_feedback.DIR_NAME / f"{agent_pack.pack_file_path(out, PACK_LOW).stem}.jsonl"
+    log.parent.mkdir()
+
+    def said(*reports: tuple[str, str, int]) -> bool:
+        log.write_text("".join(json.dumps({
+            "pack_id": PACK_LOW, "category": category, "agent": agent, "message": "the brief names no input",
+            "at": (RAISED_AT + timedelta(hours=hours)).isoformat()}) + "\n" for category, agent, hours in reports))
+        return bool(chosen()[0])
+
+    low, opus, grok = "fix-loop:gpt-5.6-luna", "claude-code:claude-opus-5.6", "fix-loop:grok-4.7"
+    assert said(("unclear", low, -30), ("unclear", low, -5), ("cant_reproduce", opus, 3))
+    assert not said(("unclear", low, -5), ("cant_reproduce", opus, 3), ("unclear", grok, 5))
+    assert not said(("needs_human", low, -5))
+
+
 def test_a_session_that_never_validated_was_a_try(tmp_path, monkeypatch, set_limits):
     out, _, chosen = _raised(tmp_path, monkeypatch, set_limits)
 
@@ -1809,14 +1839,59 @@ def test_the_ci_pass_records_a_pr_that_merged_under_its_tier_up_as_merged(tmp_pa
         "fixes": pack_loop.MAX_CI_FIXES, "state": "red", "needs_human": False}}), encoding="utf-8")
     monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: pytest.fail("a merged PR needs nobody"))
     closed: list[str] = []
+    merged: list[str] = []  # a merge that landed while the close was sent: only this sets MERGED
+
+    def close(u, *_a):
+        closed.append(u)  # GitHub answers a close with CLOSED ...
+        merged.append(u)  # ... unless the PR had merged first
+        return True
+
     res = pack_loop.ci_pass(
         out, binary="claude", per_pack_usd=3.0, budget_left=lambda *_a: 10.0,
-        view=lambda _u: _red_view(state="MERGED" if closed else "OPEN"),
-        fixer=lambda *_a, **_k: pytest.fail("no session"), close_pr=lambda u, *_a: closed.append(u) or True,
+        view=lambda _u: _red_view(state="MERGED" if merged else "CLOSED" if closed else "OPEN"),
+        fixer=lambda *_a, **_k: pytest.fail("no session"), close_pr=close,
         routing_cfg=_routing_cfg(), sync=lambda _r: "")
     assert [(r.action, r.state) for r in res] == [("left", "merged")]
     assert json.loads((out / "pack_loop" / "prs.json").read_text())[_url(91)]["state"] == "merged"
     assert (agent_pack.load_pack(out, PACK_LOW) or {})["status"] == "resolved"
+
+
+def test_a_pr_closed_without_merging_is_recorded_closed_not_merged(tmp_path, monkeypatch) -> None:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    _seed_pack(out, PACK_LOW, status="resolved")
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({_url(91): {
+        "pack_id": PACK_LOW, "repo": "demo", "checkout": str(tmp_path), "model": "claude-haiku-5-5",
+        "fixes": pack_loop.MAX_CI_FIXES, "state": "red", "needs_human": False}}), encoding="utf-8")
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: pytest.fail("a closed PR needs nobody"))
+    closed: list[str] = []
+    res = pack_loop.ci_pass(
+        out, binary="claude", per_pack_usd=3.0, budget_left=lambda *_a: 10.0,
+        view=lambda _u: _red_view(state="CLOSED" if closed else "OPEN"),
+        fixer=lambda *_a, **_k: pytest.fail("no session"), close_pr=lambda u, *_a: closed.append(u) or True,
+        routing_cfg=_routing_cfg(), sync=lambda _r: "")
+    assert closed == [_url(91)]
+    assert all(r.state != "merged" for r in res)
+    assert json.loads((out / "pack_loop" / "prs.json").read_text())[_url(91)]["state"] == "closed"
+
+
+def test_a_pr_already_closed_by_someone_else_is_recorded_closed_without_a_close_call(tmp_path, monkeypatch) -> None:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    _seed_pack(out, PACK_LOW, status="resolved")
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({_url(91): {
+        "pack_id": PACK_LOW, "repo": "demo", "checkout": str(tmp_path), "model": "claude-haiku-5-5",
+        "fixes": pack_loop.MAX_CI_FIXES, "state": "red", "needs_human": False}}), encoding="utf-8")
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: pytest.fail("a closed PR needs nobody"))
+    closed: list[str] = []
+    res = pack_loop.ci_pass(
+        out, binary="claude", per_pack_usd=3.0, budget_left=lambda *_a: 10.0,
+        view=lambda _u: _red_view(state="CLOSED"),
+        fixer=lambda *_a, **_k: pytest.fail("no session"), close_pr=lambda u, *_a: closed.append(u) or True,
+        routing_cfg=_routing_cfg(), sync=lambda _r: "")
+    assert closed == []
+    assert all(r.state != "merged" for r in res)
+    assert json.loads((out / "pack_loop" / "prs.json").read_text())[_url(91)]["state"] == "closed"
 
 
 @pytest.mark.parametrize("state, result", [("merged", "ended"), ("closed", "ended"), ("", "ended")])
@@ -1858,6 +1933,33 @@ def test_a_tier_up_never_closes_a_pr_an_interactive_agent_opened_or_one_with_no_
     assert got.action == "escalate_human" and pre_escalation.get_pack_escalation(tmp_path, pack) is None
 
 
+@pytest.mark.parametrize("url", ["http://github.com/o/demo/pull/90", _url(90) + "/", "https://git.example.test/o/demo/pull/90"])
+def test_a_tier_up_never_closes_a_pr_whose_url_it_cannot_place(tmp_path, url) -> None:
+    _seed_pack(tmp_path, PACK_LOW)
+    ok, why = pre_escalation.can_tier_up(tmp_path, pr_url=url, author="claude-code:claude-haiku-5.5",
+                                         model="claude-haiku-5-5", pack_ids=[PACK_LOW], routing_cfg=_routing_cfg())
+    assert not ok and "not the loop's to close" in why
+
+
+@pytest.mark.parametrize("url, targets, action", [
+    # the registered PR is acme/demo#90; other/demo#90 is another repo's, so it is the loop's own
+    ("https://github.com/other/demo/pull/90", [("demo", SLUG), ("demo-fork", "other/demo")], "tier_up"),
+    ("https://github.com/other/demo/pull/90", [("demo", SLUG)], "escalate_human"),  # no mirror: nobody can say
+    (_url(90), [("demo", "Acme/Demo")], "escalate_human"),  # GitHub ignores case in an owner and a repo
+])
+def test_a_registered_pr_is_matched_by_owner_and_repo_not_by_the_bare_name(
+    tmp_path, monkeypatch, url, targets, action
+) -> None:
+    from auditor import opened_pr_log
+
+    monkeypatch.setattr("auditor.merge_poll.list_poll_targets", lambda *_a: targets)
+    _seed_pack(tmp_path, PACK_LOW)
+    opened_pr_log.path(tmp_path).write_text(json.dumps(
+        {"kind": "record", "agent": "claude-code:claude-haiku-5.5", "repo": "demo", "pr": 90, "head": HEAD_SHA,
+         "at": "2026-12-27T00:00:00+00:00", "pack_backed": True}) + "\n", encoding="utf-8")
+    assert _tier_up(tmp_path, ["open", "closed"], url=url).action == action
+
+
 def test_a_pack_that_could_not_be_reopened_is_named(tmp_path, monkeypatch) -> None:
     _seed_pack(tmp_path, PACK_LOW)
 
@@ -1867,3 +1969,37 @@ def test_a_pack_that_could_not_be_reopened_is_named(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(agent_pack, "update_pack_status", refuse)
     got = _tier_up(tmp_path, ["open", "closed"])
     assert got.action == "tier_up" and got.not_requeued == (PACK_LOW,) and PACK_LOW in got.reason
+
+
+def test_frontier_models_rejects_non_finite_and_boolean_shares() -> None:
+    def frontier(arms: list[dict[str, Any]]) -> frozenset[str]:
+        return pre_escalation.frontier_models({"tasks": {
+            "task": {
+                "HIGH": {"regular_share": arms},
+                "LOW": {"regular_share": [{"model": "example/model", "share_pct": 20}]},
+            },
+        }})
+
+    model = "example/model"
+    assert model in frontier([
+        {"model": model, "share_pct": float("nan")},
+        {"model": model, "share_pct": 30},
+    ])
+    assert model in frontier([
+        {"model": model, "share_pct": 30},
+        {"model": model, "share_pct": float("nan")},
+    ])
+    assert model not in frontier([{ "model": model, "share_pct": float("inf")}])
+    assert model not in frontier([{ "model": model, "share_pct": True}])
+
+
+def test_a_pinned_model_is_read_whether_the_pin_is_an_object_or_a_mapping() -> None:
+    from types import SimpleNamespace
+
+    pin = {"model": "claude-opus-5-5", "effort": "low"}
+    for shape in (pin, SimpleNamespace(**pin)):
+        cfg = SimpleNamespace(pinned={"chancellor": shape})
+        assert pre_escalation.pinned_senior_model(cfg) == ("claude-opus-5-5", "low")
+    default = (pre_escalation.DEFAULT_SENIOR_MODEL, pre_escalation.DEFAULT_SENIOR_EFFORT)
+    assert pre_escalation.pinned_senior_model(SimpleNamespace(pinned={"chancellor": None})) == default
+

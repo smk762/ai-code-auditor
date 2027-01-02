@@ -5,7 +5,7 @@ evidence, and nothing that resolves or closes packs reads them.
 """
 from __future__ import annotations
 
-import re
+import ast
 import subprocess
 from pathlib import Path
 
@@ -17,9 +17,10 @@ from auditor.agent_pack import (
     BRIEF_ATTEMPTS, MAX_ATTEMPTS, AgentCodingPack, load_pack, record_validation_attempt, update_pack_status,
     write_pack,
 )
-from auditor.audit_api import app
+from auditor.api_app import app
 from tests.test_agent_pack import _mk_pack
 from tests.toy_env import toy_python
+from tests.api_config import patch_api_config
 
 
 def _attempt(i: int, outcome: str = "failed", **kw) -> dict:
@@ -86,13 +87,46 @@ def test_a_rescan_keeps_the_attempts(tmp_path: Path) -> None:
     assert [a["base_sha"] for a in _pack(tmp_path).attempts()] == [f"{1:012x}"]
 
 
+def _attempt_reads(src: str) -> list[int]:
+    """The lines of *src* that name a pack's attempts: an ``"attempts"`` key, an ``.attempts`` attribute, or the
+    recorder. Whatever the pack or its verification is called there, and however many lines the read takes."""
+    out = []
+    for node in ast.walk(ast.parse(src)):
+        if ((isinstance(node, ast.Constant) and node.value == "attempts")
+                or (isinstance(node, ast.Attribute) and node.attr in ("attempts", "record_validation_attempt"))
+                or (isinstance(node, ast.Name) and node.id == "record_validation_attempt")
+                or (isinstance(node, ast.alias) and node.name == "record_validation_attempt")):
+            out.append(node.lineno)
+    return sorted(out)
+
+
+# revalidate's own report has an "attempts" map (when it last sent each pack): read in _attempts, written in its run.
+_OWN_ATTEMPTS = {"revalidate": 2}
+
+
 def test_nothing_that_resolves_or_closes_packs_reads_attempts() -> None:
     root = Path(agent_pack.__file__).resolve().parent
-    reads = re.compile(r"\.attempts\(\)|verification[^\n]*attempts|record_validation_attempt")
     for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "trust_metrics",
                 "autonomy", "extraction", "structure_packs", "outcome_causes"):
-        src = (root / f"{mod}.py").read_text(encoding="utf-8")
-        assert not reads.search(src), f"{mod}.py reads validate_patch attempts: they are history, never evidence"
+        lines = _attempt_reads((root / f"{mod}.py").read_text(encoding="utf-8"))
+        assert len(lines) == _OWN_ATTEMPTS.get(mod, 0), (
+            f"{mod}.py, line(s) {lines}: validate_patch attempts are history, never evidence")
+
+
+@pytest.mark.parametrize("src", [
+    "n = len(pack.attempts())",
+    "read = pack.attempts",
+    "ver = pack.verification\nrows = ver.get('attempts')",
+    "rows = (data.get('verification') or {}\n        )['attempts']",
+    "from auditor.agent_pack import record_validation_attempt as rec",
+    "agent_pack.record_validation_attempt(out, 'pack-a', {})",
+])
+def test_every_way_of_reading_attempts_is_seen(src: str) -> None:
+    assert _attempt_reads(src)
+
+
+def test_other_attempts_are_not_a_packs() -> None:
+    assert not _attempt_reads("attempts = 0\nfor attempt in range(3):\n    attempts += 1  # 'attempts'\n")
 
 
 # ── the endpoint records every outcome ───────────────────────────────────────
@@ -129,7 +163,7 @@ def _endpoint(tmp_path: Path, monkeypatch) -> tuple[TestClient, Path]:
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)

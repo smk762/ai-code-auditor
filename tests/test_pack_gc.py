@@ -416,6 +416,22 @@ def test_wontfix_reopens_only_when_the_code_its_reason_rests_on_changed() -> Non
     assert ids(r) == reopened and "own code" not in r["closures"][0].reason  # the cited other file still counts
 
 
+def test_a_named_body_runs_past_a_string_whose_lines_are_at_the_margin() -> None:
+    """The body ended at the string's first line, so a change below it never reopened the decision resting on it."""
+    body = ["def check_value(v):", '    sql = """', "select 1", '"""', "    if v < 0:", "        raise ValueError(v)", "",
+            "def other():", "    pass"]
+
+    def plan_for(old: list[str], now: list[str]) -> dict[str, str]:
+        m = FakeMirror({"app/calc.py": CODE, "app/controls.py": now}, {"app/controls.py": at(5)},
+                       old={"app/controls.py": old})
+        return ids(plan([decided("w", "Not a bug: check_value() in controls.py raises first")], [], {"x": m}, now=NOW))
+
+    assert plan_for(body, [*body[:5], "        return v", *body[6:]]) == {"w": "wontfix_reason_changed"}
+    assert plan_for(body, [*body[:8], "    return 1"]) == {}  # the next def is still not part of it
+    broken = ["def check_value(v):", "    if v < 0:", "        raise ValueError(v)", "", "def other(:", "    pass"]
+    assert plan_for(broken, [*broken[:2], "        return v", *broken[3:]]) == {"w": "wontfix_reason_changed"}
+
+
 def test_wontfix_duplicate_follows_its_keeper() -> None:
     statuses = ("open", "claimed", "wontfix", "resolved", "obsolete")
     packs = [pack(f"k-{st}", status=st, path=f"{st}.py") for st in statuses]
@@ -650,10 +666,31 @@ def test_a_write_failing_midway_still_indexes_the_packs_already_closed(live, mon
     assert entries[live["kept"]]["status"] == "open"
 
 
+def test_a_write_failing_midway_still_takes_the_packs_already_closed_out_of_the_rag(live, monkeypatch) -> None:
+    """The next run skips them (they aren't open), so nothing else would stop agents being served closed work."""
+    from auditor import agent_pack
+
+    real, writes, refreshed = agent_pack.write_pack, [], []
+
+    def flaky(pack, output_dir, **kw):
+        writes.append(pack.work_item_id)
+        if len(writes) == 2:
+            raise OSError("disk full")
+        return real(pack, output_dir, **kw)
+
+    monkeypatch.setattr(agent_pack, "write_pack", flaky)
+    monkeypatch.setattr(agent_pack, "refresh_pack_rag", lambda _out, d: refreshed.append((d["work_item_id"], d["status"])))
+    closures = [pack_gc.Closure(pack_id=pid, repo="x", path="p", title="t", kind="nightly", rule="file_gone",
+                                reason="gone") for pid in (live["gone"], live["kept"])]
+    with pytest.raises(OSError, match="disk full"):
+        pack_gc.apply(live["out"], closures)
+    assert refreshed == [(live["gone"], "obsolete")]
+
+
 def test_api_is_dry_run_by_default_and_needs_auth(live, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(live["out"]))
     monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {"x": live["mirrors"].parent / "mirror" / "x"})
@@ -672,7 +709,7 @@ def test_api_is_dry_run_by_default_and_needs_auth(live, monkeypatch) -> None:
 def test_gc_is_refused_when_no_auth_is_configured(live, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(live["out"]))
     monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {"x": live["mirrors"].parent / "mirror" / "x"})

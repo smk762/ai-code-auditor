@@ -47,7 +47,7 @@ _FLAG = re.compile(r"(?i)(disabled?|skip|bypass|insecure|no_?auth|auth_?off|dev_
 _ENV = re.compile(r"\b(getenv|environ)\b")
 # path → (hits, why): access checks that are open by design. A stale entry fails, so the list only shrinks.
 ALLOWED: dict[str, tuple[int, str]] = {
-    "auditor/audit_api.py": (1, "_check_mutating_auth: AI_AUDIT_AUTH_OPEN=1 opens a local dev API's writes, and is "
+    "auditor/api_core.py": (1, "_check_mutating_auth: AI_AUDIT_AUTH_OPEN=1 opens a local dev API's writes, and is "
                                 "read only when no auth mode, shared token or agent token is configured; a "
                                 "configured API never reaches it"),
     "auditor/auth.py": (1, "enforce_cli_role: with auth_mode off (the host default, where timers and agents run the "
@@ -204,5 +204,5 @@ def test_the_rule_runs_in_ci_and_grandfathers_only_what_is_allowed() -> None:
     base = json.loads((REPO / ".suite-rules-baseline.json").read_text(encoding="utf-8"))
     assert SUITE_RULE in base["rules"], f"the suite-rules baseline doesn't record {SUITE_RULE}"
     kept = {e["path"]: int(e.get("count", 1)) for e in base["entries"] if e["rule"] == SUITE_RULE}
-    assert kept and all(count <= ALLOWED.get(path, (0, ""))[0] for path, count in kept.items()), (
+    assert all(count <= ALLOWED.get(path, (0, ""))[0] for path, count in kept.items()), (  # no debt left passes too
         "fail closed instead of baselining it; a check that is open by design is named in ALLOWED too")

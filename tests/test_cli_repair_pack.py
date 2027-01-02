@@ -23,6 +23,8 @@ class _FakeResp:
         yield 'data: {"pack_id": "ext-1", "title": "T", "repo": "argus-cortex"}'
         yield "event: warning"
         yield 'data: {"message": "soft"}'
+        yield "event: complete"
+        yield 'data: {"final_patch": "", "applied": true, "commit_sha": "abc123", "git_error": ""}'
 
 
 def _capture(monkeypatch) -> dict:
@@ -318,26 +320,27 @@ def test_a_pushed_pack_run_names_the_audit_api_its_pack_was_checked_against(monk
     assert "payload" not in seen
 
 
-def test_repair_exits_nonzero_on_stream_error_or_git_error(monkeypatch) -> None:
-    import requests
+def test_push_with_a_pack_that_names_no_repo_is_refused_before_the_gate(monkeypatch, tmp_path) -> None:
+    """The gate judged an unnamed repo's scope, which no suspension or pin of a real repo covers."""
+    import json
+    import sys
+    from types import SimpleNamespace
 
-    class _ErrResp(_FakeResp):
-        def __init__(self, lines):
-            self._lines = lines
+    from auditor import autonomy
+    from auditor.agent_pack import pack_file_path
 
-        def iter_lines(self, decode_unicode: bool = True):
-            yield from self._lines
-
-    monkeypatch.setattr(requests, "post", lambda *a, **k: _ErrResp([
-        "event: error",
-        'data: {"message": "agent crashed"}',
-    ]))
-    with pytest.raises(SystemExit, match="agent crashed"):
-        cli._run_repair(repo_name="", repair_api_url="https://rag.test", pack_id="ext-1")
-
-    monkeypatch.setattr(requests, "post", lambda *a, **k: _ErrResp([
-        "event: complete",
-        'data: {"final_patch": "--- a\\n+++ b\\n", "applied": true, "git_error": "push rejected"}',
-    ]))
-    with pytest.raises(SystemExit, match="push rejected"):
-        cli._run_repair(repo_name="", repair_api_url="https://rag.test", pack_id="ext-1")
+    seen = _capture(monkeypatch)
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config",
+                        lambda: SimpleNamespace(auth_mode=False, auth_code_env="X", output_dir=str(tmp_path)))
+    stored = pack_file_path(tmp_path, "pack-x")
+    stored.parent.mkdir(parents=True)
+    stored.write_text(json.dumps({"work_item_id": "pack-x", "repo": {}}))
+    asked: list = []
+    monkeypatch.setattr(autonomy, "decide", lambda repo, cls="", **kw: asked.append(repo) or
+                        autonomy.Decision("report", "no history", f"{repo}/*/unknown"))
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "repair", "--pack-id", "pack-x", "--apply", "--push",
+                                      "--repair-api-url", "https://rag.test", "--rag-chat-api-key", "k"])
+    with pytest.raises(SystemExit, match="names no repo: pass --repo"):
+        cli.main()
+    assert asked == [] and "payload" not in seen

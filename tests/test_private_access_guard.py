@@ -62,6 +62,7 @@ EXTRA_SEAMS: dict[str, str] = {
     "auditor.merge_hook._is_ancestor": "git merge-base, through validate_base._git",
     "auditor.evidence._vitest": "runs vitest, through _run",
     "auditor.evidence._pytest": "runs pytest, through _pytest_run",
+    "auditor.awaiting_evidence.GitHubHub._call": "one GitHub REST call, through http_credential.request and http_open",
     "wiki.ask._anthropic": "Anthropic Messages call for the ask box, through auditor.llm_client.anthropic_create",
 }
 
@@ -467,15 +468,18 @@ def test_seams_are_found_from_the_source() -> None:
 
 
 def test_every_extra_seam_is_needed_and_still_patched() -> None:
-    import importlib
+    import pkgutil
 
     packages = first_party()
     patched = {sym for p in scanned() for kind, sym in accesses(p.read_text(encoding="utf-8"), packages)
                if kind == "patch"}
     for sym, why in EXTRA_SEAMS.items():
-        mod, _, name = sym.rpartition(".")
-        assert _private(name) and why, sym
-        assert callable(getattr(importlib.import_module(mod), name, None)), f"{sym} is gone: drop it"
+        assert _private(sym.rpartition(".")[2]) and why, sym
+        try:
+            seam = pkgutil.resolve_name(sym)  # a module's function or a class's method
+        except (ImportError, AttributeError):
+            seam = None
+        assert callable(seam), f"{sym} is gone: drop it"
         assert sym not in seams(), f"{sym} is found from the source: drop it from EXTRA_SEAMS"
         assert sym in patched, f"No test patches {sym} any more: drop it from EXTRA_SEAMS"
 

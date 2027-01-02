@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, opened_prs, pack_loop, pr_intel, pr_labels, unblock
+from auditor import agent_tokens, api_app, opened_prs, pack_loop, pr_intel, pr_labels, unblock
 from tests.test_agent_pack import _client
 
 SLUG = "acme/demo"
@@ -327,7 +327,7 @@ def test_test_missing_pr_is_selected_and_claimable_only_by_author_family(
     neon_tok = agent_tokens.add(NEON, "work")
     opus_tok = agent_tokens.add(OPUS, "work")
 
-    with TestClient(audit_api.app) as client:
+    with TestClient(api_app.app) as client:
         neon_list = client.get("/audit/work/unblock", headers={"X-API-Token": neon_tok}).json()
         assert [(i["number"], i["state"]) for i in neon_list["items"]] == [(21, "test_missing")]
         opus_list = client.get("/audit/work/unblock", headers={"X-API-Token": opus_tok}).json()

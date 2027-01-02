@@ -7,13 +7,14 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
 from auditor.api_models.structure import (
     CandidateDetail,
     CandidateList,
     CycleDetail,
+    CycleHandoff,
     CycleList,
     Patterns,
     TopologyMap,
@@ -104,6 +105,32 @@ def get_cycle_proposal(cycle_id: str, out_dir: str = Depends(output_dir)) -> JSO
     if out is None:
         raise HTTPException(status_code=404, detail=f"No cycle {cycle_id!r} is reported or decided.")
     return JSONResponse(out)
+
+
+@router.get("/audit/cycles/{cycle_id}/handoff", responses=answers(CycleHandoff))
+def get_cycle_handoff(
+    cycle_id: str,
+    agent: str = Query(..., min_length=1, max_length=200, description="a listed agent id, e.g. claude-code:claude-opus-5.6"),
+    format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
+    out_dir: str = Depends(output_dir),
+):
+    """The instruction asking one agent to propose a fix for a cycle: what the page copies, and what the agent fetches.
+
+    Read-only, no auth: it starts no session. The POST it describes takes the agent's own token."""
+    from auditor.structure_packs import one
+    from auditor.structure_proposals import handoff
+    from conductor.publish import agent_api_base
+
+    cycle = one(out_dir, cycle_id)
+    if cycle is None:
+        raise HTTPException(status_code=404, detail=f"No cycle {cycle_id!r} is reported or decided.")
+    try:
+        res = handoff(agent_api_base(), cycle, agent)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if format == "text":
+        return PlainTextResponse(res["prompt"])
+    return JSONResponse(res)
 
 
 @router.get("/audit/topology/map.json", responses=answers(TopologyMap))

@@ -45,6 +45,8 @@ logger = logging.getLogger(__name__)
 # ── Canonical constants & classifiers ────────────────────────────────────────
 
 TASK_TYPES: tuple[str, ...] = ("bug_security", "architecture", "module_cycle", "cortex_dedupe")
+BUG_SECURITY_SUBCLASSES: tuple[str, ...] = risk.BUG_SECURITY_SUBCLASSES
+classify_bug_security_subclass = risk.classify_bug_security_subclass
 SEVERITY_TIERS: tuple[str, ...] = ("LOW", "MEDIUM", "HIGH")
 POOLS: tuple[str, ...] = ("trial", "standby", "regular_share", "pinned")
 
@@ -161,6 +163,8 @@ class WorkLifecycleRecord:
     started_at: str = ""
     # False: only the charges of sessions whose provider never answered. Spend, but no attempt of the model.
     attempted: bool = True
+    finding_class: str = ""
+    subclass: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -419,7 +423,7 @@ def _charges_of(rec: WorkLifecycleRecord) -> WorkLifecycleRecord:
     return WorkLifecycleRecord(
         pack_id=rec.pack_id, pr_url=rec.pr_url, repo=rec.repo, task_type=rec.task_type, severity_tier=rec.severity_tier,
         raw_severity=rec.raw_severity, agent=rec.agent, model=rec.model, pool=rec.pool, billing=rec.billing,
-        started_at=rec.started_at, attempted=False)
+        started_at=rec.started_at, attempted=False, finding_class=rec.finding_class, subclass=rec.subclass)
 
 
 def join_lifecycle_records(
@@ -489,11 +493,15 @@ def join_lifecycle_records(
         key = (unit_id, agent, model, attempted)
         rec = records_by_key.get(key)
         if rec is None:
+            resolved_task_type = classify_task_type(kind=kind, finding_class=finding_class)
+            resolved_subclass = (
+                classify_bug_security_subclass(finding_class) if resolved_task_type == "bug_security" else ""
+            )
             rec = WorkLifecycleRecord(
                 pack_id=pack_id,
                 pr_url=pr_url,
                 repo=repo,
-                task_type=classify_task_type(kind=kind, finding_class=finding_class),
+                task_type=resolved_task_type,
                 severity_tier=classify_severity_tier(raw_severity),
                 raw_severity=raw_severity,
                 agent=agent,
@@ -503,6 +511,8 @@ def join_lifecycle_records(
                 status_after=status_after,
                 started_at=started_at,
                 attempted=attempted,
+                finding_class=finding_class,
+                subclass=resolved_subclass,
             )
             records_by_key[key] = rec
             records.append(rec)

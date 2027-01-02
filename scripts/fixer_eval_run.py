@@ -20,6 +20,7 @@ import secrets
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,8 +29,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
-from auditor import agent_box
+from auditor import agent_box, limits
 from auditor import fixer_eval_stats as stats
+from auditor.env_loader import load_env_file
 from auditor.fixer_eval import (
     ARMS,
     FixerResult,
@@ -40,7 +42,7 @@ from auditor.fixer_eval import (
     sample,
 )
 from auditor.spend_ledger import model_rates
-from auditor.textio import LENIENT_TEXT, read_text_lenient
+from auditor.textio import LENIENT_TEXT, decode_lenient
 
 SRC = Path(sys.path[0])
 IMAGE, NET, PROXY = "fixer-eval:pinned", "fixer-eval", "fixer-proxy"
@@ -68,7 +70,7 @@ def load_tasks(path: Path) -> list[Task]:
 def pilot_per_run(ledger_db: Path, pilot: Path) -> list[float]:
     """The pilot's measured USD per fixer run (read-only on the ledger)."""
     runs = {r["run"] for r in stats.load(pilot)}
-    con = sqlite3.connect(f"file:{ledger_db}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{ledger_db.resolve().as_uri()}?mode=ro", uri=True)
     try:
         rows = con.execute("SELECT COALESCE(note,''), cost_usd FROM spend WHERE lane = 'fixer_eval'").fetchall()
     finally:
@@ -79,7 +81,7 @@ def pilot_per_run(ledger_db: Path, pilot: Path) -> list[float]:
 def scale(model: str) -> float:
     """*model*'s list price against the pilot model's; input and output must scale alike for this to hold."""
     (pi, po), (mi, mo) = model_rates(PILOT_MODEL), model_rates(model)
-    if abs(mi / pi - mo / po) > 1e-9:
+    if not pi or not po or abs(mi / pi - mo / po) > 1e-9:
         raise SystemExit(f"{model}: input and output prices don't scale alike, so the pilot can't price it")
     return mo / po
 
@@ -124,10 +126,23 @@ def proxy_key(path: Path | None = None) -> str:
                 pass
         finally:
             temporary_path.unlink(missing_ok=True)
-    key = read_text_lenient(path).strip()
+    key = _read_key_file(path).strip()
     if not key:
         raise ValueError(f"empty proxy key in {path}")
     return key
+
+
+def _read_key_file(path: Path) -> str:
+    """The key file's text, refused unless it is a regular file that only its owner can read. The mode is
+    checked on the open descriptor (O_NOFOLLOW: a planted symlink is not followed), so a key that a manual
+    copy, a restore or a backup tool left at 0644 is never used."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077:
+            raise ValueError(f"{path} must be a regular file only its owner can read (chmod 600), "
+                             f"not mode {stat.S_IMODE(st.st_mode):o}")
+        return decode_lenient(f.read())
 
 
 _DOCKER_TIMEOUT_S = 120
@@ -149,8 +164,13 @@ def network() -> None:
 
 def up(args: argparse.Namespace, models: str) -> None:
     network()
+    limits.load()  # refuses a broken link or a bad file here: left out below, the proxy would run on the default caps
     subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
-    # The proxy's spend caps come from config/limits.yaml in the mounted checkout (/src), like the host's.
+    # The proxy's spend caps are the host's: config/limits.yaml in the mounted checkout (/src), and the host's own
+    # limits file, by its directory, so an edit saved by a rename is read too.
+    local = limits.local_path().resolve()
+    caps = (["-v", f"{local.parent}:/limits:ro", "-e", f"{limits.LOCAL_ENV}=/limits/{local.name}"]
+            if local.exists() else [])
     subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", "-e",
                     f"FIXER_MODEL={models}", "-e", f"FIXER_TOTAL_USD={args.total_usd}", "-e",
                     f"FIXER_RUN_USD={args.run_usd}", "-e", "AI_AUDIT_SPEND_DB=/ledger/llm_spend.db",
@@ -159,8 +179,8 @@ def up(args: argparse.Namespace, models: str) -> None:
                     # the default bridge too (its route out), where the host and other containers reach it,
                     # so it serves only requests that carry FIXER_PROXY_KEY.
                     "-e", "FIXER_PROXY_BIND=0.0.0.0", "-e", "FIXER_PROXY_KEY", "-v",
-                    f"{SRC}:/src:ro", "-v", f"{args.ledger}:/ledger", "-w", "/src", "--entrypoint", "python", IMAGE,
-                    "-m", "auditor.fixer_proxy"], check=True, timeout=_DOCKER_TIMEOUT_S,
+                    f"{SRC}:/src:ro", "-v", f"{args.ledger}:/ledger", *caps, "-w", "/src", "--entrypoint", "python",
+                    IMAGE, "-m", "auditor.fixer_proxy"], check=True, timeout=_DOCKER_TIMEOUT_S,
                    env={**os.environ, "FIXER_PROXY_KEY": proxy_key()})
     subprocess.run(["docker", "network", "connect", NET, PROXY], check=True, timeout=_DOCKER_QUICK_TIMEOUT_S)
     wait_running(PROXY)
@@ -290,7 +310,9 @@ def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict
     # child of the same uid can read it from /proc/<pid>/mem or reach its stdout through /proc/<pid>/fd: the
     # container drops CAP_SYS_PTRACE, and the host's ptrace_scope may be 0.
     tag = f"@@{secrets.token_hex(16)}:"
-    code = ("import ctypes;assert ctypes.CDLL(None,use_errno=True).prctl(4,0,0,0,0)==0,'PR_SET_DUMPABLE';"
+    # not an assert: -O (PYTHONOPTIMIZE) would drop it, and the guard would silently not run
+    code = ("import ctypes\n"
+            "if ctypes.CDLL(None,use_errno=True).prctl(4,0,0,0,0)!=0: raise SystemExit('PR_SET_DUMPABLE')\n"
             "import sys,json;sys.path.insert(0,'/src');from pathlib import Path;from auditor.fixer_eval import *;"
             "d=json.loads(sys.stdin.read());t=Task(**d['task']);w=Path('/tmp/w');w.mkdir();"
             "r=judge(t,Path('/cand'),Path('/mirror'),w,Path('/out/venvs'));print(d['tag']+json.dumps(r),flush=True)")
@@ -323,6 +345,15 @@ def image_id() -> str:
     return r.stdout.strip()
 
 
+def _fixers(value: str) -> str:
+    """``--fixers``, refused before anything is priced or started when a pair isn't ``model:effort``."""
+    for pair in value.split(","):
+        model, _, effort = pair.partition(":")
+        if not model or not effort or ":" in effort:
+            raise argparse.ArgumentTypeError(f"{pair!r} is not model:effort (such as claude-opus-5-5:medium)")
+    return value
+
+
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tasks", type=lambda s: Path(s).resolve(), required=True, help="admission output dir")
@@ -332,7 +363,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--ledger", type=lambda s: Path(s).resolve(), default=SRC / "index",
                     help="the dir holding llm_spend.db")
     ap.add_argument("--pilot", type=Path, default=PILOT, help="the pilot's results.jsonl, for the per-run price")
-    ap.add_argument("--fixers", default="claude-opus-5-5:medium", help="model:effort, comma-separated")
+    ap.add_argument("--fixers", type=_fixers, default="claude-opus-5-5:medium", help="model:effort, comma-separated")
     ap.add_argument("--n", type=int, default=0, help="tasks to sample (0 = every admitted task)")
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--arms", default=",".join(ARMS))
@@ -362,6 +393,7 @@ def main(argv: list[str] | None = None) -> None:
             print("Not run: pass --yes to run and pay for it.")
         return
     if args.up:
+        load_env_file()  # .env may name the host's limits file (AI_AUDIT_LOCAL_LIMITS); nothing else here reads it
         up(args, ",".join(sorted({f.split(":")[0] for f in fixers})))
     else:
         network()

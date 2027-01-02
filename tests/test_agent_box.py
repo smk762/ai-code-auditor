@@ -71,6 +71,14 @@ def test_two_boxes_for_the_same_pack_in_one_second_get_distinct_dirs(tmp_path, c
     assert "20260102t030405" in first.name and "20260102t030405" in second.name
 
 
+def test_a_box_whose_clone_fails_is_removed(tmp_path, checkout):
+    """pack-ai-code-auditor-79878c2572: a start branch that isn't on origin left a half-made box behind each time."""
+    cfg = agent_box.BoxConfig(root=str(tmp_path / "boxes"))
+    with pytest.raises(Exception, match="no-such-branch"):
+        agent_box.prepare(checkout, "pack-r-abc", "o/r", "b", cfg, identity=("n", "e"), start="no-such-branch")
+    assert list((tmp_path / "boxes").iterdir()) == []
+
+
 def test_a_slug_that_isnt_owner_name_is_refused(tmp_path, checkout):
     cfg = agent_box.BoxConfig(root=str(tmp_path / "boxes"))
     with pytest.raises(agent_box.BoxRefused):
@@ -116,6 +124,9 @@ def test_the_session_files_put_the_agent_token_in_the_mcp_header(tmp_path):
 def test_the_agent_app_can_push_and_open_prs_but_never_administer_or_touch_workflows():
     assert agent_box.PERMISSIONS["contents"] == "write" and agent_box.PERMISSIONS["pull_requests"] == "write"
     assert not set(agent_box.FORBIDDEN_PERMISSIONS) & set(agent_box.PERMISSIONS)
+    # the negative half, stated: the forbidden list names administration and workflows, and neither is granted
+    assert {"administration", "workflows"} <= set(agent_box.FORBIDDEN_PERMISSIONS)
+    assert "administration" not in agent_box.PERMISSIONS and "workflows" not in agent_box.PERMISSIONS
 
 
 def test_the_agent_app_must_be_set_and_must_not_be_the_merge_app(monkeypatch):
@@ -538,6 +549,7 @@ def test_wanted_follows_the_env_then_the_config():
     on = agent_box.BoxConfig(enabled=True)
     assert agent_box.wanted(on, {}) and not agent_box.wanted(CFG, {})
     assert not agent_box.wanted(on, {agent_box.ENV_VAR: "0"}) and agent_box.wanted(CFG, {agent_box.ENV_VAR: "1"})
+    assert agent_box.wanted(on, {agent_box.ENV_VAR: "ture"})  # a typo never runs a session as the owner
     assert agent_box.load_config().enabled  # a person turned it on (2026-12-16); turning it off is a person's commit too
 
 
@@ -780,7 +792,8 @@ def test_the_boxed_docker_client_keeps_the_hosts_docker_config(tmp_path, monkeyp
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-x")
     monkeypatch.setenv(agent_box.BASE_URL_VAR, "https://h.dev")
     monkeypatch.setattr(agent_box, "push_token", lambda _slug: "ghs_x")
-    _argv, env = pack_loop.box_command(box, "sh", ["-p", "x"], token="aat_x", billing="api")
+    _argv, env = agent_box.session_command(box, "sh", ["-p", "x"], token="aat_x", billing="api", settings="s.json",
+                                           host_env={}, cache_ttl="1h")
     assert env["HOME"] == agent_box.BOX_HOME  # the box's, passed on by name
     assert env["DOCKER_CONFIG"] == str(Path.home() / ".docker")  # the client still finds the host's context
 
@@ -959,7 +972,7 @@ def test_a_box_session_that_fails_before_it_starts_is_refused(tmp_path, monkeypa
     def no(*_a, **_k):
         raise OSError("disk full")
 
-    monkeypatch.setattr(pack_loop, "box_command", no)
+    monkeypatch.setattr(agent_box, "session_command", no)
     res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, box=box)
     assert res["box_refused"] and res["box_fault"] and res["is_error"] and "disk full" in res["result"]
     monkeypatch.setattr(pack_loop, "session_settings", no)
@@ -1031,6 +1044,55 @@ def test_smoke_is_not_ok_when_nothing_was_proven_reachable():
     assert blocked["ok"] is False
     only_api = agent_box.smoke(CFG, ["api.anthropic.com"], run=_smoke_run(22))
     assert only_api["reach"] == {} and only_api["ok"] is False
+
+
+def test_a_lan_host_reached_with_a_certificate_curl_refuses_is_not_a_refusal():
+    """A router's own certificate made curl exit 60, which read as "refused" though the proxy had let the box through."""
+    def run(argv, **_kw):
+        url, via_proxy = argv[-1], any(a.startswith("HTTPS_PROXY=") for a in argv)
+        if url == "https://192.168.1.1/":
+            code = 0 if "-k" in argv else 60
+        else:
+            code = 0 if via_proxy and url == "https://github.com/" and "-k" not in argv else 7
+        return subprocess.CompletedProcess(argv, code, stdout="", stderr="")
+
+    got = agent_box.smoke(CFG, ["github.com"], run=run)
+    assert got["reach"] == {"github.com": "reached"}
+    assert got["refused"]["LAN gateway via proxy"] == "reached" and got["ok"] is False
+
+
+def test_a_container_or_box_dir_that_could_not_be_removed_is_said(tmp_path, monkeypatch, caplog):
+    box = agent_box.Box(name="b", dir=tmp_path / "b", branch="", slug="")
+    box.dir.mkdir()
+
+    def docker(argv, *, check=True, **_kw):
+        got = subprocess.CompletedProcess(argv, 1, stdout="", stderr="removal is already in progress")
+        if check:
+            raise subprocess.CalledProcessError(1, argv, "", got.stderr)
+        return got
+
+    monkeypatch.setattr(agent_box.shutil, "rmtree", lambda *_a, **_k: None)
+    agent_box.discard(box, run=docker)
+    assert "couldn't remove container argus-box-b" in caplog.text and "already in progress" in caplog.text
+    assert f"couldn't remove all of {box.dir}" in caplog.text
+
+
+def test_a_kept_box_whose_git_could_not_be_moved_says_so(tmp_path, monkeypatch):
+    box = agent_box.Box(name="b", dir=tmp_path / "b", branch="", slug="")
+    (box.work / ".git").mkdir(parents=True)
+    (box.dir / agent_box.UNTRUSTED_GIT / "from-before").mkdir(parents=True)  # the rename fails: the target isn't empty
+    agent_box.keep(box, "no PR", run=_no_docker)
+    said = (box.dir / agent_box.KEPT).read_text()
+    assert (box.work / ".git").is_dir() and "could not be moved" in said and "git clone" not in said
+
+
+def test_the_sessions_token_is_never_configured_for_a_plain_http_address(tmp_path, monkeypatch):
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    box = agent_box.Box(name="b", dir=tmp_path / "b", branch="", slug="")
+    box.cfg.mkdir(parents=True)
+    with pytest.raises(ValueError, match="plain http"):
+        agent_box.write_session_files(box, agent_token="aat_x", base_url="http://audit.example", blank=())
+    assert not list(box.cfg.iterdir())
 
 
 def test_smoke_is_ok_when_an_allowed_host_answers_and_the_rest_are_refused():

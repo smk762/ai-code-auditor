@@ -16,7 +16,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, agent_usage, audit_api, watchdog
+from auditor import action_log, agent_tokens, agent_usage, api_app, watchdog
 
 SHARED = "shared-" + "t" * 25
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +27,7 @@ OPUS, HAIKU = "claude-code:claude-opus-5.5", "claude-code:claude-haiku-5.5"
 def api(tmp_path: Path, monkeypatch) -> TestClient:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def _h(token: str) -> dict[str, str]:
@@ -65,6 +65,67 @@ def test_token_routes_are_admin_only(api: TestClient) -> None:
 
 
 # ── shown once ───────────────────────────────────────────────────────────────
+
+# every way the store can be broken; each but the misspelt key holds a line no answer, log or message may quote
+BROKEN = {"an entry": b"tokens:\n- oops-secret\n", "not YAML": b"tokens: [oops-secret", "not UTF-8": b"oops-secret\xff",
+          "a bad date": b"tokens:\n- {agent: oops-secret, created: 2026-13-45}\n", "a list": b"- oops-secret\n",
+          "a misspelt key": b"token:\n- {agent: cursor}\n"}
+
+
+def _break_store(content: bytes) -> None:
+    agent_tokens.path().parent.mkdir(parents=True, exist_ok=True)
+    agent_tokens.path().write_bytes(content)
+
+
+@pytest.mark.parametrize("content", BROKEN.values(), ids=BROKEN.keys())
+def test_a_broken_store_refuses_agents_and_tells_a_person_which_file_to_fix(content: bytes, api: TestClient, caplog) -> None:
+    admin = agent_tokens.add("person", "admin")
+    _break_store(content)
+    calls = [("GET", "/audit/agents/tokens.json", None, 503),
+             ("POST", "/audit/agents/tokens", {"tool": "claude-code", "model": "claude-opus-5.5"}, 422),
+             ("POST", "/audit/agents/tokens/revoke", {"sha_prefix": "a" * 12}, 422),
+             ("POST", f"/audit/agents/tokens/{'a' * 12}/rotate", {}, 422),
+             ("GET", "/audit/work/unblock", None, 200),
+             ("POST", "/audit/usage/credit", {}, 422), ("POST", "/audit/autonomy/grants", {}, 422)]  # past auth, no body
+    for method, url, body, want in calls:
+        assert api.request(method, url, json=body, headers=_h(admin)).status_code == 401, url
+        got = api.request(method, url, json=body, headers=_h(SHARED))
+        assert got.status_code == want and "oops-secret" not in got.text, (url, got.text)
+        if want == 422 and "/agents/tokens" in url:
+            assert str(agent_tokens.path()) in got.json()["detail"], url
+    assert agent_tokens.path().read_bytes() == content and "oops-secret" not in caplog.text
+
+
+@pytest.mark.parametrize("content", BROKEN.values(), ids=BROKEN.keys())
+def test_the_cli_list_names_the_file_to_fix_and_quotes_none_of_it(content: bytes, monkeypatch) -> None:
+    import cli
+
+    _break_store(content)
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "agent-token", "list"])
+    with pytest.raises(SystemExit) as refused:
+        cli.main()
+    assert str(agent_tokens.path()) in str(refused.value) and "oops-secret" not in str(refused.value)
+
+
+def test_a_broken_store_takes_an_auth_code_sent_in_both_headers(api: TestClient, monkeypatch) -> None:
+    """The web app sends what a person typed as X-API-Token and as X-Auth-Code: an auth code is no agent's token."""
+    monkeypatch.setenv("AI_AUDIT_AUTH_MODE", "true")
+    monkeypatch.setenv("AI_AUDIT_AUTH_CODE", "the-code")
+    _break_store(BROKEN["an entry"])
+    both = {"X-API-Token": "the-code", "X-Auth-Code": "the-code"}
+    assert api.post("/audit/usage/credit", json={}, headers=both).status_code == 422  # past auth, no body
+    assert api.get("/audit/work/unblock", headers=both).status_code == 200
+    # the code opens nothing from the token's header alone, and with auth mode off it is no credential
+    assert api.post("/audit/usage/credit", json={}, headers=_h("the-code")).status_code == 401
+    monkeypatch.setenv("AI_AUDIT_AUTH_MODE", "false")
+    assert api.post("/audit/usage/credit", json={}, headers=both).status_code == 401
+
+
+def test_a_shared_token_the_store_also_holds_is_still_an_agents(api: TestClient, monkeypatch) -> None:
+    both = agent_tokens.add(OPUS, "work")
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", both)
+    assert api.post("/audit/autonomy/grants", json={}, headers=_h(both)).status_code == 403
+
 
 def test_the_token_is_shown_once_and_never_in_the_list_log_or_store(api: TestClient) -> None:
     res = _issue(api, label="box-1", note="first opus on box-1")
@@ -119,7 +180,8 @@ def test_an_admin_token_needs_confirmation(api: TestClient, tmp_path: Path, monk
 
 def test_the_scope_policy_refuses_a_model_above_its_cap_in_the_api_and_the_cli(api: TestClient, set_limits,
                                                                                 monkeypatch) -> None:
-    set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "work", "claude-sonnet-5-5": "read"}})
+    set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "work", "claude-sonnet-5-5": "read",
+                                               "claude-opus-5.5": "admin"}})
     r = api.post("/audit/agents/tokens", headers=_h(SHARED),
                  json={"model": "claude-haiku-5.5", "scope": "admin", "confirm_admin": True})
     assert r.status_code == 422 and "at most 'work'" in r.json()["detail"]
@@ -133,6 +195,44 @@ def test_the_scope_policy_refuses_a_model_above_its_cap_in_the_api_and_the_cli(a
     assert _issue(api, model="claude-haiku-5.5", scope="work")["scope"] == "work"
     assert _issue(api, model="claude-opus-5.5", scope="admin", confirm_admin=True)["scope"] == "admin"
     assert sorted(r["scope"] for r in agent_tokens.listing()) == ["admin", "work"]
+
+
+def test_a_model_the_scope_policy_does_not_list_never_gets_admin(api: TestClient, set_limits) -> None:
+    """A renamed or new model id matched no line and so could hold any scope, admin included."""
+    set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "work"}})
+    for model in ("claude-haiku-5.5-20261001", "claude-opus-5.5"):
+        r = api.post("/audit/agents/tokens", headers=_h(SHARED),
+                     json={"model": model, "scope": "admin", "confirm_admin": True})
+        assert r.status_code == 422 and "at most 'work'" in r.json()["detail"], model
+    assert agent_tokens.listing() == []
+    assert _issue(api, model="claude-opus-5.5", scope="work")["scope"] == "work"
+    assert _issue(api, tool="person", model="", scope="admin", confirm_admin=True)["scope"] == "admin"  # no model
+
+
+@pytest.mark.parametrize("agent", ["claude-opus-5.5", "claude-haiku-5-5", "gpt-9", "Claude-Opus-5.5:", "glm-5.3",
+                                   "us.anthropic.claude-haiku-5-5"])
+def test_a_model_id_given_as_the_tool_is_under_the_scope_policy(set_limits, agent: str) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "read"}})
+    cap = "read" if "haiku" in agent else "work"
+    with pytest.raises(ValueError, match=f"at most '{cap}'"):
+        agent_tokens.add(agent, "admin")
+    assert agent_tokens.listing() == []
+
+
+def test_an_agents_tool_without_a_model_never_gets_admin(api: TestClient, set_limits) -> None:
+    """Agents run as these tools, so the id alone was a way round the model caps, as was a policy line naming the
+    tool. A person's own id is not one."""
+    set_limits({"tokens.max_scope_by_model": {"claude-code": "admin", "cursor": "admin"}})
+    for tool in ("claude-code", "cursor", "codex", "antigravity", "fix-loop", " Claude-Code "):
+        r = api.post("/audit/agents/tokens", headers=_h(SHARED),
+                     json={"tool": tool, "model": "", "scope": "admin", "confirm_admin": True})
+        assert r.status_code == 422 and "at most 'work'" in r.json()["detail"], tool
+        assert "name the model too" in r.json()["detail"], tool  # not the policy file: a line there can't lift it
+    assert agent_tokens.listing() == []
+    set_limits({"tokens.max_scope_by_model": {"cursor": "read"}})
+    assert agent_tokens.max_scope("cursor") == "read"  # a line may still lower it
+    assert {aid.partition(":")[0] for _, aid, _ in agent_tokens.LISTED_MODELS} <= agent_tokens.agent_tools()
+    assert _issue(api, tool="person", model="", scope="admin", confirm_admin=True)["scope"] == "admin"
 
 
 def test_a_work_token_is_issued_only_to_a_listed_model(api: TestClient, monkeypatch) -> None:
@@ -198,6 +298,20 @@ def test_revoke_one_by_sha_all_of_an_agent_or_all_on_a_machine(api: TestClient) 
             agent_tokens.resolve(t)
     assert api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={}).status_code == 422
     assert api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"sha_prefix": "abc"}).status_code == 422
+
+
+def test_a_blank_label_is_refused_by_the_revoke_route_and_a_padded_one_matches(api: TestClient) -> None:
+    # The route must hand the label on as sent: stripped there, a blank one reads as "no label" and the agent filter
+    # alone cuts off that agent on every machine
+    a1 = agent_tokens.add(OPUS, "work", label="box-1")
+    a2 = agent_tokens.add(OPUS, "work", label="box-2")
+    r = api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"agent": OPUS, "label": "  "})
+    assert r.status_code == 422 and "blank label" in r.json()["detail"]
+    for t in (a1, a2):
+        grant = agent_tokens.resolve(t)
+        assert grant is not None and grant.agent == OPUS
+    r = api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"agent": OPUS, "label": " box-1 "})
+    assert r.json()["revoked"] == [agent_tokens.digest(a1)[:12]]
 
 
 @pytest.mark.parametrize("grace", [float("nan"), float("inf"), float("-inf")])
@@ -502,3 +616,10 @@ def test_the_watchdog_reports_an_agent_working_on_the_shared_token() -> None:
     assert (c.name, c.status, c.alert_key) == ("tokens:shared", "warn", "shared:2026-12-10")
     assert "3 write request(s)" in c.detail and "claude-code, cursor:grok-4.7, mcp" in c.detail
     assert [x.status for x in watchdog.check_tokens(rows=[], actions=fine, now=now.timestamp())] == ["ok"]
+
+
+def test_a_short_lived_token_is_replaced_by_one_as_short_lived() -> None:
+    now = datetime.now(UTC)
+    old = agent_tokens.add(OPUS, "work", expires_days=2 / 24, now=now)
+    _, new = agent_tokens.rotate(agent_tokens.digest(old)[:12], now=now)
+    assert datetime.fromisoformat(new["expires"]) - now < timedelta(hours=2, minutes=1)

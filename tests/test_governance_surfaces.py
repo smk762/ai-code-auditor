@@ -18,7 +18,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 import cli
-from auditor import agent_tokens, audit_api, governance_surfaces, mcp_server
+from auditor import agent_tokens, api_app, governance_surfaces, mcp_server
 
 MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 SHARED_TOKEN = "shared-" + "g" * 25
@@ -131,7 +131,7 @@ def open_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
-    with TestClient(audit_api.app) as client:
+    with TestClient(api_app.app) as client:
         yield client
 
 
@@ -140,7 +140,7 @@ def auth_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED_TOKEN)
     monkeypatch.delenv("AI_AUDIT_AUTH_OPEN", raising=False)
-    with TestClient(audit_api.app) as client:
+    with TestClient(api_app.app) as client:
         yield client
 
 
@@ -168,7 +168,7 @@ def test_governance_routes_are_not_tagged_ui() -> None:
     paths = {"/audit/rankings", "/audit/eval-proposals", "/audit/chancellor", "/audit/chancellor/defer"}
     found = {
         r.path: set(r.tags or ())
-        for r in audit_api.app.routes
+        for r in api_app.app.routes
         if isinstance(r, APIRoute) and r.path in paths
     }
     assert set(found) == paths
@@ -348,9 +348,32 @@ def test_chancellor_fallback_reads_proposed_adrs_and_skips_symlinks(
     assert adr_ids == ["adr:repo:docs/adr/0001-real.md"]
 
 
+def test_chancellor_fallback_with_llm_requested_reports_no_llm_use(
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
+    """The fallback makes no LLM call, so a live-requested run must not report llm_used or a spend lane."""
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=UTC)
+    cfg = _write_standing_agents_cfg(tmp_path / "agents.yaml", chancellor_cap=25.0)
+
+    digest = governance_surfaces.get_chancellor_digest(
+        tmp_path / "out",
+        llm=True,
+        dry_run=False,
+        now=now,
+        standing_config_path=cfg,
+    )
+    assert digest.get("llm_used") is not True
+    assert "actual_cost_usd" not in digest
+    assert "spend_lane" not in digest
+
+
 def test_http_chancellor_defer_enforces_person_auth(
     auth_client: TestClient,
     standalone_mode: None,
+    set_limits,
 ) -> None:
     body = {"item_id": "pr:repo#42", "duration": "3d", "note": "later"}
 
@@ -363,6 +386,7 @@ def test_http_chancellor_defer_enforces_person_auth(
     assert r_work.status_code == 403
 
     # Admin agent token -> 403 (person-only decision)
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.5": "admin"}})  # an unlisted model gets no admin token
     admin_tok = agent_tokens.add("claude-code:claude-opus-5.5", "admin")
     r_admin = auth_client.post("/audit/chancellor/defer", json=body, headers={"X-API-Token": admin_tok})
     assert r_admin.status_code == 403
@@ -1906,6 +1930,15 @@ def test_classify_task_type_snake_case_boundaries(
         "cortex_dedupe|HIGH",
         "architecture|HIGH",
         "bug_security|HIGH",
+    }
+    assert {
+        key: sum(model["n_total"] for model in group["ranked_models"])
+        for key, group in groups.items()
+    } == {
+        "module_cycle|HIGH": 2,
+        "cortex_dedupe|HIGH": 2,
+        "architecture|HIGH": 2,
+        "bug_security|HIGH": 1,
     }
 
 

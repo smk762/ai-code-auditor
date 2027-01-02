@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from auditor import agent_tokens, pack_feedback, trailers, untrusted
+from auditor import agent_tokens, pack_feedback, stigmergy, trailers, untrusted
 from auditor.fsutil import atomic_write_text
 from auditor.person_packs import person_only
 from auditor.textio import read_text_lenient
@@ -53,7 +53,7 @@ KIND_LABEL = {
     "nightly": "Finding", "finding": "Finding", "diff_audit": "Diff review", "architecture": "Architecture",
     "module_cycle": "Module cycle", "private_import": "Private import", "extraction": "Extraction",
     "class_guard": "Class guard", "invariants": "Invariant", "readiness": "Readiness",
-    "rule_fix": "Rule fix",
+    "rule_fix": "Rule fix", "verification": "Verification",
 }
 # Status → the group the page counts it in. Unknown statuses count as open work.
 GROUP = {"open": "todo", "claimed": "in_flight", "in_progress": "in_flight", "unverified": "unverified",
@@ -251,19 +251,30 @@ KIND_NOTES = {
                  "moves one to in_progress, and the nightly readiness check resolves it once it passes on dev.",
     "rule_fix": "Rule-fix packs ask for a scanner rule (or its exclusion) to be fixed after pack-loop sessions judged its "
                 "findings false positives; the brief lists them. A rule change needs a harness-change record.",
+    "verification": "Verification packs (#917) ask for an executable property-based or stateful model test on the cited "
+                    "module; validate_patch resolves them when the new property test runs and passes (or repros a latent "
+                    "bug you also fix).",
     "diff_audit": "Diff-review packs come from a review of one change; check the finding still applies on dev first.",
 }
 
 
 AUTH_HEADER = '-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN"'
+# Every write but the pack loop's: its sessions get their own model's token, so naming the model could only go wrong.
+WRITE_HEADERS = f'{AUTH_HEADER} -H "{agent_tokens.AGENT_HEADER}: <your listed agent id>"'
+
+NAMED = (f" {agent_tokens.AGENT_HEADER} says which model you are: the API refuses the write when the token is another "
+         "agent's, so send it with every write.")
 
 
-def api_note(base: str) -> str:
+def api_note(base: str, *, loop: bool = False) -> str:
     """Where the audit API is, whose token its writes take, and that the MCP tools do the same: the one statement every
-    hand-off (the work hand-off, ``clear_packs``) opens with."""
-    return (f"Audit API: {base}. Status changes, feedback and validate_patch need {AUTH_HEADER}: your own agent token, "
-            "AI_AUDIT_AGENT_TOKEN, from your environment (the pack loop sets it for its sessions; Claude Code sets it "
-            "from ~/.claude/settings.json). Never send AI_AUDIT_API_TOKEN: that shared token is for people and the CLI. "
+    hand-off (the work hand-off, ``clear_packs``) opens with. *loop*: for a pack-loop session, which holds its own
+    model's token already."""
+    return (f"Audit API: {base}. Status changes, feedback and validate_patch need "
+            f"{AUTH_HEADER if loop else WRITE_HEADERS}: your own agent token, AI_AUDIT_AGENT_TOKEN (the pack loop sets it "
+            "for its sessions; anywhere else load it as below, since one already set may be another model's)."
+            + ("" if loop else NAMED) +
+            " Never send AI_AUDIT_API_TOKEN: that shared token is for people and the CLI. "
             + agent_tokens.SUITE_TOKEN_STEP + " If this API is connected as the ai-audit MCP server, its "
             "tools (pack_brief, pack_set_status, validate_patch, pack_feedback, pr_summary) do the same as the curl "
             "commands below.")
@@ -275,6 +286,24 @@ SEVERAL_PACKS = (
     "\"<id>\"] in place of \"pack_id\", 25 packs at most. In such a call a pack that cites no file needs its tests named in "
     "\"pack_tests\", and an \"evidence_waiver\" applies to every pack, so send a pack that needs a waiver in its own call. "
     "Read each pack's result in the answer's \"packs\": the top-level \"pack\" and \"evidence\" describe only the first. ")
+
+
+# A choice only a person can make: asked when there is someone to ask, else left for the triage list's `decide` tasks.
+LOOP_CHOICE = ("If what to do is a person's choice (a breaking change, a version bump, a design question), the category is "
+               "needs_human and the message has the question, the options and what each costs.")
+USER_CHOICE = ("If what to do is the user's choice (a breaking change, a version bump, a design question), ask them: the "
+               "question, two to four options with what each gains, costs and breaks, and the one you recommend. "
+               "Then act on their answer. If agents had refused the pack (it was named as needing a decision), only the user "
+               "can record it, on the decision page: no agent's token may. If they can't answer now, or choose to "
+               "wait for something, send \"needs_human\" with the same question and options (or what it waits for), and set "
+               "the pack back to \"open\". A pack a person closed is only theirs to reopen: send \"reconsider\" with what "
+               "they didn't have.")
+
+
+def decision_page(base: str, pack_id: str = "") -> str:
+    """Where a person answers what a refused pack waits on (``/ui/decisions``), at *pack_id* when given. Under the API's
+    own base, which sends ``/ui`` addresses on to the web app."""
+    return f"{base.rstrip('/')}/ui/decisions" + (f"?item={quote(pack_id, safe='')}" if pack_id else "")
 
 
 # Without it a hand-off of 25 packs became one commit and one PR, so a revert or a harm label (#546) covered fixes
@@ -292,12 +321,23 @@ GROUPING = (
     "pr-summary with all its packs.",
 )
 
+LOOP_COASSIGN_GROUPING = (
+    "Co-assigned bundle rules (these packs share a blast radius on this single worktree branch):",
+    ("- Validate all packs you fixed together in one validate_patch call with \"pack_ids\": [\"<id>\", ...], naming each "
+     "pack's repro test in \"pack_tests\"."),
+    ("- Unproven-pack quarantine: include in pr-summary (?packs=...) and commit Pack: trailers ONLY the pack ids that "
+     "validate_patch resolved with evidence on your final diff. If any co-assigned pack is wrong, blocked, or could not "
+     "be proven, revert any partial edit specific to it, record feedback if appropriate, set that pack back to \"open\" "
+     "(or \"wontfix\" if wrong), re-validate the remaining diff if changed, and open the PR carrying ONLY the resolved "
+     "packs so an unproven passenger never taints the PR's merge trust."),
+)
 
-def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
+
+def pack_steps(base: str, repo: str, *, loop: bool = False, multi: bool = False) -> list[str]:
     """The steps from claiming one pack to its PR, unnumbered: the one copy every hand-off numbers into its list (the
     work hand-off after reading the brief, ``clear_packs`` after asking for the next pack). *loop* (the pack loop, one
     pack a session) ends at the open PR and leaves out :data:`SEVERAL_PACKS`."""
-    auth = AUTH_HEADER
+    auth = AUTH_HEADER if loop else WRITE_HEADERS
     return [
         f"Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
         + ("-d '{\"status\":\"claimed\",\"take_reserved\":true}'. A 409 means another agent holds it: skip that pack. "
@@ -307,17 +347,18 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         "Check it against the current code. If it is wrong or blocked, say why with "
         f"POST {base}/audit/packs/<id>/feedback with JSON {{\"category\": \"<{'|'.join(pack_feedback.STOP_CATEGORIES)}>\", "
         "\"message\": \"<what you saw and tried, 10+ characters>\", \"agent\": \"<tool>:<model>\"} (blocked_on_repo when the "
-        "fix lives in another repo: name it, and add \"blocked_on\": \"<URL>\" of the PR or issue there that "
-        "unblocks this pack, when there is one), then set status \"wontfix\" (wrong) or back to \"open\" "
-        "(blocked) with a note, and move on. If it is already fixed on dev, prove it: validate_patch with the fixing "
+        "fix waits on a PR or issue: add \"blocked_on\": \"<URL>\" of it, or \"owner_repo\" when there is none), then set status \"wontfix\" (wrong) or back to \"open\" "
+        "(blocked) with a note, and move on. If the finding is real but its fix lives in another repo scanned here, hand it "
+        f"over: POST {base}/audit/packs/<id>/move with {{\"owner_repo\": \"<repo>\", \"path\": \"<path:line there, if known>\", "
+        "\"reason\": \"<why there, 20+ characters>\"}. That closes this pack, so set no status. If it is already fixed on dev, prove it: validate_patch with the fixing "
         "commit's diff as the patch and \"base_ref\" set to that commit's parent. Never set \"resolved\" yourself: "
-        "the API refuses it, because a pack resolves only with evidence.",
+        "the API refuses it, because a pack resolves only with evidence. " + (LOOP_CHOICE if loop else USER_CHOICE),
         "Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all. If the flagged code "
         "copies a pattern from elsewhere in the repo, fixed or not, send the same feedback call with \"category\": "
         "\"root_example\" and \"copied_from\": \"<path>:<line>\" of the original, so the root gets fixed, not each copy.",
         f"Validate: POST {base}/audit/validate_patch "
         "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. Name your test with \"pack_tests\": {\"<id>\": [\"tests/test_x.py::test_y\"]} when its "
-        "file isn't named for the cited module. " + ("" if loop else SEVERAL_PACKS) + "A pass with evidence "
+        "file isn't named for the cited module. " + ("" if (loop and not multi) else SEVERAL_PACKS) + "A pass with evidence "
         "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: sleep for "
         "its Retry-After header's seconds, then resend, never sooner. If it times out or can't run the tests, don't retry: open the PR as a draft; registering it labels it "
         "needs-evidence (house rules §2) and a nightly pass re-validates it.",
@@ -364,6 +405,7 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
     # the loop deals a sample's packs itself (pack_loop.route), so its own hand-off keeps them
     held_for = reserved(wanted) if reserved and not loop else {}
     packs = []
+    refused: dict[str, str] = {}  # pack id → the category agents refused it with
     for pid in wanted:
         e = by_id.get(pid)
         if e is None:
@@ -376,10 +418,20 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
             skipped.append({"id": pid, "why": f"status is {e.get('status')}: only open or unverified packs are handed over"})
         elif output_dir is not None and (blocked := pack_feedback.blocked_on_repo(output_dir, pid)):
             # an agent already said the fix lives elsewhere (#346): don't make the next one re-check it
-            skipped.append({"id": pid, "why": f"blocked on another repo ({str(blocked.get('at') or '')[:10]}): "
-                                              f"{str(blocked.get('message') or '')[:160]}"})
+            # the report itself is an agent's text: it stays in the brief, where it is fenced
+            where = blocked.get("blocked_on") or "no PR or issue named"
+            skipped.append({"id": pid, "why": f"blocked on another repo ({str(blocked.get('at') or '')[:10]}): {where}"})
         elif pid in held_for:
             skipped.append({"id": pid, "why": held_for[pid]})
+        elif output_dir is not None and (refusal := pack_feedback.refused(output_dir, pid)):
+            if loop:  # nobody to ask
+                skipped.append({"id": pid, "why": f"agents refused it ({refusal.get('category')}): it waits for a "
+                                                  "person's decision"})
+                continue
+            # only a block still holds it, under another report: no decision lifts that, and somebody named the pack
+            if asks := [f for f in pack_feedback.pack_refusals(output_dir, pid) if f.get("category") != "blocked_on_repo"]:
+                refused[pid] = str(asks[-1].get("category"))
+            packs.append(e)
         else:
             packs.append(e)
     packs.sort(key=work_order)
@@ -394,15 +446,17 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         f"Work {'this pack' if n == 1 else f'these {n} packs'} from the ai-code-auditor in {repo}. "
         f"{'It has' if n == 1 else 'Each has'} a brief with the code, what to change and what proves it done.",
         "",
-        api_note(base),
-        f"Work on a branch cut from origin/dev of {repo}{'' if n == 1 else ', one per PR'}.",
+        api_note(base, loop=loop),
+        f"Work on a branch cut from origin/dev of {repo}{'' if (n == 1 or loop) else ', one per PR'}.",
         "",
         "For each pack:",
         f"1. Read the brief: curl -s {base}/audit/packs/<id>/brief",
-        *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop), start=2)],
+        *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop, multi=n > 1), start=2)],
     ]
-    if n > 1 and not loop:  # the loop's session works one pack
+    if n > 1 and not loop:
         lines += ["", *GROUPING]
+    elif n > 1 and loop:
+        lines += ["", *LOOP_COASSIGN_GROUPING]
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:
         lines += ["", "By kind:", *[f"- {t}" for t in notes]]
@@ -415,6 +469,20 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                   "get their agreement; with nobody to ask, leave them. Record each such change with `ai-audit "
                   "harness-change add` (why, the metric that judges it, better or hold):",
                   *[f"- {', '.join(ids_)}: {why}" for why, ids_ in held.items()]]
+    if undecided := [f"{e['id']} ({refused[str(e['id'])]})" for e in packs if str(e["id"]) in refused]:
+        lines += ["", f"Needs a decision first: {', '.join(undecided)}. Agents already refused these, so another try "
+                  "without an answer ends the same way. For each, before you claim it: read the reports at the end of its "
+                  "brief and check them against origin/dev. Then ask the user: say in a sentence or two what is wrong and "
+                  "why agents stopped, give two to four options, each with what it gains, costs and breaks (fix it "
+                  "despite the objection, a smaller fix, wait for a named event, wontfix: whichever are real here), and "
+                  "say which you recommend. Never choose for them, and don't record the answer: only the user can, and the "
+                  "API refuses it from any agent's token. Once they have chosen, give them the page for that pack, which "
+                  "answer to press there (fix it, not a defect, or leave it) and a one or two line note to paste that says "
+                  f"which way and why: {decision_page(base)}?item=<id>. Their own shell does the same: `ai-audit decide "
+                  "answer <id> fix --version <as ai-audit decide list shows it> --note \"<which way>\"`. Then read the brief again: when it ends with a `decided` report "
+                  "from a person, claim the pack and work it by the steps above. An answer not to fix it closes the pack, "
+                  "with nothing left to do. If the user chooses to wait for an event, send \"needs_human\" that names it; if "
+                  "they put it off, record nothing. Either way it stays on the page. With nobody to ask, leave these packs."]
     rows = []
     for e in packs:
         # repo-relative: the agent works in its own checkout, and a host path names this machine's layout
@@ -424,6 +492,8 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                     f"{str(e.get('severity') or '').upper() or 'n/a'}{loc} — {_one_line(e.get('title'))}")
     # paths and titles are the scanned repo's text, so the list is one untrusted block (#272)
     lines += ["", untrusted.NOTE, "", "Packs, most severe first:", untrusted.block("\n".join(rows))]
+    if output_dir is not None and packs:
+        lines += stigmergy.handoff_lines(output_dir, repo, packs)
     if not packs:
         lines = [f"Nothing to hand over in {repo}: none of the selected packs is open or unverified."]
     # quoted: the URL goes inside a double-quoted curl the agent runs
@@ -556,7 +626,7 @@ def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str =
 
     ``counts`` (per group) covers the repo, or every repo, whatever the other filters; ``kinds`` and ``classes`` the
     groups shown, so a filter's own choices don't vanish as it is used. ``next_up`` is the matching packs a hand-off
-    would take: the most severe that are open or unverified and not blocked on another repo, at most
+    would take: the most severe that are open or unverified and not refused (``pack_feedback.refused``), at most
     :data:`MAX_HANDOFF`, of the ``open`` there are, ``blocked`` of them blocked (each such row's ``blocked`` says why); ``next_up_repos`` names each one's repo, which its id may not (a
     page ticking them off-page can't read it from its rows). A hand-off without a repo takes them per repo."""
     out = Path(output_dir)
@@ -575,9 +645,9 @@ def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str =
     rows = [i for i in in_groups if _kind_matches(i, kind) and _class_matches(i, cls) and (not sevs or i["severity"] in sevs)
             and (not text or any(text in str(i[k] or "").lower() for k in ("id", "title", "path", "repo")))]
     ready = [i for i in rows if i["status"] in HANDED_OVER and is_work(i["kind"])]
-    # blocked ones are dropped before the cap, or they would fill the same places every time
+    # refused (and blocked) ones are dropped before the cap, or they would fill the same places every time
     blocked = pack_feedback.blocked_packs(output_dir, [i["id"] for i in ready])
-    up = list(islice((i for i in ready if i["id"] not in blocked), MAX_HANDOFF))
+    up = list(islice((i for i in ready if i["id"] not in blocked and not pack_feedback.refused(output_dir, i["id"])), MAX_HANDOFF))
     if sort in ("updated", "found"):
         never = datetime.min.replace(tzinfo=UTC)
         key = "status_updated_at" if sort == "updated" else "detected_at"

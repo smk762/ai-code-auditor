@@ -96,7 +96,7 @@ def test_last_nights_classes_shortfall_warns_the_day_before_once_per_run(tmp_pat
     assert "2026-12-09 17:30 UTC" in c.detail and "in 30h" in c.detail  # a day ahead, with UTC and local time
     assert "~$2.48, the most of its last 2 run(s): $2.48 on 2026-12-05" in c.detail  # the estimate and its basis
     assert "has $1.50 left, $0.98 short" in c.detail
-    assert "Raise spend.lanes.classes_usd in config/limits.yaml to at least $6.00" in c.next_step
+    assert f"Raise spend.lanes.classes_usd in {limits.spend_file()} to at least $6.00" in c.next_step
     assert c.alert_key == _iso(BATCH_NEXT)
     # A notice: sent once for this run, not every hour, and again for the next night's run if still short.
     sent: list[dict] = []
@@ -417,6 +417,18 @@ def test_a_provider_whose_night_budget_is_none_is_forecast_at_zero(tmp_path: Pat
     assert loop["stages"][0]["expected_usd"] == 19.0  # a budget over the history leaves it whole
 
 
+def test_the_heaviest_run_is_picked_after_the_night_budgets_cut_each(lim) -> None:
+    """After a budget is lowered, the run that spent most can cost less under it than another run."""
+    lim(pack_loop_night_usd={"anthropic": 10, "xai": 2, "gemini": 5, "openai": None})
+    job = next(j for j in spend_forecast.JOBS if j.unit == "ai-audit-pack-loop-day")
+    old, late = (_t(1), _t(1, 3)), (_t(2), _t(2, 3))
+    unit = _unit(job.unit, runs=[old, late])
+    rows = [(old[0] + 60, "pack_loop", "grok-4.7", 12.0, ""), (late[0] + 60, "pack_loop", "claude-opus-5-5", 5.0, "")]
+    est = spend_forecast.estimates(job, unit, rows)["pack_loop"]
+    assert (est.usd, est.by_account) == (5.0, {"anthropic": 5.0})
+    assert "$5.00" in est.basis and "capped" not in est.basis  # the run named is the one that costs it
+
+
 def test_an_account_the_night_budgets_do_not_name_is_left_uncapped(tmp_path: Path, lim) -> None:
     """spend.pack_loop_night_usd names no cloud platform; such an account's pack-loop spend (vertex, bedrock) is
     bounded by no night budget, so it is forecast whole, never capped to $0 for a key the config can't have."""
@@ -552,7 +564,7 @@ def test_forecast_ok_is_withheld_when_inputs_or_lanes_already_warned(tmp_path: P
 def test_the_watchdog_runs_it_and_the_route_serves_it(tmp_path: Path, lim, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     assert "forecast" in watchdog.CHECKS and watchdog.RUNNERS["forecast"] is watchdog.check_forecast
     db = _ledger(tmp_path, [(_t(5, 18), "classes", "claude-sonnet-5-5", 4.0)])
@@ -560,5 +572,5 @@ def test_the_watchdog_runs_it_and_the_route_serves_it(tmp_path: Path, lim, monke
     (tmp_path / "timers.json").write_text(json.dumps(_snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
                                                                at=datetime.now(UTC).timestamp())))
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    body = TestClient(audit_api.app).get("/audit/usage/forecast.json").json()
+    body = TestClient(api_app.app).get("/audit/usage/forecast.json").json()
     assert body["problems"] == [] and "caps" in body and body["warn_hours_before"] == 36
