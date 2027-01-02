@@ -192,6 +192,7 @@ WORK_ROUTES = frozenset({
     ("POST", "/audit/validate_patch"),
     ("POST", "/audit/cycles/{cycle_id}/proposal"),
     ("POST", "/audit/autonomy/merge"),  # the server merges only what decide (or a person's grant) allows (#546)
+    ("POST", "/audit/landing/submit"),  # Stage 2 PR-free submit: server checks decide_direct & queues (#2660)
     ("POST", "/audit/autonomy/tag"),  # the server tags only what a person's tag grant and the forge allow (#608)
     ("POST", "/audit/prs/opened"),  # who opened a PR, from this token; the record never feeds merge trust (#1022)
     ("POST", "/audit/prs/audit/answers"),  # answers to a pre-merge audit's findings; information only (#617)
@@ -533,6 +534,11 @@ def revoke_matching(*, agent: str = "", sha_prefix: str = "", label: str = "", n
     a rotated one still in its grace period included. Returns the revoked tokens' sha256 prefixes."""
     sha_prefix = sha_prefix.strip().lower()
     agent = (agent or "").strip()  # a blank agent is no filter: refused below, never "every agent"
+    if label and not label.strip():
+        # a blank label given is refused, not read as "no label": with an agent it would revoke every token of that agent
+        raise ValueError("a blank label is no filter: name an agent, a label, or at least 8 characters of a token's "
+                         "sha256 (from `list`)")
+    label = (label or "").strip()  # a padded label matches its trimmed value
     if not (agent or label or sha_prefix):
         raise ValueError("name an agent, a label, or at least 8 characters of a token's sha256 (from `list`)")
     if sha_prefix and len(sha_prefix) < 8:

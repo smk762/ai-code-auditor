@@ -1528,6 +1528,14 @@ def _nobody_left(pick: Pick, out: Path, failures: int, routing_cfg: task_routing
     return ""
 
 
+def _stale(entry: Mapping[str, Any], before: datetime) -> bool:
+    """Whether the claim on *entry* (an index entry, or the pack) is one nobody works any more: held since before
+    *before*, and no PR, the place to finish work in flight. One whose age can't be read is live."""
+    at = work._ts(entry.get("status_updated_at"))
+    pr = entry.get("draft_pr_url") or (entry.get("repair") or {}).get("draft_pr_url")
+    return str(entry.get("status") or "") in CLAIMED and not pr and at is not None and at <= before
+
+
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
            severities: list[str] | None = None, repos: list[str] | None = None, ids: list[str] | None = None,
            checkout_map: dict[str, Path] | None = None, interactive: bool = False,
@@ -1582,11 +1590,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             continue
         stale = False
         if status in CLAIMED:
-            at = work._ts(e.get("status_updated_at"))
-            if e.get("draft_pr_url"):
-                continue  # work in flight: its PR is the place to finish it
-            if at is None or at > stale_before:
-                continue  # a live claim: another agent holds it
+            if not _stale(e, stale_before):
+                continue
             stale = True
         elif status not in FREE:
             continue

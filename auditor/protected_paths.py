@@ -35,7 +35,8 @@ MERGE_POLICY: tuple[str, ...] = (
     # the server-side merge (#546 task 5): the route's gate and the grants it honours
     "auditor/server_merge.py", "auditor/merge_grants.py", "auditor/authority_log.py",
     # the landing queue (#2660): it merges what a person labelled, and its config says whose label counts
-    "auditor/landing_queue.py", "auditor/landing_entries.py", "config/landing_queue.yaml",
+    "auditor/landing_queue.py", "auditor/landing_entries.py", "auditor/landing_submissions.py",
+    "config/landing_queue.yaml",
     "auditor/fsutil.py",  # append_line: every row of the suspension and grant logs is written by it
     # the server-side tags (#608): the tag route's gate and the tag grants it honours
     "auditor/server_tag.py", "auditor/tag_grants.py",
@@ -47,6 +48,7 @@ MERGE_POLICY: tuple[str, ...] = (
     # whether CI is green on a head, and the one check in that rollup this repo decides itself, with how it counts a PR's
     # size (the floor it compares with is in config/limits.yaml, held below)
     "auditor/check_runs.py", "auditor/pre_merge_review.py", "auditor/diff_size.py",
+    "auditor/review_carry.py",  # when a review of an earlier commit still counts for that check
     # which host the merge credential is sent to, first and after a redirect; pr_intel's github_graphql sends it to read
     # the CI rollup and a person's holds
     "auditor/http_credential.py", "auditor/http_open.py", "auditor/pr_intel.py",
