@@ -69,6 +69,28 @@ jobs:
       - name: Run ruff (safe YAML load)
         run: ruff check . --select S506 --exclude tests/fixtures
 
+  # Standalone shell scripts: actionlint's ShellCheck covers workflow `run:` blocks, not these files.
+  # Pinned tarball: a new ShellCheck release can change what it catches with no change here.
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install ShellCheck
+        env:
+          SHELLCHECK_URL: https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+          SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+        run: |
+          set -eu
+          curl -fsSL "$SHELLCHECK_URL" -o "$RUNNER_TEMP/shellcheck.tar.xz"
+          printf '%s  %s\n' "$SHELLCHECK_SHA256" "$RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-v0.12.0" >> "$GITHUB_PATH"
+
+      - name: Run ShellCheck
+        run: git ls-files -z -- '*.sh' | xargs -0 -r shellcheck --
+
   # The image is built only at a deploy or a release, so a pin bump that semgrep's own metadata forbids merged green
   # and broke the next build (Dependabot's wcmatch 13.0 and mcp 1.30.0, 2026-12-29). A real install, not --dry-run:
   # a dry run never compares the hashes.
