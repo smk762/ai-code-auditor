@@ -113,6 +113,10 @@ MERGE_POLICY: tuple[str, ...] = (
     "auditor/api_core.py", "auditor/api_app.py", "auditor/api_merge.py", "auditor/api_tokens.py", "auditor/api_harm.py",
     "auditor/api_evidence.py", "auditor/api_packs.py", "auditor/api_prs.py", "auditor/api_hooks.py",
     "tests/test_api_authority.py",
+    # whether a patch's run is evidence. The runners that say its tests passed, and the two stores a run may be answered
+    # from instead; the two checks that say a structure or shared-helper pack's defect is gone, which resolves it
+    "auditor/validator.py", "auditor/validate_node.py", "auditor/validate_base_cache.py", "auditor/validate_result_cache.py",
+    "auditor/structure.py", "auditor/shared_helpers.py",
 )
 
 JUDGES: tuple[str, ...] = (

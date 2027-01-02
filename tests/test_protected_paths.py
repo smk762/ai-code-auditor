@@ -157,13 +157,7 @@ NOT_A_DECIDER = {
     "auditor/proposal_approval.py": "sets a pack's status for the status route, which checks the caller, and approves a "
                                      "proposal again when a person reopens its pack",
     "auditor/readiness_shown.py": "runs a readiness pack's check on the patched files, for the PR's labels",
-    "auditor/shared_helpers.py": "says whether a patch ends a repo's own copy of a cortex helper",
-    "auditor/structure.py": "says whether a patch ends a module cycle or a private import",
-    "auditor/validate_base_cache.py": "keeps what a repo's tests did on a dev commit",
-    "auditor/validate_node.py": "installs and runs node projects, and says whether their tests passed",
-    "auditor/validate_result_cache.py": "keeps a patch's passing run for the same caller sending it again",
     "auditor/validate_slots.py": "says which validation starts now and which waits, never what one finds",
-    "auditor/validator.py": "builds the test environments, and says whether a patch's tests passed",
 }
 
 
@@ -315,3 +309,12 @@ def test_what_picks_the_tree_the_environment_and_the_sweeps_identity_is_protecte
     for path in ("auditor/repo_paths.py", "auditor/repo_tree.py", "auditor/env_loader.py", "auditor/validate_cache.py",
                  "auditor/validate_client.py"):
         assert autonomy.policy_reason([path]), path
+
+
+def test_what_says_a_run_is_evidence_is_protected() -> None:
+    """A pack resolves, and a PR's merge counts, on what these conclude: whether a patch's tests passed, whether a kept
+    run answers for a new one, and whether a module cycle or a local copy of a shared helper is gone."""
+    for path in ("auditor/validator.py", "auditor/validate_node.py", "auditor/validate_base_cache.py",
+                 "auditor/validate_result_cache.py", "auditor/structure.py", "auditor/shared_helpers.py"):
+        assert autonomy.policy_reason([path]), path
+        assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
