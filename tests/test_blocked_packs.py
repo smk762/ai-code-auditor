@@ -630,8 +630,8 @@ def test_a_refused_packs_stale_claim_is_released_and_it_reaches_the_person(suite
 
     hub = Hub()
     hub.add(7, message="fix\n\nPack: pack-one")  # its fix is in review: nothing to ask a person yet
-    assert release_stuck.run(out, hub=hub, slugs=SLUGS)["released"] == [] and count() == 0
-    release_stuck.run(out, hub=Hub(), slugs=SLUGS)
+    assert release_stuck.run(out, hub=hub, slugs=SLUGS, refresh=lambda _out: [], mirrors={})["released"] == [] and count() == 0
+    release_stuck.run(out, hub=Hub(), slugs=SLUGS, refresh=lambda _out: [], mirrors={})
     assert _status(out, "pack-one") == "open" and _status(out, "pack-two") == "claimed"
     assert _to_decide(out) == [(["pack-one"], sorted(set(said)))] and count() == 1
 
