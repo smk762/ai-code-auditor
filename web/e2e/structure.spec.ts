@@ -213,7 +213,7 @@ test.describe("cycles", () => {
     await ask.getByLabel("Investigating agent").selectOption({ label: "Grok 4.7 in Cursor" });
     await ask.getByRole("button", { name: "Request proposed fix" }).click();
     await expect(ask.getByLabel("Agent instruction")).toHaveValue(/cycles\/cyc-0005\/handoff\?agent=cursor%3Agrok-4\.7&format=text/);
-    await expect(ask.getByText("Paste it into Grok 4.7 in Cursor")).toBeVisible();
+    await expect(ask.getByText(/paste it into Grok 4\.7 in Cursor/i)).toBeVisible();
     expect(api.sent).toEqual([]);
     // the line names one agent, so picking another takes it away
     await ask.getByLabel("Investigating agent").selectOption({ label: "Claude Opus 5.6 in Claude Code" });
