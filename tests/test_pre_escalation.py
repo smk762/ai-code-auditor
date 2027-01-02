@@ -1933,6 +1933,14 @@ def test_a_tier_up_never_closes_a_pr_an_interactive_agent_opened_or_one_with_no_
     assert got.action == "escalate_human" and pre_escalation.get_pack_escalation(tmp_path, pack) is None
 
 
+@pytest.mark.parametrize("url", ["http://github.com/o/demo/pull/90", _url(90) + "/", "https://git.example.test/o/demo/pull/90"])
+def test_a_tier_up_never_closes_a_pr_whose_url_it_cannot_place(tmp_path, url) -> None:
+    _seed_pack(tmp_path, PACK_LOW)
+    ok, why = pre_escalation.can_tier_up(tmp_path, pr_url=url, author="claude-code:claude-haiku-5.5",
+                                         model="claude-haiku-5-5", pack_ids=[PACK_LOW], routing_cfg=_routing_cfg())
+    assert not ok and "not the loop's to close" in why
+
+
 @pytest.mark.parametrize("url, targets, action", [
     # the registered PR is acme/demo#90; other/demo#90 is another repo's, so it is the loop's own
     ("https://github.com/other/demo/pull/90", [("demo", SLUG), ("demo-fork", "other/demo")], "tier_up"),

@@ -307,8 +307,9 @@ def run(review_plan: Plan | None = None) -> None:
     from auditor.pr_labeller import held_for, sweep_quietly as label_prs
 
     logger.info("pr labels: %s", label_prs(cfg.output_dir))
-    # The evidence sweeper: agent PRs idle for days are brought up to date, listed for the bots or closed when dev has
-    # their work (auditor/stale_prs.py); then the PRs labelled needs-evidence are re-validated, cleared or handed over.
+    # The evidence sweeper: agent PRs idle for days are brought up to date, listed for the bots, or closed when merging
+    # them would change nothing (auditor/stale_prs.py); then the PRs labelled needs-evidence are re-validated,
+    # cleared or handed over.
     from auditor.awaiting_evidence import run_quietly as awaiting_evidence
     from auditor.stale_prs import run_quietly as stale_prs
 
