@@ -6,6 +6,7 @@ import logging
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import URLError
 
 import pytest
 from fastapi.testclient import TestClient
@@ -236,6 +237,17 @@ def test_what_a_reply_leaves_out_is_logged_without_credentials(caplog) -> None:
     exc = RuntimeError(f"no clone in {HOST}/r1 from https://u:s3cret@forge.internal/r1")
     assert public_error(exc) == "no clone in r1 from <url>"
     assert f"{HOST}/r1" in caplog.text and "s3cret" not in caplog.text
+
+
+@pytest.mark.parametrize("exc, said", [
+    (PermissionError(13, "Permission denied", f"{HOST}/x"), "Permission denied"),
+    (TimeoutError("the forge took too long"), "the forge took too long"),
+    (URLError(OSError(111, "Connection refused")), "Connection refused"),
+])
+def test_an_os_error_keeps_its_reason(exc, said) -> None:
+    from auditor.public_errors import public_error
+
+    assert said in public_error(exc) and HOST not in public_error(exc)
 
 
 def test_ingest_output_is_logged_without_credentials(client: TestClient, monkeypatch, caplog) -> None:

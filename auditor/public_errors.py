@@ -23,8 +23,8 @@ def public_error(exc: BaseException) -> str:
     full = redact_secrets(str(exc))
     if isinstance(exc, GitError):
         said = exc.public
-    elif isinstance(exc, OSError):  # str() names the file by its full path
-        said = exc.strerror or type(exc).__name__
+    elif isinstance(exc, OSError) and exc.strerror:  # str() names the file by its full path
+        said = exc.strerror
     else:
         said = without_host_dirs(full)
     if said != full:

@@ -95,6 +95,7 @@ NOT_A_DECIDER = {
     "auditor/merge_hook.py": "the name of the dev branch",
     "auditor/persistence.py": "writes the log line of an auth check",
     "auditor/diff_auditor.py": "refuses a git ref that reads as an option",
+    "auditor/public_errors.py": "words an error for a reply; no gate reads the text",
     "auditor/safe_paths.py": "joins and normalises paths",
     "auditor/secret_screen.py": "redacts text before it is posted",
     "auditor/spend_ledger.py": "the priced model names the token form offers",
