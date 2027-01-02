@@ -447,19 +447,17 @@ def _build_commit_message(title: str, body: str, packs: Sequence[str], evidence_
     raw_lines = [
         ln
         for ln in (body or "").strip().splitlines()
-        if not re.match(r"^\s*(?:Landing-Submission|Agent)\s*:", ln, re.IGNORECASE)
+        if not re.match(r"^\s*(?:Landing-Submission|Agent|Evidence)\s*:", ln, re.IGNORECASE)
     ]
     clean_body = "\n".join(raw_lines).strip()
     probe = f"{subj}\n\n{clean_body}" if clean_body else subj
     parsed_trailers = trailers.parse(probe)
     existing_packs = set(trailers.pack_ids(probe))
-    existing_keys = {k.lower() for k in parsed_trailers}
     trailer_lines: list[str] = []
     for pid in packs:
         if pid not in existing_packs:
             trailer_lines.append(f"Pack: {pid}")
-    if "evidence" not in existing_keys:
-        trailer_lines.append(f"Evidence: {evidence_kind or 'repro'}")
+    trailer_lines.append(f"Evidence: {evidence_kind or 'repro'}")  # what the server verified, never the body's word
     trailer_lines.append(f"Agent: {agent}")
     trailer_lines.append(f"Landing-Submission: {sub_id}")
     if clean_body:

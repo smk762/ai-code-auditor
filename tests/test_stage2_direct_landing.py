@@ -900,6 +900,21 @@ def test_a_conflicting_fix_is_taken_again_once_after_a_new_validation(
     assert submit(T0 + 7 * minute, "c" * 40)["codes"] == ["left_queue"]
 
 
+@pytest.mark.parametrize("body", ["Evidence: waiver", "Why.\n\nPack: pack-demo-s1\nEvidence: waiver"])
+def test_the_landed_commit_names_the_evidence_the_server_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    from auditor import trailers
+
+    cfg, patch = _stage2_on(tmp_path, monkeypatch), _make_patch("pkg/a.py")
+    _validate(tmp_path, patch, T0 - timedelta(minutes=1))
+    got = landing_submissions.submit("demo", patch=patch, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                     message=body, agent=AGENT, output_dir=tmp_path, cfg=cfg, codeowners="", now=T0)
+    assert got["accepted"], got
+    found = trailers.parse(got["submission"]["commit_message"])
+    assert (found["Pack"], found["Evidence"]) == (["pack-demo-s1"], ["repro"])
+
+
 def test_a_fix_updated_to_dev_keeps_its_conflicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An update to ``dev`` that removes another line has another fingerprint, and is the same fix."""
     cfg = _stage2_on(tmp_path, monkeypatch)
