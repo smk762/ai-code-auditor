@@ -963,6 +963,26 @@ def test_submitting_on_the_same_base_again_keeps_when_the_pack_last_conflicted(
     assert submit(rewritten, T0 + 4 * minute)["codes"] == ["needs_revalidation"]  # validated before the conflict
 
 
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired("git", 5), OSError("no git")])
+def test_a_mirror_that_cannot_be_read_refuses_the_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Unread owners are not "no owners", and not a crash either."""
+    from auditor import repo_paths
+
+    cfg, patch = _stage2_on(tmp_path, monkeypatch), _make_patch("pkg/a.py")
+    _validate(tmp_path, patch, T0 - timedelta(minutes=1))
+    monkeypatch.setattr(repo_paths, "mirror_paths", lambda: {"demo": tmp_path})
+
+    def no_answer(*a: object, **k: object) -> None:
+        raise error
+
+    monkeypatch.setattr(subprocess, "run", no_answer)
+    got = landing_submissions.submit("demo", patch=patch, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                     agent=AGENT, output_dir=tmp_path, cfg=cfg, now=T0)
+    assert (got["accepted"], got["codes"]) == (False, ["codeowners_unreadable"])
+
+
 def test_a_validation_made_during_the_pass_is_older_than_its_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

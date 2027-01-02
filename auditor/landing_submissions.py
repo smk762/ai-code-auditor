@@ -582,7 +582,12 @@ def submit(
             f"message Pack: trailers {sorted(set(claimed_packs))} do not match validated packs {sorted(decision.packs)}"
         )
 
-    owners_text = _mirror_codeowners(repo) if codeowners is None else codeowners
+    try:
+        owners_text = _mirror_codeowners(repo) if codeowners is None else codeowners
+    except (OSError, subprocess.SubprocessError) as exc:  # unread isn't "no owners": refuse
+        owners_text = ""
+        codes.append("codeowners_unreadable")
+        reasons.append(f"CODEOWNERS couldn't be read from the local mirror ({type(exc).__name__}): submit again, or open a PR")
     if owners_text and decision.paths:
         owned_hits = sorted(p for p in decision.paths if _owned(owners_text, p))
         if owned_hits:
