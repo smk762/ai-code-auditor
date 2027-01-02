@@ -3060,13 +3060,8 @@ def _save_prs(out: Path, prs: dict[str, dict[str, Any]]) -> None:
 @contextmanager
 def _prs_locked(out: Path) -> Iterator[None]:
     """``prs.json``'s write lock: a nightly or day run and the PR scanner (auditor/pr_scanner.py) update it at once."""
-    (out / REPORT_DIR).mkdir(parents=True, exist_ok=True)
-    with (out / REPORT_DIR / safe_name(PRS_NAME + ".lock")).open("a") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    with pr_lease.locked(out / REPORT_DIR / PRS_NAME):  # loop_handoff takes the same one
+        yield
 
 
 _TERMINAL_PR_STATES = frozenset({"merged", "closed"})
@@ -3076,8 +3071,8 @@ def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", mo
                fields: Iterable[str] = ("state", "checked_at", "needs_human")) -> bool:
     """Write *entry*'s *fields* (and one more on its *bump* counter) onto *url*'s line of ``prs.json`` as it is now,
     under its lock, so a pass that read the file earlier never writes back another pass's counts or PRs. *entry* gets
-    the counter's new value. ``needs_human`` only ever goes on, and a terminal ``state`` (``merged`` or ``closed``)
-    never reverts: a pass that read the PR before another ended or handed it to a person never undoes that.
+    the counter's new value. ``needs_human`` only ever goes on here (``handed_at`` says when;
+    ``loop_handoff.hand_back`` ends it), and a terminal ``state`` (``merged`` or ``closed``) never reverts: a pass that read the PR before another ended or handed it to a person never undoes that.
 
     With *bump*, the attempt is taken only while the file's count is under *most*, the PR is still open, and no pass
     handed it to a person: else nothing is written, *entry* gets the file's count, ``needs_human`` and terminal
@@ -3094,6 +3089,8 @@ def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", mo
         for k in fields:
             if k in entry:
                 if k == "needs_human":
+                    if entry[k] and not (cur.get(k) and cur.get("handed_at")):
+                        cur["handed_at"] = datetime.now(UTC).isoformat(timespec="seconds")
                     cur[k] = bool(cur.get(k) or entry[k])
                 elif k == "state" and terminal:
                     entry[k] = cur[k]

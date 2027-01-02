@@ -308,7 +308,7 @@ def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
     """``(add, remove)`` to bring labels *current* to verdict *v*. Changes nothing when the PR couldn't be read.
     Respects ``hold-lifted`` and ``approved-to-land`` by not re-adding ``needs-human`` or ``touches-*``: a person answered. Removes only evidence labels, and
     only when the evidence was read whole; the old ``awaiting-evidence`` goes once its replacement is on (on a draft,
-    once proven). Whether a proven draft is marked ready is ``may_ready``'s call, and ``pr_labeller.ready_lifted``'s once
+    once proven). Whether a proven draft is marked ready is ``may_ready``'s call, and ``pr_labeller.after_lifting``'s once
     a person lifted its hold, not this one's."""
     if not v.readable:
         return [], []

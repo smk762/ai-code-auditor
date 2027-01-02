@@ -597,7 +597,7 @@ def test_the_turn_down_says_what_gets_past_the_label_and_that_is_true(world) -> 
 
 
 def test_a_draft_approved_before_it_was_marked_ready_lands_on_that_approval(world) -> None:
-    """Lifting a hold has the server mark the draft ready (``pr_labeller.ready_lifted``): no push, so the approval counts."""
+    """Lifting a hold has the server mark the draft ready (``pr_labeller.after_lifting``): no push, so the approval counts."""
     p = world.hub.pr(1, events=[_label("hold-lifted", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "hold-lifted"],
                      draft=True)
     world.run(2)

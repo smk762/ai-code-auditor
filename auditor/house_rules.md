@@ -302,6 +302,10 @@ When an approver of the landing queue (`config/landing_queue.yaml`) did, the ser
 so the bots take its red CI, conflict or missing review. It stays a draft while another hold, a wait, an `*-in-progress`
 or an evidence label is on, when its `Draft:` line says it is blocked or gives a reason other than `evidence` and
 `sensitive`, or when it is a fork's. This happens once per lifting: a person who turns it back into a draft keeps it one.
+A PR the pack loop had handed to a person, a draft or not, goes back to the bots too, with one fresh set of tries per
+lifting: take off the label that says why (`fix-attempts-exhausted`, `agent-cant-fix` and the like) as well, as any reason
+left on still holds it. When those tries run out it comes back to a person, and only a new lifting (`hold-lifted` taken
+off and added again) gives it more.
 It approves nothing. **Lift the hold first, and add `approved-to-land` once the PR is green**: a bot's push cancels the
 approval.
 To **take a PR away from agents** (including a sensitive PR that already carries `needs-human` + `touches-*`), a
