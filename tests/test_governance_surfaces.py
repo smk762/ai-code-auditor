@@ -1976,3 +1976,40 @@ def test_load_optional_module_returns_none_when_parent_package_missing(tmp_path:
     monkeypatch.setattr(importlib, "import_module", fake_import)
     res = governance_surfaces.get_eval_proposals(tmp_path)
     assert isinstance(res, dict)
+
+
+MALFORMED_BOUNDS = [{"since": "not-a-date"}, {"until": "2024-13-01"}, {"since": "2026-12-01", "until": "last week"}]
+
+
+@pytest.mark.parametrize("bounds", MALFORMED_BOUNDS)
+def test_a_malformed_ranking_bound_is_refused_by_the_route_and_the_cli(
+        open_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bounds: dict[str, str]) -> None:
+    """Through the installed ``auditor.rankings``: ignored, a bad bound ranked every record as if in the window."""
+    _seed_pack_loop(tmp_path)
+    bad = "until" if "until" in bounds else "since"
+    response = open_client.get("/audit/rankings", params=bounds)
+    assert response.status_code == 422, response.text
+    assert f"{bad} must be an ISO date" in response.json()["detail"]
+
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "rankings", *(x for k, v in bounds.items() for x in (f"--{k}", v))])
+    with pytest.raises(SystemExit, match=f"{bad} must be an ISO date"):
+        cli.main()
+
+
+@pytest.mark.parametrize("bounds", MALFORMED_BOUNDS)
+def test_a_malformed_ranking_bound_is_refused_without_the_rankings_module(
+        tmp_path: Path, standalone_mode: None, bounds: dict[str, str]) -> None:
+    _seed_pack_loop(tmp_path)
+    with pytest.raises(ValueError, match="must be an ISO date"):
+        governance_surfaces.get_rankings(tmp_path, **bounds)
+
+
+@pytest.mark.parametrize(("bounds", "records"), [
+    ({}, 3), ({"since": "", "until": ""}, 3), ({"since": "2026-12-20"}, 3), ({"since": "2026-12-21T00:00:00Z"}, 2),
+    ({"since": "2026-12-20", "until": "2026-12-20"}, 1)])
+def test_a_readable_ranking_bound_still_filters(
+        open_client: TestClient, tmp_path: Path, bounds: dict[str, str], records: int) -> None:
+    _seed_pack_loop(tmp_path)
+    response = open_client.get("/audit/rankings", params=bounds)
+    assert response.status_code == 200, response.text
+    assert response.json()["summary"]["total_records"] == records

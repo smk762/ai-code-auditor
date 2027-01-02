@@ -58,6 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A date the rankings can't read is refused, not ignored:** `ai-audit rankings --since` or `--until` with a typo, and
+  `GET /audit/rankings` (422), now say so. Before, the report covered every run ever.
 - **Updating the checkout no longer ends a running pack loop over a new limit:** a key in `config/limits.yaml` that the running
   process's code doesn't know is left out with a warning, and the rest of the file applies. At a start, and for any other
   fault in a limits file, it still refuses.
