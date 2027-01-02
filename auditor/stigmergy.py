@@ -64,19 +64,6 @@ _TERMINAL_PR_STATES = frozenset({"merged", "closed"})
 _CLAIM_HELD_STATUSES = frozenset({"claimed", "in_progress"})
 
 
-def _parse_ts(raw: Any) -> datetime | None:
-    if not raw or isinstance(raw, bool):
-        return None
-    text = str(raw).strip()
-    if not text:
-        return None
-    try:
-        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
-
-
 def _clean_safe_rel(repo: str, raw_path: Any) -> str:
     """Sanitize *raw_path* to a strict single-line repo-relative posix path, or ``""``."""
     text = str(raw_path or "").strip().replace("\\", "/")
@@ -121,7 +108,14 @@ def decay_weight(
     Undated legacy events receive one half-life (``0.5``) so they neither dominate forever nor vanish.
     """
     _validate_half_life(half_life_days)
-    dt = event_at if isinstance(event_at, datetime) else _parse_ts(event_at)
+    dt: datetime | None = None
+    if isinstance(event_at, datetime):
+        dt = event_at
+    elif isinstance(event_at, str) and (text := event_at.strip()):
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            dt = None
     if dt is None:
         return 0.5
     dt_utc = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
@@ -386,14 +380,15 @@ def _count_history_stalls(
     half_life_days: float,
 ) -> tuple[int, float]:
     """Count server-recorded stalls in ``status_history`` (claim releases back to ``open`` or ``unverified`` stops)."""
-    events: list[datetime | None] = []
+    events: list[str | None] = []
     prev_status = ""
     for entry in status_history:
         st = str(entry.get("status") or "").strip().lower()
         if not st:
             continue
         if (st == "open" and prev_status in _CLAIM_HELD_STATUSES) or (st == "unverified" and prev_status != "unverified"):
-            events.append(_parse_ts(entry.get("at")))
+            at_raw = entry.get("at")
+            events.append(at_raw if isinstance(at_raw, str) else None)
         prev_status = st
     capped = events[-MAX_STALL_EVENTS:]
     decayed = sum(STALL_HISTORY_WEIGHT * decay_weight(ts, now=now, half_life_days=half_life_days) for ts in capped)
@@ -498,6 +493,7 @@ class StigmergyField:
         now: datetime | None = None,
         half_life_days: float = DEFAULT_HALF_LIFE_DAYS,
     ) -> None:
+        _validate_half_life(half_life_days)
         self.output_dir = Path(output_dir)
         self._explicit_mirrors = mirrors is not None
         if mirrors is not None:
@@ -535,9 +531,8 @@ class StigmergyField:
         cand = self.mirrors.get(repo)
         if cand is not None and cand.is_dir() and raw_file_path.startswith("/"):
             try:
-                if Path(raw_file_path).is_relative_to(cand) or f"/{repo}/" in raw_file_path:
-                    if str(cand) in raw_file_path:
-                        return cand
+                if Path(raw_file_path).is_relative_to(cand):
+                    return cand
             except OSError:
                 return None
         return None

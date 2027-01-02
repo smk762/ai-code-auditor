@@ -9,7 +9,16 @@ from typing import Any
 import pytest
 import yaml
 
-from auditor import agents_config, eval_bot, lifecycle_cost, pack_loop, pre_escalation, rankings, risk, task_routing
+from auditor import (
+    agents_config,
+    eval_bot,
+    lifecycle_cost,
+    pack_loop,
+    pre_escalation,
+    rankings,
+    risk,
+    task_routing,
+)
 from auditor.profile import REPO_ROOT
 
 
@@ -346,3 +355,100 @@ def test_eval_bot_subclass_proposals_require_min_n_on_both_sides_and_apply_clean
     reloaded = eval_bot.load_proposals(out, config_dir=cfg_dir)
     matched = next(p for p in reloaded["proposals"] if p["proposal_id"] == promo["proposal_id"])
     assert matched["status"] == "rejected"
+
+
+def test_governance_surfaces_and_trust_policy_expose_subclass_routing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """HTTP/CLI governance surfaces support by=subclass_severity & subclass filter, and trust_policy renders subclass overrides."""
+    import argparse
+    import sys
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from auditor import governance_surfaces, routes, trust_policy
+
+    out = tmp_path / "reports"
+    packs_dir = out / "agent_packs"
+    loop_dir = out / "pack_loop"
+    packs_dir.mkdir(parents=True)
+    loop_dir.mkdir(parents=True)
+
+    index_packs = [
+        {"id": "pack-race-1", "kind": "bughunt", "severity": "MEDIUM", "finding_class": "race_condition"},
+        {"id": "pack-val-1", "kind": "security", "severity": "MEDIUM", "finding_class": "path_traversal"},
+    ]
+    (packs_dir / "INDEX.json").write_text(json.dumps({"packs": index_packs}), encoding="utf-8")
+    rows = [
+        {"pack_id": "pack-race-1", "agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5.6", "severity": "MEDIUM", "outcome": "resolved", "cost_usd": 0.4},
+        {"pack_id": "pack-val-1", "agent": "claude-code:claude-sonnet-5.6", "model": "claude-sonnet-5.6", "severity": "MEDIUM", "outcome": "resolved", "cost_usd": 0.2},
+    ]
+    (loop_dir / "2027-01-01.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    # 1. FastAPI route /audit/rankings accepts by=subclass_severity & subclass=concurrency_async
+    app = FastAPI()
+    app.include_router(governance_surfaces.build_router(person_auth=lambda: None))
+    app.dependency_overrides[routes.output_dir] = lambda: str(out)
+    client = TestClient(app)
+
+    resp = client.get("/audit/rankings", params={"by": "subclass_severity", "subclass": "concurrency_async"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["by"] == "subclass_severity"
+    assert body["filters"]["subclass"] == "concurrency_async"
+    assert [g["key"] for g in body["groups"]] == ["bug_security:concurrency_async|MEDIUM"]
+
+    # 2. Standalone fallback in governance_surfaces produces matching subclass_severity keys
+    with monkeypatch.context() as mp:
+        mp.setitem(sys.modules, "auditor.rankings", None)
+        fb = governance_surfaces.get_rankings(out, by="subclass_severity", subclass="boundary_validation")
+    assert fb["source"] == "standalone_fallback"
+    assert [g["key"] for g in fb["groups"]] == ["bug_security:boundary_validation|MEDIUM"]
+
+    # 3. CLI parser & handler accept --by subclass_severity --subclass concurrency_async
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    governance_surfaces.register_cli_parsers(sub)
+    parsed = parser.parse_args(["rankings", "--by", "subclass_severity", "--subclass", "concurrency_async", "--json"])
+    governance_surfaces.run_cli(parsed, out)
+    cli_out = json.loads(capsys.readouterr().out)
+    assert [g["key"] for g in cli_out["groups"]] == ["bug_security:concurrency_async|MEDIUM"]
+
+    # 4. trust_policy.build() renders active tasks.bug_security.subclasses.<subclass>.<TIER> rules
+    doc = yaml.safe_load((REPO_ROOT / "config" / "routing.yaml").read_text(encoding="utf-8"))
+    doc["trials"] = []
+    doc["tasks"]["bug_security"]["subclasses"] = {
+        "concurrency_async": {
+            "MEDIUM": {
+                "salt": "bs-concurrency-med-v1",
+                "standby_pct": 10,
+                "regular_share": [
+                    {"agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5-6", "share_pct": 100},
+                ],
+                "standby": [
+                    {"agent": "claude-code:claude-sonnet-5.6", "model": "claude-sonnet-5.6", "weight": 1},
+                ],
+            }
+        }
+    }
+    for t_cells in doc["tasks"].values():
+        for tier_key, cell_val in t_cells.items():
+            if tier_key != "subclasses" and isinstance(cell_val, dict):
+                for s_arm in cell_val.get("standby") or []:
+                    if "share_pct" in s_arm and "weight" not in s_arm:
+                        s_arm["weight"] = s_arm.pop("share_pct")
+    loaded_cfg = task_routing.parse_routing_config(doc, source="routing.yaml")
+    monkeypatch.setattr(pack_loop, "use_task_routing", lambda: True)
+    monkeypatch.setattr(pack_loop, "routing_config", lambda: loaded_cfg)
+    pol_doc = trust_policy.build(tmp_path)
+    rules = pol_doc["unlocks"]["model_tiers"]["rules"]
+    sub_rules = [r for r in rules if "tasks.bug_security.subclasses.concurrency_async.MEDIUM" in r["source"]]
+    assert len(sub_rules) == 2
+    assert any("subclass concurrency_async" in r["when"] and "claude-opus-5-6" in r["models"] for r in sub_rules)
+    parent_med = [
+        r for r in rules
+        if ".MEDIUM.regular_share" in r["source"] and "subclasses" not in r["source"]
+    ]
+    assert any("except bug_security subclass concurrency_async" in r["when"] for r in parent_med)
+
