@@ -207,6 +207,19 @@ test.describe("cycles", () => {
     }
   });
 
+  test("a person picks an agent and copies a line asking it to propose a fix; nothing is sent", async ({ page, api }) => {
+    await page.goto("/ui/architecture/cycles/cyc-0005");
+    const ask = page.getByRole("region", { name: "Request a proposed fix" });
+    await ask.getByLabel("Investigating agent").selectOption({ label: "Grok 4.7 in Cursor" });
+    await ask.getByRole("button", { name: "Request proposed fix" }).click();
+    await expect(ask.getByLabel("Agent instruction")).toHaveValue(/cycles\/cyc-0005\/handoff\?agent=cursor%3Agrok-4\.7&format=text/);
+    await expect(ask.getByText("Paste it into Grok 4.7 in Cursor")).toBeVisible();
+    expect(api.sent).toEqual([]);
+    // the line names one agent, so picking another takes it away
+    await ask.getByLabel("Investigating agent").selectOption({ label: "Claude Opus 5.6 in Claude Code" });
+    await expect(ask.getByLabel("Agent instruction")).toHaveCount(0);
+  });
+
   test("approving needs a note, and the agent's own words are not sent as a reason to dismiss", async ({ page, api }) => {
     api.answer(CYCLE, { json: { id: "cyc-0002", decision: "dismissed", pack_id: null, status: null } });
     await page.goto("/ui/architecture/cycles?open=cyc-0002");

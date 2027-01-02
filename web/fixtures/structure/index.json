@@ -18,6 +18,7 @@
   "cycle-cyc-0005.json": "/audit/cycles/cyc-0005/proposal",
   "cycle-cyc-0006.json": "/audit/cycles/cyc-0006/proposal",
   "cycle-cyc-0007.json": "/audit/cycles/cyc-0007/proposal",
+  "cycle-handoff.json": "/audit/cycles/cyc-0005/handoff?agent=cursor%3Agrok-4.7",
   "cycles.json": "/audit/cycles.json",
   "map.json": "/audit/topology/map.json",
   "handoff.json": "/audit/work/handoff?ids=pack-ext-0020"
