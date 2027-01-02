@@ -103,7 +103,8 @@ def planted(tmp_path: Path, monkeypatch):
         pack.narrative["missing_evidence"] = said["missing_evidence"]
         pack.impact.update(callers={"symbol": said["symbol"], "callers": [said["caller"]], "tests": [said["caller"]]},
                            call_path=[said["call_path"]])
-        pack.governance.update(readiness={"detail": said["detail"]}, gc={"reason": said["gc_reason"]}, class_exception={"reason": said["exception_reason"]})
+        pack.governance.update(readiness={"detail": said["detail"]}, gc={"reason": said["gc_reason"]},
+                               class_exception={"reason": said["exception_reason"]})
         pack.repair["intent_markdown"] = said["old_brief"]  # as packs stored before briefs had blocks
         pack.verification["suggested_test_commands"] = [said["test_command"]]
         pack.location.update({k: said[k] for k in ("file_path", "symbol", "code_snippet", "evidence")})

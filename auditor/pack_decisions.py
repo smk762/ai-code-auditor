@@ -307,7 +307,7 @@ def _both_or_neither(out: Path, pack_id: str, status: str, note: str, say: Calla
         try:
             back = agent_pack.put_back_status(out, pack_id, before=before, changed=changed, public_base_url=public_base_url)
             why = "" if back else "it changed again meanwhile"
-        except Exception as exc:  # the first error is the one to raise
+        except (OSError, ValueError) as exc:  # most likely the same full or read-only disk
             why = f"{type(exc).__name__}: {exc}"
         if not why:
             raise

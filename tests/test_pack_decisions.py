@@ -349,6 +349,16 @@ def test_putting_a_pack_back_overwrites_no_later_change(out: Path, api: TestClie
     assert status(out, "med") == "claimed" and load_pack(out, "med")["status_note"] == "someone else"
 
 
+def test_a_pack_that_can_not_be_put_back_is_named_with_the_state_it_was_left_in(out: Path, api: TestClient, monkeypatch) -> None:
+    def full(*_a, **_k):
+        raise OSError(28, "No space left on device")
+    refuse(out, "med")
+    _no_log(monkeypatch, "record")
+    monkeypatch.setattr(pack_decisions.agent_pack, "put_back_status", full)
+    got = post(api, "med", "leave")
+    assert got.status_code == 503 and "med was set to wontfix" in got.json()["detail"]
+
+
 # ── who may answer ───────────────────────────────────────────────────────────
 
 def _token(scope: str) -> str:
