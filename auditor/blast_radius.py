@@ -682,8 +682,8 @@ class BlastRadiusTracker:
                 branch = str(info.get("branch") or "").strip()
                 if branch and _PLAIN_BRANCH.match(branch) and ".." not in branch:
                     rec["branch"] = branch
-                for pid in [info.get("pack_id"), *(info.get("pack_ids") or [])]:
-                    pid_s = str(pid or "").strip()
+                for raw_pid in [info.get("pack_id"), *(info.get("pack_ids") or [])]:
+                    pid_s = str(raw_pid or "").strip()
                     if pid_s:
                         rec["pack_ids"].add(pid_s)
                         if pid_s in pack_files and pack_files[pid_s][0] == repo and pack_files[pid_s][1]:
