@@ -455,16 +455,20 @@ def test_a_refused_move_with_no_answer_there_names_none(suite, monkeypatch) -> N
     assert "wontfix" not in said and "Send blocked_on_repo feedback" in said
 
 
-def test_the_owners_answer_is_the_one_in_the_same_file_then_the_latest() -> None:
-    def entry(pid: str, path: str, at: str, **kw) -> dict:
-        return {"id": pid, "repo": "r", "title": "A finding", "status": "wontfix", "file_path": path,
-                "status_updated_at": at, **kw}
-
-    rows = [entry("old", "a.py", "2026-01-01"), entry("new", "b.py", "2026-02-01"),
-            entry("dup", "a.py", "2026-03-01", duplicate_of="old")]
-    assert pack_move._closed_there(rows, "r", "a  Finding", "a.py") == "old"
-    assert pack_move._closed_there(rows, "r", "A finding", "") == "new"
-    assert pack_move._closed_there(rows, "r", "", "a.py") == ""
+def test_the_owners_answer_is_the_one_in_the_same_file_then_the_latest(suite, monkeypatch) -> None:
+    out, mirrors = suite
+    for pid, rel, note in (("pack-same-file", "src/server.py", "by design, the older answer"),
+                           ("pack-later", "src/other.py", "by design, the later answer"),
+                           ("pack-copy", "src/server.py", "Duplicate of pack-same-file: said twice")):
+        pack = _mk_pack(pid, repo="argus-mint", kind="diff_audit", title="Drafts are  readable without a Token")
+        pack.location["file_path"] = str(mirrors["argus-mint"] / rel)
+        write_pack(pack, out)
+        update_pack_status(out, pid, "wontfix", note)
+    rebuild_index(out)
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    monkeypatch.setattr(repo_paths, "mirror_paths", lambda: mirrors)
+    assert "pack-same-file there" in _refusal(suite)
+    assert "pack-later there" in _refusal(suite, path="")
 
 
 def test_every_text_that_offers_a_move_says_its_limit() -> None:
