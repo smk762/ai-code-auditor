@@ -291,8 +291,8 @@ STATS: dict[str, Callable[[Path], dict[str, str]]] = {
 }
 
 
-# A path on this site. Browsers read "/\" as "//" and drop tabs and line breaks, so none of those may be in it.
-_OWN_PAGE = re.compile(r"/(?!/)[^\\\x00-\x20]*\Z")
+# A path on this site. Browsers read "/\" as "//" and drop tabs, line breaks and control chars, so none may be in it.
+_OWN_PAGE = re.compile(r"/(?!/)[^\\\x00-\x20\x7f]*\Z")
 
 
 def _stats(unit: str, out: Path) -> dict[str, str]:
@@ -302,7 +302,7 @@ def _stats(unit: str, out: Path) -> dict[str, str]:
     try:
         stats = fn(out)
         link = stats.get("link")
-        if link is not None and not _OWN_PAGE.match(link):
+        if link is not None and (not isinstance(link, str) or not _OWN_PAGE.match(link)):
             stats.pop("link")
         return stats
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:

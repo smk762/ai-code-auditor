@@ -1963,28 +1963,27 @@ def _merge_llm_counsel(
         why = why + eval_bot.returned_note(card.metadata) if why else card.why_needed
         counsel = str(override.get("counsel") or card.counsel)
         raw_opts = override.get("options")
-        allowed_actions = {o.id: o.action for o in card.options}
+        unused = {o.id: o for o in card.options}
         opts: list[DecisionOption] = []
-        if isinstance(raw_opts, list) and raw_opts:
-            for idx, ro in enumerate(raw_opts):
-                if not isinstance(ro, Mapping) or not ro.get("label"):
-                    continue
-                opt_id = str(ro.get("id") or f"opt_{idx + 1}")
-                if opt_id not in allowed_actions:
+        if isinstance(raw_opts, list):
+            for ro in raw_opts:
+                # An id the card doesn't have, or one the model already used, is no option.
+                known = unused.pop(str(ro.get("id") or ""), None) if isinstance(ro, Mapping) else None
+                if known is None:
                     continue
                 opts.append(
                     DecisionOption(
-                        id=opt_id,
-                        label=str(ro["label"]),
+                        id=known.id,
+                        # The model read untrusted text: what an option is called and what it runs are the card's own.
+                        label=known.label,
                         tradeoffs=str(ro.get("tradeoffs") or ""),
                         recommended=ro.get("recommended") is True,  # bool("false") is True: only a real true counts
-                        # Never accept model-supplied action strings: map known option ids to the card's deterministic actions.
-                        action=allowed_actions[opt_id],
+                        action=known.action,
                     )
                 )
         if opts and (own := next((o for o in card.options if o.id == "reject_proposal"), None)):
             # The command that records a rejection, never the model's wording of it.
-            opts = [o for o in opts if o.id != own.id and not o.label.lower().startswith("reject")] + [own]
+            opts = [o for o in opts if o.id != own.id] + [own]
         if not opts or card.feed == "unapplied_harness_commands":
             # The model read the PR's text, so its options could carry the raw command back in as an action.
             opts = list(card.options)

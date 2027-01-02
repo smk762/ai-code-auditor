@@ -173,12 +173,48 @@ def test_a_run_past_its_limit_no_longer_counts(tmp_path: Path, gh: Github) -> No
     assert ON not in pr["labels"] and not pr["draft"]
 
 
+def test_run_expiry_compares_datetimes_not_iso_strings(tmp_path: Path, gh: Github) -> None:
+    from datetime import UTC, datetime, timedelta, timezone
+
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    file = tmp_path / validation_progress.NAME
+    state = json.loads(file.read_text())
+    # 1 hour in the past, formatted in +02:00 so it sorts lexicographically *after* UTC now.
+    expired_ahead = (datetime.now(UTC) - timedelta(hours=1)).astimezone(timezone(timedelta(hours=2))).isoformat()
+    state["runs"][run]["until"] = expired_ahead
+    file.write_text(json.dumps(state))
+    _pass(tmp_path, gh)
+    assert ON not in pr["labels"] and not pr["draft"]
+
+
 @pytest.mark.parametrize(("body", "draft"), [("Fixes it.\n", False), ("Draft: sensitive\n", True)])
 def test_with_the_record_lost_the_body_says_whether_it_was_a_draft(tmp_path: Path, gh: Github, body: str,
                                                                    draft: bool) -> None:
     pr = gh.add(1, labels=[ON, *sorted(STALE)], draft=True, body=body)
     _pass(tmp_path, gh)
     assert ON not in pr["labels"] and pr["draft"] is draft
+
+
+def test_a_state_write_failure_does_not_leave_the_run_counting(tmp_path: Path, gh: Github,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    run = _begin(tmp_path)
+    real_write = validation_progress.atomic_write_text
+    failed = True
+
+    def write_once(*args: Any, **kwargs: Any) -> None:
+        nonlocal failed
+        if failed:
+            failed = False
+            raise OSError("temporary state write failure")
+        real_write(*args, **kwargs)
+
+    monkeypatch.setattr(validation_progress, "atomic_write_text", write_once)
+    validation_progress.end(tmp_path, run)
+    validation_progress.wait(30)
+    assert json.loads((tmp_path / validation_progress.NAME).read_text())["runs"] == {}
+    assert ON not in pr["labels"] and not pr["draft"]
 
 
 def test_a_failed_write_keeps_the_label_and_the_next_pass_finishes(tmp_path: Path, gh: Github) -> None:
@@ -237,6 +273,22 @@ def test_a_label_a_person_took_off_stays_off_and_the_pr_is_ready_at_the_end(tmp_
     for _ in range(passes):
         _pass(tmp_path, gh)
     assert ON not in pr["labels"]
+    _end(tmp_path, run)
+    assert not pr["draft"] and ON not in pr["labels"]
+
+
+def test_a_pr_whose_label_a_person_took_off_is_not_acted_on_while_running(tmp_path: Path, gh: Github) -> None:
+    pr = gh.add(1, labels=sorted(STALE))
+    gh.refuse_draft = True
+    run = _begin(tmp_path)
+    assert ON in pr["labels"] and not pr["draft"]
+    pr["labels"].remove(ON)  # a person took it off
+    gh.refuse_draft = False
+    _pass(tmp_path, gh)
+    gh.read.clear()
+    gh.calls.clear()
+    _pass(tmp_path, gh)
+    assert gh.read == [] and gh.writes() == [] and not pr["draft"] and ON not in pr["labels"]
     _end(tmp_path, run)
     assert not pr["draft"] and ON not in pr["labels"]
 
