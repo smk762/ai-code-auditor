@@ -332,6 +332,21 @@ def test_a_pack_the_asking_agent_gave_up_is_held_back_from_it_alone(tmp_path, mi
     assert clear_packs.gave_up(tmp_path, "pack-crit", "") is False
 
 
+def test_a_decision_ends_the_hold_on_the_agent_that_refused(tmp_path, mirrored, monkeypatch) -> None:
+    """A person's answer puts the pack back for every agent: the one that asked is the likeliest to ask for work next."""
+    from auditor import pack_feedback
+
+    _no_samples(monkeypatch)
+    agent = "claude-code:claude-haiku-5.5"
+    pack_feedback.record(tmp_path, "pack-crit", category="needs_human", agent=agent, message="drop the route, or keep it?")
+    got = clear_packs.next_pack(tmp_path, REPO, agent=agent)
+    assert got["pack"]["id"] == "pack-high-a" and got["needs_decision"] == 1 and got["held_back"] == {}
+    pack_feedback.record(tmp_path, "pack-crit", category="decided", agent=agent, message="the user: keep the route")
+    assert clear_packs.next_pack(tmp_path, REPO, agent=agent)["pack"]["id"] == "pack-crit"
+    pack_feedback.record(tmp_path, "pack-crit", category="unclear", agent=agent, message="keep it where? two places fit")
+    assert clear_packs.next_pack(tmp_path, REPO, agent=agent)["held_back"] == {clear_packs.GAVE_UP: 1}
+
+
 def test_a_give_up_holds_the_pack_for_hold_days_and_then_ends(tmp_path, mirrored) -> None:
     """The reason for a give-up may be gone later (a tool fixed, a brief rewritten), and the agent id is every later
     session of that model: the hold ends, and newer feedback starts it again."""
@@ -352,7 +367,11 @@ def test_a_give_up_holds_the_pack_for_hold_days_and_then_ends(tmp_path, mirrored
     got = clear_packs.next_pack(tmp_path, REPO, agent=agent)
     assert got["pack"]["id"] == "pack-crit" and got["held_back"] == {}  # offered again once the hold is over
     pack_feedback.record(tmp_path, "pack-crit", category="unclear", agent=agent, message="the brief names no input")
-    assert clear_packs.next_pack(tmp_path, REPO, agent=agent)["held_back"] == {clear_packs.GAVE_UP: 1}
+    assert held(datetime.now(UTC))
+    # by now two sessions have stopped on it, so it waits for a person: held from every agent, not this one alone
+    for asker in (agent, "claude-code:claude-sonnet-5.6", ""):
+        got = clear_packs.next_pack(tmp_path, REPO, agent=asker)
+        assert got["pack"]["id"] != "pack-crit" and got["needs_decision"] == 1 and got["held_back"] == {}
     assert f"for {clear_packs.HOLD_DAYS} days" in clear_packs.instructions("https://audit.example")["prompt"]
 
 

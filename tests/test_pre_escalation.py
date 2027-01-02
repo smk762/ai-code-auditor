@@ -1607,6 +1607,27 @@ def test_each_model_gets_one_try_at_a_raised_pack_then_the_loop_stops(tmp_path, 
     assert "no model is left" in skipped[0]["why"]
 
 
+def test_a_report_from_before_the_raise_does_not_take_the_stronger_models_tries(tmp_path, monkeypatch, set_limits):
+    """The lower model's own trouble plus one stronger model's isn't two refusals: the models after it still get a try.
+    Two since the raise are, and a question for a person stands whenever it was asked."""
+    from auditor import pack_feedback
+
+    out, _, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    log = out / pack_feedback.DIR_NAME / f"{agent_pack.pack_file_path(out, PACK_LOW).stem}.jsonl"
+    log.parent.mkdir()
+
+    def said(*reports: tuple[str, str, int]) -> bool:
+        log.write_text("".join(json.dumps({
+            "pack_id": PACK_LOW, "category": category, "agent": agent, "message": "the brief names no input",
+            "at": (RAISED_AT + timedelta(hours=hours)).isoformat()}) + "\n" for category, agent, hours in reports))
+        return bool(chosen()[0])
+
+    low, opus, grok = "fix-loop:gpt-5.6-luna", "claude-code:claude-opus-5.6", "fix-loop:grok-4.7"
+    assert said(("unclear", low, -30), ("unclear", low, -5), ("cant_reproduce", opus, 3))
+    assert not said(("unclear", low, -5), ("cant_reproduce", opus, 3), ("unclear", grok, 5))
+    assert not said(("needs_human", low, -5))
+
+
 def test_a_session_that_never_validated_was_a_try(tmp_path, monkeypatch, set_limits):
     out, _, chosen = _raised(tmp_path, monkeypatch, set_limits)
 

@@ -94,7 +94,7 @@ class ClearPacks(Shape):
     instruction: str
 
 
-TaskKind = Literal["urgent", "file", "person"]
+TaskKind = Literal["urgent", "file", "person", "decide"]
 
 
 class TriageRepo(Shape):
@@ -102,6 +102,7 @@ class TriageRepo(Shape):
     urgent: int
     file: int
     person: int
+    decide: int
 
 
 class TriageTask(Shape):
@@ -114,7 +115,8 @@ class TriageTask(Shape):
     by_severity: dict[str, int]
     packs: int
     ids: list[str]
-    reported: dict[str, int]  # feedback category that stops the loop: how many of the task's packs carry it
+    reported: list[str]  # a decide task: the feedback categories agents refused its pack with
+    asked: str  # a decide task: the latest refusal's message ("" for the others)
     url: str
 
 

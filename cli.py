@@ -4255,7 +4255,7 @@ def main() -> None:
                 args.link_duplicates and args.apply):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
         if args.bundle:
-            from auditor import clear_packs
+            from auditor import clear_packs, pack_feedback
             from auditor.agent_pack import BUNDLE_STATUSES, build_pack_bundle
 
             if not args.repo:
@@ -4268,6 +4268,7 @@ def main() -> None:
                 limit_specialists=args.limit_specialists,
                 status=args.status or ",".join(BUNDLE_STATUSES),
                 public_base_url=public_base_url(),
+                refused=lambda pid: pack_feedback.refused(out, pid) is not None,
                 reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
             )
             if args.json:
@@ -4277,7 +4278,7 @@ def main() -> None:
                 print(
                     f"\n--- bundle repo={bundle['repo']} specialists={len(bundle['specialists'])} "
                     f"~{bundle['approx_tokens']}/{bundle['token_budget']} tokens "
-                    f"truncated={bundle['truncated']} — GET {bundle['discovery']['bundle']}"
+                    f"truncated={bundle['truncated']} refused={bundle['refused']} — GET {bundle['discovery']['bundle']}"
                 )
         elif args.guard:
             from auditor import class_packs

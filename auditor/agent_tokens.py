@@ -333,6 +333,13 @@ def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
     return None
 
 
+def launched(sha: str) -> bool:
+    """Whether the token with this sha256 prefix (:attr:`Grant.sha`) was minted for the unattended sessions this host
+    launches (:func:`session_token`). One a person rotated isn't: they hold the replacement."""
+    return bool(sha) and any(str(r.get("sha256") or "").startswith(sha) and r.get("note") == SESSION_NOTE
+                             and not r.get("rotated_from") for r in _load())
+
+
 def allows(grant: Grant, method: str, route: str) -> bool:
     if is_job(grant.agent):
         return grant.scope == "work" and (method, route) in JOB_ROUTES

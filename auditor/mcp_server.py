@@ -250,16 +250,20 @@ async def work_handoff(ctx: Context, ids: str, repo: str = "") -> dict[str, Any]
 
 
 @_tool("read")
-async def triage_list(ctx: Context, repo: str = "", kind: Literal["", "urgent", "file", "person"] = "",
+async def triage_list(ctx: Context, repo: str = "", kind: Literal["", "urgent", "file", "person", "decide"] = "",
                       limit: int = 10) -> dict[str, Any]:
     """The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL
-    or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make).
+    or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make),
+    decide (a pack agents refused, which nothing offers again until the user decides: put the options and what each
+    costs to them, as its hand-off says).
     Any task with a why, urgent ones included, needs a person and a harness-change record: agree it with the user
-    first. reported counts a task's packs an agent already called false_positive, too_big or blocked_by_env: read the
-    brief's feedback before taking one. Each task has its pack ids; about describes the tasks by number. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
+    first. reported has the categories a decide task's pack was refused with. Each task has its pack ids; about describes the tasks by number, with the latest
+    refusal of a decide task. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
     got = (await _call(ctx, "GET", "/audit/work/triage", params={"repo": repo, "kind": kind, "limit": limit})).json()
-    # paths and titles are the scanned repos' text: they leave the tasks and go in one untrusted block
+    # paths and titles are the scanned repos' text, and a refusal quotes it: they leave the tasks and go in one
+    # untrusted block
     about = "\n".join(f"{n}. {' '.join(t.pop('path').split())} | {' '.join(t.pop('title').split())}"
+                      + (f" | {asked}" if (asked := t.pop("asked")) else "")
                       for n, t in enumerate(got["tasks"], start=1))
     for n, t in enumerate(got["tasks"], start=1):
         t["task"] = n
@@ -271,9 +275,10 @@ async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical
                      skip: list[str] | None = None) -> dict[str, Any]:
     """The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop
     would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back
-    (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list). none
-    says why there is nothing to take. It claims nothing: claim it with pack_set_status, and on a 409 ask again with
-    the pack in skip."""
+    (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list).
+    needs_decision counts the packs agents refused, never offered here: triage_list(repo, kind="decide") has them, to go
+    through with the user. none says why there is nothing to take. It claims nothing: claim it with pack_set_status, and
+    on a 409 ask again with the pack in skip."""
     return (await _call(ctx, "GET", "/audit/work/next", params={
         "repo": repo, "severity": severity, "skip": ",".join(skip or [])})).json()
 
@@ -505,7 +510,10 @@ async def pack_feedback(ctx: Context, pack_id: str,
     could reproduce it, the tests can't run (blocked_by_env), the fix waits on something elsewhere (blocked_on_repo:
     with blocked_on the URL of the PR or issue it waits for, or owner_repo when there is none; hand-offs leave the pack
     out until that closes, or for two weeks; when the fix lives in another scanned repo, call pack_move instead), it needs more than one PR (too_big), dev already has the
-    fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
+    fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear.
+    needs_human: what to do is a person's choice and you have nobody to ask; put the question, the options and what
+    each costs in message. The pack is then offered to no agent until the user decides. decided: the user's answer to
+    a refused pack, only after they gave it, with the option chosen and why. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
     brief. It never changes the pack's status, so release your claim separately.
     Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category
     root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy."""
