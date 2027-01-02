@@ -55,7 +55,7 @@ from auditor.agent_pack import (
 )
 from auditor.awaiting_evidence import _PACK_ROW_RE, pack_ids
 from auditor.fsutil import atomic_write_text
-from auditor.pack_gc import EXPIRES_FROM, release_clock
+from auditor.pack_gc import EXPIRES_FROM, Mirror, PackView, cited_core, code_still_there, release_clock
 from auditor.pack_loop import CLAIMED, STALE_DAYS, _stale
 from auditor.repo_paths import mirror_paths
 from auditor.trailers import pack_ids as trailer_ids
@@ -220,6 +220,18 @@ def open_pr(claim: Claim, forge: Forge, registered: Mapping[tuple[str, int], str
     return ""
 
 
+def _removed_by(p: PackView, mirror: Path | None, git_dir: Path, base: str, merge: str) -> bool:
+    """Whether the lines *p* cites were in its file at *base*, and are neither at *merge* nor on ``dev`` now."""
+    core = cited_core(p.snippet, p.line)
+
+    def there(at: Mirror) -> bool | None:
+        lines = at.lines(p.path)
+        return None if lines is None else code_still_there(core, lines)
+
+    return bool(core) and there(Mirror(mirror, git_dir=git_dir, ref=base)) is True and not any(
+        there(m) is not False for m in (Mirror(mirror, git_dir=git_dir, ref=merge), Mirror(mirror)))
+
+
 class MergedFixes:
     """Which merged PR holds a pack's fix. *prs*: the merged agent PRs (``trust_metrics.load_prs_cache``)."""
 
@@ -242,8 +254,8 @@ class MergedFixes:
 
     def of(self, claim: Claim, data: dict[str, Any]) -> str:
         """The address of the merged PR that fixed the pack, or "": it names the pack as its own (or is the pack's
-        ``draft_pr_url``), merged into ``dev`` after the finding was last reported, changed the pack's file, and was
-        never reverted. What revalidate can't look at (:data:`revalidate.FINDING_KINDS_EXCLUDED`) has none. Raises when
+        ``draft_pr_url``), merged into ``dev`` after the finding was last reported (or took out the lines that report
+        cites: a scan can read code from before the merge), changed the pack's file, and was never reverted. What revalidate can't look at (:data:`revalidate.FINDING_KINDS_EXCLUDED`) has none. Raises when
         that can't be told."""
         p = trust_metrics.pack_view(data)
         named = [pr for pr in self.prs if pr.get("repo") == claim.repo and pr.get("merge_sha") and pr.get("base") == "dev"
@@ -256,13 +268,14 @@ class MergedFixes:
             raise LookupError(f"no mirror of {claim.repo}")
         for pr in sorted(named, key=lambda x: str(x.get("merged_at") or ""), reverse=True):
             merged = work._ts(pr.get("merged_at"))
-            if merged is None or p.detected_at is None or merged <= p.detected_at:
+            if merged is None or p.detected_at is None:
                 continue
             if pr["url"] != claim.draft_pr and claim.pack_id not in self._says(pr):
                 continue
             if not revalidate._has(git_dir, str(pr["merge_sha"])):
                 raise LookupError(f"the merge of {pr['url']} isn't in the mirror yet")
-            if not revalidate.fix_patch(git_dir, pr, p.path)[1]:
+            base, patch, _files = revalidate.fix_patch(git_dir, pr, p.path)
+            if not patch or (merged <= p.detected_at and not _removed_by(p, mirror, git_dir, base, str(pr["merge_sha"]))):
                 continue
             if not trust_metrics.classify_followups(pr, self.log(claim.repo, str(pr["merged_at"])))["reverts"]:
                 return str(pr["url"])

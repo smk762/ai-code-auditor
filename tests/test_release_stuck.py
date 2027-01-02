@@ -425,13 +425,24 @@ def test_a_merged_pr_that_is_not_the_packs_fix_leaves_it_open(merged, hub, how) 
     elif how == "not on dev":
         pr["base"] = "feature"
     elif how == "reported since":
-        _seen(out, -1)
+        _seen(out, -1, code_snippet="1| def add(a, b):\n2|     return a + b")  # the merged code
     else:
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
         later = {"GIT_COMMITTER_DATE": (NOW + timedelta(hours=1)).isoformat(), "PATH": "/usr/bin:/bin"}
         subprocess.run([*git, "revert", "--no-edit", "-m", "1", pr["merge_sha"]], cwd=repo, check=True, capture_output=True, env=later)
     rep = _run(out, hub, mirrors={"argus-assay": repo}, refresh=lambda _out: [pr])
     assert [(c["to"], c["fix"]) for c in rep["released"]] == [("open", "")], rep["kept"]
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_report_read_from_code_before_the_merge_hides_no_fix(merged, hub, back) -> None:
+    out, repo, pr = merged
+    _seen(out, -1)  # by date after the merge, and it cites the lines the merge took out
+    if back:
+        (repo / "app/calc.py").write_text("def add(a, b):\n    return a - b\n")
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "again"], cwd=repo, check=True)
+    _run(out, hub, mirrors={"argus-assay": repo}, refresh=lambda _out: [pr])
+    assert _status(out) == ("open" if back else "unverified")
 
 
 def test_the_packs_linked_pr_needs_not_name_it(merged, hub) -> None:
