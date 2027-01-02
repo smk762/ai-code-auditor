@@ -978,6 +978,8 @@ def compute_rankings(
         ),
     ):
         ranked_models: list[dict[str, Any]] = []
+        # by="task" groups have no severity of their own, though a severity filter still holds for their records
+        eff_sev = g_sev or want_sev or None
         for (agent, model), recs in by_candidate.items():
             n_total = len(recs)
             if n_total < min_sample:
@@ -1006,15 +1008,15 @@ def compute_rankings(
 
             sufficient_sample = n_total >= min_confident_n
             confidence = _confidence_label(n_total, min_confident_n)
-            meets_accuracy_floor = accuracy_bar.could_meet(n_resolved, ci_high, g_sev)
-            accuracy_proven = sufficient_sample and accuracy_bar.proven(ci_low, g_sev)
+            meets_accuracy_floor = accuracy_bar.could_meet(n_resolved, ci_high, eff_sev)
+            accuracy_proven = sufficient_sample and accuracy_bar.proven(ci_low, eff_sev)
 
             circuit_tripped, circuit_reason = _match_circuit_trip(
                 tripped_entries,
                 agent=agent,
                 model=model,
                 task_type=g_task or want_task or None,
-                severity=g_sev or want_sev or None,
+                severity=eff_sev,
             )
             if circuit_tripped:
                 tripped_models.add(model)
@@ -1023,7 +1025,7 @@ def compute_rankings(
                 autonomy_units,
                 agent=agent,
                 model=model,
-                severity=g_sev,
+                severity=eff_sev,
             )
 
             ranked_models.append(
@@ -1041,7 +1043,7 @@ def compute_rankings(
                     "confidence": confidence,
                     "meets_accuracy_floor": meets_accuracy_floor,
                     "accuracy_proven": accuracy_proven,
-                    "accuracy_floor": accuracy_bar.floor_for(g_sev),
+                    "accuracy_floor": accuracy_bar.floor_for(eff_sev),
                     "initial_usd": initial_usd,
                     "cleanup_usd": cleanup_usd,
                     "total_lifecycle_usd": total_lifecycle_usd,
