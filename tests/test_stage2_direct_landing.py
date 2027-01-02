@@ -900,7 +900,11 @@ def test_a_conflicting_fix_is_taken_again_once_after_a_new_validation(
     assert submit(T0 + 7 * minute, "c" * 40)["codes"] == ["left_queue"]
 
 
-@pytest.mark.parametrize("body", ["Evidence: waiver", "Why.\n\nPack: pack-demo-s1\nEvidence: waiver"])
+@pytest.mark.parametrize("body", [
+    "Evidence: waiver", "Why.\n\nPack: pack-demo-s1\nEvidence: waiver",
+    "Pack: pack-demo-s2\n\nEvidence: repro",  # without its last paragraph, the one above would be the trailers
+    "Pack: pack-demo-s2\n\nAgent: someone",
+])
 def test_the_landed_commit_names_the_evidence_the_server_verified(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
 ) -> None:

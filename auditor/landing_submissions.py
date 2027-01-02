@@ -447,17 +447,14 @@ def _build_commit_message(title: str, body: str, packs: Sequence[str], evidence_
     raw_lines = [
         ln
         for ln in (body or "").strip().splitlines()
-        if not re.match(r"^\s*(?:Landing-Submission|Agent|Evidence)\s*:", ln, re.IGNORECASE)
+        if not re.match(r"^\s*(?:(?:Landing-Submission|Agent|Evidence)\s*:|Pack\s*:\s*pack-)", ln, re.IGNORECASE)
     ]
     clean_body = "\n".join(raw_lines).strip()
     probe = f"{subj}\n\n{clean_body}" if clean_body else subj
     parsed_trailers = trailers.parse(probe)
-    existing_packs = set(trailers.pack_ids(probe))
-    trailer_lines: list[str] = []
-    for pid in packs:
-        if pid not in existing_packs:
-            trailer_lines.append(f"Pack: {pid}")
-    trailer_lines.append(f"Evidence: {evidence_kind or 'repro'}")  # what the server verified, never the body's word
+    # What the server verified, never the body's word: dropping a trailer can make the paragraph above it the last one
+    trailer_lines = [f"Pack: {pid}" for pid in packs]
+    trailer_lines.append(f"Evidence: {evidence_kind or 'repro'}")
     trailer_lines.append(f"Agent: {agent}")
     trailer_lines.append(f"Landing-Submission: {sub_id}")
     if clean_body:
