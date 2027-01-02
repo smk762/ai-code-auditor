@@ -19,6 +19,23 @@ test("with no repo picked, every repo's packs are listed, each with its repo", a
   await expect(rows(page)).toHaveCount(fixture<Queue>("work/queue-harbour.json").rows.length);
 });
 
+test("two tabs on different repos leave each other's kept repo alone", async ({ page, context }) => {
+  // Each kept-repo change is heard by the other tab: answering it with a write of its own never ends, and freezes both.
+  await context.addInitScript(() => {
+    window.addEventListener("storage", (e) => { if (e.key === "work-repo") document.documentElement.dataset.heard = String(Number(document.documentElement.dataset.heard ?? 0) + 1); });
+  });
+  await page.goto("/ui/work?repo=forge");
+  await expect(rows(page)).toHaveCount(100);
+  const other = await context.newPage();
+  await other.goto("/ui/work?repo=harbour"); // its API calls have no mock: the repo it keeps comes from its address
+  await expect(page.locator("html")).toHaveAttribute("data-heard", "1");
+  await page.waitForTimeout(500); // time for an answer, had there been one
+  expect(await page.locator("html").getAttribute("data-heard")).toBe("1");
+  expect(await other.locator("html").getAttribute("data-heard")).toBeNull();
+  expect(await other.evaluate(() => localStorage.getItem("work-repo"))).toBe("harbour"); // the one opened last
+  await expect(page).toHaveURL(/repo=forge$/);
+});
+
 test("the repo picked is kept for the other Work pages, and the list itself opens on every repo", async ({ page }) => {
   await page.goto("/ui/work");
   await page.getByLabel(/^Repo/).selectOption("forge");
@@ -502,11 +519,12 @@ test("a failed hand-off for one repo isn't shown under another", async ({ page, 
 
 test("triage lists a repo's tasks by kind, and a task is picked up with its own packs", async ({ page, api }) => {
   await page.goto("/ui/work/triage");
-  await expect(rows(page)).toHaveCount(4);
+  await expect(rows(page)).toHaveCount(5);
   await page.getByLabel(/^Repo/).selectOption("forge");
-  await expect(rows(page)).toHaveCount(3);
+  await expect(rows(page)).toHaveCount(4);
   await expect(page).toHaveURL(/repo=forge/);
-  await expect(rows(page).first()).toContainText("An agent reported: too big for one pull request");
+  await expect(rows(page).last()).toContainText("Agents refused it: what to do is your choice");
+  await expect(rows(page).last()).toContainText("take it in the next major version, or leave the fields");
   await page.getByRole("button", { name: "Hand over forge/cli.py" }).click();
   await expect(page.getByLabel("Agent instruction")).toBeVisible();
   const asked = new URL(api.calls.find((c) => c.includes("/work/handoff"))?.split(" ")[1] ?? "", "http://x").searchParams;
@@ -540,9 +558,9 @@ test("the queue draws the backlog by status and by repo, and explains its words"
 
 test("triage draws the tasks by repo and kind, and splits a task's packs by severity", async ({ page }) => {
   await page.goto("/ui/work/triage");
-  await expect(page.getByRole("img", { name: /^Triage tasks per repo, by kind; the most are in forge, 3/ })).toBeVisible();
+  await expect(page.getByRole("img", { name: /^Triage tasks per repo, by kind; the most are in forge, 4/ })).toBeVisible();
   await page.getByRole("button", { name: "View data" }).click();
-  await expect(page.getByRole("dialog").getByRole("row").filter({ hasText: "harbour" })).toContainText(/1\s*0\s*0\s*1/);
+  await expect(page.getByRole("dialog").getByRole("row").filter({ hasText: "harbour" })).toContainText(/1\s*0\s*0\s*0\s*1/);
   await page.keyboard.press("Escape");
   await expect(rows(page).filter({ hasText: "forge/cli.py" }).getByRole("img", { name: /Medium 20, Low 10/ })).toBeVisible();
   await page.getByRole("button", { name: "About the kinds of task" }).click();
@@ -551,6 +569,7 @@ test("triage draws the tasks by repo and kind, and splits a task's packs by seve
 
 test("the pack loop draws its nights, and keeps what a run skipped and its CI fixes behind links", async ({ page }) => {
   const loop = fixture<{ days: { date: string }[]; last: { preflight: { id: string }[]; ci: unknown[] } }>("work/pack-loop.json");
+  await page.clock.setFixedTime(new Date("2026-12-16T09:00:00Z")); // the fixture's year: a date of another year shows it
   await page.goto("/ui/work/pack-loop");
   await expect(page.getByRole("img", { name: /^Pack-loop sessions per night, split into those that resolved/ })).toBeVisible();
   await expect(page.getByRole("img", { name: /^Pack-loop spend per night, stacked by model/ })).toBeVisible();
@@ -609,8 +628,8 @@ test("triage keeps its chart by repo while a filter's answer is on its way", asy
 });
 
 test("triage draws only the repos with the most tasks, and keeps every repo in the table", async ({ page, api }) => {
-  const triage = fixture<{ repos: { repo: string; urgent: number; file: number; person: number }[] }>("work/triage.json");
-  const repos = Array.from({ length: 30 }, (_, i) => ({ repo: `repo-${String(i).padStart(2, "0")}`, urgent: 30 - i, file: 0, person: 0 }));
+  const triage = fixture<{ repos: { repo: string; urgent: number; file: number; person: number; decide: number }[] }>("work/triage.json");
+  const repos = Array.from({ length: 30 }, (_, i) => ({ repo: `repo-${String(i).padStart(2, "0")}`, urgent: 30 - i, file: 0, person: 0, decide: 0 }));
   api.answer("/audit/work/triage", { json: { ...triage, repos } });
   await page.goto("/ui/work/triage");
   const chart = page.getByRole("img", { name: /^Triage tasks per repo, by kind; the most are in repo-00, 30/ });

@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -161,3 +163,17 @@ def test_snapshot_archive_passes_a_subprocess_timeout(tmp_path: Path, monkeypatc
     monkeypatch.setattr(mod.subprocess, "run", fake_run)
     mod.snapshot(SimpleNamespace(name="r", branch="dev"), tmp_path / "snaps")
     assert seen and all(t is not None and t > 0 for t in seen)
+
+
+def test_a_branch_that_looks_like_an_option_is_not_one(tmp_path: Path, monkeypatch) -> None:
+    mod = _load(monkeypatch)
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "-q", "-b", "dev")
+    src = tmp_path / "src"
+    _git(tmp_path, "clone", "-q", str(upstream), str(src))
+    monkeypatch.setattr(mod, "resolve_repo_path", lambda repo: src)
+    ran = tmp_path / "ran"
+    with pytest.raises((RuntimeError, subprocess.CalledProcessError)):  # git: no such branch
+        mod.snapshot(SimpleNamespace(name="r", branch=f"--upload-pack=touch {ran};"), tmp_path / "snaps")
+    assert not ran.exists()

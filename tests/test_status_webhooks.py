@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -105,8 +106,10 @@ def _expiry(payload) -> timedelta:
     ],
 )
 def test_an_event_nobody_must_acknowledge_expires(status, after):
+    before = copy.deepcopy(status)
     assert abs(_expiry(webhook.build_payload(status)) - after) < timedelta(minutes=1)
-    assert "expires_at" not in STATUS  # the caller's status is not mutated
+    assert status == before  # the caller's status, whichever case it is, is not mutated
+    assert "expires_at" not in STATUS
 
 
 @pytest.mark.parametrize("status", [{**STATUS, "requires_ack": True}, {"type": "autonomy_suspended"}])

@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import logging
 import os
 import re
@@ -158,16 +159,24 @@ def _field(obj: Any, key: str) -> Any:
     return obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
 
 
-def _pool_shares(tasks: Mapping[str, Any], tiers: tuple[str, ...], pools: tuple[str, ...]) -> dict[str, float]:
+def _pool_shares(tasks: Mapping[str, Any], tiers: tuple[str, ...], pools: tuple[str, ...],
+                 subclasses: Mapping[str, Any] | None = None) -> dict[str, float]:
     """Each model token in *pools* of *tiers*, with the largest regular share it holds there (0 for a standby arm)."""
     shares: dict[str, float] = {}
-    for by_tier in tasks.values():
-        for tier in tiers if isinstance(by_tier, Mapping) else ():
+    tier_maps: list[Mapping[str, Any]] = [m for m in tasks.values() if isinstance(m, Mapping)]
+    for by_tier in list(tier_maps):
+        subs = by_tier.get("subclasses")
+        if isinstance(subs, Mapping):
+            tier_maps.extend(sm for sm in subs.values() if isinstance(sm, Mapping))
+    if isinstance(subclasses, Mapping):
+        tier_maps.extend(sm for sm in subclasses.values() if isinstance(sm, Mapping))
+    for by_tier in tier_maps:
+        for tier in tiers:
             for pool in pools:
                 arms = _field(by_tier.get(tier), pool)
                 for arm in arms if isinstance(arms, (list, tuple)) else ():
                     raw = _field(arm, "share_pct") if pool == "regular_share" else 0
-                    share = float(raw) if isinstance(raw, (int, float)) else 0.0
+                    share = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) else 0.0
                     for key in ("model", "agent"):
                         if token := normalize_model_token(str(_field(arm, key) or "")):
                             shares[token] = max(share, shares.get(token, 0.0))
@@ -180,13 +189,22 @@ def frontier_models(routing_cfg: Any = None) -> frozenset[str]:
     A model that holds as much of ``LOW`` or ``MEDIUM`` as of ``HIGH`` is on trial there, not frontier: a pack it
     fails still goes one tier up, to the others."""
     tasks = _field(routing_cfg, "tasks") if routing_cfg is not None and not isinstance(routing_cfg, (str, Path)) else None
+    subclasses = _field(routing_cfg, "bug_security_subclasses") if routing_cfg is not None and not isinstance(routing_cfg, (str, Path)) else None
     if not isinstance(tasks, Mapping):
         raw = _read_raw_routing_mapping(routing_cfg)
         tasks = raw.get("tasks") if isinstance(raw, Mapping) else None
     if not isinstance(tasks, Mapping):
         return frozenset()
-    high = _pool_shares(tasks, ("HIGH",), ("regular_share", "standby"))
-    lower = _pool_shares(tasks, ("LOW", "MEDIUM"), ("regular_share",))
+    high = _pool_shares(
+        tasks,
+        ("HIGH",),
+        ("regular_share", "standby"),
+        subclasses=subclasses if isinstance(subclasses, Mapping) else None,
+    )
+    # Only top-level LOW/MEDIUM cells identify models on general lower-tier duty: routing a specialized LOW/MEDIUM
+    # bug_security subclass (e.g. concurrency_async) to a frontier HIGH model never demotes that model from frontier.
+    top_only = {k: {tk: tv for tk, tv in v.items() if tk != "subclasses"} if isinstance(v, Mapping) else v for k, v in tasks.items()}
+    lower = _pool_shares(top_only, ("LOW", "MEDIUM"), ("regular_share",), subclasses=None)
     return frozenset(t for t, share in high.items() if t not in lower or share > lower[t])
 
 
@@ -420,20 +438,25 @@ def has_retry_grant(output_dir: str | Path | None, pr_url: str) -> bool:
 
 def _opened_outside_the_loop(output_dir: str | Path, pr_url: str) -> bool:
     """Whether an interactive agent opened *pr_url*: the scanner adopted it (``source: registered``), or it is
-    registered (``prs_opened.jsonl``) and the loop has no record of its own. The loop's PRs may be registered too."""
+    registered (``prs_opened.jsonl``) and the loop has no record of its own. The loop's PRs may be registered too.
+    A record names a mirror, not an owner, so it counts only for the repo that mirror is of. A PR in a repo with no
+    mirror can't be looked up, so it counts as opened outside."""
     if tracked := read_tracked_pr(output_dir, pr_url):
         return tracked.get("source") == "registered"
     from auditor import merge_poll, opened_pr_log
 
-    m = re.fullmatch(r"https://github\.com/([^/]+/([^/]+))/pull/(\d+)", pr_url)
-    if not m:
-        return False
+    m = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", pr_url)
+    if not m:  # nobody can say whose it is, so it isn't closed
+        return True
     try:
-        repos = {m[2], *(name for name, slug in merge_poll.list_poll_targets() if slug == m[1])}
+        repos = {name for name, slug in merge_poll.list_poll_targets() if slug.lower() == m[1].lower()}
     except (OSError, ValueError, yaml.YAMLError) as exc:  # nobody can say whose it is, so it isn't closed
         logger.warning("pre-escalation: the mirrors config can't be read, so %s is not closed: %s", pr_url, exc)
         return True
-    return any(r["pr"] == int(m[3]) and r["repo"] in repos for r in opened_pr_log.records(output_dir))
+    if not repos:
+        logger.warning("pre-escalation: no mirror is of %s, so %s is not closed", m[1], pr_url)
+        return True
+    return any(r["pr"] == int(m[2]) and r["repo"] in repos for r in opened_pr_log.records(output_dir))
 
 
 def can_tier_up(
@@ -561,11 +584,8 @@ def pinned_senior_model(routing_cfg: Any = None) -> tuple[str, str]:
     cfg_pinned = getattr(routing_cfg, "pinned", None) if routing_cfg is not None and not isinstance(routing_cfg, Mapping) else None
     if isinstance(cfg_pinned, Mapping):
         pin = cfg_pinned.get("chancellor")
-        if pin is not None and str(getattr(pin, "model", "") or "").strip():
-            return (
-                str(getattr(pin, "model")).strip(),
-                str(getattr(pin, "effort", "") or DEFAULT_SENIOR_EFFORT).strip(),
-            )
+        if model := str(_field(pin, "model") or "").strip():
+            return model, str(_field(pin, "effort") or DEFAULT_SENIOR_EFFORT).strip()
         return DEFAULT_SENIOR_MODEL, DEFAULT_SENIOR_EFFORT
     raw = _read_raw_routing_mapping(routing_cfg)
     if isinstance(raw, Mapping) and isinstance(raw.get("pinned"), Mapping):

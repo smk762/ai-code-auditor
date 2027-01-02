@@ -99,9 +99,23 @@ def test_a_crashed_or_timed_out_scan_is_an_error(tmp_path: Path, monkeypatch) ->
 
 def test_scan_tree_matches_and_never_follows_symlinks(tmp_path: Path) -> None:
     _write(tmp_path / "t", BASE)
-    (tmp_path / "out.py").write_text("def (:\n")
+    (tmp_path / "out.py").write_text("def leaked():\n    pass\n")  # valid: a followed link would be read as code
     (tmp_path / "t/app/link.py").symlink_to(tmp_path / "out.py")
-    assert structure.scan_tree_isolated(tmp_path / "t") == structure.scan_sources(BASE)
+    assert structure.scan_tree_isolated(tmp_path / "t") == {
+        **structure.scan_sources(BASE), "unparsed": ["app/link.py"], "complete": False}
+
+
+@pytest.mark.parametrize("link", ["app/a.py", "app"])
+def test_a_module_moved_behind_a_symlink_does_not_make_its_cycle_look_gone(tmp_path: Path, link: str) -> None:
+    root = tmp_path / "t"
+    _write(root, BASE)
+    base = structure.scan_tree(root)
+    moved = root / "build" / Path(link).name  # a directory the scan leaves out
+    moved.parent.mkdir()
+    (root / link).rename(moved)
+    (root / link).symlink_to(moved)
+    verdict = structure.judge(CYCLE, base, structure.scan_tree(root))
+    assert verdict["gone"] is False and link in verdict["reason"]
 
 
 CODE = ["app/a.py"]

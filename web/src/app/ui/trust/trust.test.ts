@@ -53,7 +53,7 @@ describe("a grant's expiry", () => {
 describe("the copied lines", () => {
   it("name the token's variable, never a token, and quote the body for a shell", () => {
     expect(agentLine("/audit/autonomy/merge", { repo: "it's", pr: 4 })).toBe(
-      `curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -d '{"repo":"it'\\''s","pr":4}'`);
+      `curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -H "X-Audit-Agent: <your listed agent id>" -d '{"repo":"it'\\''s","pr":4}'`);
     expect(personLine("/audit/autonomy/grants", { by: "Robin" }, "https://audit.test")).toBe(
       `curl -s -X POST -H "X-API-Token: $AI_AUDIT_API_TOKEN" -H 'Content-Type: application/json' -d '{"by":"Robin"}' "https://audit.test/audit/autonomy/grants"`);
   });

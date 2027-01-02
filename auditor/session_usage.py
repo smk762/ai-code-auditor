@@ -130,15 +130,17 @@ def _sessions_cut_short(line: bytes) -> set[str]:
         path = wt.group(1)
         if _UUID.fullmatch(Path(path).name):
             return {Path(path).name}
-        # Claude's project folder spells "/" as "-"; the transcript file's name is the session
-        folder = transcripts_root() / path.replace("/", "-")
-        try:
-            stems = [p.stem for p in folder.iterdir()
-                     if not p.is_symlink() and p.is_file() and p.suffix == ".jsonl" and _UUID.fullmatch(p.stem)]
-        except OSError:
-            stems = []
-        if len(stems) == 1:
-            return set(stems)
+        # Claude's project folder spells "/" as "-"; the transcript file's name is the session. "." and ".." name the
+        # transcripts root and its parent, not a project folder: a transcript there is no session of this one.
+        folder_name = path.replace("/", "-")
+        if folder_name not in (".", ".."):
+            try:
+                stems = [p.stem for p in (transcripts_root() / folder_name).iterdir()
+                         if not p.is_symlink() and p.is_file() and p.suffix == ".jsonl" and _UUID.fullmatch(p.stem)]
+            except OSError:
+                stems = []
+            if len(stems) == 1:
+                return set(stems)
     files = set(re.findall(r"(" + _UUID.pattern + r")\.jsonl", text))
     return files if len(files) == 1 else set()
 
@@ -411,9 +413,15 @@ def _repo(cwd: str, cache: dict[str, str]) -> str:
 # ── the store ───────────────────────────────────────────────────────────────
 
 def _open(path: Path) -> sqlite3.Connection:
-    """The store, created 0600: it names private repos."""
+    """The store, created 0600: it names private repos. A store an older version left looser is tightened too: the
+    mode in os.open applies only when the file is created."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if os.fstat(fd).st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
     conn = sqlite3.connect(str(path), timeout=30)
     for ddl in _DDL:
         conn.execute(ddl)

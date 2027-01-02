@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from packaging.markers import Marker
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
@@ -22,48 +23,84 @@ LOCK = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
 
-def _declared() -> set[tuple[str, str, str]]:
-    """(name, extras, specifier) for every dependency pyproject declares, extras included."""
+Dep = tuple[str, str, str, str]  # name, extras asked of it, specifier, and the installs it applies to
+_PLATFORMS = ("linux", "darwin", "win32")
+_PYTHONS = ("3.11", "3.12", "3.13", "3.14")
+
+
+def _applies(marker: Marker | None, extras: list[str]) -> str:
+    """Which installs *marker* lets a dependency into, as text: `extra@platform-python`, the extra empty for a plain
+    install. Read by evaluating it, since `uv lock` respells markers (python_version as python_full_version)."""
+    if marker is None:
+        return "every install"
+    return " ".join(f"{e}@{plat}-{py}" for e in ("", *sorted(extras)) for plat in _PLATFORMS for py in _PYTHONS
+                    if marker.evaluate({"extra": e, "sys_platform": plat, "python_version": py,
+                                        "python_full_version": f"{py}.0"}))
+
+
+def _declared(pyproject: dict = PYPROJECT) -> set[Dep]:
+    """Every dependency *pyproject* declares, those of its extras included."""
     out = set()
-    reqs = [*PYPROJECT["project"]["dependencies"],
-            *(r for deps in PYPROJECT["project"].get("optional-dependencies", {}).values() for r in deps)]
-    for raw in reqs:
-        r = Requirement(raw)
-        out.add((canonicalize_name(r.name), ",".join(sorted(r.extras)), str(r.specifier)))
+    optional = pyproject["project"].get("optional-dependencies", {})
+    for extra, deps in [("", pyproject["project"]["dependencies"]), *optional.items()]:
+        for raw in deps:
+            r = Requirement(raw)
+            parts = [f"({r.marker})"] * (r.marker is not None) + [f"extra == '{extra}'"] * bool(extra)
+            out.add((canonicalize_name(r.name), ",".join(sorted(r.extras)), str(r.specifier),
+                     _applies(Marker(" and ".join(parts)) if parts else None, list(optional))))
     return out
 
 
-def _locked_for_project() -> set[tuple[str, str, str]]:
-    meta = next(p for p in LOCK["package"] if p["name"] == PYPROJECT["project"]["name"])["metadata"]
+def _locked_for_project(lock: dict = LOCK, pyproject: dict = PYPROJECT) -> set[Dep]:
+    meta = next(p for p in lock["package"] if p["name"] == pyproject["project"]["name"])["metadata"]
+    extras = list(pyproject["project"].get("optional-dependencies", {}))
     return {(canonicalize_name(d["name"]), ",".join(sorted(d.get("extras", []))),
-             str(Requirement(f"x{d.get('specifier', '')}").specifier)) for d in meta["requires-dist"]}
+             str(Requirement(f"x{d.get('specifier', '')}").specifier),
+             _applies(Marker(d["marker"]) if d.get("marker") else None, extras)) for d in meta["requires-dist"]}
 
 
 def test_the_lock_was_made_from_this_pyproject() -> None:
-    """A dependency added, dropped or re-ranged in pyproject.toml without `uv lock` would install the old set."""
+    """A dependency added, dropped, re-ranged or moved to another extra in pyproject.toml without `uv lock` would
+    install the old set."""
     declared, locked = _declared(), _locked_for_project()
     assert declared == locked, (f"run `uv lock`: in pyproject only {sorted(declared - locked)}, "
                                 f"in uv.lock only {sorted(locked - declared)}")
+
+
+@pytest.mark.parametrize(("dependencies", "dev"), [
+    (["pkg>=1; python_version < '3.12'"], ["tool==2"]),  # as locked
+    (["pkg>=1; python_version < '3.12'", "tool==2"], []),  # moved out of its extra
+    (["pkg>=1"], ["tool==2"]),  # its marker dropped
+    (["pkg>=1; sys_platform == 'win32'"], ["tool==2"]),  # another marker
+], ids=["as_locked", "moved_extra", "marker_dropped", "marker_changed"])
+def test_where_a_dependency_applies_is_compared_too(dependencies: list[str], dev: list[str], request) -> None:
+    """pack-ai-code-auditor-7a293422b3: same name and range, but other installs get it. The lock is as uv writes it."""
+    project = {"project": {"name": "p", "dependencies": dependencies, "optional-dependencies": {"dev": dev}}}
+    lock = {"package": [{"name": "p", "metadata": {"requires-dist": [
+        {"name": "pkg", "marker": "python_full_version < '3.12'", "specifier": ">=1"},
+        {"name": "tool", "marker": "extra == 'dev'", "specifier": "==2"}]}}]}
+    same = _declared(project) == _locked_for_project(lock, project)
+    assert same is (request.node.callspec.id == "as_locked")
 
 
 def test_every_locked_version_satisfies_pyproject() -> None:
     assert not _outside_pyproject(LOCK["package"], _declared())
 
 
-def _outside_pyproject(packages: list[dict], declared: set[tuple[str, str, str]]) -> list[str]:
+def _outside_pyproject(packages: list[dict], declared: set[Dep]) -> list[str]:
     """Each locked version of a declared package outside its specifier: every entry, since a lock forked by
     markers holds one name at more than one version."""
     versions: dict[str, list[Version]] = {}
     for p in packages:
         if "version" in p:
             versions.setdefault(canonicalize_name(p["name"]), []).append(Version(p["version"]))
-    return [f"{name} {v} outside {spec}" for name, _extras, spec in sorted(declared)
+    return [f"{name} {v} outside {spec}" for name, _extras, spec, _where in sorted(declared)
             for v in versions.get(name, []) if not Requirement(f"x{spec}").specifier.contains(v, prereleases=True)]
 
 
 def test_every_locked_entry_of_a_name_is_checked_not_only_the_last() -> None:
     """pack-ai-code-auditor-049d70cac8: a second, out-of-range entry of a name is caught whichever comes last."""
-    declared = {("requests", "", ">=2.30")}
+    declared = {("requests", "", ">=2.30", "every install")}
     for packages in ([{"name": "requests", "version": "2.10.0"}, {"name": "requests", "version": "2.32.0"}],
                      [{"name": "Requests", "version": "2.32.0"}, {"name": "requests", "version": "2.10.0"}]):
         assert _outside_pyproject(packages, declared) == ["requests 2.10.0 outside >=2.30"]
@@ -133,7 +170,14 @@ def _final_stage(dockerfile: str) -> list[str]:
     """The last stage's instructions, each on one line: comments dropped, continuations joined."""
     text = "\n".join(line for line in dockerfile.splitlines() if not line.lstrip().startswith("#"))
     lines = [" ".join(i.split()) for i in re.sub(r"\\\n", " ", text).splitlines() if i.strip()]
-    return lines[max(n for n, i in enumerate(lines) if i.startswith("FROM ")) + 1:]
+    froms = [n for n, i in enumerate(lines) if i.upper().startswith("FROM ")]  # Docker reads keywords in any case
+    assert froms, "the Dockerfile has no FROM line"
+    return lines[froms[-1] + 1:]
+
+
+def test_the_last_stage_is_found_whatever_the_case_of_its_from() -> None:
+    assert _final_stage("from python:3.13 AS build\nRUN a\nfrom debian:trixie\nRUN b\n") == ["RUN b"]
+    assert _final_stage("FROM a\nRUN x\nFrom b AS last\nRUN y\n") == ["RUN y"]
 
 
 # What the installs read, and the semgrep wrapper their smoke test runs. Anything else copied above them makes its
@@ -198,8 +242,24 @@ def test_the_installer_skips_the_project_only_when_asked(tmp_path: Path, flag: s
                    env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)})
     calls = log.read_text(encoding="utf-8").splitlines()
     assert [c for c in calls if c.startswith("uv export --frozen ") and " --extra image " in c], calls
-    assert len([c for c in calls if "pip install" in c and "--require-hashes -r " in c]) == 1, calls
+    assert len([c for c in calls if c.startswith("uv pip install") and "--require-hashes -r " in c]) == 1, calls
     assert [c.endswith(" -e .") for c in calls if "--no-deps" in c] == [True] * installs_project, calls
+
+
+def test_the_installer_checks_uv_itself_by_hash(tmp_path: Path) -> None:
+    """uv checks every other hash: fetched by version alone, it was the one thing nothing checked."""
+    log = tmp_path / "log"
+    for tool, more in (("python", 'for last; do :; done; [ -f "$last" ] && cat "$last" >> "' + str(log) + '"; true'),
+                       ("uv", "true")):
+        stub = tmp_path / tool
+        stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n{more}\n', encoding="utf-8")
+        stub.chmod(0o755)
+    subprocess.run(["sh", str(ROOT / "scripts/install_locked.sh"), "--deps-only"], check=True, cwd=tmp_path,
+                   env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)})
+    said = log.read_text(encoding="utf-8")
+    first = said.splitlines()[0]
+    assert first.startswith("python -m pip install ") and "--require-hashes -r " in first, first
+    assert re.search(r"^uv==\S+ \\\n(?:\s+--hash=sha256:[0-9a-f]{64}(?: \\)?\n)+", said, re.MULTILINE), said
 
 
 @pytest.mark.parametrize("flags", [["--editable", "--deps-only"], ["--deps-only", "--editable"]])
@@ -238,10 +298,14 @@ def _uv_pins(text: str) -> list[str]:
     return [pin.rstrip(".") for pin in _UV_PIN.findall(text)]
 
 
-def test_the_installer_and_the_image_pin_one_uv() -> None:
-    script = _uv_pins((ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
-    image = _uv_pins((ROOT / "Dockerfile").read_text(encoding="utf-8"))
-    assert script and len(set(script + image)) == 1, (script, image)
+def test_every_install_of_uv_pins_the_same_one() -> None:
+    """pack-ai-code-auditor-7f9ee333fa: this compared the script with the Dockerfile, which has had no pin of its own
+    since the image installs through the script, so it compared nothing."""
+    files = ["scripts/install_locked.sh", "Dockerfile",
+             *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / ".github/workflows").glob("*.y*ml"))]
+    pins = {f: found for f in files if (found := _uv_pins((ROOT / f).read_text(encoding="utf-8")))}
+    assert {"scripts/install_locked.sh", ".github/workflows/lint.yml"} <= set(pins), pins
+    assert len({pin for found in pins.values() for pin in found}) == 1, pins
 
 
 def test_uv_pin_check_does_not_truncate_pep_440_suffixes() -> None:

@@ -17,7 +17,7 @@ import requests
 import yaml
 
 from auditor import model_outage, model_scope, secret_screen
-from auditor.providers import LOCAL, key_for_env, litellm_key, provider_of
+from auditor.providers import LOCAL, billed_tokens, key_for_env, litellm_key, provider_of
 from auditor.spend_ledger import LOCAL_PROVIDERS, BudgetExceeded, cost_usd, get_ledger
 from conductor.chat_messages import ChatMessages
 
@@ -205,16 +205,9 @@ def _openai_effort(effort: str) -> str:
 
 
 def _record_litellm_usage(lane: str, model: str, resp: Any, note: str = "") -> None:
-    try:
-        u = getattr(resp, "usage", None)
-        get_ledger().record(
-            lane, model,
-            int(getattr(u, "prompt_tokens", 0) or 0),
-            int(getattr(u, "completion_tokens", 0) or 0),
-            note=note,
-        )
-    except Exception:
-        logger.exception("spend ledger record failed")
+    u = getattr(resp, "usage", None)
+    get_ledger().record_usage_or_refuse(lane, model, {"input_tokens": getattr(u, "prompt_tokens", 0),
+                                                      "output_tokens": getattr(u, "completion_tokens", 0)}, note=note)
 
 
 def _requests_completion(
@@ -306,12 +299,10 @@ def _requests_completion(
         # Surface the API's error message (e.g. unknown model, rejected param).
         raise RuntimeError(f"{model} API {resp.status_code}: {resp.text[:300]}") from exc
     data = resp.json()
-    usage = data.get("usage") or {}
-    # OpenAI-style usage names; the ledger reads Anthropic names.
+    # OpenAI-style usage; the ledger reads Anthropic names. xAI counts reasoning outside completion_tokens
+    tokens_in, tokens_out = billed_tokens(data.get("usage") or {})
     get_ledger().record_usage_or_refuse(
-        lane, name,
-        {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)},
-        note=note,
+        lane, name, {"input_tokens": tokens_in, "output_tokens": tokens_out}, note=note,
     )
     return str(data["choices"][0]["message"]["content"] or "")
 

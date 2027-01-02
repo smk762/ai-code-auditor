@@ -5,7 +5,10 @@ Installs run for untrusted patches, so what matters most here is what a requirem
 add a package to the CPU step, or pass pip an option through it."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -270,6 +273,46 @@ def test_a_cuda_companion_rebuild_is_stored_under_the_key_it_was_built_from(tmp_
     assert err == "" and again == python  # the key with no torch-cpu line finds this env
 
 
+def test_a_failed_companion_rebuild_is_removed_while_its_lock_is_held(tmp_path, cpu_on, confined, monkeypatch):
+    """Another process may be waiting to build that same env: removed after the lock is let go, it is theirs that goes."""
+    installs: list[Path] = []
+
+    def fake_run(cmd, **kw):
+        if "-r" in cmd:
+            env = Path(cmd[cmd.index("--") + 1]).parent.parent
+            installs.append(env)
+            if len(installs) == 2:
+                raise subprocess.CalledProcessError(1, cmd, "", "ERROR: no space left")
+            site = next(env.glob("lib/python*/site-packages"))
+            (site / "torchvision-0.24.1.dist-info").mkdir()
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    checked: list[str] = []
+    unlocked: list[str] = []
+    rmtree = shutil.rmtree
+
+    def watched(path, *args, **kw):
+        p = Path(path)
+        if p.is_dir() and p.name.startswith("repo-"):
+            lock_file = p.parent / f".{p.name}.lock"
+            assert lock_file.exists(), f"missing lock file {lock_file} while removing {p}"
+            checked.append(p.name)
+            with open(lock_file) as lock:
+                with contextlib.suppress(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    unlocked.append(p.name)
+        rmtree(path, *args, **kw)
+
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    monkeypatch.setattr(validator.shutil, "rmtree", watched)
+    root = _project(tmp_path / "vision", "torch==2.9.1", "timm==1.0.22")
+    python, err = validator.ensure_test_venv(root, tmp_path / "cache")
+    assert python is None and "no space left" in err
+    assert len(installs) == 2 and installs[0] != installs[1] and not any(env.exists() for env in installs)
+    assert set(checked) >= {env.name for env in installs}
+    assert unlocked == []
+
+
 def test_a_torch_package_another_dependency_brings_gets_the_env_built_the_usual_way(tmp_path, cpu_on, confined,
                                                                                        monkeypatch, caplog):
     """The project pins torch and names no torchvision, but a package it needs does. PyPI's torchvision doesn't
@@ -321,9 +364,10 @@ def test_a_uv_env_keeps_no_uv_cache_in_the_cache_dir(tmp_path, runs, monkeypatch
 def test_one_env_serves_a_project_whatever_its_directory_is_called(tmp_path, runs, monkeypatch) -> None:
     """A readiness check exports a commit to ``tree`` and a validation to ``repo``: one env, built once."""
     monkeypatch.setattr(validator, "_interpreter_starts", lambda python: True)
+    before = len(runs)
     envs = [validator.ensure_test_venv(_project(tmp_path / name, "httpx==0.27.0"), tmp_path / "cache")[0]
             for name in ("tree", "repo")]
-    built = len(runs)
-    assert envs[0] is not None and envs[0] == envs[1] and built
-    validator.ensure_test_venv(_project(tmp_path / "other", "httpx==0.28.0"), tmp_path / "cache")
-    assert len(runs) > built  # other dependencies are another env
+    built = len(runs) - before
+    assert envs[0] is not None and envs[0] == envs[1] and built == 1  # one build, for both directory names
+    other = validator.ensure_test_venv(_project(tmp_path / "other", "httpx==0.28.0"), tmp_path / "cache")[0]
+    assert other is not None and other != envs[0] and len(runs) == before + built + 1  # other deps: another env
