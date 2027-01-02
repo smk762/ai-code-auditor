@@ -18,6 +18,15 @@
   "requests": [],
   "requests_total": 0,
   "answered": null,
+  "options": [
+    {
+      "source": "recommendation",
+      "text": "Do the thing",
+      "answer": "fix",
+      "note": "Apply the recommendation: Do the thing",
+      "preferred": false
+    }
+  ],
   "reports": [
     {
       "at": "2026-01-12T10:15:00+00:00",

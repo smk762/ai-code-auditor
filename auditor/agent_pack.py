@@ -274,6 +274,10 @@ class AgentCodingPack:
             cmds = [c for c in cmds if c != bare and not c.startswith(f"{bare} ")]
         return shown, criteria, cmds
 
+    def recommendation(self) -> str:
+        """The recommendation as its brief shows it: the scanned repo's text, or "" when there is none."""
+        return self._brief_text()[0]
+
     def _where(self) -> str:
         loc = self.location or {}
         return (f"`{_one_line(self.shown_path())}`:{loc.get('line', 0)}"

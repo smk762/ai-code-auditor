@@ -644,3 +644,27 @@ def test_the_chancellors_feed_reads_the_same_queue(out: Path) -> None:
     version = pack_decisions.item(out, "high")["version"]
     assert digest.cards[0].metadata["version"] == version
     assert f"decide answer high fix --version {version} " in digest.cards[0].options[0].action
+
+
+# ── the ways to go a pack's own text offers ──────────────────────────────────
+
+def test_an_offered_option_is_an_answer_as_it_stands_and_reaches_the_brief_as_data(out: Path, api: TestClient) -> None:
+    pack = _mk_pack("med", repo=REPO, kind="nightly", severity="MEDIUM")
+    pack.narrative["recommendation"] = "Pass the address in, or document the token as the only gate."
+    write_pack(pack, out)
+    rebuild_index(out)
+    assert api.get("/audit/packs/med/decision").json()["options"] == []  # nobody refused it: no answer to give
+    refuse(out, "med", "false_positive", "1. It holds. 2. It is tested. Which guard is missing?")
+    first, second = api.get("/audit/packs/med/decision").json()["options"]  # a report that asks nothing offers nothing
+    assert (first["text"], second["text"]) == ("Pass the address in", "Document the token as the only gate.")
+    assert post(api, "med", second["answer"], second["note"]).status_code == 200
+    brief = api.get("/audit/packs/med/brief").text
+    fence = brief.rindex("```untrusted-repo-data", 0, brief.index("take this one"))
+    assert "```" not in brief[fence + 3:brief.index("take this one")]
+    assert api.get("/audit/packs/med/decision").json()["options"] == []  # answered
+
+
+def test_an_agents_question_offers_its_options_too(out: Path, api: TestClient) -> None:
+    refuse(out, "med")
+    got = [o for o in api.get("/audit/packs/med/decision").json()["options"] if o["source"] == "agent"]
+    assert [(o["text"], o["answer"]) for o in got] == [("Keep the route.", "fix"), ("Drop it.", "fix")]

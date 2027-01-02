@@ -38,6 +38,7 @@
   ],
   "requests_total": 2,
   "answered": null,
+  "options": [],
   "reports": [
     {
       "at": "2026-01-12T09:00:00+00:00",

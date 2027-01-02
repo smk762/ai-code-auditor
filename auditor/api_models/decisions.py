@@ -91,6 +91,14 @@ class ReconsiderRequest(Shape):
     evidence_at: str  # when it came about, as the one who asks says ("" when they don't)
 
 
+class OfferedOption(Shape):
+    source: Literal["recommendation", "agent"]  # the finding's recommendation, or an agent's question
+    text: str  # plain text from the scanned repo or an agent
+    answer: Literal["fix", "leave"]  # the answer that chooses it, sent with `note`
+    note: str
+    preferred: bool  # the one the agent recommended
+
+
 class DecisionItem(Shape):
     id: str
     kind: Kind
@@ -111,6 +119,7 @@ class DecisionItem(Shape):
     requests: list[ReconsiderRequest]  # to look again at it, oldest first
     requests_total: int
     answered: Given | None
+    options: list[OfferedOption]  # ways to go its own text offers, for a refused pack that waits; can be empty
     reports: list[Report]
     related: list[RelatedPack]
     brief_html: str

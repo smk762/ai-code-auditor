@@ -20,6 +20,7 @@ type Queue = Json<"/audit/decisions.json">;
 type Item = Json<"/audit/packs/{pack_id}/decision">;
 type Answer = Queue["answered"][number]["answer"];
 type Kind = Item["kind"];
+type Option = Item["options"][number];
 
 const MIN_NOTE = 10; // pack_feedback.MIN_MESSAGE
 const MAX_NOTE = 2000;
@@ -99,6 +100,7 @@ const How = () => (
     <p>Packs a person closed are here too, when an agent asks to look again, or a later scan or a change to the code gives a reason to. Only a person reopens those.</p>
     <dl>{[...CHOICES.refused, ...CHOICES.reconsider].map((c) => [<dt key={c.id}>{c.text}</dt>, <dd key={`${c.id}-does`}>{c.does}</dd>])}
       <dt>Decide later</dt><dd>Passes over the pack until you load this page again. Nothing is stored.</dd></dl>
+    <p>Where the recommendation or an agent&apos;s question offers ways to go, each has its own button. One click saves it as your answer, with that way as the note, and opens the next pack.</p>
     <p>An answer can be taken back until something acts on it. Only a person&apos;s token is accepted here, never an agent&apos;s. Without the page: <code>ai-audit decide list</code>, which shows each pack&apos;s version, and <code>ai-audit decide answer &lt;pack&gt; fix --version &lt;version&gt; --note &quot;...&quot;</code>.</p>
   </div>
 );
@@ -143,10 +145,14 @@ function Desk({ id, rows, later, set, reload, putOff, answered }: DeskProps) {
     requestAnimationFrame(() => note.current?.focus());
   };
   const save = async () => {
-    if (!p?.waiting || !choice || short || state.saving || heading.current !== id) return;
+    if (choice && !short) await give(choice.id, text);
+  };
+  const give = async (chosen: Answer, said: string) => {
+    if (!p?.waiting || state.saving || heading.current !== id) return;
     const to = following(rows, id, later);
+    set({ item: id }); // as in choose: a new reading of the queue can't move the page while this saves
     setReread(null);
-    if (!await store.pick(id, choice.id, async (_, answer, said) => {
+    if (!await store.pick(id, chosen, async (_, answer) => {
       await send("post", "/audit/packs/{pack_id}/decision", { path: { pack_id: id } }, { answer: answer as Answer, note: said, version: p.version });
     })) return;
     answered(id);
@@ -192,6 +198,8 @@ function Desk({ id, rows, later, set, reload, putOff, answered }: DeskProps) {
         </p>
         {p?.waiting && (
           <>
+            <Options options={p.options} keptOff={p.kept_off} typed={text.trim()} saving={!!state.saving}
+              take={(o) => void give(o.answer, withNote(o.note, text))} />
             <div className="choices" role="group" aria-label="Answer">
               {choices.map((c, k) => (
                 <button key={c.id} type="button" className={`choice${choice?.id === c.id ? " picked" : ""}`} aria-pressed={choice?.id === c.id}
@@ -245,6 +253,37 @@ function Desk({ id, rows, later, set, reload, putOff, answered }: DeskProps) {
         </div>
         <p className="keys muted">Keys: {choices.map((c, k) => <span key={c.id}><kbd>{k + 1}</kbd> </span>)}answer, <kbd>Ctrl</kbd> <kbd>Enter</kbd> save, <kbd>Esc</kbd> leave the note, <kbd>←</kbd> <kbd>→</kbd> move, <kbd>n</kbd> decide later.</p>
       </section>
+    </div>
+  );
+}
+
+/** An option's note, and what the person typed beside it. When both don't fit, the option's text gives way: the brief has it. */
+function withNote(note: string, typed: string) {
+  const also = typed.trim() && `\n\nAlso: ${typed.trim()}`;
+  return note.slice(0, Math.max(200, MAX_NOTE - also.length)) + also;
+}
+
+/** The ways to go that the pack's own text offers, each saved with one click. */
+function Options({ options, keptOff, typed, saving, take }: { options: readonly Option[]; keptOff: string; typed: string; saving: boolean; take: (o: Option) => void }) {
+  if (!options.length) return null;
+  const groups = ([["agent", "An agent's options"], ["recommendation", "The recommendation"]] as const)
+    .map(([source, title]) => ({ source, title, its: options.filter((o) => o.source === source) })).filter((g) => g.its.length);
+  return (
+    <div className="options">
+      {groups.map((g) => (
+        <div key={g.source} role="group" aria-label={g.title}>
+          <h3>{g.title}{g.its.length > 1 && ": pick one"}</h3>
+          {g.its.map((o, k) => (
+            <button key={k} type="button" className="choice" aria-disabled={saving} onClick={() => take(o)}>
+              <span><strong>{o.answer === "leave" ? "Close the pack" : g.source === "recommendation" && g.its.length === 1 ? "Apply recommendation" : "Do this"}</strong>
+                {o.preferred && <span className="muted"> · the agent&apos;s pick</span>}<span className="way">{o.text}</span></span>
+            </button>
+          ))}
+        </div>
+      ))}
+      <p className="hint">One click saves it and goes on.{typed && <> Your note goes with it: “{typed}”</>}</p>
+      {keptOff && <p className="warn">No agent will be offered it all the same: {keptOff}.</p>}
+      <h3>Or answer yourself</h3>
     </div>
   );
 }

@@ -18,6 +18,36 @@
   "requests": [],
   "requests_total": 0,
   "answered": null,
+  "options": [
+    {
+      "source": "agent",
+      "text": "A name with the time in it. Nothing is lost, and the folder grows by one file per export. About 20 lines.",
+      "answer": "fix",
+      "note": "Option 1: A name with the time in it. Nothing is lost, and the folder grows by one file per export. About 20 lines.",
+      "preferred": false
+    },
+    {
+      "source": "agent",
+      "text": "Refuse the second export while one runs. No new files, and the user sees an error they can act on. About 40 lines, with a lock to clean up after a crash.",
+      "answer": "fix",
+      "note": "Option 2: Refuse the second export while one runs. No new files, and the user sees an error they can act on. About 40 lines, with a lock to clean up after a crash.",
+      "preferred": false
+    },
+    {
+      "source": "recommendation",
+      "text": "Write to a name no other export uses",
+      "answer": "fix",
+      "note": "Follow the recommendation, and where it offers a choice take this one: “Write to a name no other export uses” Not: “Refuse the second export.”",
+      "preferred": false
+    },
+    {
+      "source": "recommendation",
+      "text": "Refuse the second export.",
+      "answer": "fix",
+      "note": "Follow the recommendation, and where it offers a choice take this one: “Refuse the second export.” Not: “Write to a name no other export uses”",
+      "preferred": false
+    }
+  ],
   "reports": [
     {
       "at": "2026-01-09T10:15:00+00:00",
