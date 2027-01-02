@@ -125,6 +125,9 @@ def get_work_clear_first(
 def get_work_triage(
     repo: str = Query(default="", max_length=200, description="omit: every repo"),
     kind: Literal["", "urgent", "file", "person", "decide"] = Query(default="", description="one kind of task; empty: all"),
+    sort: Literal["", "expires", "oldest"] = Query(default="", description="expires: the soonest to expire first; oldest: "
+                                                                            "the longest since last reported; empty: the "
+                                                                            "most worth doing"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     format: Literal["json", "text"] = Query(default="json", description="text: a list for an agent to read. In both forms the "
@@ -138,7 +141,8 @@ def get_work_triage(
     from conductor.publish import agent_api_base
 
     try:
-        got = triage.listing(out_dir, repo.strip(), kind=kind, base_url=agent_api_base(), limit=limit, offset=offset)
+        got = triage.listing(out_dir, repo.strip(), kind=kind, base_url=agent_api_base(), limit=limit, offset=offset,
+                             sort=sort)
     except comparisons.ComparisonsError as exc:  # which packs a sample holds is unknown: list none, and say why
         raise HTTPException(status_code=503, detail=f"config/comparisons.yaml can't be read: {public_error(exc)}") from exc
     return PlainTextResponse(triage.as_text(got)) if format == "text" else JSONResponse(triage.as_json(got))

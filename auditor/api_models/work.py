@@ -118,6 +118,8 @@ class TriageTask(Shape):
     ids: list[str]
     reported: list[str]  # a decide task: the feedback categories agents refused its pack with
     asked: str  # a decide task: the latest refusal's message ("" for the others)
+    seen_at: str  # when its packs were last reported, the longest ago of them ("" when unknown)
+    expires_at: str  # when pack GC may close the first of them for age ("" when none can expire now)
     decide_url: str  # a decide task: the page a person answers it on ("" for the others)
     url: str
 

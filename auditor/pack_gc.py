@@ -417,6 +417,21 @@ def release_clock(history: list[dict[str, Any]], seen: datetime | None) -> datet
     return at if at and seen and at > seen else None
 
 
+def ttl_days() -> int:
+    """The days an open pack of :data:`TTL_KINDS` has before it expires."""
+    return _int_env("AI_AUDIT_PACK_GC_DIFF_TTL_DAYS", 30)
+
+
+def expires_at(p: PackView, *, ttl_days: int, expiry_from: datetime | None = None) -> datetime | None:
+    """When the ``expired`` rule may close *p*, or None for a pack age never closes. The one clock pack GC closes by and
+    the triage list shows. *expiry_from* is the pack's entry in ``blocked_packs.expiry_from``."""
+    seen = p.detected_at
+    if p.kind not in TTL_KINDS or not seen or p.status != "open" or p.duplicate_of:  # plan() expires no other
+        return None
+    clocks = (seen, person_close.reopened_at(p.history), expiry_from, release_clock(p.history, seen))
+    return max(t for t in clocks if t) + timedelta(days=ttl_days)
+
+
 def _file_gone(p: PackView, files: set[str] | None) -> bool:
     """The pack's file is not on the ref. When its path can't be anchored to the repo root, a file on
     the ref that the path ends with may be the one it means, so the pack is kept (#171). A listing
@@ -688,8 +703,8 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason)
 
     def expired() -> Closure | None:
-        start = max((t for t in (seen, reopened, expiry_from, release_clock(p.history, seen)) if t), default=None)
-        if p.kind in TTL_KINDS and seen and start and now - start > timedelta(days=ttl_days):
+        at = expires_at(p, ttl_days=ttl_days, expiry_from=expiry_from)
+        if seen and at and now > at:
             return close("expired", f"open {(now - seen).days} days since last seen (TTL {ttl_days})")
         return None
 
@@ -868,7 +883,7 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
     mirrors = {name: Mirror(path) for name, path in mirror_paths(mirrors_path).items()} | (mirror_overrides or {})
     misses = _int_env("AI_AUDIT_PACK_GC_MISSES", 3)
     unchanged_misses = _int_env("AI_AUDIT_PACK_GC_UNCHANGED_MISSES", UNCHANGED_MISSES)
-    ttl = _int_env("AI_AUDIT_PACK_GC_DIFF_TTL_DAYS", 30)
+    ttl = ttl_days()
     from auditor import agent_pack, blocked_packs, reconsider
     from auditor.static_tools import dropped_rules
 

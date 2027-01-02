@@ -20,6 +20,7 @@
   "provider-errors.json": "/audit/night/provider-errors.json",
   "triage.json": "/audit/work/triage",
   "triage-forge.json": "/audit/work/triage?repo=forge",
+  "triage-forge-expires.json": "/audit/work/triage?repo=forge&sort=expires",
   "triage-forge-person.json": "/audit/work/triage?repo=forge&kind=person",
   "clear-first.json": "/audit/work/clear-first",
   "clear-first-harbour.json": "/audit/work/clear-first?repo=harbour"

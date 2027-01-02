@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Triage shows dates:** each task on `/ui/work/triage` says when it was last reported and when it expires, and the list
+  can be ordered by either (`sort=expires` or `oldest` on `GET /audit/work/triage` and MCP `triage_list`). Only diff-audit
+  and invariants packs expire, and not while they wait for your decision.
+- **A weekly look for triage packs already solved:** `ai-audit triage-prescan` (free) lists the packs whose code changed on
+  dev since they were reported. The standing job `triage-prescan` has an agent read them and close the solved ones with the
+  commit that fixed each. What it finds still open isn't listed again until its code changes.
 - **A cap on open PRs agents can finish (two-week trial):** in a repo with 15 or more of them (`agent_prs.max_open_per_repo`
   in `config/limits.yaml`), an agent takes no new pack below HIGH. `packs_next`, the bundle, the claim route (409
   `open_pr_cap`) and the work page answer with the PRs to clear first, oldest first; the night loops skip new packs there and

@@ -257,15 +257,17 @@ async def work_handoff(ctx: Context, ids: str, repo: str = "", named: bool = Fal
 
 @_tool("read")
 async def triage_list(ctx: Context, repo: str = "", kind: Literal["", "urgent", "file", "person", "decide"] = "",
-                      limit: int = 10) -> dict[str, Any]:
+                      limit: int = 10, sort: Literal["", "expires", "oldest"] = "") -> dict[str, Any]:
     """The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL
     or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make),
     decide (a pack agents refused, which nothing offers again until the user decides: put the options and what each
     costs to them, as its hand-off says; they answer on the page its decide_url names).
     Any task with a why, urgent ones included, needs a person and a harness-change record: agree it with the user
     first. reported has the categories a decide task's pack was refused with. Each task has its pack ids; about describes the tasks by number, with the latest
-    refusal of a decide task. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
-    got = (await _call(ctx, "GET", "/audit/work/triage", params={"repo": repo, "kind": kind, "limit": limit})).json()
+    refusal of a decide task. seen_at is when a task's packs were last reported and expires_at when the first of them may
+    be closed for age; sort by either with expires or oldest. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
+    got = (await _call(ctx, "GET", "/audit/work/triage", params={"repo": repo, "kind": kind, "limit": limit,
+                                                                     "sort": sort})).json()
     # paths and titles are the scanned repos' text, and a refusal quotes it: each comes in its own untrusted block, and
     # they leave the tasks for a single one
     def said(task: dict[str, Any], key: str) -> str:

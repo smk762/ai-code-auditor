@@ -1029,6 +1029,13 @@ def _build_parser() -> argparse.ArgumentParser:
                         "dates, missing files and broken links (auditor/memory_audit.py; no LLM, changes nothing)")
     ma.add_argument("--dir", type=Path, help="The memory folder (default: this host's ai-code-auditor sessions')")
 
+    tp = sub.add_parser("triage-prescan", help="Triage packs whose code changed on dev since they were reported, which may be "
+                        "solved already (auditor/triage_prescan.py; no LLM, closes nothing)")
+    tp.add_argument("--repo", default="", help="Only this repo's (default: every repo's)")
+    tp.add_argument("--json", action="store_true", help="Print the list as JSON")
+    tp.add_argument("--still-open", nargs="+", metavar="PACK_ID", default=None,
+                    help="Record packs you read and found still open, so they are listed again only when their code changes")
+
     sa = sub.add_parser("standing-agent", help="Recurring agent jobs (config/agents.yaml): list where each "
                         "stands, print one run's prompt, or record a run, quiet ones too (no LLM)")
     sa.add_argument("action", choices=["list", "prompt", "record"])
@@ -2014,6 +2021,19 @@ def _run_memory_audit(args) -> None:
         print(memory_audit.render(memory_audit.audit(args.dir or memory_audit.default_dir(), profile.REPO_ROOT)))
     except ValueError as exc:
         raise SystemExit(f"memory-audit: {exc}") from exc
+
+
+def _run_triage_prescan(args, out: str) -> None:
+    from auditor import triage_prescan
+
+    if args.still_open is not None:
+        kept = triage_prescan.still_open(out, args.still_open)
+        print(f"kept {len(kept)} of {len(set(args.still_open))} as still open")
+        if missing := sorted(set(args.still_open) - set(kept)):
+            raise SystemExit(f"triage-prescan: no pack, or no mirror to read: {', '.join(missing)}")
+        return
+    looks = triage_prescan.scan(out, repo=args.repo)
+    print(json.dumps(triage_prescan.as_json(looks), indent=1) if args.json else triage_prescan.render(looks))
 
 
 def _run_standing_agent(args, out: str) -> None:
@@ -5036,6 +5056,8 @@ def main() -> None:
         print(json.dumps(snap, indent=1) if args.json else timers.render(snap))
     elif args.command == "memory-audit":
         _run_memory_audit(args)
+    elif args.command == "triage-prescan":
+        _run_triage_prescan(args, _output_dir_default())
     elif args.command == "standing-agent":
         _run_standing_agent(args, _output_dir_default())
     elif args.command == "watchdog":
