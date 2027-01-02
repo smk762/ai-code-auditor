@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -117,7 +118,7 @@ def test_the_default_judge_prompt_is_unchanged_and_tools_name_no_branch(monkeypa
     assert plain.startswith(me.JUDGE_INSTRUCTIONS + "\n") and "read_file" not in plain
     mirror = me.judge_prompt("CODE", [], mirror=True)
     assert mirror.startswith(me.MIRROR_INSTRUCTIONS + "\n") and "evidence" in mirror
-    assert all("dev branch" not in t["description"] for t in me.judge_tools())
+    assert not re.search(r"\b(dev|main|master)\b", json.dumps(me.judge_tools()), re.IGNORECASE)
     item = me.JUDGE_MIRROR_SCHEMA["properties"]["findings"]["items"]
     assert {"evidence", "reason"} <= set(item["required"]) and "evidence" not in str(me.JUDGE_SCHEMA)
 
@@ -280,6 +281,21 @@ def test_the_judge_follows_an_input_into_the_suite_repo_that_produces_it(tmp_pat
     assert upstream_only["findings"][0]["verdict"] == "false_positive"
     for ev in ("producer/missing.py:1: invented", "other/x:1: not offered", "producer/../guard.py:1: escape"):
         assert me.ground(_finding("real", ev), reader)["findings"][0]["verdict"] == "unclear", ev
+
+
+def test_a_suite_repo_without_mirrored_siblings_still_uses_suite_reader(tmp_path, monkeypatch) -> None:
+    from auditor import profile
+
+    me = _load(monkeypatch)
+    repo, reviewed = _repo(tmp_path)
+    monkeypatch.setattr(profile, "suite_repo_names", lambda: {"consumer"})
+    monkeypatch.delenv(profile.PROFILE_ENV, raising=False)
+
+    reader = me.suite_reader("consumer", {"consumer": repo}, ref=reviewed)
+
+    assert isinstance(reader, me.SuiteReader)
+    assert reader.sibling_names == []
+    assert reader.sha == reviewed
 
 
 def test_a_repo_outside_the_suite_reads_only_itself(tmp_path, monkeypatch) -> None:

@@ -8,7 +8,8 @@ name: Deploy demo
 # Needs two: CLOUDFLARE_API_TOKEN (Account > Cloudflare Pages > Edit) and CLOUDFLARE_ACCOUNT_ID.
 # Without them the run skips with a notice.
 #
-# OPSEC_DENYLIST (optional, in the same environment) is the deny-list the build re-checks against.
+# OPSEC_DENYLIST (in the same environment) is the deny-list the build re-checks against: production needs it, staging
+# builds without it with a notice.
 
 on:
   workflow_run:
@@ -58,7 +59,8 @@ jobs:
             gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/tests.yml/runs?head_sha=${SHA}&per_page=50" \
               | python3 -c '
           import json, sys
-          runs = json.load(sys.stdin).get("workflow_runs") or []
+          runs = [r for r in json.load(sys.stdin).get("workflow_runs") or []  # what was merged, not a PR or a landing batch
+                  if r.get("event") == "push" and r.get("head_branch") in ("dev", "main")]
           in_flight = next((str(r["id"]) for r in runs if r.get("status") != "completed" and r.get("id")), "")
           passed = any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in runs)
           print(f"{int(passed)} {in_flight}")
@@ -70,7 +72,7 @@ jobs:
             read -r passed _ <<< "$(check_runs)"
           fi
           if [ "$passed" != "1" ]; then
-            echo "::error::Refusing production tag deploy: commit ${SHA} has no successful Tests workflow run."
+            echo "::error::Refusing production tag deploy: commit ${SHA} has no successful Tests run from a push to dev or main."
             exit 1
           fi
 
@@ -102,10 +104,14 @@ jobs:
         env:
           OPSEC_DENYLIST: ${{ secrets.OPSEC_DENYLIST }}
           BUILD_SHA: ${{ env.SHA }}
+          DEPLOY_ENVIRONMENT: ${{ steps.plan.outputs.environment }}
         run: |
           if [ -n "$OPSEC_DENYLIST" ]; then
             printf '%s\n' "$OPSEC_DENYLIST" > "$RUNNER_TEMP/denylist.txt"
             export AI_AUDIT_OPSEC_DENYLIST="$RUNNER_TEMP/denylist.txt"
+          elif [ "$DEPLOY_ENVIRONMENT" = "production" ]; then
+            echo "::error::Refusing production build: OPSEC_DENYLIST is not set."
+            exit 1
           else
             echo "::notice::OPSEC_DENYLIST not set; the build re-checks paths, addresses and emails only."
           fi

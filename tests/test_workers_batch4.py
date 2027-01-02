@@ -42,21 +42,28 @@ def test_cancel_keeps_finished_results_and_records_cancelled_tasks(monkeypatch: 
 def test_running_workers_are_waited_for_and_kept(monkeypatch: Any) -> None:
     started = threading.Event()
     go = threading.Event()
+    finished = threading.Event()
+    waits: dict[str, bool] = {}  # each worker's wait: False when it timed out, so nobody released it
+    running_at_cancel: list[bool] = []
 
     def worker(task: WorkerTask, *, dry_run: bool = False) -> WorkerResult:
         if task.id == "slow":
             started.set()
-            go.wait(5)
+            waits["slow"] = go.wait(5)
+            finished.set()
         else:
-            started.wait(5)
+            waits["fast"] = started.wait(5)
         return WorkerResult(task_id=task.id, status="COMPLETED", summary="ok")
 
     def cancel() -> bool:
+        running_at_cancel.append(started.is_set() and not finished.is_set())
         go.set()
         return True
 
     monkeypatch.setattr(w, "run_worker", worker)
     results = w.run_workers_parallel([_task("slow"), _task("fast")], max_workers=2, should_cancel=cancel)
+    assert running_at_cancel == [True], "the cancel must land once, while the slow worker runs"
+    assert waits == {"slow": True, "fast": True}, "the workers must run side by side, released by each other"
     assert {r.task_id: r.status for r in results} == {"slow": "COMPLETED", "fast": "COMPLETED"}
 
 

@@ -79,8 +79,26 @@ def public(repo: str) -> bool:
     return _VISIBILITY[repo] == "public"
 
 
+def wider(target: str, source: str) -> bool:
+    """Whether text from *source* would reach more readers as *target*'s: outside models *source* hasn't opted in to,
+    or the public. A visibility GitHub doesn't tell counts against it. An audit profile's repos are never looked up."""
+    from auditor import profile
+
+    if opted_in(target) and not opted_in(source):
+        return True
+    return profile.active() is None and _github_visibility(source) != "public" and _github_visibility(target) != "private"
+
+
 class OutsideModelRefused(PermissionError):
     """A non-Anthropic, non-local model was asked to see a repo that hasn't opted in."""
+
+
+def _host(endpoint: str) -> str:
+    """The host *endpoint* is sent to, without the final dot of a full DNS name. "" when it names none, or holds a
+    backslash: ``urlparse`` reads that as part of the user name, and ``requests`` as the end of the host."""
+    if "\\" in endpoint:
+        return ""
+    return (urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or "").removesuffix(".")
 
 
 def _local_endpoint(endpoint: str) -> bool:
@@ -99,7 +117,7 @@ def _local_endpoint(endpoint: str) -> bool:
                 return True
             return any(ip in net for net in _LOCAL_NETS)
 
-    host = urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or ""
+    host = _host(endpoint)
     if host == "localhost":
         return True
     try:
@@ -121,7 +139,7 @@ def private_endpoint(endpoint: str) -> bool:
     is. One that doesn't resolve is not."""
     if _local_endpoint(endpoint):
         return True
-    host = urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or ""
+    host = _host(endpoint)
     try:
         found = {str(info[4][0]).split("%", 1)[0] for info in socket.getaddrinfo(host, None)} if host else set()
     except (OSError, UnicodeError):
@@ -133,15 +151,19 @@ _OLLAMA_CLOUD = "ollama.com"
 
 
 def _public_ollama_endpoint(endpoint: str) -> bool:
-    """Whether an Ollama *endpoint* is surely off the operator's network: Ollama's hosted API or a public IP
-    literal. A bare hostname stays local: GPU lease nodes are addressed by name."""
-    host = urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or ""
-    if host == _OLLAMA_CLOUD or host.endswith("." + _OLLAMA_CLOUD):
+    """Whether an Ollama *endpoint* is off the operator's network: Ollama's hosted API, a public IP address in any
+    spelling the resolver takes (``134744072`` is 8.8.8.8), or one whose host is unclear (:func:`_host`). A bare
+    hostname stays local: GPU lease nodes are addressed by name."""
+    host = _host(endpoint)
+    if not host or host == _OLLAMA_CLOUD or host.endswith("." + _OLLAMA_CLOUD):
         return True
     try:
         ipaddress.ip_address(host)
     except ValueError:
-        return False
+        try:
+            return not _local_endpoint(socket.inet_ntoa(socket.inet_aton(host)))
+        except (OSError, ValueError):
+            return False
     return not _local_endpoint(endpoint)
 
 

@@ -907,6 +907,9 @@ def _safe_harness_action(cmd: str, *, repo: str, pr_number: Any) -> str:
     )
 
 
+_REF_WORDS = frozenset({"pr", "prs", "pull", "issue", "issues"})
+
+
 def _is_harness_pr_recorded(
     pr: PullRequestRecord,
     commands: Sequence[str],
@@ -927,7 +930,9 @@ def _is_harness_pr_recorded(
         if qualified_this_re.search(combined):
             return True
         if bare_ref_re.search(combined):
-            named_repos = {m.split("/")[-1].lower() for m in qualified_any_re.findall(combined)}
+            # "PR#12" names no repo: the word before "#" is what the number is
+            named_repos = {m.split("/")[-1].lower() for m in qualified_any_re.findall(combined)
+                           if m.lower() not in _REF_WORDS}
             if named_repos:
                 if repo_lower in named_repos:
                     return True
@@ -1151,7 +1156,7 @@ def _matching_open_packs(
 ) -> list[dict[str, str]]:
     if not cited_paths:
         return []
-    cited_norm = {p.strip().removeprefix("./").lower() for p in cited_paths if p}
+    cited_norm = {n for p in cited_paths if (n := p.strip().removeprefix("./").lower())}
     hits: list[dict[str, str]] = []
     for pack in open_packs:
         if str(pack.get("repo") or "") != repo:
@@ -1163,9 +1168,9 @@ def _matching_open_packs(
         for extra in pack.get("paths") or []:
             if extra:
                 pack_paths.append(str(extra))
-        norm_pack_paths = {p.strip().removeprefix("./").lower() for p in pack_paths}
+        norm_pack_paths = {n for p in pack_paths if (n := p.strip().removeprefix("./").lower())}
         if norm_pack_paths & cited_norm or any(
-            cp in pp or pp in cp for cp in cited_norm for pp in norm_pack_paths
+            pp.endswith("/" + cp) for cp in cited_norm for pp in norm_pack_paths  # a pack may hold an absolute path
         ):
             hits.append({
                 "id": str(pack.get("id") or ""),
@@ -1263,6 +1268,18 @@ def _collect_pending_approvals(
         aid = str(row.get("id") or "").strip()
         if not aid:
             continue
+        raw_count = row.get("count")
+        if raw_count is None:
+            count = 1
+        else:
+            try:
+                count = int(raw_count)
+            except OverflowError:  # an infinite count: the approval is still pending, so its row stays
+                logger.warning("chancellor: invalid pending approval count in row: %r", row)
+                count = 1
+            except (TypeError, ValueError):
+                logger.warning("chancellor: invalid pending approval count in row: %r", row)
+                continue
         items.append(
             RawFeedItem(
                 item_id=f"approval:{kind}:{aid}",
@@ -1274,7 +1291,7 @@ def _collect_pending_approvals(
                 fingerprint={
                     "kind": kind,
                     "status": "pending",
-                    "count": int(row.get("count") or 1),
+                    "count": count,
                 },
                 metadata=dict(row),
             )
@@ -1339,7 +1356,8 @@ def _score_item(item: RawFeedItem) -> float:
             drift = len(item.metadata.get("drift_commits") or [])
             reverts = len(item.metadata.get("reverts") or [])
             packs = len(item.metadata.get("related_open_packs") or [])
-            signal = min(drift * 10 + reverts * 25 + packs * 10, 80)
+            # Keep rethink ADRs below the 600-point eval_proposals tier.
+            signal = min(drift * 10 + reverts * 25 + packs * 10, 50)
             return round(500.0 + signal + min(age, 60) * 0.25 + resurfaced_bonus, 2)
         return round(200.0 + min(age, 365) * 0.5 + resurfaced_bonus, 2)
     if item.feed == "pending_approvals":
@@ -1812,6 +1830,9 @@ def _apply_prescreen_filter(
     except (ValueError, TypeError) as exc:
         logger.warning("chancellor prescreen returned unparseable output: %s", exc)
         return items
+    except Exception:  # a provider that fails is a filter that can't run: keep every item
+        logger.exception("chancellor prescreen failed; keeping every item")
+        return items
     keep_ids = parsed.get("keep_ids") if isinstance(parsed, Mapping) else None
     if not isinstance(keep_ids, list):
         return items
@@ -1848,28 +1869,27 @@ def _merge_llm_counsel(
         why = why + eval_bot.returned_note(card.metadata) if why else card.why_needed
         counsel = str(override.get("counsel") or card.counsel)
         raw_opts = override.get("options")
-        allowed_actions = {o.id: o.action for o in card.options}
+        unused = {o.id: o for o in card.options}
         opts: list[DecisionOption] = []
-        if isinstance(raw_opts, list) and raw_opts:
-            for idx, ro in enumerate(raw_opts):
-                if not isinstance(ro, Mapping) or not ro.get("label"):
-                    continue
-                opt_id = str(ro.get("id") or f"opt_{idx + 1}")
-                if opt_id not in allowed_actions:
+        if isinstance(raw_opts, list):
+            for ro in raw_opts:
+                # An id the card doesn't have, or one the model already used, is no option.
+                known = unused.pop(str(ro.get("id") or ""), None) if isinstance(ro, Mapping) else None
+                if known is None:
                     continue
                 opts.append(
                     DecisionOption(
-                        id=opt_id,
-                        label=str(ro["label"]),
+                        id=known.id,
+                        # The model read untrusted text: what an option is called and what it runs are the card's own.
+                        label=known.label,
                         tradeoffs=str(ro.get("tradeoffs") or ""),
-                        recommended=bool(ro.get("recommended", False)),
-                        # Never accept model-supplied action strings: map known option ids to the card's deterministic actions.
-                        action=allowed_actions[opt_id],
+                        recommended=ro.get("recommended") is True,  # bool("false") is True: only a real true counts
+                        action=known.action,
                     )
                 )
         if opts and (own := next((o for o in card.options if o.id == "reject_proposal"), None)):
             # The command that records a rejection, never the model's wording of it.
-            opts = [o for o in opts if o.id != own.id and not o.label.lower().startswith("reject")] + [own]
+            opts = [o for o in opts if o.id != own.id] + [own]
         if not opts or card.feed == "unapplied_harness_commands":
             # The model read the PR's text, so its options could carry the raw command back in as an action.
             opts = list(card.options)
@@ -1988,8 +2008,12 @@ def build_digest(
 
     cards = [_default_card(it) for it in selected]
     if not dry_run and llm_complete is not None and active_items:
-        raw_counsel = llm_complete(counsel_model, counsel_prompt)
-        cards = _merge_llm_counsel(cards, raw_counsel)
+        try:
+            raw_counsel = llm_complete(counsel_model, counsel_prompt)
+        except Exception:  # a provider that fails leaves the deterministic cards, as a bad answer does
+            logger.exception("chancellor counsel failed; using the deterministic cards")
+        else:
+            cards = _merge_llm_counsel(cards, raw_counsel)
 
     return ChancellorDigest(
         generated_at=at.isoformat() if now is not None else utc_now_iso(),

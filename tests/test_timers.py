@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from auditor import timers
 
@@ -123,10 +126,36 @@ def test_a_job_s_stats_come_from_its_report_and_a_broken_one_is_left_blank(tmp_p
     assert timers._stats("ai-audit-unknown", tmp_path) == {}
 
 
-def test_stats_rejects_external_links_at_the_producer(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setitem(timers.STATS, "ai-audit-batch", lambda _out: {"summary": "unsafe", "link": "//elsewhere.example/x"})
+@pytest.mark.parametrize("link", ["//elsewhere.example/x", "https://elsewhere.example/x", "/\\elsewhere.example/x",
+                                  "/\t/elsewhere.example/x", "/\n/elsewhere.example/x"])
+def test_stats_rejects_external_links_at_the_producer(tmp_path: Path, monkeypatch, link: str) -> None:
+    monkeypatch.setitem(timers.STATS, "ai-audit-batch", lambda _out: {"summary": "unsafe", "link": link})
     snap = timers.collect(tmp_path, runner=_runner({"ai-audit-batch.service": {"ActiveState": "inactive"}}, {}), unit_dir=_units(tmp_path))
     assert next(u for u in snap["units"] if u["unit"] == "ai-audit-batch")["stats"] == {"summary": "unsafe"}
+
+
+@pytest.mark.parametrize("link", ["/ui/runs/repo-audit-20261229164510344688", "/audit/watchdog.json", "/ui/x?a=1&b=2#c", "/"])
+def test_a_link_to_a_page_of_this_site_is_kept(tmp_path: Path, monkeypatch, link: str) -> None:
+    monkeypatch.setitem(timers.STATS, "ai-audit-batch", lambda _out: {"link": link})
+    snap = timers.collect(tmp_path, runner=_runner({}, {}), unit_dir=_units(tmp_path))
+    assert next(u for u in snap["units"] if u["unit"] == "ai-audit-batch")["stats"] == {"link": link}
+
+
+def test_a_call_that_failed_leaves_the_last_snapshot_and_says_why(tmp_path: Path, monkeypatch) -> None:
+    """Read as empty, it would say every timer is off; the old snapshot goes stale, which the watchdog reports."""
+    (tmp_path / timers.REPORT_NAME).write_text("the last good one")
+    monkeypatch.setattr(timers.subprocess, "run", lambda cmd, **_kw: subprocess.CompletedProcess(
+        cmd, 1, stdout="", stderr="Failed to connect to bus: No medium found\n"))
+    with pytest.raises(subprocess.SubprocessError, match="systemctl --user .*exited 1: Failed to connect to bus"):
+        timers.write(tmp_path, unit_dir=_units(tmp_path))
+    assert (tmp_path / timers.REPORT_NAME).read_text() == "the last good one"
+
+
+def test_the_journal_is_asked_only_for_the_messages_a_run_is_read_from() -> None:
+    asked: list[list[str]] = []
+    timers.runs("ai-audit-x", lambda cmd: asked.append(cmd) or "")
+    assert {a.removeprefix("MESSAGE_ID=") for a in asked[0] if a.startswith("MESSAGE_ID=")} == {
+        timers.MSG_STARTING, timers.MSG_JOB_DONE, timers.MSG_UNIT_FAILED, timers.MSG_SKIPPED, timers.MSG_RESOURCES}
 
 
 def test_the_route_serves_the_snapshot(tmp_path: Path, monkeypatch) -> None:
@@ -271,3 +300,25 @@ def test_collect_refuses_a_unit_name_that_escapes_the_unit_dir(tmp_path: Path) -
     asked = [c for c in calls if c[:3] != ["systemctl", "--user", "list-units"]]
     assert not [c for c in asked if any("outside" in a or ".." in a for a in c)]
     assert {u["unit"] for u in snap["units"]} >= {"ai-audit-batch", "ai-audit-loop"}
+
+
+def test_stats_drops_backslash_and_whitespace_protocol_relative_links(tmp_path: Path, monkeypatch) -> None:
+    units = _units(tmp_path)
+
+    def run(cmd: list[str]) -> str:
+        if cmd[:3] == ["systemctl", "--user", "list-units"]:
+            return "ai-audit-batch.timer loaded active waiting x\n"
+        if cmd[:3] == ["systemctl", "--user", "list-timers"]:
+            return "[]"
+        if cmd[:3] == ["systemctl", "--user", "show"]:
+            return "ActiveState=active\nResult=success\n"
+        if cmd[0] == "journalctl":
+            return ""
+        raise AssertionError(cmd)
+
+    for bad in ("/\\evil.example", "/\t/evil.example", "/\n/evil.example", " //evil.example", "//evil.example"):
+        monkeypatch.setitem(timers.STATS, "ai-audit-batch", lambda _out, v=bad: {"link": v, "label": "x"})
+        snap = timers.collect(tmp_path, runner=run, unit_dir=units)
+        batch = next(u for u in snap["units"] if u["unit"] == "ai-audit-batch")
+        assert "link" not in batch["stats"], bad
+        assert batch["stats"]["label"] == "x"

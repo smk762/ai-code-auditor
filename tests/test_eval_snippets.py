@@ -167,6 +167,23 @@ def test_a_proposal_its_cell_no_longer_fits_is_not_offered(
     assert [p["status"] for p in eval_bot.load_proposals(tmp_path)["proposals"]] == ["rejected"]
 
 
+def test_an_empty_replaces_list_matches_an_empty_cell(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    doc = _doc(config)
+    doc["tasks"]["bug_security"]["LOW"]["regular_share"] = []
+    (config / "routing.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+    proposal = {
+        "kind": "promote_to_regular_share",
+        "task_type": "bug_security",
+        "severity": "LOW",
+        "proposed_yaml_snippet": "tasks: {}",
+        "replaces": [],
+    }
+
+    (result,) = eval_bot.with_decisions(tmp_path, [proposal], config_dir=config)
+    assert "superseded_because" not in result and result.get("status") != "superseded"
+
+
 def test_a_saved_superseded_status_is_worked_out_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = _config(tmp_path)
     (found,) = _propose(tmp_path, config, monkeypatch, "HIGH", "promote_to_regular_share", _row(OPUS_5, 0.1), _row(CARBON, 1.0))

@@ -47,9 +47,12 @@ REDACTED = "[redacted by ai-audit tripwire]"
 # in that code's output means the code read it from somewhere it shouldn't (a file on disk).
 # AUTH and PAT count only as a whole name part or AUTH_CODE (GITHUB_PAT, npm's ``_auth``, AI_AUDIT_AUTH_CODE), never
 # inside PATH, SSH_AUTH_SOCK or XAUTHORITY. Bare SESSION is left out: XDG_SESSION_ID, DBUS_SESSION_BUS_ADDRESS and the like
-# are secret-shaped but no secret, and a value counted here fails any run whose output shows it.
+# are secret-shaped but no secret, and a value counted here fails any run whose output shows it. A bare KEY is left out
+# for the same reason: the Python image's GPG_KEY is a public fingerprint. AUDIT_WORK_<MODEL> is an agent's work token
+# (``model_registry``), which no word in its name says.
 _SECRET_NAME_RE = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL|COOKIE"
-                             r"|BEARER|AUTH_CODE|(?:^|_)AUTH$|(?:^|_)PAT(?:_|$)", re.IGNORECASE)
+                             r"|BEARER|AUTH_CODE|(?:^|_)AUTH$|(?:^|_)PAT(?:_|$)|_PASS$|_PWD$|SIGNING_KEY$|ENCRYPTION_KEY$"
+                             r"|^AUDIT_WORK_", re.IGNORECASE)
 _MIN_SECRET_LEN = 16
 # A value that is just another variable's name (AI_AUDIT_LLM_API_KEY_ENV=ANTHROPIC_API_KEY), not a secret.
 _IDENTIFIER_RE = re.compile(r"[A-Z0-9_]+")

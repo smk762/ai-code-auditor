@@ -365,6 +365,13 @@ def test_a_persons_checklist_is_read_and_blank_or_unknown_labels_are_left_out() 
     assert labels == {"pack-r-a": {"label": "latent", "repro": "no"}, "pack-r-b": {"label": "real", "repro": "yes"}}
 
 
+def test_a_blank_answer_does_not_take_the_next_lines_first_word() -> None:
+    blank_label = "## 1. real\n\n`pack-r-a`\n\n-> label:\nreal callers never reach it, I think\n"
+    blank_repro = "## 2. real\n\n`pack-r-b`\n\n-> label: latent\n-> repro tests the finding? (yes/no):\nno idea yet\n"
+    assert judge_eval.labels_from_checklist(blank_label + "\n" + blank_repro) == {
+        "pack-r-b": {"label": "latent", "repro": ""}}
+
+
 def test_a_label_outside_verdicts_is_left_out_of_the_score() -> None:
     rows = [{"pack": "p", "verdict": "real"}, {"pack": "q", "verdict": "real"}]
     try:
@@ -692,15 +699,3 @@ def test_resume_refuses_a_sample_case_that_cannot_be_named(tmp_path: Path, monke
     assert mod._case_ids([{"set": "real", "pack": "p", "unit": "u"}]) == [("real", "p", "u")]
     with pytest.raises(ValueError, match="not an object"):
         mod._case_ids(["not-a-case"])
-
-
-def test_labels_from_checklist_does_not_capture_next_line_when_label_empty() -> None:
-    from auditor import judge_eval
-
-    checklist = (
-        "### Case 1\n"
-        "`pack-demo-abc123`\n"
-        "-> label:\n"
-        "real issue discussed on next line\n"
-    )
-    assert judge_eval.labels_from_checklist(checklist) == {}

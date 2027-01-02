@@ -345,7 +345,7 @@ def review_commit(pr: dict[str, Any], clone: Path) -> tuple[str | None, str]:
             env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
             try:
                 _sh("git", "fetch", "-q", "--no-tags", "origin", f"refs/pull/{n}/head", cwd=clone, env=env)
-            except subprocess.CalledProcessError:
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):  # a stalled fetch is a failed fetch
                 fetch_note = f"recorded head is not in the clone and refs/pull/{n}/head could not be fetched"
             else:
                 fetched = _commit("FETCH_HEAD", clone)
@@ -434,7 +434,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                     fh.write(json.dumps(skipped) + "\n")
                 continue
             _sh("git", "checkout", "-q", "--detach", "--force", commit, cwd=clone)
-            _sh("git", "clean", "-ffdx", cwd=clone)
+            _sh("git", "clean", "-q", "-ffdx", cwd=clone)  # what the last review wrote is not part of this PR
             res = pack_loop.run_session(a.binary, PROMPT.format(level=a.level, pr=pr["number"]), clone,
                                         budget_usd=a.cap, model=a.model, timeout_s=a.timeout_s,
                                         note=f"pr-review-pilot:{pr['number']}:{a.level}", billing=a.billing)
@@ -453,12 +453,23 @@ def cmd_run(a: argparse.Namespace) -> int:
 def cmd_score(a: argparse.Namespace) -> int:
     out = Path(a.out)
     plan = {p["number"]: p for p in json.loads((out / "plan.json").read_text(encoding="utf-8"))["prs"]}
-    # Keep the latest row per PR so a successful retry supersedes an earlier error row.
-    rows = list({
-        (row := json.loads(x))["number"]: row
-        for x in (out / f"results-{a.level}.jsonl").read_text(encoding="utf-8").splitlines()
-        if x.strip()
-    }.values())
+    # Prefer a successful row: a later error or skip must not discard an earlier success,
+    # while a successful retry supersedes an earlier error row.
+    rows_by_pr = {}
+    for x in (out / f"results-{a.level}.jsonl").read_text(encoding="utf-8").split("\n"):
+        if not x.strip():
+            continue
+        row = json.loads(x)
+        previous = rows_by_pr.get(row["number"])
+        success = not row.get("skipped") and not row["is_error"] and row["findings"] is not None
+        previous_success = (previous is not None and not previous.get("skipped")
+                            and not previous["is_error"] and previous["findings"] is not None)
+        if previous is None or success or not previous_success:
+            rows_by_pr[row["number"]] = row
+    rows = list(rows_by_pr.values())
+    # A results file can outlive its plan (`select` ran again): a row for a PR the plan lacks is reported, not scored.
+    unplanned = [r["number"] for r in rows if r["number"] not in plan]
+    rows = [r for r in rows if r["number"] in plan]
     skipped = [r for r in rows if r.get("skipped")]
     rows = [r for r in rows if not r.get("skipped")]
     ok = [r for r in rows if not r["is_error"] and r["findings"] is not None]
@@ -488,7 +499,7 @@ def cmd_score(a: argparse.Namespace) -> int:
     seeded = [r for r in ok if plan[r["number"]]["oracle"]]
     summary = {
         "level": a.level, "reviewed": len(ok), "errors": len(rows) - len(ok),
-        "skipped": len(skipped), "skipped_prs": [r.get("number") for r in skipped],
+        "skipped": len(skipped), "skipped_prs": [r.get("number") for r in skipped], "not_in_plan": unplanned,
         f"oracle_{a.min_severity}+": total, "caught": caught, "recall": round(caught / total, 2) if total else None,
         "resolved_oracle": confirmed, "caught_resolved": caught_confirmed,
         "findings_per_pr": round(len(labels) / len(ok), 2) if ok else None,

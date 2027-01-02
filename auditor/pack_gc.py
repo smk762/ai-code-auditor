@@ -64,6 +64,8 @@ Rule                    Closes an open finding pack when
 ``expired``             (``TTL_KINDS``: diff_audit and invariants packs.) Open for more than
                         ``ttl_days`` since last seen. These are one-off reviews no scan re-detects (#657). Invariants
                         packs carry no file: TTL is the only rule that closes them, and only from ``open``.
+                        The days a pack is blocked on something elsewhere don't count, and it gets the
+                        whole time again after (``blocked_packs.expiry_from``).
 ``rule_excluded``       (semgrep and bandit packs.) The scanner rule the pack records (``provenance``:
                         :func:`static_tools.recorded_rule`, never a rule id quoted in prose) is dropped
                         (:func:`static_tools.dropped_rules`): a semgrep rule in
@@ -93,6 +95,7 @@ packs, or of its wontfix packs, and more than ``HOLD_MIN``, is held unless ``for
 """
 from __future__ import annotations
 
+import ast
 import builtins
 import difflib
 import json
@@ -350,10 +353,12 @@ def _broken_latest_scan(seq: list[Scan]) -> bool:
 def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *, now: datetime,
          misses: int = 3, unchanged_misses: int = UNCHANGED_MISSES, ttl_days: int = 30, force: bool = False,
          repo: str = "", excluded: dict[str, str] | None = None,
-         path_excludes: dict[str, tuple[str, ...]] | None = None) -> dict[str, Any]:
+         path_excludes: dict[str, tuple[str, ...]] | None = None,
+         expiry_from: dict[str, datetime] | None = None) -> dict[str, Any]:
     """Which open finding packs to close and why, plus what was held back. Changes nothing. *excluded* maps each
     dropped scanner rule id to its reason (:func:`static_tools.dropped_rules`); None drops none. *path_excludes*
-    maps a repo to its ``exclude`` globs (:func:`path_excludes`); None excludes no path."""
+    maps a repo to its ``exclude`` globs (:func:`path_excludes`); None excludes no path. *expiry_from* maps a pack to the
+    earliest its ``expired`` clock may start (``blocked_packs.expiry_from``): it only ever keeps a pack open longer."""
     excluded = excluded or {}
     path_excludes = path_excludes or {}
     scans_by_repo: dict[str, list[Scan]] = defaultdict(list)
@@ -366,8 +371,9 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
     for p in packs:
         if repo and p.repo != repo:
             continue
-        if not (p.is_finding and p.path) and not (p.kind in TTL_KINDS and p.status == "open"):
-            continue  # a non-finding or pathless pack is considered only as an open TTL pack (invariants, #657)
+        if not (p.is_finding and (p.path or p.duplicate_of)) and not (p.kind in TTL_KINDS and p.status == "open"):
+            continue  # a non-finding or pathless pack is considered only as an open TTL pack (invariants, #657), or
+            # as a duplicate: that one closes with its keeper, whatever file it names
         if not (p.status == "open" and not p.duplicate_of) and p.status != "wontfix":
             continue
         considered[(p.repo, p.status)] += 1
@@ -381,7 +387,8 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
                                globs=path_excludes.get(p.repo, ()))
         else:
             c = _judge(p, seq, m, now=now, misses=misses, unchanged_misses=unchanged_misses, ttl_days=ttl_days,
-                       excluded=excluded, globs=path_excludes.get(p.repo, ()))
+                       excluded=excluded, globs=path_excludes.get(p.repo, ()),
+                       expiry_from=(expiry_from or {}).get(p.id))
         if c:
             closures.append(c)
     held: dict[str, str] = {}
@@ -512,10 +519,22 @@ _DEF_RE = re.compile(r"^(\s*)(?:export\s+)?(?:default\s+)?(?:pub(?:\(\w+\))?\s+)
                      r"(?:def|class|function|fn|func|interface|type|struct|enum|const|let|var|impl)\s+(\w+)")
 
 
+def _python_ends(lines: list[str]) -> dict[int, int]:
+    """The last line of each ``def`` and ``class`` in *lines* by its first (1-based), or {} when they aren't Python."""
+    try:
+        tree = ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return {}
+    return {n.lineno: n.end_lineno or n.lineno for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)}
+
+
 def _name_spans(lines: list[str], names: set[str]) -> list[tuple[int, int, str]]:
     """Where each name is in *lines* (1-based, inclusive): every line it is on, and the whole body of a ``def`` /
-    ``class`` / ``function`` … it defines (to the next line indented no deeper that isn't a closing bracket)."""
+    ``class`` / ``function`` … it defines (to the next line indented no deeper that isn't a closing bracket, or
+    further where Python's parser says so: a string in the body can hold lines at the margin)."""
     spans: list[tuple[int, int, str]] = []
+    ends: dict[int, int] | None = None  # parsed only once a definition is found
     for i, ln in enumerate(lines):
         for name in names & set(re.findall(r"\w+", ln)):
             spans.append((i + 1, i + 1, name))
@@ -526,7 +545,8 @@ def _name_spans(lines: list[str], names: set[str]) -> list[tuple[int, int, str]]
                     if t.strip() and len(t) - len(t.lstrip()) <= indent and t.lstrip()[0] not in ")]}":
                         break
                     j += 1
-                spans.append((i + 1, j, name))
+                ends = _python_ends(lines) if ends is None else ends
+                spans.append((i + 1, max(j, ends.get(i + 1, 0)), name))
     return spans
 
 
@@ -619,7 +639,7 @@ def path_excludes(path: str | Path | None = None) -> dict[str, tuple[str, ...]]:
     except CONFIG_ERRORS as exc:  # an unreadable config excludes no path: GC closes nothing on it
         logger.warning("pack gc: no repo exclude globs (%s)", exc)
         return {}
-    return {r.name: tuple(r.exclude) for r in cfg.repos if r.exclude}
+    return {r.name: tuple(r.exclude) for r in cfg.repos if r.enabled and r.exclude}
 
 
 def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_status: str,
@@ -650,12 +670,14 @@ def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_sta
 
 def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, misses: int,
            ttl_days: int, unchanged_misses: int = UNCHANGED_MISSES,
-           excluded: dict[str, str] | None = None, globs: tuple[str, ...] = ()) -> Closure | None:
+           excluded: dict[str, str] | None = None, globs: tuple[str, ...] = (),
+           expiry_from: datetime | None = None) -> Closure | None:
     def close(rule: str, reason: str) -> Closure:
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason)
 
     def expired() -> Closure | None:
-        if p.kind in TTL_KINDS and seen and now - seen > timedelta(days=ttl_days):
+        start = max(seen, expiry_from) if seen and expiry_from else seen
+        if p.kind in TTL_KINDS and seen and start and now - start > timedelta(days=ttl_days):
             return close("expired", f"open {(now - seen).days} days since last seen (TTL {ttl_days})")
         return None
 
@@ -742,31 +764,35 @@ def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: s
     closed: list[AgentCodingPack] = []
     # Check and write under the pack lock: an agent's claim landing between "it is open" and the
     # write would otherwise be overwritten with obsolete (CLAUDE.md: GC never closes a claimed pack).
-    with pack_lock(output_dir):
-        try:
-            for c in closures:
-                data = load_pack(output_dir, c.pack_id)
-                if data is None:
-                    continue
-                pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
-                if pack.status != c.from_status:  # changed since planning
-                    continue
-                pack.apply_status(c.to_status, f"gc ({c.rule}): {c.reason}"[:2000])
-                pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": c.from_status,
-                                         "to": c.to_status}
-                try:
-                    write_pack(pack, output_dir, preserve_status=False)
-                except Exception:
-                    if _landed_on_disk(output_dir, c.pack_id, c.to_status):
-                        closed.append(pack)
-                    raise
-                closed.append(pack)
-        finally:
-            # Packs already written closed reach the index even when a later write raises: the
-            # next run skips them (they aren't open), so nothing else would ever repair it.
-            upsert_index_entries(output_dir, closed, public_base_url=public_base_url)
-    for pack in closed:  # network calls, outside the lock
-        refresh_pack_rag(output_dir, pack.to_dict())  # closed packs leave the RAG collection
+    try:
+        with pack_lock(output_dir):
+            try:
+                for c in closures:
+                    data = load_pack(output_dir, c.pack_id)
+                    if data is None:
+                        continue
+                    pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
+                    if pack.status != c.from_status:  # changed since planning
+                        continue
+                    pack.apply_status(c.to_status, f"gc ({c.rule}): {c.reason}"[:2000])
+                    pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": c.from_status,
+                                             "to": c.to_status}
+                    try:
+                        write_pack(pack, output_dir, preserve_status=False)
+                    except Exception:
+                        if _landed_on_disk(output_dir, c.pack_id, c.to_status):
+                            closed.append(pack)
+                        raise
+                    closed.append(pack)
+            finally:
+                # Packs already written closed reach the index even when a later write raises: the
+                # next run skips them (they aren't open), so nothing else would ever repair it.
+                upsert_index_entries(output_dir, closed, public_base_url=public_base_url)
+    finally:
+        # The packs already closed leave the RAG collection even when a later write raises, for the same reason as
+        # the index. Network calls, outside the lock; refresh_pack_rag never raises, so it hides no error.
+        for pack in closed:
+            refresh_pack_rag(output_dir, pack.to_dict())
     return len(closed)
 
 
@@ -822,11 +848,13 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
     misses = _int_env("AI_AUDIT_PACK_GC_MISSES", 3)
     unchanged_misses = _int_env("AI_AUDIT_PACK_GC_UNCHANGED_MISSES", UNCHANGED_MISSES)
     ttl = _int_env("AI_AUDIT_PACK_GC_DIFF_TTL_DAYS", 30)
+    from auditor import blocked_packs
     from auditor.static_tools import dropped_rules
 
     p = plan(packs, scans, mirrors, now=now, misses=misses, unchanged_misses=unchanged_misses, ttl_days=ttl,
              force=force, repo=repo,
-             excluded=dropped_rules(), path_excludes=path_excludes())
+             excluded=dropped_rules(), path_excludes=path_excludes(),
+             expiry_from=blocked_packs.expiry_from(out, now=now))
     closed = 0 if dry_run else apply(out, p["closures"], public_base_url=public_base_url)
     by_rule: dict[str, int] = defaultdict(int)
     by_repo: dict[str, int] = defaultdict(int)

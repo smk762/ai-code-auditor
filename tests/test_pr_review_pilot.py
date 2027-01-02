@@ -190,6 +190,39 @@ def test_run_reviews_squash_merged_prs_and_skips_those_without_a_head(tmp_path, 
     assert "mirror" not in skipped[0]["reason"] and "clone" in skipped[0]["reason"]
 
 
+def test_run_gives_each_review_a_tree_without_the_last_ones_files(tmp_path, monkeypatch):
+    import argparse
+    import json
+
+    from auditor import pack_loop
+
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    _git(mirror, "init", "-q", "-b", "dev")
+    (mirror / ".gitignore").write_text("*.log\n")
+    _git(mirror, "add", ".gitignore")
+    _git(mirror, "commit", "-q", "-m", "base")
+    head = _git(mirror, "rev-parse", "HEAD")
+    out = tmp_path / "out"
+    out.mkdir()
+    pr = {"title": "t", "mergedAt": "2026-12-01T00:00:00Z", "merge": head, "head": head, "additions": 1, "oracle": []}
+    (out / "plan.json").write_text(json.dumps({"prs": [{**pr, "number": 1}, {**pr, "number": 2}]}))
+    seen = []
+
+    def review(binary, prompt, cwd, **kw):
+        seen.append(sorted(p.name for p in Path(cwd).iterdir() if p.name != ".git"))
+        (Path(cwd) / "notes.md").write_text("findings\n")
+        (Path(cwd) / "run.log").write_text("output\n")
+        return {}
+
+    monkeypatch.setattr(pack_loop, "run_session", review)
+    monkeypatch.setattr(pack_loop, "session_tokens", lambda res: 0)
+    args = argparse.Namespace(out=str(out), level="high", limit=0, model="m", billing="plan", cap=1.0,
+                              dry_run=False, mirror=str(mirror), binary="claude", timeout_s=1)
+    assert pilot.cmd_run(args) == 0
+    assert seen == [[".gitignore"], [".gitignore"]]
+
+
 def test_run_fetches_a_recorded_head_the_clone_lacks_and_records_skips(tmp_path, monkeypatch, capsys):
     """A squash-merged head is not in the mirror clone. Fetch ``refs/pull/<n>/head`` when it is that head;
     a pull ref that is missing or points elsewhere is a recorded skip, not a review of the wrong commit."""
@@ -270,6 +303,48 @@ def test_score_counts_a_recorded_skip_apart_from_errors(tmp_path, capsys):
     summary = json.loads(capsys.readouterr().out)
     assert summary["skipped"] == 1 and summary["skipped_prs"] == [1]
     assert summary["reviewed"] == 1 and summary["errors"] == 0
+
+
+def test_score_prefers_success_over_later_error_or_skip(tmp_path, capsys):
+    import argparse
+    import json
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "plan.json").write_text(json.dumps({"prs": [{"number": 1, "oracle": []}]}))
+    rows = [
+        {"number": 1, "is_error": False, "findings": [], "cost_usd": 0.1},
+        {"number": 1, "is_error": True, "findings": None, "cost_usd": None},
+        {"number": 1, "skipped": True, "is_error": False, "findings": None, "cost_usd": None},
+    ]
+    (out / "results-high.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    args = argparse.Namespace(out=str(out), level="high", min_severity="MEDIUM")
+    assert pilot.cmd_score(args) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["reviewed"] == 1
+    assert summary["errors"] == 0
+    assert summary["skipped"] == 0
+
+
+def test_score_reports_a_row_for_a_pr_the_plan_lacks_instead_of_crashing(tmp_path, capsys):
+    """pack-ai-code-auditor-41fe5cd2e1: stale results are reported, not scored."""
+    import json
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "plan.json").write_text(json.dumps({"prs": [{"number": 1, "oracle": []}]}))
+    rows = [
+        {"number": 1, "is_error": False, "findings": [], "cost_usd": 0.1},
+        {"number": 9, "is_error": False, "findings": [{"file": "a.py", "line": 3, "severity": "HIGH",
+                                                       "summary": "stale"}], "cost_usd": 0.2},
+    ]
+    (out / "results-high.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert pilot.main(["--out", str(out), "score", "--level", "high", "--min-severity", "MEDIUM"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["reviewed"] == 1
+    assert summary["not_in_plan"] == [9]
+    assert summary["findings_per_pr"] == 0.0
 
 
 def test_load_diff_packs_reads_a_pack_however_its_yaml_is_written(tmp_path: Path) -> None:
@@ -533,6 +608,31 @@ def test_sh_passes_a_subprocess_timeout(monkeypatch) -> None:
     assert seen and all(t is not None and t > 0 for t in seen)
 
 
+def test_a_stalled_pull_ref_fetch_is_a_failed_fetch_not_a_crash(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-d09adfa33d: the fetch of ``refs/pull/<n>/head`` can hit its timeout. That must be
+    a failed fetch with a skip reason, not a TimeoutExpired that ends the whole run."""
+    import subprocess
+
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    _git(clone, "init", "-q", "-b", "dev")
+    (clone / "a").write_text("1\n")
+    _git(clone, "add", "a")
+    _git(clone, "commit", "-q", "-m", "base")
+    real_run = subprocess.run
+
+    def stalled_fetch(cmd, **kw):
+        if "fetch" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(pilot.subprocess, "run", stalled_fetch)
+    pr = {"number": 7, "head": "a" * 40, "merge": "b" * 40}
+    commit, reason = pilot.review_commit(pr, clone)
+    assert commit is None
+    assert "could not be fetched" in reason
+
+
 def test_added_lines_strips_trailing_tab_for_paths_with_spaces(tmp_path: Path) -> None:
     """pack-ai-code-auditor-61dcea63d5: git appends a trailing TAB to ---/+++ headers for paths with spaces."""
     repo = tmp_path / "repo"
@@ -559,43 +659,5 @@ def test_added_lines_strips_trailing_tab_for_paths_with_spaces(tmp_path: Path) -
 
     quoted_with_tab = '--- "a/caf\\303\\251 file.py"\t\n+++ "b/caf\\303\\251 file.py"\t\n@@ -0,0 +1,1 @@\n+kept\n'
     assert pilot.added_lines(quoted_with_tab) == {"café file.py": {1}}
-
-
-def test_cmd_run_cleans_untracked_files_between_pr_reviews(tmp_path: Path, monkeypatch) -> None:
-    import argparse
-    import json
-    from auditor import pack_loop
-
-    mirror = tmp_path / "mirror"
-    _git(tmp_path, "init", "-q", "-b", "dev", str(mirror))
-    (mirror / "a.py").write_text("x = 1\n", encoding="utf-8")
-    _git(mirror, "add", "a.py")
-    _git(mirror, "commit", "-q", "-m", "base")
-    sha = _git(mirror, "rev-parse", "HEAD").strip()
-
-    out = tmp_path / "out"
-    out.mkdir()
-    plan = {"prs": [
-        {"number": 1, "headRefOid": sha, "additions": 10, "oracle": []},
-        {"number": 2, "headRefOid": sha, "additions": 10, "oracle": []},
-    ]}
-    (out / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
-
-    saw_leaked: list[bool] = []
-
-    def fake_session(_binary, _prompt, clone, **_kw):
-        leaked = clone / "leaked_from_pr1.txt"
-        saw_leaked.append(leaked.exists())
-        leaked.write_text("stale\n", encoding="utf-8")
-        return {"is_error": False, "total_cost_usd": 0.0, "num_turns": 1, "result": "[]"}
-
-    monkeypatch.setattr(pilot, "review_commit", lambda pr, _c: (pr["headRefOid"], ""))
-    monkeypatch.setattr(pack_loop, "run_session", fake_session)
-    args = argparse.Namespace(
-        out=str(out), level="high", model="test", billing="api", cap=1.0, timeout_s=60,
-        binary="claude", mirror=str(mirror), dry_run=False, limit=0, retry_errors=False,
-    )
-    assert pilot.cmd_run(args) == 0
-    assert saw_leaked == [False, False]
 
 

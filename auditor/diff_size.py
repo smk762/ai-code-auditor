@@ -12,7 +12,7 @@ reviews them line by line, and a model reads them only if it chooses to, so a PR
 **Stacks.** A PR cut from another PR's branch carries that PR's commits until the parent merges, so its diff
 against ``dev`` holds both. Its own size is the diff from the parent's head to its own, when the parent's head is
 one of its commits (:func:`parent`). Which PRs count as a parent is the caller's: for the review floor only *open*
-ones into ``dev`` whose current head carries a review marker (a merged parent is no longer in the diff; an
+ones into ``dev`` whose current head is reviewed (a merged parent is no longer in the diff; an
 unreviewed one's lines would merge with this PR unreviewed, so they count here); for the cost report any PR not
 opened into or from this PR's own branch (each session is credited with its own lines). A parent whose branch moved on
 after the child was cut has a head the child doesn't hold, so it isn't found and the child counts whole: the error
@@ -30,9 +30,38 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from auditor.diff_parser import split_lines
+
 logger = logging.getLogger(__name__)
 
 EDGES: tuple[int, ...] = (20, 50, 100, 250, 500, 1000)
+_HUNK_HEADER_RE = re.compile(r"^@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@")
+
+
+def added_lines(diff: str) -> int:
+    """Total added lines across all hunks of a unified *diff* (never counting ``+++ b/...`` file headers)."""
+    total = 0
+    old = new = 0
+    for ln in split_lines(diff or ""):
+        if old > 0 or new > 0:
+            tag = ln[:1]
+            if tag == "\\":
+                continue
+            if tag == "+":
+                total += 1
+                new -= 1
+            elif tag == "-":
+                old -= 1
+            elif tag in (" ", ""):
+                old -= 1
+                new -= 1
+            else:
+                old = new = 0
+            continue
+        if m := _HUNK_HEADER_RE.match(ln):
+            old = int(m.group(1)) if m.group(1) is not None else 1
+            new = int(m.group(2)) if m.group(2) is not None else 1
+    return total
 
 
 def _labels(edges: Sequence[int]) -> tuple[str, ...]:

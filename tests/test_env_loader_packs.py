@@ -86,6 +86,47 @@ def test_a_blank_dotenv_line_does_not_clear_the_suite_files_key(suite_env, tmp_p
     assert os.environ["SUITEH_BOTH"] == "from-dotenv"
 
 
+def _is_blank_env_value(value: str) -> bool:
+    import re
+
+    s = value.strip()
+    if s.startswith("#"):
+        return True
+    if not (len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'"):
+        s = re.split(r"\s+#", s, maxsplit=1)[0]
+    return not s.strip().strip("\"'").strip()
+
+
+def test_the_example_file_leaves_no_credential_blank() -> None:
+    """In docker compose .env is the last env_file, so a blank line copied from the example clears the suite file's
+    value in the container (pack-ai-code-auditor-39bda155bb)."""
+    lines = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8").splitlines()
+    blank = [
+        name.strip()
+        for name, sep, value in (line.partition("=") for line in lines if not line.lstrip().startswith("#"))
+        if sep
+        and _is_blank_env_value(value)
+        and name.strip().endswith(("_TOKEN", "_KEY", "_SECRET", "_CODE", "_PASSWORD"))
+    ]
+    assert blank == [], "comment these out"
+    assert not [line for line in lines if line.startswith("ARGUS_GPU_") and line.endswith("=")]
+
+
+def test_the_example_file_leaves_no_auth_setting_blank() -> None:
+    """The same for what switches auth on or off: a blank
+    AI_AUDIT_REFUSE_SHARED_TOKEN_ON_WORK_ROUTES turned off a protection the suite file had on
+    (pack-ai-code-auditor-91e313d5d6)."""
+    words = {"AUTH", "TOKEN", "TOKENS", "KEY", "KEYS", "SECRET", "SECRETS", "PASSWORD", "JWT"}
+    meant = {"AI_AUDIT_EMBEDDER_API_KEY_ENV"}  # blank says "send no key"
+    lines = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8").splitlines()
+    blank = [
+        name.strip()
+        for name, sep, value in (line.partition("=") for line in lines if not line.lstrip().startswith("#"))
+        if sep and _is_blank_env_value(value) and words & set(name.strip().split("_"))
+    ]
+    assert set(blank) - meant == set(), "comment these out"
+
+
 def test_argus_env_file_off_reads_no_suite_file(suite_env, monkeypatch):
     import os
 
