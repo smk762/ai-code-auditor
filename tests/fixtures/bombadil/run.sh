@@ -22,6 +22,7 @@ done
 
 work="$(mktemp -d)"
 server=""
+# shellcheck disable=SC2329 # trap EXIT invokes cleanup
 cleanup() {
   if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi
   rm -rf "$work"

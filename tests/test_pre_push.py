@@ -26,6 +26,16 @@ def test_every_ruff_check_of_the_lint_workflow_runs_and_every_listed_test_exists
     assert [t for t in pre_push.STATIC_TESTS if not (pre_push.ROOT / t).is_file()] == []
 
 
+def test_the_lint_workflow_shellcheck_runs_on_every_tracked_script() -> None:
+    lint = (pre_push.ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8")
+    assert pre_push.lint_runs_shellcheck(pre_push.ROOT)
+    assert "git ls-files -z -- '*.sh'" in lint
+    scripts = pre_push.tracked_shell_scripts(pre_push.ROOT)
+    assert scripts and all(s.endswith(".sh") for s in scripts)
+    named = [cmd for name, cmd in pre_push.commands(pre_push.ROOT) if name == "shellcheck"]
+    assert named == [["shellcheck", "--", *scripts]]
+
+
 @pytest.mark.parametrize("lines, shas", [
     ([f"refs/heads/x {HEAD} refs/heads/x {OTHER}"], [HEAD]),
     ([f"refs/heads/y {OTHER} refs/heads/y {ZERO}", f"HEAD {HEAD} refs/heads/x {ZERO}",

@@ -3,8 +3,9 @@
 
 From 2026-12-16 to 2026-12-29, 155 of the 350 pushes to a PR that went red failed on static checks alone, and the next
 push came a median 11 minutes later. Those that take seconds run here: every ruff selection of
-``.github/workflows/lint.yml`` (read from it, so the two can't drift) and the test files in :data:`STATIC_TESTS`. The
-suite rules stay out: they take a minute of semgrep. CI still runs everything, and still decides.
+``.github/workflows/lint.yml`` (read from it, so the two can't drift), ShellCheck on the tracked ``*.sh`` files when
+that workflow runs it, and the test files in :data:`STATIC_TESTS`. The suite rules stay out: they take a minute of
+semgrep. CI still runs everything, and still decides.
 
     python scripts/pre_push.py --install   # once per clone: writes .git/hooks/pre-push, which every worktree shares
     python scripts/pre_push.py --check     # check HEAD now
@@ -51,6 +52,19 @@ def ruff_commands(root: Path) -> list[list[str]]:
     return [shlex.split(m) for m in re.findall(r"^\s*(?:-\s+)?run: ruff (check .+)$", text, re.MULTILINE)]
 
 
+def lint_runs_shellcheck(root: Path) -> bool:
+    """Whether the lint workflow runs ShellCheck."""
+    text = (root / ".github" / "workflows" / "lint.yml").read_text(encoding="utf-8")
+    return bool(re.search(r"^\s*(?:-\s+)?run: .*shellcheck\b", text, re.MULTILINE))
+
+
+def tracked_shell_scripts(root: Path) -> list[str]:
+    """The ``*.sh`` files git tracks, as the lint workflow's ShellCheck step reads them."""
+    got = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "*.sh"], env=clean_env(),
+                         capture_output=True, encoding="utf-8", errors="surrogateescape", timeout=60, check=True)
+    return [p for p in got.stdout.split("\0") if p]
+
+
 def clean_env() -> dict[str, str]:
     """This environment without git's own variables. Git sets ``GIT_DIR`` for a hook, and a test that makes a
     repository in a temporary folder would then act on this one."""
@@ -60,6 +74,10 @@ def clean_env() -> dict[str, str]:
 def commands(root: Path) -> list[tuple[str, list[str]]]:
     tests = [t for t in STATIC_TESTS if (root / t).is_file()]  # an older branch may not have them all
     out = [(shlex.join(["ruff", *args]), [sys.executable, "-m", "ruff", *args]) for args in ruff_commands(root)]
+    if lint_runs_shellcheck(root):
+        scripts = tracked_shell_scripts(root)
+        if scripts:
+            out.append(("shellcheck", ["shellcheck", "--", *scripts]))
     if tests:
         out.append(("static tests", [sys.executable, "-m", "pytest", "-q", "-n", "4", *tests]))
     return out
