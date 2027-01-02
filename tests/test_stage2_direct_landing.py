@@ -1151,3 +1151,44 @@ def test_switched_off_the_queued_fixes_go_to_prs(tmp_path: Path, monkeypatch: py
     queue(now_off, 3)
     assert state(held) == ("left", "direct_off")
     assert submit(patch, 1) == tested and state(tested)[0] == "queued"  # switched on again, it isn't shut out
+
+
+def test_a_landed_fix_whose_trust_row_failed_to_write_gets_it_on_the_next_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor import fsutil
+
+    cfg, patch, hub, minute = _stage2_on(tmp_path, monkeypatch), _make_patch("pkg/a.py"), DirectForge(), timedelta(minutes=1)
+    _validate(tmp_path, patch, T0 - minute)
+    sid = landing_submissions.submit("demo", patch=patch, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                     agent=AGENT, output_dir=tmp_path, cfg=cfg, codeowners="", now=T0)["submission"]["id"]
+
+    def queue(at: datetime) -> dict:
+        return landing_queue.run(tmp_path, cfg=cfg, hub=hub, now=at, sleep=lambda s: None)["repos"]["demo"]
+
+    queue(T0 + minute)
+    hub.green(landing_queue.read_state(tmp_path)["demo"]["batch"]["sha"])
+    append = fsutil.append_line
+
+    def disk_full(path: Path, line: str, **k: str) -> None:
+        if Path(path).name == landing_submissions.LANDED_COMMITS_NAME:
+            raise OSError("No space left on device")
+        append(path, line, **k)
+
+    with monkeypatch.context() as full:
+        full.setattr(fsutil, "append_line", disk_full)
+        assert queue(T0 + 2 * minute) == {"failed": "OSError"}
+    landed = landing_submissions.get_submission(sid, output_dir=tmp_path)
+    assert landed and landed["state"] == "landed" and not trust_metrics.load_landed_commits(tmp_path)
+
+    queue(T0 + 3 * minute)
+    queue(T0 + 4 * minute)
+    rows = trust_metrics.load_landed_commits(tmp_path)
+    assert [(r["submission_id"], r["commit_sha"], r["slug"], r["merged_at"]) for r in rows] == [
+        (sid, landed["commit_sha"], "owner/demo", landed["stages"]["landed"])]
+
+    # Marked again for the same commit, as a retry would: no second row, and it landed when it landed
+    again = landing_submissions.mark_landed(sid, slug="owner/demo", commit_sha=landed["commit_sha"], batch_id="b",
+                                            output_dir=tmp_path, now=T0 + 9 * minute)
+    assert again["stages"]["landed"] == landed["stages"]["landed"]
+    assert len(trust_metrics.load_landed_commits(tmp_path)) == 1

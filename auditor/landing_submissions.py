@@ -1080,7 +1080,8 @@ def mark_landed(
     output_dir: str | Path | None = None,
     now: datetime,
 ) -> dict[str, Any]:
-    """Record a landed 1-commit PR-free fix in ``landing_submissions.json`` and ``landed_commits.jsonl``."""
+    """Record a landed 1-commit PR-free fix in ``landing_submissions.json`` and ``landed_commits.jsonl``. Calling it again
+    for the same commit changes nothing and adds no second row."""
     out = landing_entries.out_dir(output_dir)
     stamp = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     url = f"https://github.com/{slug}/commit/{commit_sha}"
@@ -1088,27 +1089,48 @@ def mark_landed(
         rec = subs.get(submission_id)
         if rec is None:
             raise KeyError(f"no submission {submission_id!r}")
-        rec["state"] = "landed"
-        rec["held"] = False
-        rec["batch_id"] = batch_id
-        rec["commit_sha"] = commit_sha
-        rec["commit_url"] = url
-        stages = rec.setdefault("stages", {})
-        if not stages.get("tested"):
-            stages["tested"] = stamp
-        stages["landed"] = stamp
-        landed_row = {
-            "id": submission_id,
-            "repo": str(rec.get("repo") or ""),
-            "slug": slug,
-            "commit_sha": commit_sha,
-            "url": url,
-            "title": str(rec.get("title") or ""),
-            "landed_at": stamp,
-            "pack_ids": list(rec.get("packs") or []),
-            "claimed_agents": [str(rec.get("agent") or "")],
-            "batch_id": batch_id,
-        }
+        if rec.get("state") != "landed" or rec.get("commit_sha") != commit_sha:
+            rec["state"] = "landed"
+            rec["held"] = False
+            rec["batch_id"] = batch_id
+            rec["commit_sha"] = commit_sha
+            rec["commit_url"] = url
+            stages = rec.setdefault("stages", {})
+            if not stages.get("tested"):
+                stages["tested"] = stamp
+            stages["landed"] = stamp
         view = decorate_submission(rec, subs)
-    fsutil.append_line(out / LANDED_COMMITS_NAME, json.dumps(landed_row, sort_keys=True))
+    record_landed(output_dir=out)
     return view
+
+
+def record_landed(*, output_dir: str | Path | None = None) -> None:
+    """Write the ``landed_commits.jsonl`` row of every landed submission that has none. The store is saved first, so a
+    row whose write failed is still owed: each landing queue pass calls this, and trust never loses a landed commit."""
+    out = landing_entries.out_dir(output_dir)
+    if not (out / SUBMISSIONS_NAME).exists():
+        return
+    with _editing(out) as subs:
+        rows = []
+        for ln in read_text_lenient(out / LANDED_COMMITS_NAME, default="").split("\n"):
+            try:
+                rows.append(json.loads(ln))
+            except ValueError:
+                continue
+        written = {(r.get("id"), r.get("commit_sha")) for r in rows if isinstance(r, dict)}
+        for rec in subs.values():
+            if rec.get("state") != "landed" or (rec["id"], rec["commit_sha"]) in written:
+                continue
+            url = str(rec["commit_url"])
+            fsutil.append_line(out / LANDED_COMMITS_NAME, json.dumps({
+                "id": rec["id"],
+                "repo": str(rec.get("repo") or ""),
+                "slug": url.removeprefix("https://github.com/").partition("/commit/")[0],
+                "commit_sha": rec["commit_sha"],
+                "url": url,
+                "title": str(rec.get("title") or ""),
+                "landed_at": rec["stages"]["landed"],
+                "pack_ids": list(rec.get("packs") or []),
+                "claimed_agents": [str(rec.get("agent") or "")],
+                "batch_id": str(rec.get("batch_id") or ""),
+            }, sort_keys=True))
