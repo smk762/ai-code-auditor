@@ -701,6 +701,24 @@ def test_a_pack_waiting_for_a_person_does_not_expire_until_they_answer(suite, ca
     assert expired(now + timedelta(days=31)) == ["pack-one", "pack-two"]
 
 
+def test_a_pack_only_a_person_may_work_never_expires(suite) -> None:
+    """No agent may take one, so its 30 days ran out while it waited for its person (2027-01-02: 43 within two weeks)."""
+    out, _ = suite
+    for pid, path in (("pack-one", "config/prompts.yaml"), ("pack-two", "docs/api.md")):
+        pack = _mk_pack(pid, repo="argus-assay", kind="diff_audit")
+        pack.location["file_path"] = path
+        pack.provenance["detected_at"] = (NOW - timedelta(days=400)).isoformat()
+        write_pack(pack, out)
+    rebuild_index(out)
+    gone = pack_gc.plan(pack_gc.load_packs(out), [], {}, now=NOW, expiry_from=blocked_packs.expiry_from(out, now=NOW))
+    assert [(c.pack_id, c.rule) for c in gone["closures"]] == [("pack-two", "expired")]
+    # and an answer on it doesn't start the clock
+    pack_feedback.record(out, "pack-one", category="needs_human", message="drop the old route, or keep both?")
+    pack_feedback.record(out, "pack-one", category="decided", message="the user: keep both", by="token")
+    later = datetime.now(UTC) + timedelta(days=400)
+    assert blocked_packs.expiry_from(out, now=later)["pack-one"] == later
+
+
 def _claim(out: Path, pid: str, days: float) -> None:
     """Claim *pid*, as if *days* ago."""
     pack = update_pack_status(out, pid, "claimed", "t")
