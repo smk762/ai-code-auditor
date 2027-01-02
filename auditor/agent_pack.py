@@ -63,7 +63,7 @@ _STATUS_HISTORY_MAX = 20
 # obsolete (closed by pack GC, #67) is a target so a re-found issue reopens its own pack instead of a twin.
 _MERGE_INTO_STATUSES: tuple[PackStatus, ...] = ("in_progress", "claimed", "unverified", "wontfix", "open", "obsolete")  # keeper preference order
 _NO_TITLE_MATCH_KINDS = frozenset({"architecture", "extraction", "world_model", "invariants", "class_guard",
-    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe"})
+    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe", "verification"})
 
 # Bundle sizing: token_budget is approximated as chars / CHARS_PER_TOKEN.
 CHARS_PER_TOKEN = 4
@@ -388,6 +388,13 @@ class AgentCodingPack:
             return ("The shared-helper rule must find the copy on `dev` and not with your patch, the patch must not add, "
                     "move, rename or exempt one, and the project's tests must run and pass; otherwise the pack becomes "
                     "`unverified`. `evidence_waiver` can stand in for the tests, never for the copy.")
+        if self.kind == "verification":
+            if short:
+                return "a non-trivial property/stateful test runs and passes (or repro if fixing a latent bug)"
+            return ("Add or extend a non-trivial property-based or stateful model test (`hypothesis` / "
+                    "`RuleBasedStateMachine`, `fast-check`, `proptest`, or `rapid`) covering the cited module with "
+                    "real assertions, and the project's tests must run and pass (`Evidence: property`); if the test "
+                    "uncovers a real bug on `dev` and you fix it in the same patch, `Evidence: repro` also resolves it.")
         repro = needs_repro({"kind": self.kind, "narrative": self.narrative})
         if short:
             return "a test failing on dev, passing with the fix" if repro else "tests pass (lint alone: unverified)"

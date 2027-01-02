@@ -421,7 +421,7 @@ decide, act, and finish.
 
 """ + TEST_RULES + "\n\n"
 
-_SOLO_COASSIGN_KINDS = frozenset({"class_guard", "extraction", "module_cycle", "private_import", "readiness"})
+_SOLO_COASSIGN_KINDS = frozenset({"class_guard", "extraction", "module_cycle", "private_import", "readiness", "verification"})
 
 CI_FIX = """You are running unattended in the CI pass of the ai-code-auditor's pack loop. Nobody will answer a question:
 decide, act, and finish.
