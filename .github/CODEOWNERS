@@ -26,6 +26,7 @@ guard_seeds.yaml @smk762
 /auditor/authority_log.py @smk762
 /auditor/landing_queue.py @smk762
 /auditor/landing_entries.py @smk762
+/auditor/landing_submissions.py @smk762
 /config/landing_queue.yaml @smk762
 /auditor/fsutil.py @smk762
 /auditor/server_tag.py @smk762
@@ -38,6 +39,7 @@ guard_seeds.yaml @smk762
 /auditor/merge_enforcement.py @smk762
 /auditor/check_runs.py @smk762
 /auditor/pre_merge_review.py @smk762
+/auditor/review_carry.py @smk762
 /auditor/diff_size.py @smk762
 /auditor/http_credential.py @smk762
 /auditor/http_open.py @smk762
@@ -112,7 +114,16 @@ routing.yaml @smk762
 /auditor/harm_labels.py @smk762
 harm_labels.jsonl @smk762
 /auditor/risk.py @smk762
-/auditor/audit_api.py @smk762
+/auditor/api_core.py @smk762
+/auditor/api_app.py @smk762
+/auditor/api_merge.py @smk762
+/auditor/api_tokens.py @smk762
+/auditor/api_harm.py @smk762
+/auditor/api_evidence.py @smk762
+/auditor/api_packs.py @smk762
+/auditor/api_prs.py @smk762
+/auditor/api_hooks.py @smk762
+/tests/test_api_authority.py @smk762
 # The judges: what measures a change, a model or a guard (protected_paths.JUDGES).
 /auditor/harness_changes.py @smk762
 /auditor/harness_metrics.py @smk762

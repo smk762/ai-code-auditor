@@ -163,7 +163,7 @@ def test_partial_send_records_the_batches_that_landed(fake, monkeypatch) -> None
 def test_every_status_writer_refreshes_the_pack_doc(fake, tmp_path, monkeypatch) -> None:
     """validate_patch's auto-resolve retires the pack from RAG, like the status endpoint."""
     from auditor import agent_pack
-    from auditor.audit_api import _resolve_pack_after_validation
+    from auditor.api_evidence import _resolve_pack_after_validation
     from tests.test_agent_pack import _mk_pack
 
     agent_pack.write_pack(_mk_pack("pack-a", repo="argus-cortex"), tmp_path)

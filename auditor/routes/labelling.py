@@ -2,7 +2,7 @@
 
 Each queue answers whole by default, as agents and the CLI read it. The app asks for less: ``?index=1`` is the ids and
 labels alone, and ``?id=`` one item with its evidence. What a queue hides from the labeller is its own module's rule;
-nothing here adds to an item. The routes that save a label stay in ``audit_api`` with their auth.
+nothing here adds to an item. The routes that save a label are in ``audit_api``, the harm label's in ``api_harm``.
 """
 from __future__ import annotations
 

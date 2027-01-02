@@ -161,10 +161,10 @@ def test_the_journal_is_asked_only_for_the_messages_a_run_is_read_from() -> None
 def test_the_route_serves_the_snapshot(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     assert client.get("/audit/timers.json").status_code == 404
     (tmp_path / timers.REPORT_NAME).write_text(json.dumps({"generated_at": "t", "run_days": 14, "units": []}))
     assert client.get("/audit/timers.json").json()["units"] == []
@@ -300,3 +300,25 @@ def test_collect_refuses_a_unit_name_that_escapes_the_unit_dir(tmp_path: Path) -
     asked = [c for c in calls if c[:3] != ["systemctl", "--user", "list-units"]]
     assert not [c for c in asked if any("outside" in a or ".." in a for a in c)]
     assert {u["unit"] for u in snap["units"]} >= {"ai-audit-batch", "ai-audit-loop"}
+
+
+def test_stats_drops_backslash_and_whitespace_protocol_relative_links(tmp_path: Path, monkeypatch) -> None:
+    units = _units(tmp_path)
+
+    def run(cmd: list[str]) -> str:
+        if cmd[:3] == ["systemctl", "--user", "list-units"]:
+            return "ai-audit-batch.timer loaded active waiting x\n"
+        if cmd[:3] == ["systemctl", "--user", "list-timers"]:
+            return "[]"
+        if cmd[:3] == ["systemctl", "--user", "show"]:
+            return "ActiveState=active\nResult=success\n"
+        if cmd[0] == "journalctl":
+            return ""
+        raise AssertionError(cmd)
+
+    for bad in ("/\\evil.example", "/\t/evil.example", "/\n/evil.example", " //evil.example", "//evil.example"):
+        monkeypatch.setitem(timers.STATS, "ai-audit-batch", lambda _out, v=bad: {"link": v, "label": "x"})
+        snap = timers.collect(tmp_path, runner=run, unit_dir=units)
+        batch = next(u for u in snap["units"] if u["unit"] == "ai-audit-batch")
+        assert "link" not in batch["stats"], bad
+        assert batch["stats"]["label"] == "x"

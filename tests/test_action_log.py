@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, audit_api, validate_client
+from auditor import action_log, agent_tokens, api_app, validate_client
 from auditor.agent_pack import (
     load_pack,
     rebuild_index,
@@ -29,7 +29,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     rebuild_index(tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", TOKEN)
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def _fill(path: str) -> str:
@@ -361,10 +361,9 @@ def test_mcp_gives_the_pick_another_pack_advice_once() -> None:
 
 
 def test_a_busy_validator_is_logged_as_busy(api: TestClient, monkeypatch) -> None:
-    import threading
+    from auditor import validate_slots
 
-    monkeypatch.setattr(audit_api, "_validate_slots", threading.BoundedSemaphore(1))
-    audit_api._validate_slots.acquire()
+    monkeypatch.setattr(validate_slots.Slots, "take", lambda self, repo: False)
     r = api.post("/audit/validate_patch", headers={"X-API-Token": TOKEN},
                  json={"repo": "r", "patch": "x", "pack_id": "pack-a"})
     assert r.status_code == 429

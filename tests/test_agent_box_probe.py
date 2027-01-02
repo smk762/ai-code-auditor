@@ -604,11 +604,11 @@ def _failing(tmp_path: Path, monkeypatch) -> Path:
 def test_only_a_persons_credential_reads_which_property_fails(_failing: Path, route: str, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api, ui
+    from auditor import api_app, ui
 
     monkeypatch.setattr(ui, "summary_data", lambda _: {"generated_at": "t", "errors": [], "last_run": None,
                                                        "findings": None, "packs": None, "spend": None})
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     for headers in ({}, {"X-API-Token": "agent-token"}, {"X-API-Token": "wrong"}, {"Authorization": "Bearer nope"}):
         res = client.get(route, headers=headers)
         assert res.status_code == 200 and "the agent box check is failing" in res.text
@@ -627,12 +627,12 @@ def _rows(body: dict) -> list:
 def test_an_api_open_for_local_dev_names_no_property(_failing: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.delenv("AI_AUDIT_API_TOKEN")
     monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
     for headers in ({}, {"X-API-Token": "anything"}):
-        resp = TestClient(audit_api.app).get("/audit/watchdog.json", headers=headers)
+        resp = TestClient(api_app.app).get("/audit/watchdog.json", headers=headers)
         assert resp.status_code == 200
         assert "box:" not in resp.text
 

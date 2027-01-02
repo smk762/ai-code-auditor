@@ -8,7 +8,7 @@ import re
 from collections import Counter
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -19,7 +19,8 @@ from auditor.agent_pack import PACK_STATUSES
 from auditor.agent_tokens import WORK_ROUTES
 from auditor.api_models import Shape, answers
 from auditor.api_models.search import SearchAnswer, SearchHit
-from auditor.audit_api import PERSON_ROUTES, app
+from auditor.api_core import PERSON_ROUTES
+from auditor.api_app import app
 from auditor.merge_grants import MAX_DAYS
 from auditor.providers import BY_ID
 from scripts import ui_contract as script
@@ -124,6 +125,40 @@ def test_the_contract_says_which_credentials_each_route_takes() -> None:
             assert takes["AgentToken"] == ["work" if (method, path) in WORK_ROUTES else "admin"], path
         seen.add((method == "GET", tuple(sorted(takes))))
     assert len(seen) == 4  # an open read, the admin's read, a person's write, a write an agent may make
+
+
+@pytest.mark.parametrize("name", ["write_auth", "person_auth"])
+def test_no_contract_is_written_when_the_app_does_not_name_its_auth_checks(
+        monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """pack-ai-code-auditor-40b5d1e402: without write_auth every write was documented as an open read, and without
+    person_auth a person's route was documented as taking an agent token."""
+    monkeypatch.delattr(app.state, name)
+    with pytest.raises(AttributeError, match=name):
+        ui_contract.document(app)
+
+
+def test_a_write_that_runs_no_known_auth_check_is_refused_not_called_open() -> None:
+    """pack-ai-code-auditor-40b5d1e402"""
+    def named_check() -> None: ...
+
+    def other_check() -> None: ...
+
+    probe = FastAPI()
+    probe.state.write_auth = named_check
+    probe.state.person_auth = frozenset()
+
+    @probe.get("/read", tags=["ui"])
+    def read() -> dict:
+        return {}
+
+    assert ui_contract.document(probe)["paths"]["/read"]["get"]["security"] == []
+
+    @probe.post("/write", tags=["ui"], dependencies=[Depends(other_check)])
+    def write() -> dict:
+        return {}
+
+    with pytest.raises(ValueError, match="POST /write"):
+        ui_contract.document(probe)
 
 
 def test_a_new_token_is_in_the_answer_to_issuing_or_rotating_it_and_no_other() -> None:
@@ -285,3 +320,12 @@ def test_an_answer_that_does_not_fit_its_model_fails_the_test_that_reads_it(clie
     monkeypatch.setattr(ui_contract, "mismatch", lambda _route, _body: "the shape changed")
     with pytest.raises(AssertionError, match="the shape changed"):
         client.get(path)
+
+
+def test_the_regenerate_route_declares_its_409_in_the_contract() -> None:
+    """The route raises 409 while a refresh runs or wiki.refresh_paused is set: the spec the app and the committed
+    web/openapi.json give clients must list it."""
+    path = "/audit/wiki/{repo}/regenerate"
+    assert "409" in app.openapi()["paths"][path]["post"]["responses"]
+    committed = json.loads((script.ROOT / "web" / "openapi.json").read_text(encoding="utf-8"))
+    assert "409" in committed["paths"][path]["post"]["responses"]

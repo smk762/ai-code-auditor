@@ -18,7 +18,7 @@ agent can hold its own token. The file (``AI_AUDIT_AGENT_TOKENS``, default
 
 Scopes: ``read`` writes nothing; ``work`` is the pack loop (claim and status, feedback, validate_patch, a
 cycle proposal, asking the server to merge its own PR), never ``force`` or an ``override_reason``; ``admin`` is
-every route but a person's, decisions and overrides included (``audit_api.PERSON_ROUTES`` refuse every agent token:
+every route but a person's, decisions and overrides included (``api_core.PERSON_ROUTES`` refuse every agent token:
 grants, harm labels, issuing, revoking or rotating a token, a credit reading, a circuit clear, an extraction decision). The shared token keeps working as ``admin`` until the agents have moved, then is retired by
 unsetting it. The file is re-read when it changes, so a revocation takes effect on the next request.
 
@@ -87,8 +87,8 @@ SCOPE_PERMITS = {
             "merge its own PR (merged only where decide or a person's grant allows). Never force, an override "
             "reason, a reland review or a merge grant.",
     "admin": "Every route but a person's: decisions, overrides and the token list; never a grant, a harm label, "
-             "issuing, revoking or rotating a token, a credit reading, a timeout circuit clear or an extraction "
-             "decision.",
+             "issuing, revoking or rotating a token, a credit reading, a timeout circuit clear, an extraction "
+             "decision or the answer to a refused pack.",
 }
 SHA_SHOWN = 12  # hex characters of a token's sha256 that lists, logs and the action log show
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -106,7 +106,7 @@ def refuse_agent_session(what: str) -> None:
                          "from a shell without it")
 SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
 SESSION_EXPIRES_DAYS = 30
-MAX_EXPIRES_DAYS = 3650  # the API's cap on expires_days (audit_api.py); beyond it timedelta can overflow
+MAX_EXPIRES_DAYS = 3650  # the API's cap on expires_days (api_tokens.py); beyond it timedelta can overflow
 SESSION_NOTE = "minted for the agent sessions this host launches (pack loop)"
 # The audit API's people-and-CLI secrets, which an agent never holds: not in a pack-loop session's env
 # (pack_loop.session_env), nor in a checkout's settings the awareness install rewrites
@@ -165,7 +165,7 @@ def suite_token_command(var: str = "AUDIT_WORK_OPUS", files: tuple[str, ...] = (
 
 SUITE_TOKEN_COMMAND = suite_token_command()
 # The agent a write says it is (its listed agent id). Optional; when sent, the API refuses the write if the token is
-# another agent's (audit_api._refuse_other_agent), instead of crediting that agent.
+# another agent's (api_core._refuse_other_agent), instead of crediting that agent.
 AGENT_HEADER = "X-Audit-Agent"
 # Without it an agent exported its token once and its next command, a fresh shell, was back on the one its settings set.
 # "Where you load": a pack-loop session already holds its own, and in the agent box has no suite file to load from.
@@ -192,6 +192,7 @@ WORK_ROUTES = frozenset({
     ("POST", "/audit/validate_patch"),
     ("POST", "/audit/cycles/{cycle_id}/proposal"),
     ("POST", "/audit/autonomy/merge"),  # the server merges only what decide (or a person's grant) allows (#546)
+    ("POST", "/audit/landing/submit"),  # Stage 2 PR-free submit: server checks decide_direct & queues (#2660)
     ("POST", "/audit/autonomy/tag"),  # the server tags only what a person's tag grant and the forge allow (#608)
     ("POST", "/audit/prs/opened"),  # who opened a PR, from this token; the record never feeds merge trust (#1022)
     ("POST", "/audit/prs/audit/answers"),  # answers to a pre-merge audit's findings; information only (#617)
@@ -245,6 +246,10 @@ class TokenRefused(Exception):
     """A known agent token that may not act: revoked, expired, or outside its scope."""
 
 
+class StoreUnreadable(TokenRefused):
+    """The token store is there and can't be read, so no agent token is known or accepted."""
+
+
 @dataclass(frozen=True)
 class Grant:
     agent: str
@@ -264,6 +269,25 @@ _cache_lock = threading.Lock()
 _cache: dict[str, Any] = {"key": None, "rows": []}
 
 
+def _parse(p: Path) -> list[dict[str, Any]]:
+    """The store's rows. ValueError when the file isn't ``tokens:`` with a list of mappings: read as fewer rows (or
+    none), a malformed file would turn auth off (:func:`configured`), and the next edit would write it back without
+    the entries it couldn't read. The message names the file and never quotes it."""
+    try:
+        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, ValueError) as exc:  # not YAML, not UTF-8, or an impossible date
+        # `from None`: these errors quote the file, and a traceback would show them
+        raise ValueError(f"agent token file {p} can't be read ({type(exc).__name__}); fix it by hand") from None
+    if data is None:  # an empty file
+        return []
+    rows = None
+    if isinstance(data, dict) and ("tokens" in data or not data):  # another key alone is a misspelt `tokens:`
+        rows = [] if data.get("tokens") is None else data["tokens"]
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ValueError(f"agent token file {p} is malformed: want `tokens:` with a list of mappings; fix it by hand")
+    return rows
+
+
 def _load() -> list[dict[str, Any]]:
     p = path()
     try:
@@ -271,17 +295,16 @@ def _load() -> list[dict[str, Any]]:
     except FileNotFoundError:
         return []
     except OSError as exc:  # there but unreadable (a directory it can't search): auth stays on, no token passes
-        raise TokenRefused(f"agent token file unreadable: {exc.__class__.__name__}") from exc
+        raise StoreUnreadable(f"agent token file unreadable: {exc.__class__.__name__}") from exc
     key = (str(p), st.st_mtime_ns, st.st_size)
     with _cache_lock:
         if _cache["key"] == key:
             return _cache["rows"]
     try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError) as exc:
+        rows = _parse(p)
+    except (OSError, ValueError) as exc:
         # An unreadable file must not open the API: no agent token is accepted until it is fixed.
-        raise TokenRefused(f"agent token file unreadable: {exc.__class__.__name__}") from exc
-    rows = [r for r in (data.get("tokens") or []) if isinstance(r, dict)]
+        raise StoreUnreadable(f"agent token file unreadable: {exc.__class__.__name__}") from exc
     with _cache_lock:
         _cache.update(key=key, rows=rows)
     return rows
@@ -305,16 +328,38 @@ def _when(v: Any) -> datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
+def _is_persons(h: str) -> bool:
+    """Whether *h* is the digest of a person's own secret: the shared token or, with auth mode on, the auth code, which
+    the web app sends as ``X-API-Token`` too. It says only "no agent's token": the caller still checks the credential."""
+    from auditor.config import CONFIG_ERRORS, load_ecosystem_config
+
+    held = [os.getenv("AI_AUDIT_API_TOKEN", "")]
+    try:
+        cfg = load_ecosystem_config()
+        if cfg.auth_mode:
+            held.append(os.getenv(cfg.auth_code_env or "AI_AUDIT_AUTH_CODE", ""))
+    except CONFIG_ERRORS as exc:  # the shared token still counts
+        logger.warning("agent tokens: no auth code read, the config is unreadable: %s", type(exc).__name__)
+    return any(s.strip() and secrets.compare_digest(h, digest(s)) for s in held)
+
+
 def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
     """The grant for *token*, None when it is no agent token. Raises TokenRefused when it is one that may not
-    act at all (revoked or expired)."""
+    act at all (revoked or expired), and StoreUnreadable for any token but a person's (:func:`_is_persons`) when the
+    store can't be read: a broken store refuses agents, not the person who has to fix it."""
     if not token or not token.strip():
         return None
     h = digest(token)
     now = now or datetime.now(UTC)
     if now.tzinfo is None:  # a caller clock without a zone is UTC; aware-vs-naive raises in the checks below
         now = now.replace(tzinfo=UTC)
-    for row in _load():
+    try:
+        rows = _load()
+    except StoreUnreadable:
+        if _is_persons(h):
+            return None
+        raise
+    for row in rows:
         if not secrets.compare_digest(str(row.get("sha256") or ""), h):
             continue
         if _when(row.get("revoked")):
@@ -368,8 +413,7 @@ def _rows_for_edit() -> list[dict[str, Any]]:
     p = path()
     if not p.exists():
         return []
-    return [dict(r) for r in (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get("tokens") or []
-            if isinstance(r, dict)]
+    return [dict(r) for r in _parse(p)]
 
 
 def _record(action: str, row: dict[str, Any], by: str, **extra: Any) -> None:
@@ -533,6 +577,11 @@ def revoke_matching(*, agent: str = "", sha_prefix: str = "", label: str = "", n
     a rotated one still in its grace period included. Returns the revoked tokens' sha256 prefixes."""
     sha_prefix = sha_prefix.strip().lower()
     agent = (agent or "").strip()  # a blank agent is no filter: refused below, never "every agent"
+    if label and not label.strip():
+        # a blank label given is refused, not read as "no label": with an agent it would revoke every token of that agent
+        raise ValueError("a blank label is no filter: name an agent, a label, or at least 8 characters of a token's "
+                         "sha256 (from `list`)")
+    label = (label or "").strip()  # a padded label matches its trimmed value
     if not (agent or label or sha_prefix):
         raise ValueError("name an agent, a label, or at least 8 characters of a token's sha256 (from `list`)")
     if sha_prefix and len(sha_prefix) < 8:

@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute
 from starlette.routing import Mount, Route
 from fastapi.testclient import TestClient
 
-from auditor import audit_api
+from auditor import api_app, api_core
 from auditor.diff_auditor import git_ref_arg
 
 # Routes that authenticate another way. Each needs its reason.
@@ -37,7 +37,7 @@ def _non_get_routes(routes=None):
 
     ``methods is None`` is every method (a raw ASGI endpoint), not none. Mounted sub-apps are walked too."""
     if routes is None:
-        routes = audit_api.app.routes
+        routes = api_app.app.routes
     for r in routes:
         if isinstance(r, Mount):
             yield from _non_get_routes(r.routes)
@@ -49,7 +49,7 @@ def _non_get_routes(routes=None):
 
 
 def _guarded(r: Route) -> bool:
-    return isinstance(r, APIRoute) and audit_api._require_mutating_auth in _calls(r.dependant)
+    return isinstance(r, APIRoute) and api_core._require_mutating_auth in _calls(r.dependant)
 
 
 def test_every_non_get_route_requires_the_token() -> None:
@@ -76,7 +76,7 @@ def test_own_auth_exemptions_still_exist() -> None:
 @pytest.mark.parametrize("path", ["/audit/validate", "/audit/diff", "/audit/git/diff"])
 def test_previously_open_routes_refuse_without_the_token(path: str, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "tok")
-    assert TestClient(audit_api.app).post(path, json={"repo": "x", "compare_branch": "dev"}).status_code == 401
+    assert TestClient(api_app.app).post(path, json={"repo": "x", "compare_branch": "dev"}).status_code == 401
 
 
 @pytest.mark.parametrize("ref", ["--output=/tmp/x", "-p", "dev main", "a..b", "", "x\n"])

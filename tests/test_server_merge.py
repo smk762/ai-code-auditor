@@ -14,7 +14,7 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import (action_log, agent_tokens, audit_api, autonomy, landing_entries, merge_enforcement, merge_grants, merge_trust,
+from auditor import (action_log, agent_tokens, api_app, autonomy, landing_entries, merge_enforcement, merge_grants, merge_trust,
                      repo_readiness, server_merge, suspension, trust_policy, watchdog)
 
 REAL_LOAD_CONFIG = autonomy.load_config  # the fixture replaces it; the policy-file tests need the real loader
@@ -156,7 +156,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _validated(tmp_path, FIX, CC)
     _rank(tmp_path, CC, "merge")
     w["token"] = agent_tokens.add(CC, "work", note="test")
-    w["client"] = TestClient(audit_api.app, raise_server_exceptions=False)
+    w["client"] = TestClient(api_app.app, raise_server_exceptions=False)
     return w
 
 
@@ -674,6 +674,19 @@ def test_a_merge_call_that_errors_is_recorded_as_error_not_merged(world) -> None
     assert server_merge.merged_shas(world["out"]) == {}
 
 
+@pytest.mark.parametrize("body", [b"<html>", b"[" * 100_000 + b"]" * 100_000])
+def test_an_unreadable_merge_reply_raises_instead_of_reading_as_not_merged(
+        body: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub may have merged it: {} would be recorded as a refusal, where the route's answer is "unknown"."""
+    import io
+
+    from auditor import http_open
+
+    monkeypatch.setattr(http_open, "urlopen", lambda *_a, **_k: io.BytesIO(body))
+    with pytest.raises((ValueError, RecursionError)):
+        server_merge.GitHubMergeHub("t").merge("o/r", 1, sha="a" * 40, message="m")
+
+
 def test_a_server_error_on_the_merge_call_is_error_not_a_refusal(world) -> None:
     """A 502 after the PUT doesn't say GitHub didn't merge: it is unknown, as a timeout is."""
     world["hub"].merge_error = urllib.error.HTTPError("u", 502, "Bad Gateway", cast(Any, {}), None)
@@ -1027,7 +1040,8 @@ def test_the_work_scope_gains_exactly_the_merge_route() -> None:
     # asking for a cleanup bot's next pass to skip its retry wait, which lifts no cap (pr_scanner.request), and
     # recording a review one gave (#713) or an answer to a pre-merge audit (#617), which nothing that decides reads,
     # and moving a pack to the repo that owns its fix, which resolves nothing (pack_move)
-    assert len(agent_tokens.WORK_ROUTES) == 13
+    assert len(agent_tokens.WORK_ROUTES) == 14
+    assert ("POST", "/audit/landing/submit") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/packs/{pack_id}/move") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/prs/reviewed") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/prs/audit/answers") in agent_tokens.WORK_ROUTES

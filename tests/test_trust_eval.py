@@ -224,7 +224,7 @@ def test_evaluate_quietly_refreshes_a_week_old_seeded_eval(tmp_path: Path, monke
 def test_api_serves_the_eval(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)

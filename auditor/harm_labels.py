@@ -19,7 +19,7 @@ Label           Meaning                                                       Un
 An unlabelled candidate on a verified PR is **pending**: it blocks promotion while it waits, and never demotes.
 
 The labels are ``reports/harm_labels.jsonl``: append-only, one line per label, the latest line for a candidate is
-its label. Only a person labels: the API route refuses every agent token (``audit_api``), and the CLI writes as
+its label. Only a person labels: the API route refuses every agent token (``api_harm``), and the CLI writes as
 the person running it. This module can change a merge outcome, so it is merge policy (``autonomy.POLICY_PATHS``).
 
 The candidate list comes from the trust report's ``by_unit`` (every PR with a fix-forward, verified or not; only a

@@ -16,7 +16,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, agent_usage, audit_api, watchdog
+from auditor import action_log, agent_tokens, agent_usage, api_app, watchdog
 
 SHARED = "shared-" + "t" * 25
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +27,7 @@ OPUS, HAIKU = "claude-code:claude-opus-5.5", "claude-code:claude-haiku-5.5"
 def api(tmp_path: Path, monkeypatch) -> TestClient:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def _h(token: str) -> dict[str, str]:
@@ -65,6 +65,67 @@ def test_token_routes_are_admin_only(api: TestClient) -> None:
 
 
 # ── shown once ───────────────────────────────────────────────────────────────
+
+# every way the store can be broken; each but the misspelt key holds a line no answer, log or message may quote
+BROKEN = {"an entry": b"tokens:\n- oops-secret\n", "not YAML": b"tokens: [oops-secret", "not UTF-8": b"oops-secret\xff",
+          "a bad date": b"tokens:\n- {agent: oops-secret, created: 2026-13-45}\n", "a list": b"- oops-secret\n",
+          "a misspelt key": b"token:\n- {agent: cursor}\n"}
+
+
+def _break_store(content: bytes) -> None:
+    agent_tokens.path().parent.mkdir(parents=True, exist_ok=True)
+    agent_tokens.path().write_bytes(content)
+
+
+@pytest.mark.parametrize("content", BROKEN.values(), ids=BROKEN.keys())
+def test_a_broken_store_refuses_agents_and_tells_a_person_which_file_to_fix(content: bytes, api: TestClient, caplog) -> None:
+    admin = agent_tokens.add("person", "admin")
+    _break_store(content)
+    calls = [("GET", "/audit/agents/tokens.json", None, 503),
+             ("POST", "/audit/agents/tokens", {"tool": "claude-code", "model": "claude-opus-5.5"}, 422),
+             ("POST", "/audit/agents/tokens/revoke", {"sha_prefix": "a" * 12}, 422),
+             ("POST", f"/audit/agents/tokens/{'a' * 12}/rotate", {}, 422),
+             ("GET", "/audit/work/unblock", None, 200),
+             ("POST", "/audit/usage/credit", {}, 422), ("POST", "/audit/autonomy/grants", {}, 422)]  # past auth, no body
+    for method, url, body, want in calls:
+        assert api.request(method, url, json=body, headers=_h(admin)).status_code == 401, url
+        got = api.request(method, url, json=body, headers=_h(SHARED))
+        assert got.status_code == want and "oops-secret" not in got.text, (url, got.text)
+        if want == 422 and "/agents/tokens" in url:
+            assert str(agent_tokens.path()) in got.json()["detail"], url
+    assert agent_tokens.path().read_bytes() == content and "oops-secret" not in caplog.text
+
+
+@pytest.mark.parametrize("content", BROKEN.values(), ids=BROKEN.keys())
+def test_the_cli_list_names_the_file_to_fix_and_quotes_none_of_it(content: bytes, monkeypatch) -> None:
+    import cli
+
+    _break_store(content)
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "agent-token", "list"])
+    with pytest.raises(SystemExit) as refused:
+        cli.main()
+    assert str(agent_tokens.path()) in str(refused.value) and "oops-secret" not in str(refused.value)
+
+
+def test_a_broken_store_takes_an_auth_code_sent_in_both_headers(api: TestClient, monkeypatch) -> None:
+    """The web app sends what a person typed as X-API-Token and as X-Auth-Code: an auth code is no agent's token."""
+    monkeypatch.setenv("AI_AUDIT_AUTH_MODE", "true")
+    monkeypatch.setenv("AI_AUDIT_AUTH_CODE", "the-code")
+    _break_store(BROKEN["an entry"])
+    both = {"X-API-Token": "the-code", "X-Auth-Code": "the-code"}
+    assert api.post("/audit/usage/credit", json={}, headers=both).status_code == 422  # past auth, no body
+    assert api.get("/audit/work/unblock", headers=both).status_code == 200
+    # the code opens nothing from the token's header alone, and with auth mode off it is no credential
+    assert api.post("/audit/usage/credit", json={}, headers=_h("the-code")).status_code == 401
+    monkeypatch.setenv("AI_AUDIT_AUTH_MODE", "false")
+    assert api.post("/audit/usage/credit", json={}, headers=both).status_code == 401
+
+
+def test_a_shared_token_the_store_also_holds_is_still_an_agents(api: TestClient, monkeypatch) -> None:
+    both = agent_tokens.add(OPUS, "work")
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", both)
+    assert api.post("/audit/autonomy/grants", json={}, headers=_h(both)).status_code == 403
+
 
 def test_the_token_is_shown_once_and_never_in_the_list_log_or_store(api: TestClient) -> None:
     res = _issue(api, label="box-1", note="first opus on box-1")
@@ -237,6 +298,20 @@ def test_revoke_one_by_sha_all_of_an_agent_or_all_on_a_machine(api: TestClient) 
             agent_tokens.resolve(t)
     assert api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={}).status_code == 422
     assert api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"sha_prefix": "abc"}).status_code == 422
+
+
+def test_a_blank_label_is_refused_by_the_revoke_route_and_a_padded_one_matches(api: TestClient) -> None:
+    # The route must hand the label on as sent: stripped there, a blank one reads as "no label" and the agent filter
+    # alone cuts off that agent on every machine
+    a1 = agent_tokens.add(OPUS, "work", label="box-1")
+    a2 = agent_tokens.add(OPUS, "work", label="box-2")
+    r = api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"agent": OPUS, "label": "  "})
+    assert r.status_code == 422 and "blank label" in r.json()["detail"]
+    for t in (a1, a2):
+        grant = agent_tokens.resolve(t)
+        assert grant is not None and grant.agent == OPUS
+    r = api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"agent": OPUS, "label": " box-1 "})
+    assert r.json()["revoked"] == [agent_tokens.digest(a1)[:12]]
 
 
 @pytest.mark.parametrize("grace", [float("nan"), float("inf"), float("-inf")])

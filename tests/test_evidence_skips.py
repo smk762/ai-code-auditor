@@ -116,7 +116,7 @@ def test_geo_tools_reach_a_validated_test_without_its_environment() -> None:
 
 
 def test_the_default_time_fits_a_suite_whose_tests_really_run() -> None:
-    from auditor.audit_api import _ValidatePatchRequest, test_timeout_s
+    from auditor.api_evidence import _ValidatePatchRequest, test_timeout_s
 
     # unset, a request runs at validate.test_timeout_s (config/limits.yaml)
     assert _ValidatePatchRequest(repo="x", patch="").timeout_s is None

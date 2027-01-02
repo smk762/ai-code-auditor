@@ -5,13 +5,19 @@ A PR into ``dev`` that isn't a bot's *needs* a review when it touches a sensitiv
 feature PR (no ``Pack:`` trailer naming a pack id, and no pr-summary table quoting one), adds
 ``pre_merge_review.min_added_lines`` lines or more of its own
 (``config/limits.yaml``): hand-written lines only, and in a stack only what it adds to the open PR into ``dev`` it
-was cut from, when that PR's head carries a review marker (:mod:`auditor.diff_size`). A regenerated lockfile or API contract, or a parent PR's commits, don't make it big. The body is the author's free text, so a pack id in it waives only the size floor. It *has*
+was cut from, when that PR's head is reviewed (:mod:`auditor.diff_size`). A regenerated lockfile or API contract, or a parent PR's commits, don't make it big. The body is the author's free text, so a pack id in it waives only the size floor. It *has*
 one when a comment by an owner, member, collaborator or one of the auditor's Apps (the merge identity, or a login
 in the ``PRE_MERGE_REVIEW_BOTS`` repo variable, #1049) carries :data:`MARKER` as its own first
 line, naming the PR's current head commit:
 the reviewer posts it for a head it examined and did not write: a subagent the authoring session hands the PR to, or
 the pack loop's review pass for its own PRs. One that pushed fixes leaves the new head to a second reviewer (house
 rules §2).
+
+A marker naming an earlier commit counts too when only ``dev`` was merged in since and the PR's own change is the same
+(:func:`carry`, by the rule in :mod:`auditor.review_carry`): a merge of ``dev`` used to void every review. Why a review is
+needed is still worked out on the current head, and CI must still be green on it. Each push runs the check again, so a new
+merge of ``dev`` gets its status without a comment. The status is the one place this is decided: the review bot, the
+unblock list, the merge route and the landing queue read it and never a marker.
 
 Why these PRs: in the 2026-12-10 pilot (#622), PRs of 400+ added lines carried 82% of the MEDIUM+ findings their
 lines later drew, and the review caught bugs the post-merge diff audit didn't (2 of 7 overlap; 22 of 28 HIGH/MEDIUM
@@ -37,11 +43,12 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
-from auditor import diff_size
+from auditor import diff_size, review_carry
 
 STATUS_CONTEXT = "pre-merge review"
 BASE = "dev"
@@ -101,6 +108,7 @@ _PACK_PR_RE = re.compile(
 class Result:
     state: str  # "success" or "failure", as a commit status
     description: str  # <= 140 chars, shown on the PR
+    note: str = ""  # for the job's log: why an earlier review doesn't count
 
     @property
     def ok(self) -> bool:
@@ -235,6 +243,40 @@ def review_marker(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
     return _marking_comment(head, comments)[0]
 
 
+def earlier_markers(comments: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """Every commit a trusted marker names, with when the newest comment naming it was posted (GitHub's time, never the
+    edit's: a marker edited in later is as old as its comment)."""
+    out: dict[str, str] = {}
+    for c in comments:
+        if (m := MARKER_RE.search(str(c.get("body") or ""))) and _author_may_mark(c):
+            out[m.group(1)] = max(out.get(m.group(1), ""), str(c.get("created_at") or ""))
+    return out
+
+
+# GitHub's events for a PR pointed at another base, by a person or because its base was merged and deleted
+_BASE_EVENTS = ("base_ref", "automatic_base_change")
+
+
+def carry(repo: str, number: int, head: str, comments: Iterable[Mapping[str, Any]]) -> review_carry.Carry:
+    """The earlier commit of PR *number* whose trusted marker still covers *head* (:mod:`auditor.review_carry`).
+
+    A marker from before the PR's base changed doesn't: that review read another diff. Whatever can't be read means no
+    review carries over, so the PR needs one of its head."""
+    markers = earlier_markers(comments)
+    if not markers:
+        return review_carry.Carry()
+    try:
+        moved = [datetime.fromisoformat(e["created_at"]) for e in _pages(f"repos/{repo}/issues/{number}/events?per_page=100")
+                 if str(e["event"]).startswith(_BASE_EVENTS)]
+        reviewed = {sha for sha, at in markers.items() if all(datetime.fromisoformat(at) > m for m in moved)}
+        if not reviewed:
+            return review_carry.Carry(why="the PR's base changed after it")
+        with review_carry.fetched(f"https://github.com/{repo}.git", BASE, head) as git:
+            return review_carry.carried(git, head, reviewed)
+    except (review_carry.Unreadable, subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) as exc:
+        return review_carry.Carry(why=f"it couldn't be checked ({type(exc).__name__}: {exc})"[:300])
+
+
 def cap_dropped(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
     """How many findings the review of *head* left out at its cap, as the comment that marks it says: a count,
     ``unknown`` (also for a value that can't be read, unless a later line gives one that can), or "" when it names none
@@ -259,9 +301,11 @@ def _cap_value(text: str) -> str:
 
 
 def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mapping[str, Any]], *,
-          min_lines: int | None = None, size: diff_size.Size | None = None) -> Result:
+          min_lines: int | None = None, size: diff_size.Size | None = None,
+          carry: Callable[[], review_carry.Carry] | None = None) -> Result:
     """The commit status for *pr* (GitHub's REST pull object), its changed *paths* and its issue *comments*.
-    *size* is the PR's own size (:func:`auditor.diff_size.measure`); without one, GitHub's whole ``additions``."""
+    *size* is the PR's own size (:func:`auditor.diff_size.measure`); without one, GitHub's whole ``additions``.
+    *carry* looks for an earlier review that still counts; it is asked only when one is needed and *head* has none."""
     head = str((pr.get("head") or {}).get("sha") or "")
     why = why_needed(base=str((pr.get("base") or {}).get("ref") or ""), body=pr.get("body"),
                      author_is_bot=exempt_author(pr.get("user")),
@@ -271,11 +315,16 @@ def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mappin
     if not why:
         return Result("success", "not needed: not a sensitive or big feature PR into dev")
     comments = list(comments)
-    if level := review_marker(head, comments):
+    at, since, note = head, "", ""
+    if carry and not review_marker(head, comments):
+        found = carry()
+        at, note = found.commit or head, found.why
+        since = f", only {BASE} merged in up to {head[:12]}" if found.commit else ""
+    if level := review_marker(at, comments):
         # before the reason, which may be long: the 140-character cut must never take the cap's count
-        cut = f", its cap dropped {n} finding(s)" if (n := cap_dropped(head, comments)) else ""
-        return Result("success", f"reviewed at {level} on {head[:12]}{cut} ({why})"[:140])
-    return Result("failure", f"needs /code-review high --fix on {head[:12]}, then the marker comment ({why})"[:140])
+        cut = f", its cap dropped {n} finding(s)" if (n := cap_dropped(at, comments)) else ""
+        return Result("success", f"reviewed at {level} on {at[:12]}{since}{cut} ({why})"[:140])
+    return Result("failure", f"needs /code-review high --fix on {head[:12]}, then the marker comment ({why})"[:140], note)
 
 
 def _gh(*args: str) -> Any:
@@ -293,9 +342,9 @@ def _pages(path: str) -> list[dict[str, Any]]:
 
 def own_size(repo: str, number: int, pr: Mapping[str, Any], files: Sequence[Mapping[str, Any]]) -> diff_size.Size:
     """The PR's own hand-written lines over the open PR into dev it is stacked on, when that parent's current head
-    carries a trusted review marker: an unreviewed parent's lines would merge with this PR, so they count. Where
-    the stack can't be read, or the parent isn't reviewed, the hand-written lines of its whole diff: the bigger
-    count, so neither waives a review."""
+    is reviewed (a trusted marker on it, or one that still counts for it, :func:`carry`): an unreviewed parent's
+    lines would merge with this PR, so they count. Where the stack can't be read, or the parent isn't reviewed, the
+    hand-written lines of its whole diff: the bigger count, so neither waives a review."""
     head = str((pr.get("head") or {}).get("sha") or "")
     raw = sum(int(f.get("additions") or 0) for f in files)
     whole = diff_size.counted(files)
@@ -310,8 +359,10 @@ def own_size(repo: str, number: int, pr: Mapping[str, Any], files: Sequence[Mapp
             # rewrote its parent's lines: the stack wasn't read, so it never waives a review
             print(f"stacked on #{size.parent}, but its compare wasn't read: counting the whole diff")
             return whole_size
-        if not review_marker(heads[size.parent], _pages(f"repos/{repo}/issues/{size.parent}/comments?per_page=100")):
-            print(f"stacked on #{size.parent}, whose head has no review marker: counting the whole diff")
+        phead = heads[size.parent]
+        comments = _pages(f"repos/{repo}/issues/{size.parent}/comments?per_page=100")
+        if not review_marker(phead, comments) and not carry(repo, size.parent, phead, comments).commit:
+            print(f"stacked on #{size.parent}, whose head isn't reviewed: counting the whole diff")
             return whole_size
         return size
     except (subprocess.SubprocessError, OSError, ValueError, KeyError) as exc:
@@ -338,8 +389,11 @@ def main(argv: list[str] | None = None) -> int:
         # trustworthy marker. Continue with an empty set so the failure status is still recorded for the head.
         print(f"comments not read ({type(exc).__name__}): treating the PR as unreviewed")
         comments = []
-    res = check(pr, paths, comments, size=own_size(a.repo, a.pr, pr, files))
+    res = check(pr, paths, comments, size=own_size(a.repo, a.pr, pr, files),
+                carry=lambda: carry(a.repo, a.pr, str(pr["head"]["sha"]), comments))
     print(f"{res.state}: {res.description}")
+    if res.note:
+        print(f"an earlier commit's review doesn't count for this head: {res.note}")
     if not res.ok and (ignored := ignored_markers(str(pr["head"]["sha"]), comments)):
         print(f"ignored a marker on this head from {', '.join(sorted(set(ignored)))}: not a trusted author "
               f"(an App must be listed in the {MARKER_BOTS_ENV} repo variable)")

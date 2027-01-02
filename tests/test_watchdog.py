@@ -431,10 +431,10 @@ def test_a_crashing_check_is_reported_and_the_rest_still_run(monkeypatch) -> Non
 def test_the_report_route_serves_the_last_run(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     assert client.get("/audit/watchdog.json").status_code == 404
     watchdog.write_report([watchdog.Check("poll", "ok", "fine")], tmp_path)
     body = client.get("/audit/watchdog.json").json()

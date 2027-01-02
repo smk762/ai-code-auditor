@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from auditor.audit_api import app
+from auditor.api_app import app
 from conductor.schemas import FindingsSummary, MithrandirStatus, RestWindowInfo
 from conductor.wrapup import wrap_up
 

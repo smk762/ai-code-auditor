@@ -260,7 +260,7 @@ def test_search_hits_keep_a_planted_instruction_inside_their_blocks(monkeypatch)
     from fastapi.testclient import TestClient
 
     from auditor import rag_client
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setattr(rag_client, "search", lambda q, **k: {"collection": "c", "tags": [], "hits": [_hostile_hit()]})
     res = TestClient(app).get("/audit/search", params={"q": "x"}).json()

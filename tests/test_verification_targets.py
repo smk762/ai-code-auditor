@@ -362,12 +362,14 @@ def test_the_api_docstring_lists_the_route() -> None:
 
 def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
     root = Path(vt.__file__).resolve().parent
-    allowed = {root / "verification_targets.py", root / "audit_api.py"}
+    allowed = {root / "verification_targets.py", root / "verification_packs.py", root / "audit_api.py"}
     for f in [*root.rglob("*.py"), *(root.parent / "conductor").rglob("*.py"), *(root.parent / "pipelines").rglob("*.py")]:
         if f in allowed:
             continue
         src = f.read_text(encoding="utf-8")
-        assert not re.search(r"verification_targets", src), f"{f} reads the verification-targets report"
+        assert not re.search(r"verification_targets|verification_packs", src), (
+            f"{f} reads the verification-targets report or pack emitter"
+        )
     api = (root / "audit_api.py").read_text(encoding="utf-8")
     readers = []
     for fn in ast.walk(ast.parse(api)):

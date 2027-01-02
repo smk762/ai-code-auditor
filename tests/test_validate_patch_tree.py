@@ -10,9 +10,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from auditor import netns, validator
-from auditor.audit_api import app  # imported here: it loads .env, which the conftest then overrides
+from auditor.api_app import app  # imported here: it loads .env, which the conftest then overrides
 from auditor.validator import project_root, validate_patch_tree
 from tests.toy_env import toy_python
+from tests.api_config import patch_api_config
 
 
 class _Repo:
@@ -448,7 +449,7 @@ def test_endpoint_validates_the_committed_tree_not_the_live_checkout(tmp_path: P
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     patch = ("--- a/svc/app/calc.py\n+++ b/svc/app/calc.py\n@@ -1,2 +1,3 @@\n def add(a, b):\n"
              "+    \"\"\"Sum.\"\"\"\n     return a + b\n")
@@ -491,7 +492,7 @@ def test_endpoint_tests_run_in_a_checkout_whose_head_is_the_base(tmp_path: Path,
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     patch = ("--- a/svc/app/calc.py\n+++ b/svc/app/calc.py\n@@ -1,2 +1,3 @@\n def add(a, b):\n"
              "+    \"\"\"Sum.\"\"\"\n     return a + b\n")
@@ -861,7 +862,7 @@ def test_a_docs_patch_through_the_route_is_not_failed_for_the_repos_old_failures
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     patch = "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n"
     body = TestClient(app).post("/audit/validate_patch", json={"repo": "mono", "patch": patch}).json()
