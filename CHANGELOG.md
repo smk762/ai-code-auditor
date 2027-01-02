@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Packs held by a dead claim are released every night** (`ai-audit release-stuck`, `--dry-run` to look): a pack claimed
   or in progress for 7 days with no status change, no open PR that names it and nobody on it goes back to `open`. Before,
   only the pack loop did that, and only for a pack it was about to work. Feedback stays, so a refused pack is still refused.
+  One whose fix already merged goes to `unverified` instead, and the nightly revalidation proves it first; pack GC gives the
+  others their whole 30 days from the release, once.
 - **Stale agent PRs are the nightly sweeper's (`ai-audit stale-prs`):** an agent PR with no commit, review or comment for
   5 days (`nightly.stale_pr_days`) is closed when merging it would change nothing on `dev`, is told when other commits
   fixed its packs, gets `dev` merged in when it is behind, or is listed for the cleanup bots, which until now passed over
