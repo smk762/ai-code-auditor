@@ -13,10 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or in progress for 7 days with no status change, no open PR that names it and nobody on it goes back to `open`. Before,
   only the pack loop did that, and only for a pack it was about to work. Feedback stays, so a refused pack is still refused.
 - **Stale agent PRs are the nightly sweeper's (`ai-audit stale-prs`):** an agent PR with no commit, review or comment for
-  5 days (`nightly.stale_pr_days`) is closed when `dev` already has its work, gets `dev` merged in when it is behind, or is
-  listed for the cleanup bots, which until now passed over every draft. 5 days later it says what it needs from a person. At
-  most 10 a night (`nightly.stale_prs`; 0 turns it off). The bots' caps are unchanged: they take these last, and only in
-  the first half of the day's budget.
+  5 days (`nightly.stale_pr_days`) is closed when merging it would change nothing on `dev`, is told when other commits
+  fixed its packs, gets `dev` merged in when it is behind, or is listed for the cleanup bots, which until now passed over
+  every draft. 5 days later it says what it needs from a person. At most 10 a night (`nightly.stale_prs`; 0 turns it
+  off). The bots' caps are unchanged: they take these last, and only in the first half of the day's budget.
 - **A validation slot for every repo:** when `validate.max_concurrent` validations run, one more still starts for a repo
   that has none running, up to `validate.repo_floor_slots` (4 here, 0 by default). One repo's burst no longer keeps the
   others waiting. Both limits now apply without an API restart.

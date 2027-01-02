@@ -228,6 +228,22 @@ def test_a_failed_write_keeps_the_label_and_the_next_pass_finishes(tmp_path: Pat
     assert ON not in pr["labels"] and not pr["draft"]
 
 
+def test_a_pr_read_without_its_node_id_stays_marked_until_it_can_be_made_ready(
+        tmp_path: Path, gh: Github, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    real = gh.mark_ready
+    monkeypatch.setattr(gh, "mark_ready", lambda node_id: (asked.append(node_id), real(node_id)))
+    pr = gh.add(1, labels=sorted(STALE))  # ready before the run, so it is to be given back ready
+    run = _begin(tmp_path)
+    node_id = pr.pop("node_id")
+    _validated(tmp_path, pr["diff"])
+    _end(tmp_path, run)
+    assert asked == [] and ON in pr["labels"] and pr["draft"]  # GitHub is never asked about a PR with no name
+    pr["node_id"] = node_id
+    _pass(tmp_path, gh)
+    assert asked == [node_id] and ON not in pr["labels"] and not pr["draft"]
+
+
 def test_a_merged_pr_only_loses_the_label(tmp_path: Path, gh: Github) -> None:
     pr = gh.add(1, labels=sorted(STALE), merged=True)
     run = _begin(tmp_path)

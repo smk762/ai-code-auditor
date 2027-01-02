@@ -370,3 +370,22 @@ def test_the_route_keeps_nothing_when_switched_off(mono, recorded_envs, monkeypa
     tok = agent_tokens.add("cursor", "work")
     assert _post(TestClient(app), tok, mono["pack"])["passed"]
     assert not (Path(mono["out"]) / validate_result_cache.DIR_NAME).exists()
+
+
+def test_keepable_rejects_multi_project_run_with_base_failures(tmp_path: Path, monkeypatch) -> None:
+    from auditor.validator import ValidationResult
+
+    env_a = tmp_path / "env_a"
+    env_b = tmp_path / "env_b"
+    monkeypatch.setattr(validate_result_cache, "env_identity", lambda p: f"id-{p.name}")
+    res = ValidationResult(
+        passed=True,
+        tool="pytest",
+        duration_ms=10,
+        errors=[],
+        raw_output="",
+        tests={"passed": 5, "failed": 1, "errors": 0},
+        base_failures={"proj_a": {"failed": ["tests/test_a.py::test_old"], "errored": []}},
+    )
+    assert validate_result_cache.keepable(res, [env_a]) is True
+    assert validate_result_cache.keepable(res, [env_a, env_b]) is False
