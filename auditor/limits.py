@@ -136,6 +136,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "pack_loop.coassign_extra_pack_usd_pct": (Kind(True, 0, 200), 35),
     "pack_loop.blast_radius_hub_importers": (COUNT, 25),
     "validate.max_concurrent": (COUNT, 3),
+    # validations past that, each for a repo with none running (auditor/validate_slots.py)
+    "validate.repo_floor_slots": (COUNT0, 0),
     "validate.test_workers": (COUNT, 1),
     "validate.split_repos": (WORDS, ()),
     "validate.first_tests": (WORDS, ()),
@@ -149,6 +151,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "nightly.revalidate_packs": (COUNT0, 20),
     "nightly.awaiting_evidence_prs": (COUNT0, 15),
     "nightly.awaiting_evidence_minutes": (COUNT, 90),
+    "nightly.stale_prs": (COUNT0, 10),
+    "nightly.stale_pr_days": (DAYS, 5.0),
     "nightly.merge_retry_max": (COUNT, 3),
     "wiki.min_interval_days": (DAYS0, 7.0),
     "wiki.internal_min_interval_days": (Kind(False, 0.0, nullable=True), None),

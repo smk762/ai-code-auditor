@@ -654,3 +654,15 @@ def test_the_hold_count_is_read_and_written_under_one_exclusive_lock(repo: Path,
     cursor = _stop(tmp_path, repo, {"command": f"cd {wt}"}, session_id="s", loop_count=0)
     assert st.hook(cursor, pr_lookup=open_pr)
     assert calls[:2] == [fcntl.LOCK_EX, fcntl.LOCK_UN]
+
+
+@pytest.mark.parametrize("cmd", [
+    "(cd /tmp/other && git commit -qm x)",
+    "$(cd /tmp/other && git commit -qm x)",
+    "{ cd /tmp/other; git commit -qm x; }",
+    "`cd /tmp/other && git commit -qm x`",
+])
+def test_a_cd_in_a_subshell_or_group_is_not_work_in_the_main_checkout(tmp_path: Path, repo: Path, cmd: str) -> None:
+    _git(repo, "checkout", "-q", "-b", "feat/other-session")
+    _commit(repo, "other.py")
+    assert st.hook(_stop(tmp_path, repo, {"command": cmd}, session_id="sub"), pr_lookup=no_pr) is None

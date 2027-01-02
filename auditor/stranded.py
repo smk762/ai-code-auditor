@@ -326,7 +326,7 @@ _VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'])+"""  # one shell word, quoted parts and
 _GIT_OPTION = (rf"(?:(?:-c|--namespace|--config-env)\s+{_VALUE}"
                rf"|(?!-[cC]\s|--(?:namespace|config-env)\s)--?[A-Za-z][\w-]*(?:={_VALUE})?)\s+")
 _MOVES = re.compile(
-    r"(?:^|[;&|(\n])\s*(?:cd|pushd)\s"
+    r"(?:^|[;&|({`\n])\s*(?:cd|pushd)\s"
     rf"|\bgit\s+(?:{_GIT_OPTION})*(?:-C\s|--(?:git-dir|work-tree)[=\s])"
     # the same through the environment: an assignment before a command, or an export
     rf"|(?:^|[;&|(\n]|\bexport\s|\benv\s)\s*(?:\w+={_VALUE}[ \t]+)*GIT_(?:DIR|WORK_TREE)=")

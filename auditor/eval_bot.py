@@ -27,7 +27,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
@@ -35,7 +35,7 @@ from typing import Any
 
 import yaml
 
-from auditor import accuracy_bar, model_registry, rankings, task_routing
+from auditor import accuracy_bar, model_registry, rankings, risk, task_routing
 from auditor.contracts import utc_now_iso
 from auditor.fsutil import append_line, atomic_write_text
 from auditor.profile import REPO_ROOT
@@ -52,6 +52,8 @@ TARGET_ROUTING_FILE = "config/routing.yaml"
 PROPOSAL_KINDS: tuple[str, ...] = (
     "promote_to_regular_share",
     "rebalance_regular_share",
+    "promote_subclass_share",
+    "rebalance_subclass_share",
     "investigate_circuit_trip",
     "seed_proving_ground",
 )
@@ -62,6 +64,8 @@ MIN_PROMOTE_N = rankings.MIN_CONFIDENT_N
 ESCALATION_SEVERITY = "HIGH"
 REBALANCE_COST_MULTIPLIER = 2.0
 SHARE_KINDS = ("promote_to_regular_share", "rebalance_regular_share")
+SUBCLASS_SHARE_KINDS = ("promote_subclass_share", "rebalance_subclass_share")
+ALL_SHARE_KINDS = (*SHARE_KINDS, *SUBCLASS_SHARE_KINDS)
 # What the dearer model keeps of its own share.
 PROMOTE_KEEPS = 0.5
 REBALANCE_KEEPS = 0.2
@@ -212,10 +216,95 @@ def _load_cell_arms(config_dir: Path) -> dict[tuple[str, str], list[dict[str, An
         if not isinstance(val, dict) or not (sep or task.lower() in rankings.TASK_TYPES):
             continue
         for sev_key, cell in [(sev, val)] if sep else val.items():
+            if not sep and str(sev_key).strip() == "subclasses":
+                continue
             if isinstance(cell, dict):
                 cells[(rankings.classify_task_type(task_type=task), rankings.classify_severity(sev_key))] = _regular_arms(
                     cell.get("regular_share") or cell.get("primary"))
     return cells
+
+
+def _load_subclass_arms(config_dir: Path) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Current ``regular_share`` arms per explicitly configured ``(subclass, severity)`` under ``tasks.bug_security.subclasses``."""
+    out: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    bs = _routing_tasks(config_dir).get("bug_security")
+    if not isinstance(bs, Mapping):
+        return out
+    subs = bs.get("subclasses")
+    if not isinstance(subs, Mapping):
+        return out
+    for sub_raw, sub_tiers in subs.items():
+        sub = str(sub_raw).strip().lower()
+        if sub not in risk.BUG_SECURITY_SUBCLASSES or not isinstance(sub_tiers, Mapping):
+            continue
+        for sev_key, cell in sub_tiers.items():
+            if isinstance(cell, Mapping):
+                out[(sub, rankings.classify_severity(sev_key))] = _regular_arms(
+                    cell.get("regular_share") or cell.get("primary")
+                )
+    return out
+
+
+def _load_bug_security_cell_templates(config_dir: Path) -> dict[str, dict[str, Any]]:
+    """Read-only template metadata (``standby_pct``, ``standby``) per ``bug_security`` tier for seeding new subclass cells."""
+    out: dict[str, dict[str, Any]] = {}
+    bs = _routing_tasks(config_dir).get("bug_security")
+    if not isinstance(bs, Mapping):
+        return out
+    for sev_key, cell in bs.items():
+        if str(sev_key).strip() == "subclasses" or not isinstance(cell, Mapping):
+            continue
+        sev = rankings.classify_severity(sev_key)
+        raw_spct = cell.get("standby_pct")
+        spct = float(raw_spct) if isinstance(raw_spct, (int, float)) and not isinstance(raw_spct, bool) else 0.0
+        standby_arms: list[dict[str, Any]] = []
+        raw_standby = cell.get("standby")
+        for item in raw_standby if isinstance(raw_standby, list) else ():
+            if isinstance(item, Mapping) and item.get("model"):
+                arm = {"agent": item.get("agent") or _agent_for_model(str(item["model"])), **item}
+                standby_arms.append({k: v.isoformat() if isinstance(v, date) else v for k, v in arm.items() if v is not None})
+        out[sev] = {
+            "standby_pct": int(spct) if spct.is_integer() else spct,
+            "standby": standby_arms,
+        }
+    return out
+
+
+def _load_subclass_routing_state(
+    config_dir: Path,
+    base_cells: Mapping[tuple[str, str], dict[str, list[str]]],
+) -> dict[tuple[str, str], dict[str, list[str]]]:
+    """Effective ``regular_share`` and ``standby`` model lists per ``(subclass, severity)`` (falling back to parent ``bug_security``)."""
+    out: dict[tuple[str, str], dict[str, list[str]]] = {}
+    for sub in risk.BUG_SECURITY_SUBCLASSES:
+        for sev in rankings.SEVERITY_TIERS:
+            parent = base_cells.get(("bug_security", sev)) or {"regular_share": [], "standby": []}
+            out[(sub, sev)] = {
+                "regular_share": list(parent.get("regular_share") or []),
+                "standby": list(parent.get("standby") or []),
+            }
+    bs = _routing_tasks(config_dir).get("bug_security")
+    subs = bs.get("subclasses") if isinstance(bs, Mapping) else None
+    if isinstance(subs, Mapping):
+        for sub_raw, sub_tiers in subs.items():
+            sub_name = str(sub_raw).strip().lower()
+            if sub_name not in risk.BUG_SECURITY_SUBCLASSES or not isinstance(sub_tiers, Mapping):
+                continue
+            for sev_key, sev_val in sub_tiers.items():
+                if not isinstance(sev_val, Mapping):
+                    continue
+                sev = rankings.classify_severity(sev_key)
+                reg = _extract_model_list(sev_val.get("regular_share") or sev_val.get("primary"))
+                standby = (
+                    _extract_model_list(sev_val.get("standby"))
+                    + _extract_model_list(sev_val.get("trial"))
+                    + _extract_model_list(sev_val.get("proving_ground"))
+                )
+                out[(sub_name, sev)] = {
+                    "regular_share": list(dict.fromkeys(reg)),
+                    "standby": list(dict.fromkeys(standby)),
+                }
+    return out
 
 
 def _last_resort_models(config_dir: Path) -> set[str]:
@@ -277,7 +366,7 @@ def _load_routing_state(config_dir: Path) -> dict[tuple[str, str], dict[str, lis
         elif str(key).strip().lower() in rankings.TASK_TYPES:
             t_norm = str(key).strip().lower()
             for sev_key, sev_val in val.items():
-                if not isinstance(sev_val, dict):
+                if str(sev_key).strip() == "subclasses" or not isinstance(sev_val, dict):
                     continue
                 s_norm = rankings.classify_severity(sev_key)
                 reg = _extract_model_list(sev_val.get("regular_share") or sev_val.get("primary"))
@@ -457,6 +546,10 @@ def _build_proposals(
     min_confident_n: int = MIN_PROMOTE_N,
     cell_arms: Mapping[tuple[str, str], list[dict[str, Any]]],
     last_resort: Collection[str] = (),
+    subclass_groups: Sequence[Mapping[str, Any]] = (),
+    subclass_routing_cells: Mapping[tuple[str, str], dict[str, list[str]]] | None = None,
+    subclass_arms: Mapping[tuple[str, str], list[dict[str, Any]]] | None = None,
+    bug_security_templates: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[EvalProposal]:
     proposals: list[EvalProposal] = []
     seen_ids: set[str] = set()
@@ -804,6 +897,251 @@ def _build_proposals(
             )
         )
 
+    # 5 & 6. Sub-class routing proposals (tasks.bug_security.subclasses.<subclass>.<TIER>).
+    # Emitted only for specialized bug_security sub-classes (or an explicitly configured general override)
+    # when BOTH challenger/alternative AND beaten incumbent have n_total >= min_confident_n.
+    sub_arms_map = subclass_arms or {}
+    sub_cells_map = subclass_routing_cells or {}
+    bs_templates = bug_security_templates or {}
+    escalation_usd_bs = escalation_prices.get("bug_security")
+    no_price_note_bs = "" if escalation_usd_bs is not None else (
+        f" Escalations are not priced in: bug_security has no proven {ESCALATION_SEVERITY} model to price them by."
+    )
+
+    def _subclass_shares(
+        sub_cls: str,
+        sev: str,
+        giver: Mapping[str, Any],
+        taker: Mapping[str, Any],
+        keeps: float,
+    ) -> tuple[str, str, list[dict[str, Any]]]:
+        explicit_sub_arms = sub_arms_map.get((sub_cls, sev))
+        now = list(explicit_sub_arms if explicit_sub_arms is not None else (cell_arms.get(("bug_security", sev)) or ()))
+        arms, moved = _move_share(now, giver, taker, keeps=keeps)
+        if not arms:
+            return (
+                "",
+                f" No snippet: {TARGET_ROUTING_FILE} gives {giver['model']} no share_pct in bug_security/{sub_cls}/{sev}.",
+                [],
+            )
+        if explicit_sub_arms is not None:
+            cell_doc: dict[str, Any] = {"regular_share": arms}
+        else:
+            tmpl = bs_templates.get(sev) or {}
+            standby_list = list(tmpl.get("standby") or [])
+            spct = tmpl.get("standby_pct", 0) if standby_list else 0
+            cell_doc = {
+                "salt": f"bug-security-{sub_cls.replace('_', '-')}-{sev.lower()}-v1",
+                "standby_pct": spct,
+                "regular_share": arms,
+                "standby": standby_list,
+            }
+        return (
+            _yaml_snippet({"tasks": {"bug_security": {"subclasses": {sub_cls: {sev: cell_doc}}}}}),
+            f" The snippet targets tasks.bug_security.subclasses.{sub_cls}.{sev}: it moves {moved:g} points from "
+            f"{_canonical_model_id(giver['model'])} to {_canonical_model_id(taker['model'])} and leaves the rest.",
+            now,
+        )
+
+    for sgroup in subclass_groups:
+        sub_cls = str(sgroup.get("subclass") or "").strip().lower()
+        sev = str(sgroup.get("severity") or "").strip().upper()
+        if not sub_cls or not sev:
+            continue
+        if sub_cls not in risk.SPECIALIZED_BUG_SECURITY_SUBCLASSES and (sub_cls, sev) not in sub_arms_map:
+            continue
+        ranked = [
+            {**r, "usd_to_finish": _usd_to_finish(r, escalation_usd_bs)}
+            for r in sgroup.get("ranked_models") or []
+        ]
+        scfg = sub_cells_map.get((sub_cls, sev)) or routing_cells.get(("bug_security", sev)) or {
+            "regular_share": [],
+            "standby": [],
+        }
+        regular_set = {_canonical_model_id(m) for m in scfg.get("regular_share") or []}
+        standby_set = {_canonical_model_id(m) for m in scfg.get("standby") or []}
+        regular_rows = [r for r in ranked if _canonical_model_id(r["model"]) in regular_set]
+        challenger_rows = [
+            r
+            for r in ranked
+            if _canonical_model_id(r["model"]) not in regular_set
+            and (_canonical_model_id(r["model"]) in standby_set or bool(regular_set))
+        ]
+        high_only = set(last_resort) if sev in task_routing.BELOW_HIGH_TIERS else set()
+
+        # 5. promote_subclass_share (both challenger and beaten incumbent require n_total >= min_confident_n)
+        for challenger in challenger_rows:
+            c_mod = _canonical_model_id(challenger["model"])
+            if (
+                c_mod in high_only
+                or challenger["n_total"] < min_confident_n
+                or challenger["harm_events"] > 0
+                or challenger["circuit_tripped"]
+                or not challenger["accuracy_proven"]
+                or challenger["usd_per_resolved"] is None
+            ):
+                continue
+            beaten_incumbents = [
+                inc
+                for inc in regular_rows
+                if inc["n_total"] >= min_confident_n
+                and inc["usd_per_resolved"] is not None
+                and challenger["usd_to_finish"] < inc["usd_to_finish"]
+                and accuracy_bar.not_less_accurate(challenger["resolve_rate"], inc["resolve_rate"])
+            ]
+            if not beaten_incumbents:
+                continue
+            incumbent = max(beaten_incumbents, key=lambda r: float(r["usd_to_finish"]))
+            inc_mod = _canonical_model_id(incumbent["model"])
+            savings_pct = round(
+                (1.0 - challenger["usd_to_finish"] / incumbent["usd_to_finish"]) * 100.0, 1
+            )
+            snippet, change, replaces = _subclass_shares(sub_cls, sev, incumbent, challenger, PROMOTE_KEEPS)
+            _add(
+                EvalProposal(
+                    proposal_id=_proposal_id("promote_subclass_share", "bug_security", sev, sub_cls, c_mod),
+                    created_at=created_at,
+                    kind="promote_subclass_share",
+                    task_type="bug_security",
+                    severity=sev,
+                    target_file=TARGET_ROUTING_FILE,
+                    summary=(
+                        f"Promote {c_mod} in bug_security/{sub_cls}/{sev} "
+                        f"({savings_pct}% lower cost to finish a pack than {inc_mod})"
+                    ),
+                    rationale=(
+                        f"On sub-class {sub_cls} ({sev}), {c_mod} achieved {challenger['resolve_rate']:.1%} resolve rate "
+                        f"(n={challenger['n_total']}, 95% CI [{challenger['resolve_ci_low']:.2f}, "
+                        f"{challenger['resolve_ci_high']:.2f}]) with 0 harm events and 0 circuit trips "
+                        f"at ${challenger['usd_per_resolved']:.4f}/resolved vs {inc_mod}'s "
+                        f"${incumbent['usd_per_resolved']:.4f}/resolved (n={incumbent['n_total']}, {incumbent['resolve_rate']:.1%})."
+                        + (
+                            no_price_note_bs
+                            or f" With failed packs escalated: ${challenger['usd_to_finish']:.4f} against "
+                            f"${incumbent['usd_to_finish']:.4f} a pack."
+                        )
+                        + change
+                    ),
+                    evidence={
+                        "subclass": sub_cls,
+                        "challenger": {
+                            "model": c_mod,
+                            "agent": challenger["agent"],
+                            "n_total": challenger["n_total"],
+                            "resolve_rate": challenger["resolve_rate"],
+                            "resolve_ci": [challenger["resolve_ci_low"], challenger["resolve_ci_high"]],
+                            "usd_per_resolved": challenger["usd_per_resolved"],
+                            "usd_to_finish": challenger["usd_to_finish"],
+                            "cleanup_overhead_ratio": challenger["cleanup_overhead_ratio"],
+                            "harm_events": challenger["harm_events"],
+                        },
+                        "incumbent": {
+                            "model": inc_mod,
+                            "agent": incumbent["agent"],
+                            "n_total": incumbent["n_total"],
+                            "resolve_rate": incumbent["resolve_rate"],
+                            "resolve_ci": [incumbent["resolve_ci_low"], incumbent["resolve_ci_high"]],
+                            "usd_per_resolved": incumbent["usd_per_resolved"],
+                            "usd_to_finish": incumbent["usd_to_finish"],
+                            "cleanup_overhead_ratio": incumbent["cleanup_overhead_ratio"],
+                        },
+                        "savings_pct": savings_pct,
+                        "escalation_usd": escalation_usd_bs,
+                    },
+                    proposed_yaml_snippet=snippet,
+                    replaces=replaces,
+                )
+            )
+
+        # 6. rebalance_subclass_share
+        healthy_confident = [
+            r
+            for r in ranked
+            if _canonical_model_id(r["model"]) not in high_only
+            and not r["circuit_tripped"]
+            and r["harm_events"] == 0
+            and r["n_total"] >= min_confident_n
+            and r["accuracy_proven"]
+            and r["usd_to_finish"] is not None
+        ]
+        for inc in regular_rows:
+            if inc["n_total"] < min_confident_n or inc["usd_per_resolved"] is None:
+                continue
+            inc_mod = _canonical_model_id(inc["model"])
+            better = [
+                r
+                for r in healthy_confident
+                if _canonical_model_id(r["model"]) != inc_mod
+                and r["usd_to_finish"] < inc["usd_to_finish"]
+                and accuracy_bar.not_less_accurate(r["resolve_rate"], inc["resolve_rate"])
+            ]
+            if not better:
+                continue
+            best = min(better, key=lambda r: float(r["usd_to_finish"]))
+            cost_ratio = round(inc["usd_to_finish"] / best["usd_to_finish"], 2) if best["usd_to_finish"] > 0.0 else None
+            expensive_vs_best = cost_ratio is not None and cost_ratio >= REBALANCE_COST_MULTIPLIER
+            high_cleanup = inc["cleanup_overhead_ratio"] >= CLEANUP_OVERHEAD_THRESHOLD
+            if not (expensive_vs_best or high_cleanup):
+                continue
+            reasons = []
+            if expensive_vs_best:
+                reasons.append(
+                    f"{cost_ratio:.2f}x higher cost to finish a pack (${inc['usd_to_finish']:.4f}) "
+                    f"than {_canonical_model_id(best['model'])} (${best['usd_to_finish']:.4f})"
+                )
+            if high_cleanup:
+                reasons.append(
+                    f"high cleanup overhead ({inc['cleanup_overhead_ratio']:.1%} of lifecycle spend "
+                    f"is follow-up/CI cleanup: ${inc['cleanup_usd']:.4f} of ${inc['total_lifecycle_usd']:.4f})"
+                )
+            snippet, change, replaces = _subclass_shares(sub_cls, sev, inc, best, REBALANCE_KEEPS)
+            _add(
+                EvalProposal(
+                    proposal_id=_proposal_id("rebalance_subclass_share", "bug_security", sev, sub_cls, inc_mod),
+                    created_at=created_at,
+                    kind="rebalance_subclass_share",
+                    task_type="bug_security",
+                    severity=sev,
+                    target_file=TARGET_ROUTING_FILE,
+                    summary=f"Rebalance regular_share for {inc_mod} on bug_security/{sub_cls}/{sev}",
+                    rationale=(
+                        f"On sub-class {sub_cls} ({sev}) at n={inc['n_total']}, {inc_mod} exhibits "
+                        + " and ".join(reasons)
+                        + "."
+                        + no_price_note_bs
+                        + change
+                    ),
+                    evidence={
+                        "subclass": sub_cls,
+                        "incumbent": {
+                            "model": inc_mod,
+                            "agent": inc["agent"],
+                            "n_total": inc["n_total"],
+                            "resolve_rate": inc["resolve_rate"],
+                            "resolve_ci": [inc["resolve_ci_low"], inc["resolve_ci_high"]],
+                            "initial_usd": inc["initial_usd"],
+                            "cleanup_usd": inc["cleanup_usd"],
+                            "total_lifecycle_usd": inc["total_lifecycle_usd"],
+                            "usd_per_resolved": inc["usd_per_resolved"],
+                            "usd_to_finish": inc["usd_to_finish"],
+                            "cleanup_overhead_ratio": inc["cleanup_overhead_ratio"],
+                        },
+                        "best_alternative": {
+                            "model": _canonical_model_id(best["model"]),
+                            "usd_per_resolved": best["usd_per_resolved"],
+                            "usd_to_finish": best["usd_to_finish"],
+                            "resolve_rate": best["resolve_rate"],
+                            "n_total": best["n_total"],
+                        },
+                        "cost_ratio": cost_ratio,
+                        "escalation_usd": escalation_usd_bs,
+                        "high_cleanup_overhead": high_cleanup,
+                    },
+                    proposed_yaml_snippet=snippet,
+                    replaces=replaces,
+                )
+            )
+
     return proposals
 
 
@@ -849,7 +1187,20 @@ def run_eval_bot(
         since=since,
         until=until,
     )
+    sub_rank_report = rankings.compute_rankings(
+        out_dir,
+        by="subclass_severity",
+        min_confident_n=min_confident_n,
+        since=since,
+        until=until,
+    )
+    subclass_groups = [
+        g
+        for g in (sub_rank_report.get("groups") or [])
+        if isinstance(g, Mapping) and str(g.get("subclass") or "") in risk.BUG_SECURITY_SUBCLASSES
+    ]
     routing_cells = _load_routing_state(cfg_dir)
+    subclass_routing_cells = _load_subclass_routing_state(cfg_dir, routing_cells)
     tripped_circuits = rankings.load_routing_circuit(out_dir)
 
     proposals = _build_proposals(
@@ -860,6 +1211,10 @@ def run_eval_bot(
         min_confident_n=min_confident_n,
         cell_arms=_load_cell_arms(cfg_dir),
         last_resort=_last_resort_models(cfg_dir),
+        subclass_groups=subclass_groups,
+        subclass_routing_cells=subclass_routing_cells,
+        subclass_arms=_load_subclass_arms(cfg_dir),
+        bug_security_templates=_load_bug_security_cell_templates(cfg_dir),
     )
 
     payload: dict[str, Any] = {
@@ -890,13 +1245,16 @@ def _basis(proposal: Mapping[str, Any]) -> dict[str, Any]:
     ev = proposal.get("evidence")
     ev = ev if isinstance(ev, Mapping) else {}
     kind = proposal.get("kind")
-    if kind in SHARE_KINDS:
-        side = ev.get("challenger" if kind == "promote_to_regular_share" else "incumbent")
+    if kind in ALL_SHARE_KINDS:
+        is_promote = kind in ("promote_to_regular_share", "promote_subclass_share")
+        side = ev.get("challenger" if is_promote else "incumbent")
         n = side.get("n_total") if isinstance(side, Mapping) else None
         basis: dict[str, Any] = {"n": n} if isinstance(n, int) else {}
-        if kind == "rebalance_regular_share":  # the model that takes the share isn't in the id
+        if not is_promote:  # the model that takes the share isn't in the id
             alt = ev.get("best_alternative")
             basis["best_alternative"] = alt.get("model") if isinstance(alt, Mapping) else None
+        if kind in SUBCLASS_SHARE_KINDS and ev.get("subclass"):
+            basis["subclass"] = str(ev["subclass"])
         return basis
     if kind == "investigate_circuit_trip":
         return {"tripped_at": ev.get("tripped_at"), "circuit_reason": ev.get("circuit_reason")}
@@ -947,14 +1305,27 @@ def _last_decisions(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     return last
 
 
-def _superseded(proposal: Mapping[str, Any], cell_arms: Mapping[tuple[str, str], list[dict[str, Any]]]) -> str:
+def _superseded(
+    proposal: Mapping[str, Any],
+    cell_arms: Mapping[tuple[str, str], list[dict[str, Any]]],
+    subclass_arms: Mapping[tuple[str, str], list[dict[str, Any]]] | None = None,
+) -> str:
     """Why *proposal*'s snippet must not be applied to its cell as the cell is now, or ""."""
-    if proposal.get("kind") not in SHARE_KINDS or not proposal.get("proposed_yaml_snippet"):
+    kind = proposal.get("kind")
+    if kind not in ALL_SHARE_KINDS or not proposal.get("proposed_yaml_snippet"):
         return ""
     made_from = proposal.get("replaces")
     if made_from is None:
         return "its snippet leaves out the cell's other models; the next run makes it again with them"
-    if made_from != cell_arms.get((str(proposal.get("task_type")), str(proposal.get("severity")))):
+    sev = str(proposal.get("severity") or "")
+    if kind in SUBCLASS_SHARE_KINDS:
+        ev = proposal.get("evidence")
+        sub_cls = str(ev.get("subclass") or "") if isinstance(ev, Mapping) else ""
+        sub_map = subclass_arms or {}
+        current = sub_map.get((sub_cls, sev)) if (sub_cls, sev) in sub_map else cell_arms.get(("bug_security", sev))
+    else:
+        current = cell_arms.get((str(proposal.get("task_type")), sev))
+    if made_from != current:
         return f"the cell's shares in {TARGET_ROUTING_FILE} changed after it was made; the next run looks at them again"
     return ""
 
@@ -966,7 +1337,9 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
     function overwrites is kept in ``base_status`` and put back once no rejection is in effect. One that isn't
     rejected and whose snippet no longer fits its cell in *config_dir* is ``superseded``, with ``superseded_because``."""
     last = _last_decisions(output_dir)
-    cell_arms = _load_cell_arms(Path(config_dir) if config_dir is not None else REPO_ROOT / "config")
+    cfg_path = Path(config_dir) if config_dir is not None else REPO_ROOT / "config"
+    cell_arms = _load_cell_arms(cfg_path)
+    subclass_arms = _load_subclass_arms(cfg_path)
     out: list[dict[str, Any]] = []
     missing = object()
     for p in proposals:
@@ -999,7 +1372,7 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
             row["status"] = "pending" if why else "rejected"
             if why:
                 row["returned_because"] = why
-        if row.get("status") != "rejected" and (stale := _superseded(row, cell_arms)):
+        if row.get("status") != "rejected" and (stale := _superseded(row, cell_arms, subclass_arms)):
             if base_status is missing:
                 base_status = row.get("status")
             row["base_status"] = base_status

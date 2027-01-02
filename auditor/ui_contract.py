@@ -40,6 +40,10 @@ SECURITY_SCHEMES: dict[str, dict[str, str]] = {
 }
 
 
+# The methods that may be open. Any other one writes, so it must run the app's auth check.
+READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
 def _checks(dependant: Dependant) -> set[Any]:
     """Every dependency a route runs, at any depth."""
     return {dependant.call}.union(*(_checks(d) for d in dependant.dependencies))
@@ -47,12 +51,16 @@ def _checks(dependant: Dependant) -> set[Any]:
 
 def security_of(app: FastAPI, route: APIRoute, method: str) -> list[dict[str, list[str]]]:
     """The credentials ``method route`` takes, any one of them, read from the auth checks it runs (the app names them in
-    ``app.state``); [] for an open read."""
+    ``app.state``); [] for an open read. Raises when the app names no checks, or when a write runs none of them: the
+    contract never calls either one open."""
     ran = _checks(route.dependant)
-    if getattr(app.state, "write_auth", None) not in ran:
+    if app.state.write_auth not in ran:
+        if method not in READ_METHODS:
+            raise ValueError(f"{method} {route.path} writes but doesn't run app.state.write_auth, so its credentials "
+                             "are unknown")
         return []
     person: list[dict[str, list[str]]] = [{"SharedToken": []}, {"AuthCode": []}, {"AdminJwt": []}]
-    if ran & getattr(app.state, "person_auth", frozenset()):
+    if ran & app.state.person_auth:
         return person
     return [*person, {"AgentToken": ["work" if (method, route.path) in WORK_ROUTES else "admin"]}]
 

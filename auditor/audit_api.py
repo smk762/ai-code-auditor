@@ -192,7 +192,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, governance_surfaces, limits, mcp_server, providers
+from auditor import action_log, governance_surfaces, limits, mcp_server, providers, validate_slots
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
@@ -1913,7 +1913,7 @@ def post_agent_token_revoke(body: _TokenRevoke) -> JSONResponse:
 
     try:
         shas = agent_tokens.revoke_matching(agent=body.agent.strip(), sha_prefix=body.sha_prefix,
-                                            label=body.label.strip(), by="api")
+                                            label=body.label, by="api")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:
@@ -2325,34 +2325,20 @@ class _ValidateRequest(BaseModel):
 # validate_patch runs a project's tests twice (patched and base) plus the repro, for minutes. Past
 # a few at once they starve each other and the thread pool every other route shares, and agents
 # that time out and retry stack duplicates behind them. Over the cap the API answers 429 with
-# Retry-After instead of queueing (a queued request still holds a thread).
+# Retry-After instead of queueing (a queued request still holds a thread). Which one starts: auditor/validate_slots.py.
 # The wait grows with the refusals of the last minute and is jittered, so many waiting agents spread out
 # instead of all coming back every 30 s (2026-12-03 to 12-09: 655 of 3,335 requests were refusals).
 VALIDATE_RETRY_AFTER_S = 30      # the least a refusal asks for
 VALIDATE_RETRY_AFTER_MAX_S = 240
 _REFUSALS_PER_STEP = 4           # refusals a minute for each further 30 s
 _validate_refusals: deque[float] = deque(maxlen=500)
-_validate_slots_lock = threading.Lock()
-_validate_slots: threading.BoundedSemaphore | None = None
-
-
-def validate_max_concurrent() -> int:
-    """validate_patch runs taken at once (``validate.max_concurrent`` in config/limits.yaml)."""
-    return limits.count("validate.max_concurrent")
-
-
-def _slots() -> threading.BoundedSemaphore:
-    global _validate_slots
-    with _validate_slots_lock:
-        if _validate_slots is None:
-            _validate_slots = threading.BoundedSemaphore(validate_max_concurrent())
-        return _validate_slots
+_validate_refusals_lock = threading.Lock()
 
 
 def _retry_after_s(now: float) -> int:
     """Seconds a refused validation should wait: VALIDATE_RETRY_AFTER_S when the validator was quiet, more the more
     refusals the last minute saw, plus up to a third so clients refused together don't return together."""
-    with _validate_slots_lock:
+    with _validate_refusals_lock:
         while _validate_refusals and now - _validate_refusals[0] > 60:
             _validate_refusals.popleft()
         steps = len(_validate_refusals) // _REFUSALS_PER_STEP
@@ -2361,21 +2347,31 @@ def _retry_after_s(now: float) -> int:
     return wait + random.randint(0, wait // 3)  # spacing retries, not a secret
 
 
-def _validation_slot():
-    slots = _slots()
-    if not slots.acquire(blocking=False):
+async def _validated_repo(http: Request) -> str:
+    """The repo a validation's body names, or "" when the body can't say (the route then answers 422)."""
+    try:
+        body = await http.json()
+    except ValueError:
+        return ""
+    repo = body.get("repo") if isinstance(body, dict) else None
+    return repo if isinstance(repo, str) else ""
+
+
+def _validation_slot(repo: str = Depends(_validated_repo)):
+    slots = validate_slots.SLOTS
+    if not slots.take(repo):
         action_log.refuse("validate_busy")
         wait = _retry_after_s(time.monotonic())
         raise HTTPException(
             status_code=429,
-            detail=(f"{validate_max_concurrent()} validations are already running. Retry in "
+            detail=(f"{slots.running()} validations are already running. Retry in "
                     f"{wait}s (the Retry-After header), not sooner; the patch was not applied."),
             headers={"Retry-After": str(wait)},
         )
     try:
         yield
     finally:
-        slots.release()
+        slots.give(repo)
 
 
 @app.post("/audit/validate", dependencies=[Depends(_require_mutating_auth), Depends(_validation_slot)])
@@ -5137,8 +5133,9 @@ def get_agent_pack_bundle(
         description="Specialist statuses to include (comma-separated); the default is the claimable ones",
     ),
 ) -> JSONResponse:
-    """One-call mission bundle: world model + ranked specialist packs + capped briefs."""
-    from auditor import clear_packs
+    """One-call mission bundle: world model + ranked specialist packs + capped briefs. A pack agents already refused
+    is left out and counted in ``refused``."""
+    from auditor import clear_packs, pack_feedback
     from auditor.agent_pack import build_pack_bundle, index_path, rebuild_index
     from conductor.publish import public_base_url
 
@@ -5154,10 +5151,15 @@ def get_agent_pack_bundle(
             limit_specialists=limit_specialists,
             status=status,
             public_base_url=public_base_url(),
+            refused=lambda pack_id: pack_feedback.refused(out, pack_id) is not None,
             reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if bundle["refused"]:
+        bundle["hints"].append(f"{bundle['refused']} pack(s) agents already refused are left out. Those that wait for a "
+                               "person's decision: GET /audit/work/triage?kind=decide&format=text (MCP triage_list), to go "
+                               "through with your user.")
     return JSONResponse(bundle)
 
 
@@ -5347,15 +5349,23 @@ def post_pack_move(pack_id: str, request: _PackMoveRequest, background_tasks: Ba
     except ValueError as exc:  # MoveRefused, and a refused keeper or bulk note
         action_log.refuse("move_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    out = _output_dir()
+
+    def _refresh(pid: str) -> None:
+        try:
+            refresh_pack_rag(out, load_pack(out, pid))
+        except Exception:  # the move stands; the next emit re-syncs
+            logger.warning("post-move RAG refresh failed for %s", pid, exc_info=True)
+
     for pid in (pack_id, moved["moved_to"]):
-        background_tasks.add_task(refresh_pack_rag, _output_dir(), load_pack(_output_dir(), pid))
+        background_tasks.add_task(_refresh, pid)
     return JSONResponse({**moved, "attribution": _attribution()})
 
 
 @app.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
 def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONResponse:
     """Record why an agent couldn't fix a pack (#242). Never changes the pack's status or any gate."""
-    from auditor import pack_feedback
+    from auditor import agent_tokens, pack_feedback
     from auditor.agent_pack import pack_file_path
 
     action_log.note(category=request.category)
@@ -5365,6 +5375,11 @@ def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONRespo
         raise HTTPException(status_code=422, detail="blocked_on_repo needs blocked_on (the PR or issue it waits for) or "
                                                     "owner_repo. If the fix lives in a repo scanned here, move the pack "
                                                     f"there instead: POST /audit/packs/{pack_id}/move")
+    if request.category == pack_feedback.DECIDED and agent_tokens.launched(action_log.token_sha()):
+        action_log.refuse("decided_unattended")
+        raise HTTPException(status_code=403, detail="decided is a person's answer, and this token is an unattended "
+                                                    "session's: nobody was asked. Send needs_human with the question, "
+                                                    "the options and what each costs")
     try:
         entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
                                      message=request.message, agent=action_log.agent() or request.agent,
@@ -5431,11 +5446,12 @@ def get_agent_pack_brief(pack_id: str) -> PlainTextResponse:
     data = load_pack(out, pack_id)
     if data is None:
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
-    from auditor import area_recurrence
+    from auditor import area_recurrence, stigmergy
 
     from conductor.publish import public_base_url
 
     brief = AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md(link_base=public_base_url())
+    brief += stigmergy.brief_section(out, data)
     # the #336 trial: half of the packs whose file had a close finding fixed before are asked to sweep ("" else)
     brief += area_recurrence.brief_section(out, pack_id)
     # what earlier agents reported (#242), so the next one starts from it

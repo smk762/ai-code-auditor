@@ -41,13 +41,13 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, get_args
 from urllib.parse import quote
 
-from auditor import untrusted, work
+from auditor import pack_feedback, untrusted, work
 
 logger = logging.getLogger(__name__)
 
@@ -188,12 +188,24 @@ def _recent(at: Any, now: datetime) -> bool:
 
 def gave_up(output_dir: str | Path, pack_id: str, agent: str, *, now: datetime | None = None) -> bool:
     """Whether *agent* (the asking token's) left stop feedback on the pack in the last :data:`HOLD_DAYS` days. A report that isn't a
-    verdict (``root_example``) doesn't count: it may come with a fix."""
-    from auditor import pack_feedback
-
+    verdict (``root_example``) doesn't count: it may come with a fix. Nor does one a person has since ``decided``, or a
+    block that has ended: the agent's reason to stop is gone."""
     now = now or datetime.now(UTC)
+    stops = pack_feedback.since_decided(pack_feedback.standing(output_dir, pack_id, now=now))
     return bool(agent) and any(f.get("agent") == agent and f.get("category") in pack_feedback.STOP_CATEGORIES
-                               and _recent(f.get("at"), now) for f in pack_feedback.standing(output_dir, pack_id, now=now))
+                               and _recent(f.get("at"), now) for f in stops)
+
+
+def to_decide(output_dir: str | Path, repo: str = "", *, sampled: Collection[str] | None = None) -> dict[str, list[dict[str, Any]]]:
+    """The packs of *repo* (every repo's when empty) that wait for a person's decision, each with the refusals it
+    waits on: the ``decide`` tasks, and the ``needs_decision`` count of ``packs_next``. A claimed one isn't among them:
+    somebody holds it, or the pack loop releases the claim once it is stale (``pack_loop.release_refused``)."""
+    out = Path(output_dir)
+    sampled = awaiting_sample(out) if sampled is None else sampled
+    ids = [str(e["id"]) for e in work.work_entries(out)
+           if e.get("id") and (not repo or e["repo"] == repo) and str(e.get("status") or "open") in work.HANDED_OVER]
+    return {pid: stops for pid in ids
+            if pid not in sampled and pack_feedback.for_person(stops := pack_feedback.pack_refusals(out, pid))}
 
 
 def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip: list[str] | None = None,
@@ -202,8 +214,10 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
 
     ``pack`` is the most severe eligible pack, ``remaining`` how many eligible packs are left per severity (this one
     included, *skip* left out), ``held_back`` what was left out on purpose and why (a pack *agent* gave up among
-    them, :func:`gave_up`), and ``not_eligible`` how many of
-    the repo's open packs the nightly loop's own rules skip (feedback said blocked, out of tries, a harness file...).
+    them, :func:`gave_up`), ``not_eligible`` how many of
+    the repo's open packs the nightly loop's own rules skip (feedback said blocked, out of tries, a harness file...), and
+    ``needs_decision`` how many of the repo's packs, of any severity, agents refused and a person has to decide
+    (:func:`to_decide`: the triage list's ``decide`` tasks).
     Raises ValueError for a bad severity."""
     from auditor import comparisons, pack_loop
     from auditor.repo_paths import mirror_paths
@@ -212,7 +226,8 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
     sevs = severities(severity)
     skip_ids = {s.strip() for s in (skip or []) if s and s.strip()}
     res: dict[str, Any] = {"repo": repo, "severity": (severity or "all").lower(), "pack": None, "brief": "",
-                           "remaining": {"total": 0, "by_severity": {}}, "held_back": {}, "not_eligible": 0}
+                           "remaining": {"total": 0, "by_severity": {}}, "held_back": {}, "not_eligible": 0,
+                           "needs_decision": 0}
     if repo not in known_repos(out):
         return {**res, "known": False,
                 "none": f"the ai-code-auditor has no packs for a repo named {repo!r}: stop, and check the name"}
@@ -244,6 +259,7 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
             eligible.append(p)
     by_sev = Counter(p.severity or "UNKNOWN" for p in eligible)
     res.update({"known": True, "held_back": dict(held), "not_eligible": len(skipped),
+                "needs_decision": len(to_decide(out, repo, sampled=sampled)),
                 "remaining": {"total": len(eligible), "by_severity": dict(by_sev)}})
     if not eligible:
         return {**res, "none": f"no eligible {res['severity']} pack is left in {repo}"}
@@ -322,7 +338,10 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "open with blocked_by_env feedback, and stop. Don't retry.",
         "",
         "End with a short tally: resolved (ids), PRs opened (URLs, and which merged), wontfix (ids), released with "
-        "feedback (ids), what packs_next said is left per severity, and why you stopped.",
+        "feedback (ids), what packs_next said is left per severity, and why you stopped. If its `needs_decision` isn't 0, "
+        "say how many packs agents refused and wait for the user's decision, and offer to go through them: MCP "
+        f"triage_list(repo, kind=\"decide\") or curl -s \"{base}/audit/work/triage?repo={quote(name, safe='<>')}&kind=decide&format=text\", "
+        "then each task's hand-off.",
         "",
         untrusted.NOTE,
     ]

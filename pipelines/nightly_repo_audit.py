@@ -236,10 +236,12 @@ def run(review_plan: Plan | None = None) -> None:
     # Which PRs and issues blocked packs wait for have closed: GC's expiry and tonight's loop both read it.
     from auditor.blocked_packs import run_quietly as blocked_packs
     from auditor.pack_gc import run_quietly as pack_gc
+    from auditor.release_stuck import run_quietly as release_stuck
     from auditor.trust_metrics import refresh_quietly as refresh_trust
 
     logger.info("blocked packs: %s", blocked_packs(cfg.output_dir))
     logger.info("pack gc: %s", pack_gc(cfg.output_dir))
+    logger.info("stuck claims: %s", release_stuck(cfg.output_dir))  # before the loop starts, which may work them tonight
     # The repos' own nightly Bombadil runs, as findings on the run just recorded and packs for tonight's loop
     # (auditor/bombadil_nightly.py). Bounded in time; no model call.
     from auditor.bombadil_nightly import run_quietly as ingest_bombadil
@@ -305,10 +307,13 @@ def run(review_plan: Plan | None = None) -> None:
     from auditor.pr_labeller import held_for, sweep_quietly as label_prs
 
     logger.info("pr labels: %s", label_prs(cfg.output_dir))
-    # The evidence sweeper: open PRs labelled needs-evidence are re-validated, then cleared or handed over.
+    # The evidence sweeper: agent PRs idle for days are brought up to date, listed for the bots, or closed when merging
+    # them would change nothing (auditor/stale_prs.py); then the PRs labelled needs-evidence are re-validated,
+    # cleared or handed over.
     from auditor.awaiting_evidence import run_quietly as awaiting_evidence
+    from auditor.stale_prs import run_quietly as stale_prs
 
-    logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir, held=held_for, began=began))
+    logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir, held=held_for, began=began, stale=stale_prs))
     # Every open PR's status card, whoever opened it (auditor/pr_card.py): after the labels and the evidence
     # sweep, which its Status, Waiting on and Evidence rows read.
     from auditor.pr_card import sweep_quietly as card_prs

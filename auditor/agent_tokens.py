@@ -333,6 +333,13 @@ def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
     return None
 
 
+def launched(sha: str) -> bool:
+    """Whether the token with this sha256 prefix (:attr:`Grant.sha`) was minted for the unattended sessions this host
+    launches (:func:`session_token`). One a person rotated isn't: they hold the replacement."""
+    return bool(sha) and any(str(r.get("sha256") or "").startswith(sha) and r.get("note") == SESSION_NOTE
+                             and not r.get("rotated_from") for r in _load())
+
+
 def allows(grant: Grant, method: str, route: str) -> bool:
     if is_job(grant.agent):
         return grant.scope == "work" and (method, route) in JOB_ROUTES
@@ -534,6 +541,11 @@ def revoke_matching(*, agent: str = "", sha_prefix: str = "", label: str = "", n
     a rotated one still in its grace period included. Returns the revoked tokens' sha256 prefixes."""
     sha_prefix = sha_prefix.strip().lower()
     agent = (agent or "").strip()  # a blank agent is no filter: refused below, never "every agent"
+    if label and not label.strip():
+        # a blank label given is refused, not read as "no label": with an agent it would revoke every token of that agent
+        raise ValueError("a blank label is no filter: name an agent, a label, or at least 8 characters of a token's "
+                         "sha256 (from `list`)")
+    label = (label or "").strip()  # a padded label matches its trimmed value
     if not (agent or label or sha_prefix):
         raise ValueError("name an agent, a label, or at least 8 characters of a token's sha256 (from `list`)")
     if sha_prefix and len(sha_prefix) < 8:
