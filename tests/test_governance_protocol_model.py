@@ -20,6 +20,7 @@ import email.message
 import hashlib
 import io
 import json
+import random
 import shutil
 import tempfile
 import urllib.error
@@ -31,7 +32,8 @@ from typing import Any, ClassVar
 
 import pytest
 import yaml
-from hypothesis import settings
+from hypothesis import Phase, settings
+from hypothesis import seed as hyp_seed
 from hypothesis import strategies as st
 from hypothesis.stateful import (
     Bundle,
@@ -292,13 +294,17 @@ class ProtocolForge(DirectForge):
         base_tags = self.commits.get(base_sha, ((), []))[0]
         try:
             new_files, new_modes = _apply_patch_dict(base_files, base_modes, diff)
+            parent_ref = base_sha
+            parent_tags = base_tags
             mergeable = True
         except landing_queue.Conflict:
-            # Keep PR head built off INITIAL_FILES so it exists as a PR commit that conflicts with current dev.
+            # Keep PR head built off INITIAL_FILES (BASE_SHA) so three-dot merge_base matches INITIAL_FILES.
             init_modes = {k: "100644" for k in INITIAL_FILES}
             new_files, new_modes = _apply_patch_dict(INITIAL_FILES, init_modes, diff)
+            parent_ref = BASE_SHA
+            parent_tags = self.commits.get(BASE_SHA, ((), []))[0]
             mergeable = False
-        self.record_commit_state(head, [base_sha], new_files, new_modes, (*base_tags, change_tag))
+        self.record_commit_state(head, [parent_ref], new_files, new_modes, (*parent_tags, change_tag))
         self.pr_diffs[head] = diff
         self.pr_tags[head] = change_tag
         if commit_msg:
@@ -593,15 +599,14 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
     def teardown(self) -> None:
         try:
             q_rows = [r for r in landing_queue.read_log(self.out) if r.get("event") == "landed"]
+            n_by_rank = sum(1 for r in q_rows if r.get("by_rank") and not r.get("direct"))
+            n_by_label = sum(1 for r in q_rows if not r.get("by_rank"))
+            n_stage2 = len(trust_metrics.load_landed_commits(self.out))
             self.__class__.campaign_stats["examples"] += 1
-            self.__class__.campaign_stats["by_rank_merges"] += sum(
-                1 for r in q_rows if r.get("by_rank") and not r.get("direct")
-            )
-            self.__class__.campaign_stats["by_label_merges"] += sum(
-                1 for r in q_rows if not r.get("by_rank")
-            )
+            self.__class__.campaign_stats["by_rank_merges"] += n_by_rank
+            self.__class__.campaign_stats["by_label_merges"] += n_by_label
             self.__class__.campaign_stats["stage2_accepted"] += len(self.sub_meta)
-            self.__class__.campaign_stats["stage2_lands"] += len(trust_metrics.load_landed_commits(self.out))
+            self.__class__.campaign_stats["stage2_lands"] += n_stage2
             self.__class__.campaign_stats["resumed_suspensions"] += sum(
                 1 for iv in self.suspension_intervals if iv["end"] is not None
             )
@@ -1458,12 +1463,27 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
 
 
 @pytest.mark.filterwarnings("ignore::hypothesis.errors.NonInteractiveExampleWarning")
+@pytest.mark.filterwarnings("ignore::hypothesis.errors.HypothesisWarning")
 def test_composite_governance_protocol_state_machine() -> None:
     GovernanceProtocolModel.reset_campaign_stats()
-    run_state_machine_as_test(
-        GovernanceProtocolModel,
-        settings=settings(max_examples=110, stateful_step_count=25, deadline=None),
+    # Run 4 genuinely distinct ConjectureRunner sub-campaigns (4 x 35 = 140 examples) derived from the active PRNG
+    # seed so neither a single step-1 swarm mask nor `--hypothesis-seed=<N>` repeating one seed 4x can starve any path.
+    campaign_settings = settings(
+        max_examples=35,
+        stateful_step_count=25,
+        deadline=None,
+        database=None,
+        phases=(Phase.explicit, Phase.generate, Phase.shrink),
     )
+    base_entropy = random.getrandbits(128)
+    for idx in range(4):
+        sub_seed = (base_entropy + idx * 0x9E3779B97F4A7C15F39CC0605CEDC835) & ((1 << 128) - 1)
+
+        @hyp_seed(sub_seed)
+        class SubCampaignModel(GovernanceProtocolModel):
+            pass
+
+        run_state_machine_as_test(SubCampaignModel, settings=campaign_settings)
     stats = GovernanceProtocolModel.campaign_stats
     assert stats["by_rank_merges"] >= 5, f"Autonomous Stage 1 by_rank merges were vacuous/too rare: {stats}"
     assert stats["stage2_lands"] >= 5, f"Autonomous Stage 2 direct lands were vacuous/too rare: {stats}"
