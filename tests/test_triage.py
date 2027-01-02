@@ -3,11 +3,24 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 
-from auditor import clear_packs, comparisons, pack_awareness, pack_feedback, person_packs, triage, untrusted, work
+from auditor import (
+    clear_packs,
+    comparisons,
+    pack_awareness,
+    pack_feedback,
+    pack_gc,
+    person_packs,
+    triage,
+    trust_metrics,
+    untrusted,
+    work,
+)
 from tests.test_agent_pack import _client
 from tests.test_mcp_server import _call
 from tests.test_work import entry, write_index
@@ -194,3 +207,45 @@ def test_the_hand_off_says_which_packs_need_a_person_and_a_record_first(out: Pat
         assert f"- {pid}: {person_packs.person_only(entries[pid])}" in text
     assert "get their agreement" in text and "harness-change add" in text
     assert "Needs a person" not in work.handoff(out, "r", ["b0"], base_url=BASE, loop=loop)["prompt"]
+
+
+def _dated(out: Path, **packs: tuple[str, str]) -> None:
+    """Index entries and pack files: id → (kind, when it was last reported)."""
+    write_index(out, [at_path(pid, f"{pid}.py", severity="HIGH", kind=kind, seen=seen) for pid, (kind, seen) in packs.items()])
+    for pid, (kind, seen) in packs.items():
+        (out / "agent_packs" / f"{pid}.yaml").write_text(yaml.safe_dump({
+            "work_item_id": pid, "kind": kind, "status": "open", "repo": {"name": "r"}, "provenance": {"detected_at": seen}}))
+
+
+def _days_ago(n: int) -> str:
+    return (datetime.now(UTC) - timedelta(days=n)).isoformat()
+
+
+def test_a_task_says_when_it_expires_by_pack_gcs_own_clock(out: Path) -> None:
+    old, new = _days_ago(20), _days_ago(2)
+    _dated(out, scan=("nightly", old), diff=("diff_audit", new), asked=("diff_audit", old))
+    pack_feedback.record(out, "asked", category="needs_human", message="which of the two should it be?")
+    got = {t["ids"][0]: t for t in triage.listing(out, base_url=BASE)["tasks"]}
+    assert got["scan"]["expires_at"] == ""  # age never closes a nightly scan's finding
+    assert got["asked"]["kind"] == "decide" and got["asked"]["expires_at"] == ""  # its clock is stopped
+    assert datetime.fromisoformat(got["diff"]["expires_at"]) == datetime.fromisoformat(new) + timedelta(days=30)
+    (pack,) = [p for p in trust_metrics.load_packs(out) if p.id == "diff"]
+    at = datetime.fromisoformat(got["diff"]["expires_at"])
+    for now, closes in ((at - timedelta(minutes=1), []), (at + timedelta(minutes=1), ["expired"])):
+        assert [c.rule for c in pack_gc.plan([pack], [], {}, now=now)["closures"]] == closes
+
+
+def test_the_whole_list_sorts_by_either_date_before_it_is_cut_into_pages(out: Path) -> None:
+    _dated(out, a=("nightly", _days_ago(25)), b=("diff_audit", _days_ago(3)), c=("diff_audit", _days_ago(9)))
+
+    def first(sort: str, offset: int = 0) -> str:
+        return triage.listing(out, base_url=BASE, limit=1, offset=offset, sort=sort)["tasks"][0]["ids"][0]
+
+    assert [first("expires", n) for n in range(3)] == ["c", "b", "a"]  # the one that never expires is last
+    assert [first("oldest", n) for n in range(3)] == ["a", "c", "b"]
+
+
+def test_a_task_of_several_packs_has_the_date_of_the_one_reported_longest_ago(out: Path) -> None:
+    write_index(out, [at_path(f"p{n}", "a.py", seen=_days_ago(n)) for n in range(1, 6)])
+    (t,) = triage.listing(out, base_url=BASE)["tasks"]
+    assert t["packs"] == 5 and (datetime.now(UTC) - datetime.fromisoformat(t["seen_at"])).days == 5

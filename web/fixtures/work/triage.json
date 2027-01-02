@@ -19,7 +19,9 @@
       "reported": [],
       "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=harbour&ids=pack-harbour-0001&format=text",
       "asked": "",
-      "decide_url": ""
+      "decide_url": "",
+      "seen_at": "2026-12-14T08:00:00+00:00",
+      "expires_at": "2027-01-13T08:00:00+00:00"
     },
     {
       "kind": "urgent",
@@ -38,7 +40,9 @@
       "reported": [],
       "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0000&format=text",
       "asked": "",
-      "decide_url": ""
+      "decide_url": "",
+      "seen_at": "2026-12-14T08:00:00+00:00",
+      "expires_at": "2027-01-13T08:00:00+00:00"
     },
     {
       "kind": "file",
@@ -82,7 +86,9 @@
       "reported": [],
       "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0010,pack-forge-0011,pack-forge-0012,pack-forge-0013,pack-forge-0014,pack-forge-0015,pack-forge-0016,pack-forge-0017,pack-forge-0018,pack-forge-0019,pack-forge-0020,pack-forge-0021,pack-forge-0022,pack-forge-0023,pack-forge-0024,pack-forge-0025,pack-forge-0026,pack-forge-0027,pack-forge-0028,pack-forge-0029,pack-forge-0030,pack-forge-0031,pack-forge-0032,pack-forge-0033,pack-forge-0034&format=text",
       "asked": "",
-      "decide_url": ""
+      "decide_url": "",
+      "seen_at": "2026-11-20T08:00:00+00:00",
+      "expires_at": "2026-12-20T08:00:00+00:00"
     },
     {
       "kind": "person",
@@ -103,7 +109,9 @@
       "reported": [],
       "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0040,pack-forge-0041&format=text",
       "asked": "",
-      "decide_url": ""
+      "decide_url": "",
+      "seen_at": "2026-12-10T08:00:00+00:00",
+      "expires_at": ""
     },
     {
       "kind": "decide",
@@ -124,7 +132,9 @@
       ],
       "asked": "```untrusted-repo-data\nA pattern on the hash fields is a breaking change: take it in the next major version, or leave the fields as they are?\n```",
       "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0050&format=text",
-      "decide_url": "$AI_AUDIT_PUBLIC_BASE_URL/ui/decisions?item=pack-forge-0050"
+      "decide_url": "$AI_AUDIT_PUBLIC_BASE_URL/ui/decisions?item=pack-forge-0050",
+      "seen_at": "2026-12-01T08:00:00+00:00",
+      "expires_at": ""
     }
   ],
   "total": 5,

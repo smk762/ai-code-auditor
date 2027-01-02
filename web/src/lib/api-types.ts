@@ -11343,6 +11343,8 @@ export interface components {
             };
             /** Decide Url */
             decide_url: string;
+            /** Expires At */
+            expires_at: string;
             /** Ids */
             ids: string[];
             /**
@@ -11358,6 +11360,8 @@ export interface components {
             repo: string;
             /** Reported */
             reported: string[];
+            /** Seen At */
+            seen_at: string;
             /** Severity */
             severity: string;
             /** Title */
@@ -16821,6 +16825,8 @@ export interface operations {
                 repo?: string;
                 /** @description one kind of task; empty: all */
                 kind?: "" | "urgent" | "file" | "person" | "decide";
+                /** @description expires: the soonest to expire first; oldest: the longest since last reported; empty: the most worth doing */
+                sort?: "" | "expires" | "oldest";
                 limit?: number;
                 offset?: number;
                 /** @description text: a list for an agent to read. In both forms the repo's and agents' words are in untrusted blocks */

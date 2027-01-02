@@ -536,6 +536,18 @@ test("triage lists a repo's tasks by kind, and a task is picked up with its own 
   await expect(page.getByLabel("Agent instruction")).toHaveCount(0); // the last task's line never stays over another list
 });
 
+test("triage says when a task was reported and expires, and orders the whole list by either", async ({ page, api }) => {
+  await page.clock.setFixedTime(new Date("2026-12-16T09:00:00Z"));
+  await page.goto("/ui/work/triage?repo=forge");
+  await expect(rows(page).first()).toContainText("2 d ago");
+  await expect(rows(page).first()).toContainText("in 27 d");
+  await page.getByLabel(/^Order/).selectOption("expires");
+  await expect(page).toHaveURL(/sort=expires/);
+  await expect(rows(page).first()).toContainText("forge/cli.py");
+  await expect(rows(page).first()).toContainText("in 3 d");
+  expect(api.calls.some((c) => c.includes("/work/triage") && c.includes("sort=expires"))).toBe(true);
+});
+
 test("the queue draws the backlog by status and by repo, and explains its words", async ({ page }) => {
   await page.goto("/ui/work");
   const c = (EVERY as unknown as { counts: Record<string, number> }).counts;

@@ -27738,6 +27738,10 @@
             "title": "Decide Url",
             "type": "string"
           },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
           "ids": {
             "items": {
               "type": "string"
@@ -27774,6 +27778,10 @@
             "title": "Reported",
             "type": "array"
           },
+          "seen_at": {
+            "title": "Seen At",
+            "type": "string"
+          },
           "severity": {
             "title": "Severity",
             "type": "string"
@@ -27803,6 +27811,8 @@
           "ids",
           "reported",
           "asked",
+          "seen_at",
+          "expires_at",
           "decide_url",
           "url"
         ],
@@ -40487,6 +40497,23 @@
                 "decide"
               ],
               "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "description": "expires: the soonest to expire first; oldest: the longest since last reported; empty: the most worth doing",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "expires: the soonest to expire first; oldest: the longest since last reported; empty: the most worth doing",
+              "enum": [
+                "",
+                "expires",
+                "oldest"
+              ],
+              "title": "Sort",
               "type": "string"
             }
           },
