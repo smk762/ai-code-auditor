@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import pr_lease, pr_sort
+from auditor import pr_lease, pr_sort, stale_grants
 from tests.open_pr_board import GROK, HAIKU, NOW, OPUS, Board, check, install, review
 
 READ = pr_sort.read_github  # the real one: every test gets one that refuses to (conftest)
@@ -46,6 +46,22 @@ def test_what_an_agent_can_move_is_agent_work(board: Board, kw: dict, need: str)
 def test_what_waits_or_moves_by_itself_is_not_agent_work(board: Board, kw: dict, group: str) -> None:
     board.add(1, **{"checks": RED, **kw})
     assert board.rows()[1]["group"] == group
+
+
+@pytest.mark.parametrize("kw, group", [
+    ({"body": "Draft: sensitive"}, "agent"),
+    ({"body": "Draft: sensitive", "labels": ("needs-human", "touches-auth")}, "person"),  # a hold always wins
+    ({"body": "Draft: blocked on #9"}, "person"),
+    ({"body": "Draft: sensitive", "checks": [check(), review()]}, "person"),  # nothing on it to work
+])
+def test_a_stale_draft_is_agent_work_while_the_nightly_duty_lists_it(board: Board, kw: dict, group: str) -> None:
+    """As ``unblock_list`` offers it then, so what the cap counts and what it sends an agent to are the same PRs."""
+    board.add(1, **{"checks": RED, "draft": True, **kw})
+    assert board.rows()[1]["group"] == "person"
+    stale_grants.grant(board.out, board.nodes[0]["url"], now=NOW, until=NOW + timedelta(days=5))
+    assert board.rows()[1]["group"] == group
+    stale_grants.grant(board.out, board.nodes[0]["url"], now=NOW - timedelta(days=9), until=NOW - timedelta(days=4))
+    assert board.rows()[1]["group"] == "person"
 
 
 def test_a_pr_with_a_live_lease_is_being_worked(board: Board) -> None:

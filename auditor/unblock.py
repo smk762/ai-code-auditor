@@ -7,7 +7,7 @@ An agent PR is blocked when its CI is red, it conflicts with ``dev``, or its onl
   read through :func:`auditor.pack_loop._load_prs`) and those an agent registered with its own token
   (``POST /audit/prs/opened``, :mod:`auditor.opened_prs`). A person's PR is in neither, so it is never listed. Nor is
   one labelled ``needs-human`` for a handoff (a person has it; a ``touches-*`` hold alone holds only the merge), a
-  draft (it waits on something its body names), or one merged or closed. The forge is read once per PR (:func:`gh_view`: the GitHub API, else ``gh``); the answer is kept for
+  draft (it waits on something its body names) unless :mod:`auditor.stale_prs` found it stale, or one merged or closed. The forge is read once per PR (:func:`gh_view`: the GitHub API, else ``gh``); the answer is kept for
   :data:`CACHE_S` so a page or an agent asking again doesn't ask GitHub again.
 * A PR's CI fixes and conflicts are its author's: only the agent that opened it takes those, compared as canonical
   agent ids the way suspensions compare them (:func:`may_take`). Its review is anyone's (owner, 2026-12-20: review is
@@ -43,8 +43,8 @@ from urllib.parse import quote
 
 
 from auditor import (
-    agent_tokens, check_runs, dev_blocked, pr_fixes, pr_labels, pr_progress, pr_read, pre_merge_review, untrusted,
-    waiting_pr, work,
+    agent_tokens, check_runs, dev_blocked, pr_fixes, pr_labels, pr_progress, pr_read, pre_merge_review,
+    stale_grants, untrusted, waiting_pr, work,
 )
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
@@ -311,10 +311,11 @@ def _waits_for(v: Mapping[str, Any], url: str) -> list[list[Any]]:
             if (slug.lower(), int(n)) != self_key]
 
 
-def forge_row(v: Mapping[str, Any], *, url: str = "") -> dict[str, Any]:
+def forge_row(v: Mapping[str, Any], *, url: str = "", stale: bool = False) -> dict[str, Any]:
     """What the selection keeps of one ``gh pr view``: its state, branch, whether it comes from a fork, the
     agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines), and any PRs its body
-    says it waits for. A view that failed to read is the same shape (empty branch, not a fork, no agents) with
+    says it waits for. A *stale* draft (:mod:`auditor.stale_grants`) shows the block it would have if it were ready; one
+    with none to work stays ``draft``, so the merge bot never asks for it. A view that failed to read is the same shape (empty branch, not a fork, no agents) with
     ``state`` ``unknown`` and an ``error``."""
     from auditor.trailers import agents
 
@@ -328,6 +329,8 @@ def forge_row(v: Mapping[str, Any], *, url: str = "") -> dict[str, Any]:
         if isinstance(c, Mapping):
             named += agents(f"{c.get('messageHeadline') or ''}\n\n{c.get('messageBody') or ''}")
     st = state_of(v)
+    if stale and st == "draft" and (ready := stale_grants.worked_as(v)) is not None:
+        st = held if (held := state_of(ready)) in (*STATES, "pending") else st
     if st in STATES and not _BRANCH.match(branch):  # never put into a shell line an agent runs
         st = "bad_branch"
     return {"state": st, "branch": branch if _BRANCH.match(branch) else "", "head": str(v.get("headRefOid") or ""),
@@ -408,7 +411,8 @@ def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[st
         if _fresh(cached, prs, now, max_age_s):
             _record_done(output_dir, _ended_registered(cached, prs))
             return {u: v for u, v in cached.items() if u != "_meta"}
-        rows = {url: forge_row(v, url=url) for url, v in _views(sorted(prs), view).items()}
+        stale = stale_grants.active(output_dir, now)
+        rows = {url: forge_row(v, url=url, stale=url in stale) for url, v in _views(sorted(prs), view).items()}
         # The state log, then DONE, then the cache: a PR in DONE is never read again, so its last state is logged first,
         # and a crash before the cache is written only means the next call reads the forge again.
         pr_fixes.note_states(output_dir, rows, now)
@@ -471,7 +475,8 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
     agent that should take it and why, ``blocks_count`` / ``blocks_prs``, and its live lease (or None); with
     *with_head*, its head commit too, and whether it is marked in progress (:mod:`auditor.pr_progress`). A green PR
     the merge route refused until dev is merged in is ``conflict`` (:mod:`auditor.dev_moved`), and so is a red one
-    dev has the fix for."""
+    dev has the fix for. The ones the nightly duty found stale (``stale``, :mod:`auditor.stale_prs`) come after all the
+    others."""
     from auditor import dev_moved
 
     out = Path(output_dir)
@@ -479,6 +484,7 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
     prs = tracked(out)
     shown = _states(out, prs, view or gh_view, now, max_age_s)
     held = leases(out, now=now)
+    stale = stale_grants.active(out, now)
     rev_deps = _reverse_deps(prs, shown)
     items = []
     for url, p in prs.items():
@@ -493,9 +499,9 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
                       "branch": st.get("branch") or "", "author": p["author"], "source": p["source"],
                       "model": p["model"], "take": p["author"],
                       "why": REVIEW_WHY if st["state"] == "review" else TAKE_WHY, "lease": held.get(url),
-                      "blocks_count": len(blocks_prs), "blocks_prs": blocks_prs,
+                      "stale": url in stale, "blocks_count": len(blocks_prs), "blocks_prs": blocks_prs,
                       **({"head": str(st.get("head") or ""), "marked": bool(st.get("marked"))} if with_head else {})})
-    return sorted(items, key=lambda i: (-i["blocks_count"], i["repo"], i["number"]))
+    return sorted(items, key=lambda i: (i["stale"], -i["blocks_count"], i["repo"], i["number"]))
 
 
 # ── the instructions ─────────────────────────────────────────────────────────
@@ -652,7 +658,8 @@ def listing(output_dir: str | Path, base_url: str, *, caller: str = "",
     from auditor.trailers import parse_agent
 
     base = base_url.rstrip("/")
-    items = selection(output_dir, view=view, now=now)
+    # which are stale only orders them (pr_scanner reads it): not part of the route's answer
+    items = [{k: v for k, v in i.items() if k != "stale"} for i in selection(output_dir, view=view, now=now)]
     who = parse_agent(caller)
     mine = bool(str(caller or "").strip())  # a caller was named: never the whole list, even one that doesn't parse
     shown = [i for i in items if who and may_take(who, i)] if mine else items

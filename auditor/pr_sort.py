@@ -19,7 +19,8 @@ the live leases, the landing queue's entries and the PRs agents opened (:func:`a
 * ``other``: not an agent's PR, and not held.
 
 ``needs-human`` or ``human-only`` always wins over what an agent could do: a held PR is never agent work here, though
-the fix loop may still repair one held only for what it touches.
+the fix loop may still repair one held only for what it touches, and the cleanup bots one that went stale
+(:mod:`auditor.stale_grants`). A stale draft nobody holds is agent work while that list names it.
 
 Read-only: no label, comment or approval is written from here.
 """
@@ -38,7 +39,7 @@ from typing import Any
 from argus_cortex.fs import safe_name
 
 from auditor import (
-    awaiting_evidence, check_runs, dev_moved, landing_entries, pr_labels, pr_lease, pr_read, pre_merge_review, unblock,
+    awaiting_evidence, check_runs, dev_moved, landing_entries, pr_labels, pr_lease, pr_read, pre_merge_review, stale_grants, unblock,
 )
 from auditor.fsutil import atomic_write_text
 from auditor.textio import read_text_lenient
@@ -238,19 +239,22 @@ def facts(n: Mapping[str, Any], owners: str) -> dict[str, Any]:
     messages = [str(((c or {}).get("commit") or {}).get("message") or "") for c in (n.get("commits") or {}).get("nodes") or []]
     labels = sorted({str((lb or {}).get("name") or "").lower() for lb in (n.get("labels") or {}).get("nodes") or []})
     body = str(n.get("body") or "")
-    seen = unblock.forge_row({
+    view = {
         "state": "OPEN", "mergeable": n.get("mergeable"), "headRefName": n.get("headRefName"), "headRefOid": head,
         "isDraft": bool(n.get("isDraft")), "isCrossRepository": bool(n.get("isCrossRepository")), "body": body,
         "labels": [{"name": name} for name in labels], "statusCheckRollup": contexts.get("nodes") or [],
         "commits": [{"messageHeadline": m.partition("\n")[0], "messageBody": m.partition("\n")[2].lstrip("\n")}
-                    for m in messages]}, url=str(n.get("url") or ""))
+                    for m in messages]}
+    url = str(n.get("url") or "")
+    seen = unblock.forge_row(view, url=url)
     files = n.get("files") or {}
     paths = [str((f or {}).get("path") or "") for f in files.get("nodes") or []]
     review, note = _review(contexts)
     return {
-        "number": int(n["number"]), "title": str(n.get("title") or ""), "url": str(n.get("url") or ""), "head": head,
+        "number": int(n["number"]), "title": str(n.get("title") or ""), "url": url, "head": head,
         "branch": str(n.get("headRefName") or ""), "draft": bool(n.get("isDraft")), "fork": seen["fork"],
         "created_at": str(n.get("createdAt") or ""), "labels": labels, "state": seen["state"], "agents": seen["agents"],
+        "stale_state": unblock.forge_row(view, url=url, stale=True)["state"],  # while the nightly duty lists it
         "mergeable": str(n.get("mergeable") or "UNKNOWN").upper(), "ci": _ci(contexts), "review": review,
         "review_note": note, "objections": _objections(n),
         "draft_reasons": _draft_kinds(body),
@@ -389,7 +393,7 @@ def _someone(item: Mapping[str, Any]) -> bool:
     return any(unblock.may_take(a, item) for _, a, _ in LISTED_MODELS) or bool(pr_lease.unattended_model(item)[0])
 
 
-def _sort(f: Mapping[str, Any], p: Mapping[str, Any] | None, *, out: Path, leased: bool, queued: bool,
+def _sort(f: Mapping[str, Any], p: Mapping[str, Any] | None, *, out: Path, leased: bool, queued: bool, stale: bool,
           route: Mapping[str, Any] | None) -> dict[str, Any]:
     have = set(f["labels"])
 
@@ -409,7 +413,7 @@ def _sort(f: Mapping[str, Any], p: Mapping[str, Any] | None, *, out: Path, lease
         return to("moving", "the merge route queued it to land")
     if p is None or not unblock.authored(p, f):
         return to("other", "not an agent's PR")
-    state = dev_moved.shown(out, p["url"], f["head"], f["state"])
+    state = dev_moved.shown(out, p["url"], f["head"], f["stale_state"] if stale else f["state"])
     if state in unblock.STATES:
         if _someone({**p, "state": state}):
             return to("agent", "", need=state)
@@ -438,6 +442,7 @@ def rows(output_dir: str | Path, repo: str, snap: Mapping[str, Any], *, now: dat
     known = _tracked(out, repo)
     held = pr_lease.leases(out, now=now)
     queue = landing_entries.read_entries(out).get(repo, {})
+    stale = stale_grants.active(out, now)
     got = []
     for f in snap["prs"]:
         p = known.get(f["number"])
@@ -445,7 +450,7 @@ def rows(output_dir: str | Path, repo: str, snap: Mapping[str, Any], *, now: dat
         age = _age(f["created_at"], now)
         got.append({**f, "repo": repo, "days": int(age // 86400) if 0 <= age < float("inf") else 0,
                     **_sort(f, p, out=out, leased=(p["url"] if p else f["url"]) in held,
-                            queued=bool(entry) and entry.get("head") == f["head"],
+                            queued=bool(entry) and entry.get("head") == f["head"], stale=f["url"] in stale,
                             route=(snap.get("route") or {}).get(f["head"]))})
     return sorted(got, key=lambda r: (r["created_at"], r["number"]))
 

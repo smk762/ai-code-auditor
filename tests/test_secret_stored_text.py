@@ -175,6 +175,60 @@ def test_the_fix_loops_pr_and_the_pack_loops_comment_send_no_decoy(tmp_path: Pat
     assert [c[0] for c in sent] == ["gh", "POST", "POST", "POST", "gh"] and _leaks(sent) == []
 
 
+def test_the_fix_loops_commit_messages_hold_no_decoy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     outside_models_allowed: None) -> None:
+    """pack-ai-code-auditor-2d92272294: drive decoy secrets through both fix-loop commit-message paths
+    (run_pack and run_ci_fix) and verify pushed git commits and INVARIANTS.md hold no unredacted gap."""
+    from tests.test_fix_loop import AGENT, GROK, KEY, RESOLVED, SHARED, Api, Provider, _call, _git
+
+    for k, v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
+                 ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@example.invalid"),
+                 ("XAI_API_KEY", KEY), ("AI_AUDIT_API_TOKEN", SHARED)):
+        monkeypatch.setenv(k, v)
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    wt = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "dev", str(wt)], check=True)
+    (wt / "pkg").mkdir()
+    (wt / "pkg" / "m.py").write_text("def pages(n, size):\n    return n // size\n", encoding="utf-8")
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-q", "-m", "base")
+    _git(wt, "remote", "add", "origin", str(origin))
+    _git(wt, "push", "-q", "origin", "dev")
+    _git(wt, "checkout", "-q", "-b", "fix/pack-loop-p1")
+
+    pack_provider = Provider(
+        [_call("replace_in_file", path="pkg/m.py", old="n // size", new="-(-n // size)")],
+        [_call("validate", summary=PROSE)],
+    )
+    res_pack = fix_loop.run_pack(
+        repo="r", pack_id="p1", worktree=wt, branch="fix/pack-loop-p1", model=GROK, agent=AGENT,
+        lane="pack_loop", harness_paths=(), max_validates=2, budget_usd=1.0, api_base="http://audit.invalid",
+        output_dir=tmp_path / "out", post=pack_provider, api=Api(RESOLVED),
+        pr=lambda *_a, **_kw: "https://github.com/o/r/pull/7",
+        title="Off-by-one", file_path="pkg/m.py", kind="finding", finding_class="",
+    )
+    assert res_pack["result"].startswith("RESULT: resolved")
+
+    ci_provider = Provider(
+        [_call("replace_in_file", path="pkg/m.py", old="-(-n // size)", new="(n + size - 1) // size")],
+        [_call("done", summary=PROSE)],
+    )
+    res_ci = fix_loop.run_ci_fix(
+        repo="r", pack_id="p1", worktree=wt, branch="fix/pack-loop-p1",
+        pr_url="https://github.com/o/r/pull/7", state="red", detail="test_m failed",
+        model=GROK, agent=AGENT, lane="pack_loop", budget_usd=1.0,
+        output_dir=tmp_path / "out", post=ci_provider,
+    )
+    assert res_ci["result"].startswith("RESULT: pushed")
+
+    pushed_msgs = _git(origin, "log", "-2", "--format=%B", "refs/heads/fix/pack-loop-p1")
+    assert _leaks(pushed_msgs) == []
+    assert pushed_msgs.count("<secret:stripe-key>") == 2
+    invariants = (Path(__file__).resolve().parents[1] / "INVARIANTS.md").read_text(encoding="utf-8")
+    assert "for the fix loop's commit messages" not in invariants
+
+
 def test_the_pack_summary_section_holds_no_decoy_from_an_old_pack(tmp_path: Path) -> None:
     pack = _pack("")
     d = agent_pack.packs_dir(tmp_path)

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import approval_list, audit_api, landing_entries, review_findings
+from auditor import approval_list, audit_api, landing_entries, pre_merge_review, review_carry, review_findings
 from tests.open_pr_board import GROK, NOW, OPUS, Board, check, install, review
 
 HELD = ("needs-human", "touches-auth")
@@ -38,6 +38,25 @@ def test_a_row_says_why_it_is_held_who_reviewed_it_and_how_to_land_it(board: Boa
     r = row["review"]
     assert (r["reviewer"], r["outcome"], r["findings"], r["same_agent"]) == (GROK, "corrected", 2, False)
     assert row["how"] == "label" and "hold-lifted" in " ".join(row["steps"]) and "approved-to-land" in row["steps"][-1]
+
+
+def test_a_review_that_still_counts_after_a_merge_of_dev_names_its_reviewer(board: Board, monkeypatch) -> None:
+    """The status stays green on the merge commit and names the commit that was read: no record names the new head."""
+    read = "a" * 40
+    comment = {"author_association": "OWNER", "user": {"type": "User", "login": "r"}, "created_at": "2027-01-01T00:00:00Z",
+               "body": pre_merge_review.MARKER.format(sha=read, level="high")}
+    board.add(7, labels=HELD)
+    head = board.nodes[0]["headRefOid"]
+    status = pre_merge_review.check({"head": {"sha": head}, "base": {"ref": "dev"}}, ["auditor/audit_api.py"], [comment],
+                                    carry=lambda: review_carry.Carry(read))
+    assert status.state == "success"
+    board.nodes[0]["tip"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] = [
+        check(), review(note=status.description)]
+    monkeypatch.setattr(review_findings, "reviews", lambda out: [
+        {"at": "2027-01-01T00:00:00+00:00", "repo": "demo", "pr": 7, "reviewer": GROK, "author": OPUS, "level": "high",
+         "head": sha, "findings": []} for sha in (read, "b" * 40)])
+    [row] = _build(board)["ready"]
+    assert row["review"]["state"] == "passed" and row["review"]["reviewer"] == GROK and read[:12] in row["review"]["note"]
 
 
 def test_what_the_others_miss_is_counted_and_the_nearest_come_first(board: Board) -> None:

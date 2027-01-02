@@ -9,6 +9,7 @@ approval down, so the hold comes off first, and a push takes the approval away.
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -22,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 MAX_AGE_S = 300  # a page reading every repo: a claim's snapshot is used when there is a newer one
 OFF = (pr_labels.NEEDS_HUMAN, pr_labels.HUMAN_ONLY)  # the holds a person takes off before approving, in this order
+# What a passed status says it goes by (pre_merge_review.check): the commit that was reviewed, which may not be the newest
+_REVIEWED = re.compile(r"reviewed at \S+ on ([0-9a-f]{12})\b")
 TURNED_DOWN = (
     f"Approved while {pr_labels.NEEDS_HUMAN} was still on? The server takes {pr_labels.APPROVED_TO_LAND} off again and "
     f"says so in a comment. Take {pr_labels.NEEDS_HUMAN} off, then add {pr_labels.APPROVED_TO_LAND} once more.")
@@ -55,8 +58,12 @@ def _held_for(row: Mapping[str, Any]) -> list[dict[str, str]]:
 
 
 def _review(row: Mapping[str, Any], records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Who reviewed the newest commit and what came of it. A review whose own fixes are that commit counts as one of it."""
-    mine = [r for r in records if r["pr"] == row["number"] and row["head"] and row["head"] in (r["head"], r["fix_head"])]
+    """Who reviewed it and what came of it: the review of the newest commit, or of the earlier one the status says still
+    counts (:mod:`auditor.review_carry`). A review whose own fixes are that commit counts as one of it."""
+    named = _REVIEWED.match(row["review_note"]) if row["review"] == "passed" else None
+    commit = named.group(1) if named else row["head"]
+    mine = [r for r in records if r["pr"] == row["number"] and commit
+            and any(str(sha or "").startswith(commit) for sha in (r["head"], r["fix_head"]))]
     r = mine[0] if mine else None  # newest first
     return {"state": row["review"], "note": row["review_note"], "reviewer": r["reviewer"] if r else "",
             "outcome": r["outcome"] if r else "", "findings": r["findings"] if r else None,
