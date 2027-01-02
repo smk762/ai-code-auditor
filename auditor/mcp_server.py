@@ -518,7 +518,7 @@ async def pack_feedback(ctx: Context, pack_id: str,
     fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear.
     needs_human: what to do is a person's choice and you have nobody to ask; put the question, the options and what
     each costs in message. The pack is then offered to no agent until the user decides, on the decision page
-    (/ui/decisions?item=<pack id>): only they record that answer, so give them the link. message (10-2000 chars) says
+    (/ui/decisions?item= and its id): only they record that answer, so give them the link. message (10-2000 chars) says
     what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately.
     Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category
     root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy."""
