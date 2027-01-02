@@ -28,7 +28,7 @@ from typing import Any
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.timestamps import utc_now_iso
 
-from auditor import agent_pack
+from auditor import agent_pack, person_close
 from auditor import verification_targets as vt
 from auditor.textio import read_text_lenient
 
@@ -355,7 +355,7 @@ def sync_packs(
                     if not dry_run:
                         agent_pack.write_pack(pack, out, preserve_status=True)
                         touched_packs.append(pack)
-                elif old_status == "obsolete":
+                elif old_status == "obsolete" and not ((old or {}).get("governance") or {}).get(person_close.KEY):
                     reopened.append(pid)
                     if not dry_run:
                         # write_pack(..., preserve_status=True) carries over history and reopens 'obsolete' -> 'open'
@@ -371,7 +371,7 @@ def sync_packs(
                             )
                         if isinstance(refreshed, dict):
                             touched_packs.append(agent_pack.AgentCodingPack.from_dict(refreshed, fallback_id=pid))
-                elif old_status in ("resolved", "wontfix"):
+                elif old_status in person_close.CLOSED:  # "obsolete" here is a person's close
                     kept_closed.append(pid)
                     if not dry_run and _material(old) != _material(pack.to_dict()):
                         agent_pack.write_pack(pack, out, preserve_status=True)
@@ -393,7 +393,8 @@ def sync_packs(
                 if old_id in active_ids:
                     continue
                 old_st = str(old_doc.get("status") or "open")
-                if old_st == "open":
+                # one a person reopened since this report was made waits for a newer one
+                if old_st == "open" and not person_close.reopened_after(old_doc.get("status_history"), rep.get("generated_at")):
                     obsoleted.append(old_id)
                     if not dry_run:
                         agent_pack.update_pack_status(

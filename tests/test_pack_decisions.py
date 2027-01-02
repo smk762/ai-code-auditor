@@ -221,7 +221,7 @@ def undo(api: TestClient, pid: str, token: str = SHARED):
     return api.delete(f"/audit/packs/{pid}/decision", headers={"X-API-Token": token})
 
 
-@pytest.mark.parametrize("answer", pack_decisions.ANSWERS)
+@pytest.mark.parametrize("answer", pack_decisions.ANSWERS["refused"])
 def test_an_answer_taken_back_leaves_the_pack_waiting_as_before(out: Path, api: TestClient, answer: str) -> None:
     refuse(out, "med", days=9)
     before = pack_decisions.waiting(out)
@@ -259,7 +259,7 @@ def _tried_and_released(out: Path) -> None:
 
 
 def _reopened_and_closed(out: Path) -> None:
-    update_pack_status(out, "med", "open")
+    update_pack_status(out, "med", "open", person="token")  # on the pack's own page
     update_pack_status(out, "med", "wontfix", "An agent's own reason for this close.")
 
 
@@ -316,7 +316,7 @@ def _state(out: Path) -> tuple:
     return load_pack(out, "med"), e, log(out, "med"), closes.read_text().splitlines() if closes.exists() else []
 
 
-@pytest.mark.parametrize("answer", pack_decisions.ANSWERS)
+@pytest.mark.parametrize("answer", pack_decisions.ANSWERS["refused"])
 @pytest.mark.parametrize("note", [NOTE, "Duplicate of pack-keeper, which has the fix."])
 def test_an_answer_that_can_not_be_recorded_changes_nothing(out: Path, api: TestClient, monkeypatch, answer: str, note: str) -> None:
     write_pack(_mk_pack("pack-keeper", repo=REPO, kind="nightly", severity="LOW"), out)
@@ -330,7 +330,7 @@ def test_an_answer_that_can_not_be_recorded_changes_nothing(out: Path, api: Test
     assert post(api, "med", answer, note).status_code == 200  # and it still takes one
 
 
-@pytest.mark.parametrize("answer", pack_decisions.ANSWERS)
+@pytest.mark.parametrize("answer", pack_decisions.ANSWERS["refused"])
 def test_an_answer_that_can_not_be_taken_back_still_stands(out: Path, api: TestClient, monkeypatch, answer: str) -> None:
     refuse(out, "med")
     post(api, "med", answer)
@@ -374,7 +374,7 @@ def test_a_log_line_that_is_only_part_written_is_no_answer_and_spoils_none(out: 
 
 def test_putting_a_pack_back_overwrites_no_later_change(out: Path, api: TestClient, monkeypatch) -> None:
     refuse(out, "med")
-    _no_log(monkeypatch, "record", lambda: update_pack_status(out, "med", "claimed", "someone else"))
+    _no_log(monkeypatch, "record", lambda: update_pack_status(out, "med", "claimed", "someone else", person="token"))
     got = post(api, "med", "leave")
     assert got.status_code == 503 and "changed again meanwhile" in got.json()["detail"]
     assert status(out, "med") == "claimed" and load_pack(out, "med")["status_note"] == "someone else"
@@ -446,7 +446,7 @@ def test_a_part_written_close_that_can_not_be_taken_back_is_named(out: Path, api
     def index(*_a, **_k):
         monkeypatch.setattr(agent_pack, "upsert_index_entries", real)
         if then:
-            update_pack_status(out, "med", then, "someone else")
+            update_pack_status(out, "med", then, "someone else", person="token")
         else:
             _full_disk(monkeypatch, "med.yaml")
         raise OSError(28, "No space left on device")

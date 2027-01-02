@@ -1199,7 +1199,8 @@ export interface paths {
         put?: never;
         /**
          * Set Agent Pack Status
-         * @description Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json).
+         * @description Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json). One a person closed moves only
+         *     for a person's own credential.
          */
         post: operations["set_agent_pack_status_audit_packs__pack_id__status_post"];
         delete?: never;
@@ -4290,12 +4291,18 @@ export interface components {
             answered: components["schemas"]["Given"] | null;
             /** Brief Html */
             brief_html: string;
+            closed: components["schemas"]["PersonsClose"] | null;
             /** Days */
             days: number;
             /** Id */
             id: string;
             /** Kept Off */
             kept_off: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "refused" | "reconsider";
             /** Line */
             line: number;
             /** Path */
@@ -4308,6 +4315,10 @@ export interface components {
             repo: string;
             /** Reports */
             reports: components["schemas"]["Report"][];
+            /** Requests */
+            requests: components["schemas"]["ReconsiderRequest"][];
+            /** Requests Total */
+            requests_total: number;
             /** Severity */
             severity: string;
             /** Since */
@@ -4352,7 +4363,7 @@ export interface components {
              * Answer
              * @enum {string}
              */
-            answer: "fix" | "not_a_defect" | "leave";
+            answer: "fix" | "not_a_defect" | "leave" | "reopen" | "keep_closed";
             /**
              * Note
              * @description which way to fix it, or why not to
@@ -4370,6 +4381,11 @@ export interface components {
             days: number;
             /** Id */
             id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "refused" | "reconsider";
             /** Repo */
             repo: string;
             /** Reported */
@@ -5526,7 +5542,7 @@ export interface components {
              * Answer
              * @enum {string}
              */
-            answer: "fix" | "not_a_defect" | "leave";
+            answer: "fix" | "not_a_defect" | "leave" | "reopen" | "keep_closed";
             /** At */
             at: string;
             /** By */
@@ -5542,7 +5558,7 @@ export interface components {
              * Answer
              * @enum {string}
              */
-            answer: "fix" | "not_a_defect" | "leave";
+            answer: "fix" | "not_a_defect" | "leave" | "reopen" | "keep_closed";
             /** At */
             at: string;
             /** By */
@@ -7842,6 +7858,17 @@ export interface components {
             /** Refound */
             refound: number;
         };
+        /** PersonsClose */
+        PersonsClose: {
+            /** Answer */
+            answer: ("fix" | "not_a_defect" | "leave" | "reopen" | "keep_closed") | "";
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Note */
+            note: string;
+        };
         /** Pin */
         Pin: {
             /** Agent */
@@ -8954,6 +8981,19 @@ export interface components {
             /** Who */
             who: string;
         };
+        /** ReconsiderRequest */
+        ReconsiderRequest: {
+            /** At */
+            at: string;
+            /** Evidence */
+            evidence: string;
+            /** Evidence At */
+            evidence_at: string;
+            /** Message Html */
+            message_html: string;
+            /** Who */
+            who: string;
+        };
         /** Recurrence */
         Recurrence: {
             /** Evidence */
@@ -9850,7 +9890,7 @@ export interface components {
              * Answer
              * @enum {string}
              */
-            answer: "fix" | "not_a_defect" | "leave";
+            answer: "fix" | "not_a_defect" | "leave" | "reopen" | "keep_closed";
             /** At */
             at: string;
             /** By */

@@ -296,7 +296,8 @@ USER_CHOICE = ("If what to do is the user's choice (a breaking change, a version
                "Then act on their answer. If agents had refused the pack (it was named as needing a decision), only the user "
                "can record it, on the decision page: no agent's token may. If they can't answer now, or choose to "
                "wait for something, send \"needs_human\" with the same question and options (or what it waits for), and set "
-               "the pack back to \"open\".")
+               "the pack back to \"open\". A pack a person closed is only theirs to reopen: send \"reconsider\" with what "
+               "they didn't have.")
 
 
 def decision_page(base: str, pack_id: str = "") -> str:

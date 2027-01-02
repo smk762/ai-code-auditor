@@ -90,10 +90,10 @@ def known_false(output_dir: str | Path, mirrors: dict[str, Path]) -> tuple[list[
     commit, so ``prompt_retention.sample`` cuts the unit as it does for the real set. Returns what was skipped
     and why as well."""
     from auditor.pack_feedback import (
-        DECIDED,
         DIR_NAME,  # this module is a report: it may read feedback (#634)
         last_verdict,
         read_log,
+        said_real_since,
     )
 
     root = Path(output_dir) / DIR_NAME
@@ -104,7 +104,7 @@ def known_false(output_dir: str | Path, mirrors: dict[str, Path]) -> tuple[list[
         row = last_verdict(entries)
         if not row or row.get("category") != "false_positive":
             continue
-        if any(e.get("category") == DECIDED and e.get("answer") for e in entries[entries.index(row) + 1:]):
+        if said_real_since(entries, row):
             skipped["a person said it is real since"] += 1
             continue
         if len(" ".join(str(row.get("message") or "").split())) < MIN_REASON:

@@ -1,5 +1,5 @@
 "use client";
-// The packs agents refused, one at a time, for a person to decide (GET /audit/decisions.json, auditor/pack_decisions.py).
+// The packs that wait for a person, one at a time: refused by agents, or closed by a person and asked about again (GET /audit/decisions.json, auditor/pack_decisions.py).
 import "../labelling/labelling.css";
 import "./decisions.css";
 import { type KeyboardEvent as KeyPress, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -19,16 +19,20 @@ import { beside, following, shown } from "./order";
 type Queue = Json<"/audit/decisions.json">;
 type Item = Json<"/audit/packs/{pack_id}/decision">;
 type Answer = Queue["answered"][number]["answer"];
+type Kind = Item["kind"];
 
 const MIN_NOTE = 10; // pack_feedback.MIN_MESSAGE
 const MAX_NOTE = 2000;
 type Choice = { id: Answer; text: string; does: string; ask: string };
-const CHOICES: readonly Choice[] = [
+const CHOICES: Record<Kind, readonly Choice[]> = { refused: [
   { id: "fix", text: "Fix it", ask: "Which way?", does: "The pack goes back to the agents, with your note in its brief." },
   { id: "not_a_defect", text: "Not a defect here", ask: "Why is the finding wrong?", does: "The pack closes as wontfix, and the report counts against the rule that made it." },
   { id: "leave", text: "Real, but leave it", ask: "Why is it not worth fixing?", does: "The pack closes as wontfix." },
-];
-const SAID: Record<Answer, string> = { fix: "Fix it", not_a_defect: "Not a defect here", leave: "Real, but leave it" };
+], reconsider: [
+  { id: "reopen", text: "Reopen", ask: "What should be done differently now?", does: "The pack goes back to the agents, with your note in its brief." },
+  { id: "keep_closed", text: "Keep it closed", ask: "Why does it stay closed?", does: "The request ends. Only evidence newer than this answer can raise another." },
+] };
+const SAID = Object.fromEntries([...CHOICES.refused, ...CHOICES.reconsider].map((c) => [c.id, c.text])) as Record<Answer, string>;
 
 // Notes being typed and the one save that may be running outlive the page, as on the labelling pages.
 const store = new LabelStore("decisions");
@@ -92,7 +96,8 @@ export function DecisionsPage() {
 const How = () => (
   <div className="how">
     <p>Agents tried each of these packs and refused it: they judged the finding wrong, or what to do is your choice. No agent is offered it again until you decide. The most severe come first, and among those the ones that waited longest.</p>
-    <dl>{CHOICES.map((c) => [<dt key={c.id}>{c.text}</dt>, <dd key={`${c.id}-does`}>{c.does}</dd>])}
+    <p>Packs a person closed are here too, when an agent asks to look again, or a later scan or a change to the code gives a reason to. Only a person reopens those.</p>
+    <dl>{[...CHOICES.refused, ...CHOICES.reconsider].map((c) => [<dt key={c.id}>{c.text}</dt>, <dd key={`${c.id}-does`}>{c.does}</dd>])}
       <dt>Decide later</dt><dd>Passes over the pack until you load this page again. Nothing is stored.</dd></dl>
     <p>An answer can be taken back until something acts on it. Only a person&apos;s token is accepted here, never an agent&apos;s. Without the page: <code>ai-audit decide list</code>, which shows each pack&apos;s version, and <code>ai-audit decide answer &lt;pack&gt; fix --version &lt;version&gt; --note &quot;...&quot;</code>.</p>
   </div>
@@ -123,7 +128,8 @@ function Desk({ id, rows, later, set, reload, putOff, answered }: DeskProps) {
   useLayoutEffect(() => () => { heading.current = ""; }, []); // left while a save runs: it must not write the next page's address
 
   const failed = state.failed[id] === reread ? undefined : state.failed[id];
-  const choice = CHOICES.find((c) => c.id === (picked?.id === id ? picked.answer : failed?.label));
+  const choices = CHOICES[p?.kind ?? "refused"];
+  const choice = choices.find((c) => c.id === (picked?.id === id ? picked.answer : failed?.label));
   const text = state.drafts[id] ?? store.draft(id);
   const short = text.trim().length < MIN_NOTE;
   const at = rows.findIndex((r) => r.id === id);
@@ -163,7 +169,7 @@ function Desk({ id, rows, later, set, reload, putOff, answered }: DeskProps) {
   };
   const step = (by: 1 | -1) => go(beside(rows, heading.current, by));
   useKeys({
-    ...Object.fromEntries(CHOICES.map((c, k) => [String(k + 1), (e: KeyboardEvent) => { if (!e.repeat) choose(c.id); }])),
+    ...Object.fromEntries(choices.map((c, k) => [String(k + 1), (e: KeyboardEvent) => { if (!e.repeat) choose(c.id); }])),
     ArrowLeft: () => step(-1), ArrowRight: () => step(1), n: (e) => { if (!e.repeat) skip(); },
   });
   const inNote = (e: KeyPress) => {
@@ -187,7 +193,7 @@ function Desk({ id, rows, later, set, reload, putOff, answered }: DeskProps) {
         {p?.waiting && (
           <>
             <div className="choices" role="group" aria-label="Answer">
-              {CHOICES.map((c, k) => (
+              {choices.map((c, k) => (
                 <button key={c.id} type="button" className={`choice${choice?.id === c.id ? " picked" : ""}`} aria-pressed={choice?.id === c.id}
                   aria-disabled={!!state.saving} onClick={() => choose(c.id)}><kbd>{k + 1}</kbd><span>{c.text}</span></button>
               ))}
@@ -197,7 +203,7 @@ function Desk({ id, rows, later, set, reload, putOff, answered }: DeskProps) {
                 <label htmlFor="decision-note">{choice.ask}</label>
                 <textarea ref={note} id="decision-note" rows={5} maxLength={MAX_NOTE} value={text} onChange={(e) => store.write(id, e.target.value)}
                   onKeyDown={inNote} aria-describedby="decision-does" />
-                {choice.id !== "fix" && reason && !text && (
+                {(choice.id === "not_a_defect" || choice.id === "leave") && reason && !text && (
                   <p><button type="button" className="link" onClick={() => { store.write(id, reason.slice(0, MAX_NOTE)); note.current?.focus(); }}>Start from the agent&apos;s reason</button></p>
                 )}
                 <p className="hint" id="decision-does">{choice.does} {short && `At least ${MIN_NOTE} characters.`}</p>
@@ -237,7 +243,7 @@ function Desk({ id, rows, later, set, reload, putOff, answered }: DeskProps) {
           <button type="button" className="secondary" disabled={!beside(rows, id, 1)} onClick={() => step(1)}>Next →</button>
           <button type="button" className="secondary" onClick={skip}>{p && !p.waiting ? "Go on" : "Decide later"}</button>
         </div>
-        <p className="keys muted">Keys: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> answer, <kbd>Ctrl</kbd> <kbd>Enter</kbd> save, <kbd>Esc</kbd> leave the note, <kbd>←</kbd> <kbd>→</kbd> move, <kbd>n</kbd> decide later.</p>
+        <p className="keys muted">Keys: {choices.map((c, k) => <span key={c.id}><kbd>{k + 1}</kbd> </span>)}answer, <kbd>Ctrl</kbd> <kbd>Enter</kbd> save, <kbd>Esc</kbd> leave the note, <kbd>←</kbd> <kbd>→</kbd> move, <kbd>n</kbd> decide later.</p>
       </section>
     </div>
   );
@@ -255,6 +261,23 @@ function Pack({ p }: { p: Item }) {
       </Meta>
       {p.waiting && <p className="muted">Waiting {p.days ? `for ${plural(p.days, "day")}` : "since today"}, since {when(p.since)}.</p>}
       {p.person_only && <p className="muted">Only a person may change this: {p.person_only}.</p>}
+      {p.closed && <>
+        <h3>A person closed it</h3>
+        <p><strong>{p.closed.answer ? SAID[p.closed.answer] : `Closed as ${p.status}`}</strong> <span className="muted">by {p.closed.by} · {when(p.closed.at)}</span></p>
+        <p className="said">{p.closed.note || "No reason was given."}</p>
+      </>}
+      {!!p.requests.length && <>
+        <h3>Asked to look again</h3>
+        {p.requests_total > p.requests.length && <p className="muted">The latest {int(p.requests.length)} of {int(p.requests_total)}.</p>}
+        <p className="muted">Nobody has checked these. They change nothing by themselves.</p>
+        <ol className="reports" aria-label="Requests">{p.requests.map((r, i) => (
+          <li key={`${r.at}-${i}`}>
+            <p><strong>{r.who === "chancellor" ? "The chancellor" : r.who}</strong> <span className="muted">asked {when(r.at)}</span></p>
+            <Markdown html={r.message_html} />
+            {r.evidence && <p className="said">Evidence: {r.evidence}{r.evidence_at && <span className="muted"> · from {when(r.evidence_at)}</span>}</p>}
+          </li>
+        ))}</ol>
+      </>}
       <h3>What was said about it</h3>
       {!p.reports.length && <p className="muted">Nothing.</p>}
       <ol className="reports">{p.reports.map((r, i) => (

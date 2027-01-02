@@ -2483,7 +2483,7 @@ def _print_chancellor_digest(digest: Mapping[str, Any]) -> None:
         from auditor.work import decision_page
         from conductor.publish import public_base_url
 
-        print(f"  + {more} more refused pack(s) wait for your decision: {decision_page(public_base_url())}")
+        print(f"  + {more} more pack(s) wait for your decision: {decision_page(public_base_url())}")
     for feed in digest.get("unread_feeds") or []:
         missed = ", ".join(feed.get("missed") or [])
         print(f"  ! {feed.get('feed')} {'read only in part' if feed.get('partial') else 'UNREAD'}: "

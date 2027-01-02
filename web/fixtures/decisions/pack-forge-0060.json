@@ -1,5 +1,6 @@
 {
   "id": "pack-forge-0060",
+  "kind": "refused",
   "repo": "forge",
   "title": "Two exports started together write the same file",
   "severity": "HIGH",
@@ -13,6 +14,9 @@
   "kept_off": "",
   "days": 18,
   "version": "e047a12aa031ba7a",
+  "closed": null,
+  "requests": [],
+  "requests_total": 0,
   "answered": null,
   "reports": [
     {

@@ -1,5 +1,6 @@
 {
   "id": "pack-harbour-0070",
+  "kind": "refused",
   "repo": "harbour",
   "title": "The retry limit is read from two settings",
   "severity": "MEDIUM",
@@ -13,6 +14,9 @@
   "kept_off": "its file matches a class guard that is not merged yet",
   "days": 3,
   "version": "23fe4c33b85a78ae",
+  "closed": null,
+  "requests": [],
+  "requests_total": 0,
   "answered": null,
   "reports": [
     {

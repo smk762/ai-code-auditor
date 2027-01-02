@@ -93,6 +93,13 @@ never have reported it.
 Two safety holds apply. A repo whose latest scan reports nothing although the scan before it
 didn't is skipped (likely a broken scan). A plan that would close more than half of a repo's open
 packs, or of its wontfix packs, and more than ``HOLD_MIN``, is held unless ``force``.
+
+A pack a person reopened (``person_close.reopened_at``) closes only on what came after that, until it is reported again:
+scans are counted, and a TTL runs, from the reopening, and a file, its cited lines or a rule gone before it close nothing.
+
+A wontfix pack a person closed (``governance.closed_by_person``) is never closed or reopened here: only a person ends it.
+When ``wontfix_reason_changed`` would have reopened it, the change is kept on their close as evidence and they are asked
+(:mod:`auditor.reconsider`); the report lists those under ``reconsider``.
 """
 from __future__ import annotations
 
@@ -111,8 +118,10 @@ from pathlib import Path
 from typing import Any
 
 from argus_cortex.fs import safe_join
+from argus_cortex.hashing import sha256_hex
 
-from auditor import vendored
+from auditor import person_close, vendored
+from auditor.finding_match import CORE_RADIUS, cited_core, squeeze
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import excluded as path_matches
 from auditor.repo_paths import mirror_paths, rel_path
@@ -289,28 +298,9 @@ class Mirror:
 
 # ── planning ─────────────────────────────────────────────────────────────────
 
-_SNIPPET_LINE_RE = re.compile(r"^\s*(\d+)\| ?(.*)$")
-CORE_RADIUS = 2
-
-
-def _norm(line: str) -> str:
-    return " ".join(line.split())
-
-
-def cited_core(snippet: str, line: int) -> list[str]:
-    """The non-blank lines within ±CORE_RADIUS of *line* in a numbered snippet, whitespace-normalised.
-    Empty when the snippet has no numbered lines there or they are all trivial (``}``, ``)``…)."""
-    core = []
-    for raw in snippet.splitlines():
-        m = _SNIPPET_LINE_RE.match(raw)
-        if m and abs(int(m.group(1)) - line) <= CORE_RADIUS and (t := _norm(m.group(2))):
-            core.append(t)
-    return core if any(len(t) >= 4 and re.search(r"\w", t) for t in core) else []
-
-
 def code_still_there(core: list[str], current: list[str]) -> bool:
     """Whether *core* occurs as a contiguous run of non-blank lines anywhere in *current*."""
-    cur = [t for t in (_norm(x) for x in current) if t]
+    cur = [t for t in (squeeze(x) for x in current) if t]
     n = len(core)
     return any(cur[i:i + n] == core for i in range(len(cur) - n + 1))
 
@@ -368,6 +358,7 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
     status_of = {p.id: p.status for p in packs}
     considered: dict[tuple[str, str], int] = defaultdict(int)  # (repo, status) -> packs looked at
     closures: list[Closure] = []
+    reconsider: list[Closure] = []  # closed by a person, and the code their reason cites has changed: they are asked
     skipped: dict[str, str] = {}
     for p in packs:
         if repo and p.repo != repo:
@@ -383,6 +374,12 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
             skipped[p.repo] = f"latest scan {seq[-1].run_id} reports nothing; the one before it didn't"
         m = mirrors.get(p.repo)
         seq = seq if p.repo not in skipped else []
+        if p.status == "wontfix" and p.closed_by_person:
+            considered[(p.repo, p.status)] -= 1  # a person's close is only theirs to end: no rule here applies to it
+            if not p.duplicate_of and (why := _reason_changed(p, m)):
+                reconsider.append(Closure(p.id, p.repo, p.path, p.title, p.kind, "wontfix_reason_changed", why, "wontfix",
+                                          "wontfix"))
+            continue
         if p.status == "wontfix":
             c = _judge_wontfix(p, seq, m, keeper_status=status_of.get(p.duplicate_of, ""), excluded=excluded,
                                globs=path_excludes.get(p.repo, ()))
@@ -405,7 +402,7 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
             held[r] = f"{held[r]}; {msg}" if r in held else msg
         held = {r: f"{msg}; rerun with force" for r, msg in held.items()}
         closures = [c for c in closures if (c.repo, c.from_status) not in tripped]
-    return {"closures": closures, "held": held, "skipped": skipped,
+    return {"closures": closures, "reconsider": reconsider, "held": held, "skipped": skipped,
             "open_considered": sum(n for (_, st), n in considered.items() if st == "open"),
             "wontfix_considered": sum(n for (_, st), n in considered.items() if st == "wontfix")}
 
@@ -432,8 +429,9 @@ def _file_gone(p: PackView, files: set[str] | None) -> bool:
     return not any("/".join(parts[i:]) in files for i in range(1, len(parts)))
 
 
-def _code_changed(p: PackView, seq: list[Scan], m: Mirror | None) -> str:
-    """Why the pack's cited lines count as changed away, or "" when they don't."""
+def _code_changed(p: PackView, seq: list[Scan], m: Mirror | None, reopened: datetime | None = None) -> str:
+    """Why the pack's cited lines count as changed away, or "" when they don't. Once a person *reopened* the pack only what
+    came after that counts: a change to the file, or a scan of it."""
     seen = p.detected_at
     if not (m is not None and m.ok and seen and (core := cited_core(p.snippet, p.line))):
         return ""
@@ -441,8 +439,10 @@ def _code_changed(p: PackView, seq: list[Scan], m: Mirror | None) -> str:
     if current is None or code_still_there(core, current):
         return ""
     if not nightly_covers(p.path, repo_root=m.path, repo=p.repo):
+        if reopened and not ((changed := m.last_change(p.path)) and changed > reopened):
+            return ""
         return f"the cited lines around L{p.line} are gone from {m.ref} (a file the nightly scan doesn't read)"
-    later = [s for s in seq if s.at > seen and s.covers(p.path)]
+    later = [s for s in seq if s.at > max(seen, reopened or seen) and s.covers(p.path)]
     if later and not any(_reported(p, s) for s in later):
         return (f"the cited lines around L{p.line} are gone from {m.ref}, and "
                 f"{len(later)} nightly scan(s) since {seen:%Y-%m-%d} don't report it")
@@ -578,10 +578,11 @@ def _touches(changed: list[tuple[int, int]], lo: int, hi: int) -> bool:
 
 
 def _decision(p: PackView) -> tuple[str, datetime | None]:
-    """The note and time of the latest move to wontfix."""
+    """The note and time of the latest move to wontfix, or the later time a person said to keep it closed."""
     for h in reversed(p.history):
         if h.get("status") == "wontfix":
-            return str(h.get("note") or ""), _parse_ts(h.get("at"))
+            at = _parse_ts(h.get("at"))
+            return str(h.get("note") or ""), max(at, p.kept_at) if at and p.kept_at else at
     return "", None
 
 
@@ -687,18 +688,27 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason)
 
     def expired() -> Closure | None:
-        start = max((t for t in (seen, expiry_from, release_clock(p.history, seen)) if t), default=None)
+        start = max((t for t in (seen, reopened, expiry_from, release_clock(p.history, seen)) if t), default=None)
         if p.kind in TTL_KINDS and seen and start and now - start > timedelta(days=ttl_days):
             return close("expired", f"open {(now - seen).days} days since last seen (TTL {ttl_days})")
         return None
 
-    seen = p.detected_at
+    def newer(what: datetime | None) -> bool:
+        """Whether *what* came after a person reopened the pack: what was so before, they knew."""
+        return not (by_person and reopened) or (what is not None and what > reopened)
+
+    seen, reopened = p.detected_at, person_close.reopened_at(p.history)
+    by_person = bool(reopened and (seen is None or reopened > seen))  # and not reported since
+    since_at = reopened if by_person else seen  # what may close it is counted from here
     if not p.path:  # no file to check (an invariants pack): only its TTL closes it
         return expired()
-    if m is not None and m.ok and _file_gone(p, m.files()):
+    if m is not None and m.ok and _file_gone(p, m.files()) and (not by_person or newer(m.last_change(p.path))):
         return close("file_gone", f"{p.path} is not on {m.ref}")
     if p.kind in HUMAN_KINDS:
         return None
+    if by_person and (excluded_rule(p, excluded or {}) or excluded_glob(p, globs)
+                      or (m is not None and p.path_anchored and m.vendored_why(p.path))):
+        return expired()  # no scan looks for it, which they knew: the scans' silence is no news either
     if rule := excluded_rule(p, excluded or {}):
         from auditor.static_tools import dropped_note
 
@@ -713,18 +723,18 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
                      "so no scan reads it again")
     # A scan that couldn't review the pack's file says nothing about it (#blind-scans).
     seq = [s for s in seq if s.covers(p.path)]
-    later = [s for s in seq if seen and s.at > seen]
+    later = [s for s in seq if since_at and s.at > since_at]
     if p.kind in SCAN_KINDS:
         def silent(n: int) -> bool:
             # n < 1 would make zero scans "enough"; seen None leaves nothing to count from.
             recent = later[-n:] if n >= 1 else []
-            return bool(seen) and n >= 1 and len(recent) >= n and not any(_reported(p, s) for s in recent)
+            return bool(since_at) and n >= 1 and len(recent) >= n and not any(_reported(p, s) for s in recent)
 
-        if seen is None or not silent(misses):
+        if since_at is None or not silent(misses):
             return None
         changed = m.last_change(p.path) if m is not None and m.ok else None
-        file_changed = changed is not None and changed > seen
-        since = f"since {seen:%Y-%m-%d}"
+        file_changed = changed is not None and changed > since_at
+        since = f"since {since_at:%Y-%m-%d}"
         # The silence is the model's, not the code's, while the cited lines are still there (#656), whatever else
         # changed in the file: close at once only when they are gone, else after unchanged_misses scans in a row.
         current = m.lines(p.path) if m is not None and m.ok else None
@@ -743,7 +753,7 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
         if silent(n):
             return close("not_rescanned", f"not reported by the last {n} nightly scans {since}; {how}")
         return None
-    if why := _code_changed(p, seq, m):
+    if why := _code_changed(p, seq, m, reopened if by_person else None):
         return close("code_changed", why)
     return expired()
 
@@ -783,7 +793,7 @@ def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: s
                     if data is None:
                         continue
                     pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
-                    if pack.status != c.from_status:  # changed since planning
+                    if pack.status != c.from_status or pack.person_closed():  # changed since planning
                         continue
                     pack.apply_status(c.to_status, f"gc ({c.rule}): {c.reason}"[:2000])
                     pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": c.from_status,
@@ -859,14 +869,23 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
     misses = _int_env("AI_AUDIT_PACK_GC_MISSES", 3)
     unchanged_misses = _int_env("AI_AUDIT_PACK_GC_UNCHANGED_MISSES", UNCHANGED_MISSES)
     ttl = _int_env("AI_AUDIT_PACK_GC_DIFF_TTL_DAYS", 30)
-    from auditor import blocked_packs
+    from auditor import agent_pack, blocked_packs, reconsider
     from auditor.static_tools import dropped_rules
 
+    for v in packs:
+        if v.closed_by_person:
+            v.kept_at = reconsider.kept_at(out, v.id)
     p = plan(packs, scans, mirrors, now=now, misses=misses, unchanged_misses=unchanged_misses, ttl_days=ttl,
              force=force, repo=repo,
              excluded=dropped_rules(), path_excludes=path_excludes(),
              expiry_from=blocked_packs.expiry_from(out, now=now))
     closed = 0 if dry_run else apply(out, p["closures"], public_base_url=public_base_url)
+    kept = {v.id: v.kept_at for v in packs}
+    for c in [] if dry_run else p["reconsider"]:
+        why = c.reason.split("; recheck the reason")[0]
+        # what changed, and since which answer: another change to the same lines after a "keep it closed" is new
+        key = sha256_hex(f"{why.split(' changed on ')[0]} {kept.get(c.pack_id) or ''}".encode())[:12]
+        agent_pack.note_evidence(out, c.pack_id, "recheck", key, why, public_base_url=public_base_url)
     by_rule: dict[str, int] = defaultdict(int)
     by_repo: dict[str, int] = defaultdict(int)
     for c in p["closures"]:
@@ -878,6 +897,7 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
         "open_considered": p["open_considered"], "wontfix_considered": p["wontfix_considered"],
         "planned": len(p["closures"]), "closed": closed,
         "reopen_planned": sum(c.to_status == "open" for c in p["closures"]),
+        "reconsider": [asdict(c) for c in p["reconsider"]],
         "by_rule": dict(by_rule), "by_repo": dict(sorted(by_repo.items())),
         "held": p["held"], "skipped": p["skipped"],
         "closures": [asdict(c) for c in p["closures"]],
@@ -995,6 +1015,8 @@ def close_unreported_architecture(output_dir: str | Path, reported: list[Any], s
                     pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
                     if (pack.status or "open") != "open" or pack.governance.get("duplicate_of"):
                         continue  # changed since planning
+                    if c.rule == "duplicate" and person_close.reopened_at(pack.status_history):
+                        continue  # a person reopened it: they want it worked, whatever it repeats
                     if c.rule == "duplicate":
                         pack.apply_status("wontfix", f"duplicate of {c.reason}")
                         pack.governance["duplicate_of"] = c.reason

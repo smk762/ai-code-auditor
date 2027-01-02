@@ -13,6 +13,12 @@ as the pack's next feedback entry with who gave it (``pack_feedback.record(by=..
 Closing goes through ``agent_pack.update_pack_status`` and its rules: a note used on too many packs, or naming a keeper
 that isn't there, is refused. "Decide later" is not an answer and is not stored: the pack keeps waiting.
 
+A pack a person closed comes back here when it is asked about (:mod:`auditor.reconsider`), with their answer, the new
+reason and its evidence. Two answers, both ``decided`` entries: ``reopen``, and the note goes in the brief, or
+``keep_closed``, which ends the request. Reopening a dismissed or withdrawn proposal's pack approves the proposal again
+(:mod:`auditor.proposal_approval`). Only a person's answer reopens it: no agent, job or nightly step can
+(``agent_pack.PersonClosed``).
+
 Only a person answers: the routes (``routes/decisions.py``) take no agent token, admin scope included, the CLI is in
 ``cli.PERSON_ONLY``, and ``record`` takes ``decided`` from nobody without a name. An agent that laid out the options in
 a chat points the user at the pack's own address (``work.decision_page``) instead of recording the answer for them.
@@ -40,11 +46,27 @@ from typing import Any, Literal, get_args
 
 from argus_cortex.hashing import sha256_hex
 
-from auditor import agent_pack, clear_packs, comparisons, pack_feedback, person_packs, task_routing, work
+from auditor import (
+    agent_pack,
+    clear_packs,
+    comparisons,
+    pack_feedback,
+    person_close,
+    person_packs,
+    proposal_approval,
+    reconsider,
+    task_routing,
+    work,
+)
 
-Answer = Literal["fix", "not_a_defect", "leave"]
-ANSWERS: tuple[str, ...] = get_args(Answer)
-_CATEGORY = {"fix": pack_feedback.DECIDED, "not_a_defect": "false_positive", "leave": pack_feedback.DECIDED}
+Answer = Literal["fix", "not_a_defect", "leave", "reopen", "keep_closed"]
+Kind = Literal["refused", "reconsider"]
+REFUSED: Kind = "refused"  # agents refused it: fix it or not?
+RECONSIDER: Kind = "reconsider"  # a person closed it and is asked to look again
+ANSWERS: dict[Kind, tuple[str, ...]] = {REFUSED: ("fix", "not_a_defect", "leave"), RECONSIDER: ("reopen", "keep_closed")}
+_WORKED_ON = ("fix", "reopen")  # the answers that send the pack to the agents; the others leave it closed
+_CATEGORY = {"not_a_defect": "false_positive"}  # every other answer is a ``decided`` entry
+_ASKS = {"fix": "which way to fix it", "reopen": "what to do differently now", "keep_closed": "why it stays closed"}
 RECENT_DAYS = 14   # how far back the answers a person may want to correct are listed
 MAX_RECENT = 20
 MAX_RELATED = 8
@@ -95,7 +117,7 @@ def _stops(out: Path, entries: list[dict[str, Any]]) -> tuple[dict[str, list[dic
 
 
 def _age_days(at: str, now: datetime) -> int:
-    when = pack_feedback._when(at)
+    when = pack_feedback.when(at)
     return max(0, (now - when).days) if when else 0
 
 
@@ -113,14 +135,35 @@ def _facts(e: dict[str, Any]) -> dict[str, Any]:
 
 def _waits(e: dict[str, Any], stops: list[dict[str, Any]], entries: list[dict[str, Any]], now: datetime) -> dict[str, Any]:
     since = str(stops[0].get("at") or "")
-    return {**_facts(e), "path": work.repo_path(e), "since": since, "days": _age_days(since, now),
+    return {**_facts(e), "kind": REFUSED, "path": work.repo_path(e), "since": since, "days": _age_days(since, now),
             "reported": sorted({str(s.get("category")) for s in stops}),
             "asked": str(stops[-1].get("message") or ""), "reports": len(stops), "last": str(stops[-1].get("at") or ""),
             "version": version_of(e, entries)}
 
 
+def _asked(out: Path, e: dict[str, Any], entries: list[dict[str, Any]], now: datetime) -> dict[str, Any] | None:
+    """A pack a person closed as a row that waits, when something asks them to look again: one row however many asked."""
+    asks = reconsider.pending(e.get(person_close.KEY), entries)
+    if not asks:
+        return None
+    note = str((agent_pack.load_pack(out, str(e["id"])) or {}).get("status_note") or "")
+    return {**_facts(e), "kind": RECONSIDER, "path": work.repo_path(e), "since": asks[0]["at"],
+            "days": _age_days(asks[0]["at"], now), "reported": [pack_feedback.RECONSIDER],
+            "asked": " ".join(filter(None, (asks[-1]["message"], asks[-1]["evidence"]))), "reports": len(asks),
+            "last": asks[-1]["at"], "version": version_of(e, entries), "closed": str(e[person_close.KEY].get("at") or "")[:10],
+            "closed_note": note,
+            "who": _who(asks)}
+
+
+def _who(asks: list[dict[str, str]]) -> str:
+    """Who asks, by kind: an agent's own name stays on the page, beside what it says."""
+    names = sorted({reconsider.CHANCELLOR if a["who"] == reconsider.CHANCELLOR else "an agent" for a in asks})
+    return " and ".join("the chancellor" if n == reconsider.CHANCELLOR else n for n in names)
+
+
 def waiting(output_dir: str | Path, repo: str = "", *, now: datetime | None = None) -> list[dict[str, Any]]:
-    """The packs that wait for a person, in the order to answer them. ``since`` is the first refusal that still stands.
+    """The packs that wait for a person, in the order to answer them. ``since`` is the first refusal that still stands,
+    or the first request to look again at one they closed.
     Raises :class:`Unreadable`."""
     return _queue(Path(output_dir), repo, now or datetime.now(UTC))[0]
 
@@ -132,6 +175,8 @@ def _queue(out: Path, repo: str, now: datetime) -> tuple[list[dict[str, Any]], l
     try:
         rows = [_waits(e, stops[str(e["id"])], pack_feedback.for_pack(out, str(e["id"])), now)
                 for e in entries if str(e.get("id") or "") in stops]
+        rows += [row for e in entries if e.get(person_close.KEY)
+                 and (row := _asked(out, e, pack_feedback.for_pack(out, str(e["id"])), now))]
     except OSError as exc:
         raise Unreadable(f"the packs' feedback could not be read ({type(exc).__name__})") from exc
     return (sorted(rows, key=lambda r: (_rank(r["severity"]), r["since"], r["id"])),
@@ -147,7 +192,7 @@ def queue(output_dir: str | Path, repo: str = "", *, now: datetime | None = None
     for r in every:
         per_repo[r["repo"]] = per_repo.get(r["repo"], 0) + 1
     return {"repo": repo, "total": len(rows),
-            "rows": [{k: r[k] for k in ("id", "repo", "title", "severity", "since", "days", "reported")} for r in rows],
+            "rows": [{k: r[k] for k in ("id", "kind", "repo", "title", "severity", "since", "days", "reported")} for r in rows],
             "by_severity": {s: n for s in _SEVERITIES if (n := sum(r["severity"] == s for r in rows))},
             "long_wait_days": LONG_WAIT_DAYS, "long_wait": sum(r["days"] > LONG_WAIT_DAYS for r in rows),
             "repos": [{"repo": r, "waiting": n} for r, n in sorted(per_repo.items())],
@@ -164,13 +209,15 @@ def _can_undo(said: dict[str, Any], status: str, pack: dict[str, Any] | None) ->
     """Whether the pack is still as the answer left it: closed by it, or not taken by anyone, with no status change and no
     validation attempt since. The state alone can't tell: an agent may have claimed it, failed and released it, or
     reopened it and closed it for a reason of its own. A scan reporting a closed pack again changes no status."""
-    if not (status == "wontfix" if said["answer"].get("answer") != "fix" else status in work.HANDED_OVER):
+    given = said["answer"]
+    left = (given.get("was"),) if given.get("answer") == "keep_closed" else ("wontfix",)
+    if status not in (work.HANDED_OVER if given.get("answer") in _WORKED_ON else left):
         return False
-    at = pack_feedback._when(said.get("at"))
+    at = pack_feedback.when(said.get("at"))
     if pack is None or at is None:
         return False
     def since(rows: Any, start: datetime) -> bool:
-        return any((when := pack_feedback._when(r.get("at"))) and when > start for r in rows or [] if isinstance(r, dict))
+        return any((when := pack_feedback.when(r.get("at"))) and when > start for r in rows or [] if isinstance(r, dict))
     changes = [h for h in pack.get("status_history") or [] if isinstance(h, dict) and h.get("status")]
     tries = (pack.get("verification") or {}).get("attempts")
     # an attempt's time is in whole seconds, so one in the answer's own second counts as after it
@@ -196,7 +243,7 @@ def recent(output_dir: str | Path, repo: str = "", *, now: datetime | None = Non
             last = _answer_of(pack_feedback.read_log(path))
         except OSError:
             continue
-        if last and (at := pack_feedback._when(last.get("at"))) and at.timestamp() >= oldest:
+        if last and (at := pack_feedback.when(last.get("at"))) and at.timestamp() >= oldest:
             found.append(last)
     packs = {str(e.get("id")): e for e in work.work_entries(out)} if found else {}
     here = [(a, e) for a in sorted(found, key=lambda a: str(a.get("at")), reverse=True)
@@ -206,9 +253,12 @@ def recent(output_dir: str | Path, repo: str = "", *, now: datetime | None = Non
 
 
 def version_of(e: dict[str, Any], entries: list[dict[str, Any]]) -> str:
-    """What a person was shown of a pack, as a short hash: its state and everything said about it."""
+    """What a person was shown of a pack, as a short hash: its state, everything said about it, and what turned up since a
+    person closed it."""
     said = [(str(f.get("at")), str(f.get("category")), str(f.get("message"))) for f in entries]
-    return sha256_hex(json.dumps([str(e.get("status") or "open"), str(e.get("status_updated_at") or ""), said]).encode())[:16]
+    found = reconsider.evidence_keys(e.get(person_close.KEY) or {})
+    return sha256_hex(json.dumps([str(e.get("status") or "open"), str(e.get("status_updated_at") or ""), said,
+                                  *([found] if found else [])]).encode())[:16]
 
 
 def _find(out: Path, pack_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -260,11 +310,18 @@ def item(output_dir: str | Path, pack_id: str, *, link_base: str = "", now: date
             link_base=link_base))
     reports = [f for f in pack_feedback.verdicts(entries)
                if f is not said and f.get("agent") != pack_feedback.PREFLIGHT_AGENT]
-    waits = _waits(e, stops, entries, now) if stops else {"since": "", "days": 0}
-    return {**_facts(e), "path": work.repo_path(e), "line": int(e.get("line") or 0), "status": status,
-            "person_only": person_packs.person_only(e), "waiting": bool(stops), "since": waits["since"],
-            "why_not": "" if stops else _why_not(out, e, entries, held.get(pack_id, "")),
-            "kept_off": kept_off(out, pack_id) if stops or (said and said["answer"].get("answer") == "fix") else "",
+    close = e.get(person_close.KEY)
+    asks = reconsider.pending(close, entries)
+    waits = (_waits(e, stops, entries, now) if stops else _asked(out, e, entries, now)) or {"kind": REFUSED, "since": "", "days": 0}
+    return {**_facts(e), "kind": waits["kind"], "path": work.repo_path(e), "line": int(e.get("line") or 0), "status": status,
+            "person_only": person_packs.person_only(e), "waiting": bool(stops or asks), "since": waits["since"],
+            "closed": _closed(close, data, entries) if close else None,
+            "requests": [{"at": a["at"], "who": a["who"], "evidence": a["evidence"], "evidence_at": a["evidence_at"],
+                          "message_html": ui.render_markdown(a["message"], id_prefix=f"asked-{n}-")}
+                         for n, a in enumerate(asks[-reconsider.MAX_SHOWN:])],
+            "requests_total": len(asks),
+            "why_not": "" if stops or asks else _why_not(out, e, entries, held.get(pack_id, "")),
+            "kept_off": kept_off(out, pack_id) if stops or (said and said["answer"].get("answer") in _WORKED_ON) else "",
             "days": waits["days"], "version": version_of(e, entries),
             "answered": _said(said, status, data) if said else None,
             "reports": [{"at": str(f.get("at") or ""), "who": str(f.get("agent") or ""), "by": str(f.get("by") or ""),
@@ -276,12 +333,25 @@ def item(output_dir: str | Path, pack_id: str, *, link_base: str = "", now: date
             "brief_html": ui.render_markdown(brief, id_prefix="brief-")}
 
 
+def _closed(close: dict[str, Any], data: dict[str, Any] | None, entries: list[dict[str, Any]]) -> dict[str, str]:
+    """The close a person is asked about: theirs, with their reason and the answer they gave when it was one."""
+    at = pack_feedback.when(close.get("at"))
+    said = next((str(f["answer"].get("answer")) for f in entries if isinstance(f.get("answer"), dict)
+                 and f["answer"].get("answer") in ("not_a_defect", "leave")
+                 and at and (when := pack_feedback.when(f.get("at"))) and when >= at), "")
+    return {"by": str(close.get("by") or ""), "at": str(close.get("at") or ""), "answer": said,
+            "note": str((data or {}).get("status_note") or "")}
+
+
 def _why_not(out: Path, e: dict[str, Any], entries: list[dict[str, Any]], held: str) -> str:
     """Why a pack takes no answer now."""
     status = str(e.get("status") or "open")
     if said := _answer_of(entries):
         return (f"already answered on {str(said.get('at') or '')[:16].replace('T', ' ')} UTC "
                 f"({str(said['answer'].get('answer')).replace('_', ' ')}). Take that answer back to give another")
+    if close := e.get(person_close.KEY):
+        return (f"a person ({close.get('by')}) closed it, and nothing has asked to look at it again. To reopen it yourself, "
+                "set its status on the pack's page")
     if status not in work.HANDED_OVER:
         return f"it is {status.replace('_', ' ')} now, so it waits for no decision"
     if held:
@@ -291,15 +361,18 @@ def _why_not(out: Path, e: dict[str, Any], entries: list[dict[str, Any]], held: 
     return "no refusal stands on it any more, so it waits for no decision"
 
 
-def _both_or_neither(out: Path, pack_id: str, status: str, note: str, say: Callable[[], dict[str, Any]], *, expect: Any,
-                     public_base_url: str, duplicate_of: str | None = None) -> dict[str, Any]:
-    """Set the pack's status and write the log line *say* writes, under the caller's pack lock. When the line can't be
-    written the pack goes back to what it was and the error is raised; :class:`HalfSaved` when it can't, or when it changed
+def _both_or_neither(out: Path, pack_id: str, status: str, note: str, say: Callable[[], dict[str, Any]], *, by: str,
+                     expect: Any, public_base_url: str, duplicate_of: str | None = None,
+                     person_closed: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Set the pack's status, as *by*'s own, and write the log line *say* writes, under the caller's pack lock. When the
+    line can't be written the pack goes back to what it was and the error is raised; :class:`HalfSaved` when it can't, or when it changed
     again meanwhile and that change stays."""
+    if not by.strip() or pack_feedback.names_an_agent(by):
+        raise ValueError("only a person answers or takes an answer back")
     before = agent_pack.load_pack(out, pack_id)
     try:  # a failed write here takes its own part back
         changed = agent_pack.update_pack_status(out, pack_id, status, note, expect=expect, public_base_url=public_base_url,
-                                                duplicate_of=duplicate_of)
+                                                duplicate_of=duplicate_of, person=by, person_closed=person_closed)
     except agent_pack.PartWritten as exc:
         logger.error("%s", exc)
         raise HalfSaved(str(exc)) from exc
@@ -326,38 +399,55 @@ def answer(output_dir: str | Path, pack_id: str, *, answer: str, note: str, by: 
 
     Raises ``LookupError`` (no such pack), :class:`NotWaiting`, :class:`Unreadable`, and ``ValueError`` for a bad answer
     or a close the pack store refuses; each leaves the pack as it was."""
-    if answer not in ANSWERS:
-        raise ValueError(f"answer must be one of {', '.join(ANSWERS)}")
+    if answer not in get_args(Answer):
+        raise ValueError(f"answer must be one of {', '.join(get_args(Answer))}")
     note = note.strip()
     if not pack_feedback.MIN_MESSAGE <= len(note) <= pack_feedback.MAX_MESSAGE:
         raise ValueError(f"the note must be {pack_feedback.MIN_MESSAGE}-{pack_feedback.MAX_MESSAGE} characters: "
-                         + ("which way to fix it" if answer == "fix" else "why not to fix it"))
+                         + _ASKS.get(answer, "why not to fix it"))
     if _PLACEHOLDER.fullmatch(note):
-        raise ValueError(f"the note is still the placeholder {note}: write " + (
-            "which way to fix it" if answer == "fix" else "why not to fix it"))
+        raise ValueError(f"the note is still the placeholder {note}: write {_ASKS.get(answer, 'why not to fix it')}")
     note.encode("utf-8")  # a lone surrogate is no text: refuse it here, before the pack is closed
     out = Path(output_dir)
-    with agent_pack.pack_lock(out):
+    with proposal_approval.held(out, pack_id) as approval:
         e, _ = _find(out, pack_id)
         entries = pack_feedback.for_pack(out, pack_id)
         stops, held = _stops(out, [e])
-        if pack_id not in stops:
+        asks = reconsider.pending(e.get(person_close.KEY), entries)
+        if pack_id not in stops and not asks:
             raise NotWaiting(f"Nothing was saved: {_why_not(out, e, entries, held.get(pack_id, ''))}.")
         if version != version_of(e, entries):
             raise NotWaiting("Nothing was saved: this pack changed since you opened it (a new report, or its state). "
                              "Read it again, then answer.")
+        kind = RECONSIDER if asks else REFUSED
+        if answer not in ANSWERS[kind]:
+            raise ValueError(f"this pack was {'closed by a person' if asks else 'refused by agents'}: the answer is one of "
+                             f"{', '.join(ANSWERS[kind])}")
         was = str(e.get("status") or "open")
-        said = {"answer": answer, "was": was}
+        said: dict[str, Any] = {"answer": answer, "was": was}
         if answer != "fix" and agent_pack.duplicate_keeper(note):  # the close links the pack to it: undo needs the old link
             said["was_duplicate_of"] = str(e.get("duplicate_of") or "")
 
         def say() -> dict[str, Any]:
-            return pack_feedback.record(out, pack_id, category=_CATEGORY[answer], message=note, by=by, answer=said)
-        entry = say() if answer == "fix" else _both_or_neither(
-            out, pack_id, "wontfix", note, say, expect=work.HANDED_OVER, public_base_url=public_base_url)
+            return pack_feedback.record(out, pack_id, category=_CATEGORY.get(answer, pack_feedback.DECIDED), message=note,
+                                        by=by, answer=said)
+        status = {"fix": was, "reopen": "open"}.get(answer, "wontfix")
+        if answer == "keep_closed":
+            said["seen"] = reconsider.evidence_keys(e[person_close.KEY])
+        if answer == "reopen":  # what undo puts back
+            closed = agent_pack.load_pack(out, pack_id) or {}
+            said |= {"closed": person_close.record(closed), "closed_note": str(closed.get("status_note") or ""),
+                     "was_duplicate_of": str(e.get("duplicate_of") or "")}
+            approval.grant(by)  # or the next sync would close a dismissed proposal's pack again
+        if answer in ("fix", "keep_closed"):
+            entry = say()  # the pack's state is right already
+        else:
+            entry = _both_or_neither(out, pack_id, status, note, say, by=by, public_base_url=public_base_url,
+                                     expect=(was,) if answer == "reopen" else work.HANDED_OVER,
+                                     duplicate_of="" if answer == "reopen" else None)
     return {"id": pack_id, "answer": answer, "note": entry["message"], "by": entry["by"], "at": entry["at"],
-            "status": was if answer == "fix" else "wontfix",
-            "kept_off": _kept_off_if_known(out, pack_id) if answer == "fix" else ""}
+            "status": status,
+            "kept_off": _kept_off_if_known(out, pack_id) if answer in _WORKED_ON else ""}
 
 
 def _kept_off_if_known(out: Path, pack_id: str) -> str:
@@ -373,7 +463,7 @@ def undo(output_dir: str | Path, pack_id: str, *, by: str, public_base_url: str 
     """Take the pack's answer back: it waits again, with the reports and the waiting time it had. Refused
     (:class:`NotWaiting`) once the pack's status changed, a fix was tried or anything was said after the answer."""
     out = Path(output_dir)
-    with agent_pack.pack_lock(out):
+    with proposal_approval.held(out, pack_id) as approval:
         e, _ = _find(out, pack_id)
         said, status = _answer_of(pack_feedback.for_pack(out, pack_id)), str(e.get("status") or "open")
         if said is None:
@@ -384,11 +474,18 @@ def undo(output_dir: str | Path, pack_id: str, *, by: str, public_base_url: str 
 
         def say() -> dict[str, Any]:
             return pack_feedback.take_back(out, pack_id, by=by)
-        if status == "wontfix":
-            was = said["answer"].get("was")
+        given = said["answer"]
+        if given.get("answer") == "reopen" and isinstance(given.get("closed"), dict):
+            status = str(given.get("was") or "wontfix")
+            approval.take_back()
+            _both_or_neither(out, pack_id, status, str(given.get("closed_note") or ""), say, by=by,
+                             expect=work.HANDED_OVER, public_base_url=public_base_url,
+                             duplicate_of=given.get("was_duplicate_of"), person_closed=given["closed"])
+        elif status == "wontfix" and given.get("answer") != "keep_closed":
+            was = given.get("was")
             status = was if was in work.HANDED_OVER else "open"
-            _both_or_neither(out, pack_id, status, "", say, expect=("wontfix",), public_base_url=public_base_url,
-                             duplicate_of=said["answer"].get("was_duplicate_of"))
+            _both_or_neither(out, pack_id, status, "", say, by=by, expect=("wontfix",), public_base_url=public_base_url,
+                             duplicate_of=given.get("was_duplicate_of"))
         else:
             say()
     return {"id": pack_id, "status": status}

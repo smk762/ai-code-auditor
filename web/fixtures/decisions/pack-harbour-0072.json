@@ -1,5 +1,6 @@
 {
   "id": "pack-harbour-0072",
+  "kind": "refused",
   "repo": "harbour",
   "title": "Times are shown without their zone",
   "severity": "MEDIUM",
@@ -13,6 +14,9 @@
   "kept_off": "",
   "days": 0,
   "version": "5b4f75b5612f0c6a",
+  "closed": null,
+  "requests": [],
+  "requests_total": 0,
   "answered": {
     "answer": "fix",
     "note": "Always UTC, and say so next to the time.",

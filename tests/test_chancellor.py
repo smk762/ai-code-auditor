@@ -75,7 +75,7 @@ class FakeSources:
 
 
 def _refused(pid: str, severity: str = "MEDIUM", days: int = 0, asked: str = "one way or the other?", reports: int = 1) -> dict[str, Any]:
-    return {"id": pid, "repo": "ai-code-auditor", "title": f"finding of {pid}", "severity": severity, "path": "a/b.py",
+    return {"id": pid, "kind": "refused", "repo": "ai-code-auditor", "title": f"finding of {pid}", "severity": severity, "path": "a/b.py",
             "since": "2026-12-01T00:00:00+00:00", "days": days, "reported": ["needs_human"], "asked": asked,
             "reports": reports, "last": f"2026-12-0{reports}T00:00:00+00:00", "version": "0123456789abcdef"}
 

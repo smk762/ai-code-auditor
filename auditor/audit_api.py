@@ -482,6 +482,13 @@ def _refuse_other_agent(declared: str | None) -> None:
 _PERSON_ONLY = {"X-Person-Only": "1"}
 
 
+def _person_by() -> str:
+    """Who this request is, when it carries a person's own credential (as :func:`_require_person_auth` takes), else "".
+    An API left open for local dev names no person."""
+    who = action_log.caller()
+    return who if who in ("token", "auth_code", "jwt") and not action_log.agent() else ""
+
+
 def _agent_grant(x_api_token: str | None) -> Grant | None:
     """The grant of the agent token given, None when it is no agent's; 401 for one that may not act."""
     from auditor import agent_tokens
@@ -1642,7 +1649,7 @@ def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) ->
     return _decision_call(lambda: decide(
         _output_dir(), candidate_id, request.status, target_repo=request.target_repo.strip(),
         target_module=request.target_module.strip(), units=request.units, note=request.note,
-        repo_paths=_repo_paths(), public_base_url=public_base_url()), candidate_id, "extraction", decisions_path())
+        repo_paths=_repo_paths(), public_base_url=public_base_url(), person=_person_by()), candidate_id, "extraction", decisions_path())
 
 
 @app.delete("/audit/extraction/{candidate_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
@@ -1652,7 +1659,7 @@ def delete_extraction_decision(candidate_id: str) -> JSONResponse:
     from auditor.extraction import decisions_path, withdraw
     from conductor.publish import public_base_url
 
-    return _decision_call(lambda: withdraw(_output_dir(), candidate_id, public_base_url=public_base_url()),
+    return _decision_call(lambda: withdraw(_output_dir(), candidate_id, public_base_url=public_base_url(), person=_person_by()),
                           candidate_id, "extraction", decisions_path())
 
 
@@ -1669,7 +1676,7 @@ def post_cycle_decision(cycle_id: str, request: _CycleDecision) -> JSONResponse:
     from conductor.publish import public_base_url
 
     return _decision_call(lambda: decide(_output_dir(), cycle_id, request.status, note=request.note,
-                                         public_base_url=public_base_url()), cycle_id, "cycle", decisions_path())
+                                         public_base_url=public_base_url(), person=_person_by()), cycle_id, "cycle", decisions_path())
 
 
 @app.delete("/audit/cycles/{cycle_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
@@ -1679,7 +1686,7 @@ def delete_cycle_decision(cycle_id: str) -> JSONResponse:
     from auditor.structure_packs import decisions_path, withdraw
     from conductor.publish import public_base_url
 
-    return _decision_call(lambda: withdraw(_output_dir(), cycle_id, public_base_url=public_base_url()),
+    return _decision_call(lambda: withdraw(_output_dir(), cycle_id, public_base_url=public_base_url(), person=_person_by()),
                           cycle_id, "cycle", decisions_path())
 
 
@@ -2885,7 +2892,7 @@ def _resolve_pack_after_validation(
     passing validate_patch, recording the evidence on the pack. Never raises."""
     from datetime import datetime, timezone
 
-    from auditor.agent_pack import ValidatedPass, refresh_pack_rag, update_pack_status
+    from auditor.agent_pack import PersonClosed, ValidatedPass, refresh_pack_rag, update_pack_status
     from conductor.publish import public_base_url
 
     out = _output_dir()
@@ -2904,6 +2911,8 @@ def _resolve_pack_after_validation(
             expect=expect,
             via_validate_patch=ValidatedPass(repo=repo, tool=tool, pack_id=pack_id),
         )
+    except PersonClosed as exc:  # the run stands and is kept as an attempt; only the person's reopening makes it count
+        return {"id": pack_id, "updated": False, "refused": "person_closed", "reason": str(exc)}
     except Exception as exc:  # closure is best-effort; the validation result stands
         logger.warning("could not set pack %s to %s: %s", pack_id, status, exc, exc_info=True)
         return {"id": pack_id, "updated": False, "reason": str(exc)}
@@ -3164,7 +3173,8 @@ def _judge_evidence(
     out = _resolve_pack_after_validation(pid, repo=request.repo, tool=tool, status=status,
                                          note=note, evidence=d.evidence)
     out["evidence"] = d.kind
-    out["reason"] = d.reason
+    if "refused" not in out:  # else the refusal is what the agent must read: a person closed the pack
+        out["reason"] = d.reason
     # Only where the pack did resolve on it: not an extraction or readiness pack left in progress, nor a write
     # that didn't happen.
     if d.kind == "waiver" and out.get("updated") and out.get("status") == "resolved":
@@ -5255,7 +5265,8 @@ def record_class_guard(pack_id: str, request: _ClassGuardRequest) -> JSONRespons
           responses=answers(StatusSaved))
 def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
                           background_tasks: BackgroundTasks) -> JSONResponse:
-    """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json)."""
+    """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json). One a person closed moves only
+    for a person's own credential."""
     from auditor import clear_packs
     from auditor.agent_pack import (
         CLAIMABLE_STATUSES,
@@ -5263,10 +5274,11 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         DirectResolveRefused,
         DuplicateKeeperRefused,
         PackStatusConflict,
+        PersonClosed,
         load_pack,
         refresh_pack_rag,
-        update_pack_status,
     )
+    from auditor.proposal_approval import NotApproved, set_status
     from conductor.publish import public_base_url
 
     action_log.note(to=request.status, force=bool(request.force), override=bool(request.override_reason))
@@ -5307,7 +5319,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         # current holder's status ("claimed") would take the pack over, the same as force.
         expect = CLAIMABLE_STATUSES if expect is None else CLAIMABLE_STATUSES.intersection(expect)
     try:
-        updated = update_pack_status(
+        updated = set_status(
             _output_dir(),
             pack_id,
             request.status,
@@ -5315,7 +5327,16 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
             public_base_url=public_base_url(),
             expect=expect,
             override_reason=request.override_reason,
+            person=_person_by(),
         )
+    except PersonClosed as exc:
+        action_log.refuse("person_closed")
+        raise HTTPException(status_code=403, detail=str(exc), headers=_PERSON_ONLY) from exc
+    except NotApproved as exc:
+        action_log.refuse("proposal_not_approved")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't save the status: {exc}") from exc
     except DirectResolveRefused as exc:
         action_log.refuse("direct_resolve_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -5362,6 +5383,12 @@ class _PackFeedbackRequest(BaseModel):
     owner_repo: str = Field(default="", max_length=140,
                             description="with blocked_on_repo: the repo the fix waits on, when there is no PR or issue "
                                         "to name. For a repo scanned here, move the pack instead")
+    evidence: str = Field(default="", max_length=500,
+                          description="with reconsider: what the person didn't have when they closed the pack: a commit, a "
+                                      "PR or issue, path:line")
+    evidence_at: str = Field(default="", max_length=40,
+                             description="with reconsider: when that came about (ISO date or time). Needed once they have "
+                                         "said to keep it closed: it must be newer than that")
 
 
 class _PackMoveRequest(BaseModel):
@@ -5424,11 +5451,22 @@ def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONRespo
                                                     f"user at {work.decision_page(agent_api_base(), pack_id)}. With "
                                                     "nobody to ask, send needs_human with the question, the options "
                                                     "and what each costs")
+    if request.category == pack_feedback.RECONSIDER:
+        from auditor import reconsider
+
+        try:
+            entry = reconsider.ask(_output_dir(), pack_id, message=request.message, evidence=request.evidence,
+                                   evidence_at=request.evidence_at, agent=action_log.agent() or request.agent)
+        except ValueError as exc:
+            action_log.refuse("reconsider_refused")
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse({**entry, "waits_for": work.decision_page(agent_api_base(), pack_id)})
     try:
         entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
                                      message=request.message, agent=action_log.agent() or request.agent,
                                      copied_from=request.copied_from, blocked_on=request.blocked_on,
-                                     owner_repo=request.owner_repo)
+                                     owner_repo=request.owner_repo, evidence=request.evidence,
+                                     evidence_at=request.evidence_at)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse({**entry, "count": len(pack_feedback.for_pack(_output_dir(), pack_id))})

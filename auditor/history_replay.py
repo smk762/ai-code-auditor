@@ -52,7 +52,7 @@ from typing import Any
 
 import yaml
 
-from auditor import yamlio
+from auditor import person_close, yamlio
 from auditor.contracts import Finding
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import rel_path
@@ -305,7 +305,7 @@ def _seed(p: dict[str, Any], *, origin_run_id: str = "", birth_at: datetime | No
 
     pack = AgentCodingPack.from_dict(json.loads(json.dumps(p, default=str)), fallback_id=str(p["work_item_id"]))
     pack.status, pack.status_note, pack.status_updated_at, pack.status_history = DEFAULT_PACK_STATUS, "", "", []
-    for key in ("recurrence_of", "duplicate_of", "finding_class", "class_parent", "class_exception", "gc"):
+    for key in ("recurrence_of", "duplicate_of", "finding_class", "class_parent", "class_exception", "gc", person_close.KEY):
         pack.governance.pop(key, None)
     for key in ("evidence", "attempts"):
         pack.verification.pop(key, None)

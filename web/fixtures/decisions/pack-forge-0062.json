@@ -1,5 +1,6 @@
 {
   "id": "pack-forge-0062",
+  "kind": "refused",
   "repo": "forge",
   "title": "The export's progress line counts from zero",
   "severity": "LOW",
@@ -13,6 +14,9 @@
   "kept_off": "",
   "days": 0,
   "version": "3217740cc95c6490",
+  "closed": null,
+  "requests": [],
+  "requests_total": 0,
   "answered": null,
   "reports": [],
   "related": [
