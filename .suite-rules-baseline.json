@@ -109,12 +109,6 @@
    "count": 1
   },
   {
-   "rule": "credential-plain-http",
-   "path": "auditor/agent_box.py",
-   "text": "\"headers\": {\"X-API-Token\": agent_token}}}}",
-   "count": 1
-  },
-  {
    "rule": "dockerfile-user-copy",
    "path": "tests/test_dockerfile_user.py",
    "text": "elif len(parts) == 2 and parts[0].upper() == \"USER\":",

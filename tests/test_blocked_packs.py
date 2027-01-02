@@ -183,6 +183,37 @@ def test_the_move_route_moves_and_says_why_not(suite, monkeypatch) -> None:
     assert got.status_code == 200 and _status(out, got.json()["moved_to"]) == "open"
 
 
+def test_post_move_load_pack_runs_in_background(suite, monkeypatch) -> None:
+    from auditor import agent_pack
+
+    out, mirrors = suite
+    client = _client(out, monkeypatch)
+    monkeypatch.setattr(repo_paths, "mirror_paths", lambda *_: mirrors)
+    real_load = agent_pack.load_pack
+    real_move = pack_move.move
+    after_move = False
+    seen = []
+
+    def move_then_mark(*args, **kwargs):
+        nonlocal after_move
+        res = real_move(*args, **kwargs)
+        after_move = True
+        return res
+
+    def boom(output_dir, pid):
+        if after_move:
+            seen.append(pid)
+            raise RuntimeError("post-move load failed")
+        return real_load(output_dir, pid)
+
+    monkeypatch.setattr(pack_move, "move", move_then_mark)
+    monkeypatch.setattr(agent_pack, "load_pack", boom)
+    got = client.post("/audit/packs/pack-one/move",
+                      json={"owner_repo": "argus-mint", "reason": WHY, "path": "src/server.py"})
+    assert got.status_code == 200
+    assert seen == ["pack-one", got.json()["moved_to"]]
+
+
 def test_a_report_must_name_what_it_waits_for(suite, monkeypatch) -> None:
     out, _ = suite
     client = _client(out, monkeypatch)

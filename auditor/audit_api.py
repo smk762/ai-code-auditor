@@ -176,7 +176,7 @@ from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated, Any, Literal, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 from dataclasses import asdict
@@ -241,6 +241,9 @@ from auditor.routes import wiki as wiki_routes
 from auditor.routes import work as work_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.textio import LENIENT_TEXT
+
+if TYPE_CHECKING:
+    from auditor.agent_tokens import Grant
 
 logger = logging.getLogger(__name__)
 
@@ -478,6 +481,17 @@ def _refuse_other_agent(declared: str | None) -> None:
 _PERSON_ONLY = {"X-Person-Only": "1"}
 
 
+def _agent_grant(x_api_token: str | None) -> Grant | None:
+    """The grant of the agent token given, None when it is no agent's; 401 for one that may not act."""
+    from auditor import agent_tokens
+
+    try:
+        return agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        action_log.refuse("token_refused")
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+
 def _require_person_auth(
     request: Request,
     _auth: None = Depends(_require_mutating_auth),
@@ -486,13 +500,7 @@ def _require_person_auth(
     """A person only: the shared token, an auth code or an admin JWT. Every agent token is refused, an admin one
     included. For a person's own decisions (``PERSON_ROUTES``): a harm label (#546), agent token management, a
     timeout circuit clear, a credit reading and an extraction decision. Builds on ``_require_mutating_auth``."""
-    from auditor import agent_tokens
-
-    try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused as exc:
-        action_log.refuse("token_refused")
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    grant = _agent_grant(x_api_token)
     if grant is not None or action_log.agent():
         action_log.refuse("agent_not_person")
         who = grant.agent if grant is not None else action_log.agent()
@@ -1823,13 +1831,7 @@ def _require_admin_auth(
     """The token list: a person (the shared token, an auth code, an admin JWT) or an ``admin`` agent token (issuing,
     revoking and rotating are a person's only: ``_require_person_auth``). A ``work`` or ``read`` token gets 403, no credentials 401. Builds on ``_require_mutating_auth``
     (which already refuses a non-admin agent token here: no token route is a work route) and checks the scope again."""
-    from auditor import agent_tokens
-
-    try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused as exc:
-        action_log.refuse("token_refused")
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    grant = _agent_grant(x_api_token)
     if grant is not None and grant.scope != "admin":
         action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}; "
@@ -4820,13 +4822,7 @@ def _require_person(
     """A person only (the shared token, an auth code, an admin JWT): every agent token is refused, admin included,
     so no agent can grant itself anything. Returns the person the credential names: an admin JWT's subject, or ""
     for the shared token and an auth code, which name nobody."""
-    from auditor import agent_tokens
-
-    try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused as exc:
-        action_log.refuse("token_refused")
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    grant = _agent_grant(x_api_token)
     if grant is not None or action_log.agent():
         action_log.refuse("agent_not_person")
         raise HTTPException(status_code=403, detail="merge and tag grants are a person's: no agent token may add or "
@@ -5357,8 +5353,16 @@ def post_pack_move(pack_id: str, request: _PackMoveRequest, background_tasks: Ba
     except ValueError as exc:  # MoveRefused, and a refused keeper or bulk note
         action_log.refuse("move_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    out = _output_dir()
+
+    def _refresh(pid: str) -> None:
+        try:
+            refresh_pack_rag(out, load_pack(out, pid))
+        except Exception:  # the move stands; the next emit re-syncs
+            logger.warning("post-move RAG refresh failed for %s", pid, exc_info=True)
+
     for pid in (pack_id, moved["moved_to"]):
-        background_tasks.add_task(refresh_pack_rag, _output_dir(), load_pack(_output_dir(), pid))
+        background_tasks.add_task(_refresh, pid)
     return JSONResponse({**moved, "attribution": _attribution()})
 
 
