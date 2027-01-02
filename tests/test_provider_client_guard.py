@@ -58,8 +58,6 @@ PROVIDER_URL = re.compile(
 # Files besides the gateway that build a provider client: why, and how the spend is metered. "UNRECORDED" or
 # "UNCAPPED" marks what #760's later tasks move onto the gateway. Only remove entries.
 ALLOWED: dict[str, str] = {
-    "auditor/batch_review.py": "Message Batches API, which llm_client doesn't speak; fits the batch to the lane's "
-                               "remaining budget, reserves it, records each result",
     "auditor/fix_loop.py": "tool-calling sessions with xAI/Gemini over outside_models.ENDPOINTS; checks and holds "
                            "the lane per turn, records every turn, plus its own session cap",
     "auditor/fixer_proxy.py": "HTTP proxy holding the key for the fixer eval's containers; caps per run, lifetime "
@@ -69,8 +67,6 @@ ALLOWED: dict[str, str] = {
     "conductor/llm.py": "the conductor's gateway (litellm, raw HTTP fallback, tool-loop client); checks the lane "
                         "before a metered call, records every call",
     "scripts/model_eval.py": "the prompt gate's eval; checks the eval lane (reserves for a batch), records every call",
-    "wiki/batch.py": "Message Batches runner for the wiki and classifiers; reserves the lane before submitting, "
-                     "records each result",
 }
 
 

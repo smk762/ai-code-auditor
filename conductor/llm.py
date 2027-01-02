@@ -309,9 +309,9 @@ def _requests_completion(
 
 def anthropic_client() -> Any:
     """The Anthropic SDK client the tool loop calls through (#210); tests pass a fake instead."""
-    import anthropic
+    from auditor.llm_client import anthropic_sdk_client
 
-    return anthropic.Anthropic()
+    return anthropic_sdk_client()
 
 
 class TurnTimedOut(requests.ReadTimeout):

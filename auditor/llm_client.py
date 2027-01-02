@@ -746,7 +746,8 @@ class LLMClient:
 
 def anthropic_sdk_client(*, api_key: str | None = None, base_url: str | None = None,
                          max_retries: int | None = None, timeout: float | None = None) -> Any:
-    """Build an Anthropic SDK client inside the gateway (#760)."""
+    """Build an Anthropic SDK client inside the gateway (#760). ``CredentialRefused`` when its base URL is plain http
+    to a host that may not get the key (#1148): the SDK writes the key's header itself, so it is judged here."""
     import anthropic
 
     kwargs: dict[str, Any] = {}
@@ -758,7 +759,12 @@ def anthropic_sdk_client(*, api_key: str | None = None, base_url: str | None = N
         kwargs["base_url"] = base_url
     if timeout is not None:
         kwargs["timeout"] = timeout
-    return anthropic.Anthropic(**kwargs)
+    client = anthropic.Anthropic(**kwargs)
+    # Read back from the client, which sends nothing until it is called: with no *base_url* the SDK takes its own from
+    # ANTHROPIC_BASE_URL or a profile. A test's fake has none.
+    if url := str(getattr(client, "base_url", None) or ""):
+        http_credential.check(url, what="the Anthropic API key")
+    return client
 
 
 def probe_provider_key(provider: str, *, timeout: float = 10.0) -> str:
