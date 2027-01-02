@@ -23,6 +23,8 @@ from auditor import (
     shared_helper_packs,
     structure,
     untrusted,
+    verification_packs,
+    verification_targets as vt,
 )
 from auditor.agent_pack import (
     AgentCodingPack,
@@ -45,6 +47,7 @@ from tests import (
     test_shared_helper_packs as shared,
     test_spin_workflow as spin,
     test_structure_packs as cyc,
+    test_verification_packs as vt_tests,
 )
 from tests.test_agent_pack import _mk_pack
 
@@ -448,6 +451,21 @@ def test_a_check_that_finds_it_again_is_not_a_person_reopening_it(tmp_path: Path
     ready.rp.sync_packs(tmp_path)
     assert status(tmp_path, pid) == "open"
     assert person_close.reopened_at(load_pack(tmp_path, pid)["status_history"]) is None
+
+
+def test_a_verification_target_a_person_closed_or_reopened_is_moved_by_no_older_report(tmp_path: Path) -> None:
+    target = vt.assess(vt_tests.DictTree(vt_tests._fixture_files("python")))["targets"][0]
+
+    def sync(targets: list, days: int) -> dict:
+        at = (datetime.now(UTC) + timedelta(days=days)).isoformat()
+        return verification_packs.sync_packs(tmp_path, {"generated_at": at, "repos": {"demo": {"targets": targets}}})
+    (pid,) = sync([target], -2)["opened"]
+    update_pack_status(tmp_path, pid, "obsolete", "Not worth a property test.", person="token")
+    got = sync([target], -1)  # still ranked: an obsolete pack would open again, and a person's stays
+    assert got["kept_closed"] == [pid] and not got["reopened"] and status(tmp_path, pid) == "obsolete"
+    update_pack_status(tmp_path, pid, "open", person="token")
+    assert not sync([], -1)["obsoleted"] and status(tmp_path, pid) == "open"
+    assert sync([], 1)["obsoleted"] == [pid] and status(tmp_path, pid) == "obsolete"
 
 
 def test_a_shared_helper_report_from_before_closes_nothing(tmp_path: Path) -> None:
