@@ -492,6 +492,8 @@ def can_tier_up(
     have = {str(lb).strip().lower() for lb in labels if str(lb).strip()}
     if blocking := sorted(have & (pr_labels.TOUCHES | {pr_labels.HUMAN_ONLY})):
         return False, f"PR carries sensitive/human label(s): {', '.join(blocking)}"
+    if pr_labels.HOLD_LIFTED in have:
+        return False, "a person lifted this PR's hold, so it goes back to a person, never closed"
     already = [pid for pid in cleaned_packs if is_pack_escalated(output_dir, pid)]
     if already:
         return False, f"pack(s) already escalated once: {', '.join(already)}"
