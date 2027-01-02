@@ -35,9 +35,11 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import (
     Bundle,
+    MultipleResults,
     RuleBasedStateMachine,
     initialize,
     invariant,
+    multiple,
     rule,
     run_state_machine_as_test,
 )
@@ -105,6 +107,8 @@ SCENARIOS: dict[str, ScenarioSpec] = {
     "low_clean_f": ScenarioSpec("low_clean_f", "pkg/f.py", tier="LOW", cls="unhandled_error", added_lines=3),
     "low_clean_g": ScenarioSpec("low_clean_g", "pkg/g.py", tier="LOW", cls="silent_failure", added_lines=2),
     "low_clean_h": ScenarioSpec("low_clean_h", "pkg/h.py", tier="LOW", cls="logic_error", added_lines=3),
+    "low_clean_i": ScenarioSpec("low_clean_i", "pkg/i.py", tier="LOW", cls="unhandled_error", added_lines=2),
+    "low_clean_j": ScenarioSpec("low_clean_j", "pkg/j.py", tier="LOW", cls="silent_failure", added_lines=4),
     "med_clean": ScenarioSpec("med_clean", "pkg/med.py", tier="MEDIUM", cls="logic_error", added_lines=5),
     "low_oversize": ScenarioSpec("low_oversize", "pkg/big.py", tier="LOW", cls="logic_error", added_lines=105),
     "sensitive_auth": ScenarioSpec(
@@ -279,7 +283,9 @@ class ProtocolForge(DirectForge):
             },
         }
 
-    def build_pr_head(self, head: str, *, base_sha: str, diff: str, change_tag: str) -> bool:
+    def build_pr_head(
+        self, head: str, *, base_sha: str, diff: str, change_tag: str, commit_msg: str = ""
+    ) -> bool:
         """Build a PR head commit against *base_sha*; returns ``True`` when the diff applies cleanly onto *base_sha*."""
         base_files = dict(self.files_by_ref.get(base_sha) or INITIAL_FILES)
         base_modes = dict(self.modes_by_ref.get(base_sha) or {k: "100644" for k in base_files})
@@ -295,6 +301,8 @@ class ProtocolForge(DirectForge):
         self.record_commit_state(head, [base_sha], new_files, new_modes, (*base_tags, change_tag))
         self.pr_diffs[head] = diff
         self.pr_tags[head] = change_tag
+        if commit_msg:
+            self.commit_messages[head] = commit_msg
         return mergeable
 
     def open_ranked_pr(
@@ -313,7 +321,9 @@ class ProtocolForge(DirectForge):
         events: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         dev_tip = self.branches["dev"]
-        mergeable = self.build_pr_head(head, base_sha=dev_tip, diff=diff, change_tag=change_tag)
+        mergeable = self.build_pr_head(
+            head, base_sha=dev_tip, diff=diff, change_tag=change_tag, commit_msg=commit_msg
+        )
         self.pr_messages[number] = commit_msg
         self.prs[number] = {
             "number": number,
@@ -380,7 +390,7 @@ class ProtocolForge(DirectForge):
         self.record_commit_state(new_tip, [dev_tip, sha], new_files, new_modes, merged_tags)
         self.branches["dev"] = new_tip
         pr["state"] = "merged"
-        self.commit_messages[new_tip] = self.pr_messages.get(number, message)
+        self.commit_messages[new_tip] = message
         self.refresh_dev_changed()
         return {"merged": True, "sha": new_tip}
 
@@ -398,26 +408,63 @@ class ProtocolForge(DirectForge):
         self.commit_messages[new_tip] = f"chore: manual dev advance ({change})"
         self.refresh_dev_changed()
 
-    def change_at(self, slug: str, base: str, sha: str) -> dict:
-        return {"diff": self.pr_diffs[sha], "files": None}
-
-    def changed_between(self, slug: str, old: str, new: str) -> set[str] | None:
-        if old == "dev":
-            return next(p["files"] for p in self.prs.values() if p["head"] == new)
-        return set(self.dev_changed)
-
-    def test_merge(self, slug: str, number: int) -> tuple[str, list[str]]:
+    def is_pr_mergeable(self, number: int) -> bool:
         pr = self.prs[number]
         dev_tip = self.branches["dev"]
         base_files = dict(self.files_by_ref.get(dev_tip) or INITIAL_FILES)
         base_modes = dict(self.modes_by_ref.get(dev_tip) or {k: "100644" for k in base_files})
         try:
-            merged_files, _ = _apply_patch_dict(base_files, base_modes, pr["diff"])
+            _apply_patch_dict(base_files, base_modes, pr["diff"])
         except landing_queue.Conflict:
             pr["mergeable"] = False
-            return "", ["merge conflict against dev"]
+            return False
         pr["mergeable"] = True
-        return _content_tree_hash(merged_files), []
+        return True
+
+    def pull_state(self, slug: str, number: int) -> dict[str, Any]:
+        st_doc = dict(super().pull_state(slug, number))
+        if self.prs[number]["state"] == "open":
+            st_doc["mergeable"] = self.is_pr_mergeable(number)
+        return st_doc
+
+    def change_at(self, slug: str, base: str, sha: str) -> dict:
+        return {"diff": self.pr_diffs[sha], "files": None}
+
+    def changed_between(self, slug: str, old: str, new: str) -> set[str] | None:
+        if old == "dev":
+            return set(next(p["files"] for p in self.prs.values() if p["head"] == new))
+        # GitHub three-dot compare `old...new`: diff between merge-base(old, new) and new.
+        # For a PR head `old`, its base on dev is `self.parents_of[old][0]`; for a dev commit, `old` itself.
+        merge_base = self.parents_of[old][0] if old in self.pr_tags and self.parents_of.get(old) else old
+        old_files = self.files_by_ref.get(merge_base)
+        new_files = self.files_by_ref.get(new)
+        if old_files is None or new_files is None:
+            return set(self.dev_changed)
+        return {
+            k for k in (set(old_files) | set(new_files)) if old_files.get(k) != new_files.get(k)
+        }
+
+    def test_merge(self, slug: str, number: int) -> tuple[str, list[str]]:
+        pr = self.prs[number]
+        head = str(pr["head"])
+        dev_tip = self.branches["dev"]
+        base_files = dict(self.files_by_ref.get(dev_tip) or INITIAL_FILES)
+        base_modes = dict(self.modes_by_ref.get(dev_tip) or {k: "100644" for k in base_files})
+        try:
+            merged_files, merged_modes = _apply_patch_dict(base_files, base_modes, pr["diff"])
+        except landing_queue.Conflict:
+            pr["mergeable"] = False
+            return "", []
+        pr["mergeable"] = True
+        test_sha = hashlib.sha256(f"test_merge:{number}:{dev_tip}:{head}".encode()).hexdigest()[:40]
+        dev_tags = self.commits.get(dev_tip, ((), []))[0]
+        pr_tag = self.pr_tags.get(head)
+        parents = [dev_tip, head]
+        self.record_commit_state(
+            test_sha, parents, merged_files, merged_modes, (*dev_tags, *((pr_tag,) if pr_tag else ()))
+        )
+        self.pr_diffs[test_sha] = pr["diff"]
+        return test_sha, parents
 
     def _call(self, method: str, path: str, body: Any = None) -> Any:
         """REST endpoint stub so ``pr_labels.apply`` mutates ``self.prs[n]['labels']`` in place."""
@@ -939,8 +986,8 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
         spec_name=st.sampled_from(WEIGHTED_SCENARIO_NAMES),
         agent=st.sampled_from(AGENTS),
         validate_initial=st.sampled_from((True, True, True, False)),
-        queue_immediately=st.sampled_from((True, True, True, False)),
-        run_queue_after=st.sampled_from((True, True, False)),
+        queue_immediately=st.sampled_from((True, True, False)),
+        run_queue_after=st.booleans(),
     )
     def open_agent_pr(
         self,
@@ -954,7 +1001,7 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
         if queue_immediately:
             self.ask_server_merge(num, use_opener=True)
             if run_queue_after:
-                self.run_landing_queue_pass(2)
+                self.run_landing_queue_pass(4)
         return num
 
     @rule(
@@ -979,7 +1026,11 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
         new_head = f"head-{num}-v{new_ver}"
         self._advance(2.0)
         mergeable = self.hub.build_pr_head(
-            new_head, base_sha=dev_tip, diff=new_diff, change_tag=f"pr{num}_v{new_ver}"
+            new_head,
+            base_sha=dev_tip,
+            diff=new_diff,
+            change_tag=f"pr{num}_v{new_ver}",
+            commit_msg=self.hub.pr_messages[num],
         )
         pr["head"] = new_head
         pr["diff"] = new_diff
@@ -1056,8 +1107,8 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
         num=pr_nums,
         lift_hold_first=st.sampled_from((True, True, True, False)),
         ensure_validated=st.sampled_from((True, True, True, False)),
-        override_ranked=st.sampled_from((False, False, False, True)),
-        run_queue_after=st.sampled_from((True, True, False)),
+        override_ranked=st.sampled_from((True, True, False)),
+        run_queue_after=st.sampled_from((True, True, True, False)),
     )
     def human_approves_pr(
         self,
@@ -1098,7 +1149,7 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
             pr["labels"].append(landing_queue.LABEL)
         pr["events"].append(_label(name=landing_queue.LABEL, at=self.minute, actor=PERSON))
         if run_queue_after:
-            self.run_landing_queue_pass(2)
+            self.run_landing_queue_pass(4)
 
     @rule(num=pr_nums, make_red=st.sampled_from((False, False, True)))
     def toggle_pr_ci_fault(self, num: int, make_red: bool) -> None:
@@ -1119,9 +1170,19 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
         spec_name=st.sampled_from(WEIGHTED_SCENARIO_NAMES),
         submitter_agent=st.sampled_from(AGENTS),
         fault_mode=st.sampled_from(
-            ("clean", "clean", "clean", "clean", "wrong_validator", "unvalidated", "waived", "tampered")
+            (
+                "clean",
+                "clean",
+                "clean",
+                "clean",
+                "clean",
+                "wrong_validator",
+                "unvalidated",
+                "waived",
+                "tampered",
+            )
         ),
-        run_queue_after=st.sampled_from((True, True, False)),
+        run_queue_after=st.sampled_from((True, True, True, False)),
     )
     def submit_stage2_direct(
         self,
@@ -1129,7 +1190,7 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
         submitter_agent: str,
         fault_mode: str,
         run_queue_after: bool,
-    ) -> str:
+    ) -> MultipleResults[str]:
         validator_agent = (
             (AGENT_B if submitter_agent == AGENT_A else AGENT_A)
             if fault_mode == "wrong_validator"
@@ -1144,13 +1205,11 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
             tamper_diff_after_validate=(fault_mode == "tampered"),
         )
         if sid is not None and run_queue_after:
-            self.run_landing_queue_pass(2)
-        return sid or ""
+            self.run_landing_queue_pass(4)
+        return multiple(sid) if sid is not None else multiple()
 
     @rule(sid=sub_ids, hold=st.sampled_from((False, False, True)))
     def toggle_stage2_hold(self, sid: str, hold: bool) -> None:
-        if not sid:
-            return
         live = landing_submissions.get_submission(sid, output_dir=self.out) or {}
         if live.get("state") not in ("queued", "testing", "held"):
             return
@@ -1349,26 +1408,34 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
         pr_landed, sub_landed = self._landed_queue_rows()
         sm_merged = server_merge.merged_shas(self.out)
 
-        # Stage 1 PR merges: 1:1 with server_merge log + reversible Pack: trailers on dev
+        # Stage 1 PR merges: 1:1 with server_merge log + reversible Pack: trailers on merged PR head commit
+        pr_merge_shas: set[str] = set()
         for num, q_row in pr_landed.items():
             merge_sha = str(q_row.get("merge_sha") or "")
             assert merge_sha in sm_merged, f"Landed PR #{num} sha {merge_sha} missing from server_merge.merged_shas"
+            pr_merge_shas.add(merge_sha)
             sm_row = sm_merged[merge_sha]
             assert int(sm_row.get("pr") or 0) == num
             expected_pack = self.pr_meta[num]["pack_id"]
-            commit_msg = self.hub.commit_messages.get(merge_sha, "")
-            assert trailers.pack_ids(commit_msg) == [expected_pack], (
-                f"Merged PR #{num} commit {merge_sha} Pack: trailers {trailers.pack_ids(commit_msg)} != [{expected_pack}]"
+            merge_msg = self.hub.commit_messages.get(merge_sha, "")
+            assert "Landed by the ai-code-auditor landing queue" in merge_msg
+            parents = self.hub.parents_of.get(merge_sha) or []
+            assert len(parents) == 2 and parents[1] == self.hub.prs[num]["head"]
+            head_msg = self.hub.commit_messages.get(parents[1], "")
+            assert trailers.pack_ids(head_msg) == [expected_pack], (
+                f"Merged PR #{num} head {parents[1]} Pack: trailers {trailers.pack_ids(head_msg)} != [{expected_pack}]"
             )
 
         # Stage 2 direct commits: 1:1 across landed_commits.jsonl, landing_queue log, server_merge log, and Pack: trailers
         landed_rows = trust_metrics.load_landed_commits(self.out)
         seen_sids: set[str] = set()
+        stage2_shas: set[str] = set()
         for row in landed_rows:
             sid = str(row["submission_id"])
             assert sid not in seen_sids, f"Duplicate landed_commits.jsonl row for {sid}"
             seen_sids.add(sid)
             sha = str(row["commit_sha"])
+            stage2_shas.add(sha)
             assert sid in sub_landed and sub_landed[sid].get("merge_sha") == sha, (
                 f"Stage 2 commit {sid} ({sha}) missing/mismatched in landing_queue log"
             )
@@ -1385,6 +1452,9 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
         assert seen_sids == set(sub_landed), (
             f"landed_commits.jsonl ({seen_sids}) != landing_queue direct landed log ({set(sub_landed)})"
         )
+        assert set(sm_merged) == (pr_merge_shas | stage2_shas), (
+            f"server_merge.merged_shas ({set(sm_merged)}) != landed commits ({pr_merge_shas | stage2_shas})"
+        )
 
 
 @pytest.mark.filterwarnings("ignore::hypothesis.errors.NonInteractiveExampleWarning")
@@ -1392,7 +1462,7 @@ def test_composite_governance_protocol_state_machine() -> None:
     GovernanceProtocolModel.reset_campaign_stats()
     run_state_machine_as_test(
         GovernanceProtocolModel,
-        settings=settings(max_examples=95, stateful_step_count=25, deadline=None),
+        settings=settings(max_examples=110, stateful_step_count=25, deadline=None),
     )
     stats = GovernanceProtocolModel.campaign_stats
     assert stats["by_rank_merges"] >= 5, f"Autonomous Stage 1 by_rank merges were vacuous/too rare: {stats}"
