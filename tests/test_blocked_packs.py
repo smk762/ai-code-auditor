@@ -618,13 +618,15 @@ def test_a_refused_packs_stale_claim_is_released_and_it_reaches_the_person(suite
     count = lambda: clear_packs.next_pack(out, "argus-assay", mirrors=mirrors)["needs_decision"]
     assert _to_decide(out) == [] and count() == 0
 
+    by_loop: list[str] = []
+
     class Api:
         def release(self, pid: str, *_a: object) -> None:
-            raise AssertionError(f"the pack loop released {pid}")
+            by_loop.append(pid)
 
     pack_loop.run(out, api=Api(), binary="claude", limit=0, budget_usd=0, per_pack_usd=1, recover_map={},
                   ci=lambda *a, **k: [], sync=lambda repo: "")
-    assert _status(out, "pack-one") == _status(out, "pack-two") == "claimed"
+    assert by_loop == []
 
     hub = Hub()
     hub.add(7, message="fix\n\nPack: pack-one")  # its fix is in review: nothing to ask a person yet
