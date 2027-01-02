@@ -209,7 +209,7 @@ def _line(value: Any) -> int:
     """A finding's line as an int; a value that isn't one (an LLM's "42-45", "N/A") reads as no line, 0."""
     try:
         return int(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -2019,7 +2019,7 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
                if r.get("kind") == "commit" else {}),
             "attribution": r.get("attribution"), "observed": bool(r.get("observed")), "packs": pids,
             "classes": classes, "reverts": list(r.get("reverts") or []), "fixes": list(r.get("fixes") or []),
-            "came_back": [{"pack": pid, **came_back[pid]} for pid in pids if pid in came_back],
+            "came_back": [{**came_back[pid], "pack": pid} for pid in pids if pid in came_back],
             "unproven": [pid for pid in pids if _unproven(pid, last_event)],
             "pack_tiers": {pid: tier_of(pid) for pid in pids},
             "fix_commits": list(r.get("fix_commits") or []),
