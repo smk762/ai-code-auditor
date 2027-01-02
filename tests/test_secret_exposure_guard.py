@@ -58,8 +58,6 @@ _MAX_CONST_COMBINATIONS = 16
 _NOT_MOVED = "a call site not moved to auditor.http_credential yet (#1148)"
 # path → (hits, why). A stale entry fails, so the list only shrinks.
 ALLOWED: dict[str, tuple[int, str]] = {
-    "auditor/agent_box.py": (1, "no request: the boxed session's MCP config file, which names the header its client "
-                                "sends to the audit API"),
     "auditor/bombadil.py": (1, _NOT_MOVED),
     "auditor/fixer_proxy.py": (1, _NOT_MOVED),
     "auditor/llm_client.py": (2, _NOT_MOVED),

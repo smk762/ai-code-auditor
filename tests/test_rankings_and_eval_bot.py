@@ -948,6 +948,88 @@ def test_autonomy_rank_uses_slash_key_and_real_rank_order(tmp_path: Path) -> Non
     assert rep_task["groups"][0]["ranked_models"][0]["autonomy_rank"] == "pr"
 
 
+def test_autonomy_lookup_does_not_attribute_prefix_matching_identifiers(tmp_path: Path) -> None:
+    """Pooled autonomy lookup must not sweep in other identities that share a slash or pipe prefix."""
+    rows = [
+        _session_row("p-openai", agent="openai", model="gpt-3.5", severity="LOW", cost_usd=0.05),
+        _session_row("p-org", agent="org/agent", model="other", severity="LOW", cost_usd=0.05),
+        _session_row("p-gpt4", agent="other-agent", model="openai/gpt-4", severity="LOW", cost_usd=0.05),
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    _write_autonomy(
+        tmp_path,
+        {
+            "openai/LOW": {"rank": "merge", "harm_events": 0},
+            "openai/MEDIUM": {"agent": "openai", "tier": "MEDIUM", "rank": "pr", "harm_events": 1},
+            "openai/gpt-4/S1": {"rank": "report", "harm_events": 5},
+            "openai/gpt-4/LOW": {"agent": "openai/gpt-4", "tier": "LOW", "rank": "report", "harm_events": 2},
+            "openai|gpt-4|S1": {"rank": "report", "harm_events": 4},
+            "openai/gpt-4": {"rank": "report", "harm_events": 3},
+            "openai/S1": {"agent": "openai/gpt-4", "tier": "S1", "rank": "report", "harm_events": 6},
+            "org/agent/HIGH": {"rank": "merge", "harm_events": 0},
+            "org/agent|S1": {"rank": "pr", "harm_events": 2},
+            "org/agent/sub/LOW": {"rank": "report", "harm_events": 9},
+        },
+    )
+
+    rep = rankings.compute_rankings(tmp_path, by="task")
+    by_agent = {m["agent"]: (m["autonomy_rank"], m["harm_events"]) for m in rep["groups"][0]["ranked_models"]}
+    assert by_agent["openai"] == ("pr", 1)
+    assert by_agent["org/agent"] == ("pr", 2)
+    assert by_agent["other-agent"] == ("report", 16)
+
+
+def test_autonomy_lookup_respects_declared_agent_and_tier_on_direct_and_shared_model_units() -> None:
+    """Direct tier lookups reject conflicting declared ids/tiers, and declared agent takes precedence over model."""
+    lookup = getattr(rankings, "_" + "lookup_autonomy")
+    units = {
+        "openai/S1": {"agent": "openai/gpt-4", "tier": "S1", "rank": "report", "harm_events": 6},
+        "openai/MEDIUM": {"agent": "openai", "tier": "MEDIUM", "rank": "pr", "harm_events": 1},
+        "openai/LOW": {"agent": "openai", "tier": "HIGH", "rank": "report", "harm_events": 4},
+        "agent-a/LOW": {"agent": "agent-a", "model": "shared-model", "tier": "LOW", "rank": "report", "harm_events": 5},
+        "agent-b/LOW": {"agent": "agent-b", "model": "shared-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "solo/LOW": {"model": "solo-model", "tier": "LOW", "rank": "pr", "harm_events": 2},
+    }
+
+    # Direct key "openai/S1" belongs to agent "openai/gpt-4", not "openai".
+    assert lookup(units, agent="openai", model="gpt-3.5", severity="S1") == ("report", 5)
+    # Direct key "openai/LOW" declares tier HIGH, not LOW, so it must not match as tier LOW.
+    assert lookup(units, agent="openai", model="gpt-3.5", severity="LOW") == ("report", 5)
+    # Pooled lookup for agent-b must not pull in agent-a just because both share "shared-model".
+    assert lookup(units, agent="agent-b", model="shared-model", severity=None) == ("merge", 0)
+    # Tier scan must not pull in agent-a for a missing tier on agent-c with the same model.
+    assert lookup(units, agent="agent-c", model="shared-model", severity="LOW") == ("unknown", 0)
+    # A unit that declares only model (no agent) still matches by model.
+    assert lookup(units, agent="any-agent", model="solo-model", severity="LOW") == ("pr", 2)
+    assert lookup(units, agent="any-agent", model="solo-model", severity=None) == ("pr", 2)
+
+
+def test_autonomy_lookup_prefers_agent_tier_match_over_model_fallback() -> None:
+    """Tier-specific lookup must resolve the agent's own unit before falling back to a model-only unit."""
+    lookup = getattr(rankings, "_" + "lookup_autonomy")
+
+    # Canonical model-only key must not shadow a non-canonical agent key for the same tier.
+    units_canonical_model = {
+        "shared-model/LOW": {"model": "shared-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "my-agent|low": {"agent": "my-agent", "model": "shared-model", "tier": "LOW", "rank": "report", "harm_events": 4},
+    }
+    assert lookup(units_canonical_model, agent="my-agent", model="shared-model", severity="LOW") == ("report", 4)
+
+    # Insertion order in the tier scan must not let a model-only unit shadow an agent-specific unit.
+    units_noncanonical = {
+        "u1": {"model": "shared-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "u2": {"agent": "my-agent", "model": "shared-model", "tier": "LOW", "rank": "report", "harm_events": 4},
+    }
+    assert lookup(units_noncanonical, agent="my-agent", model="shared-model", severity="LOW") == ("report", 4)
+
+    # A direct key under the agent name that actually declares the model id must not shadow the agent's own unit.
+    units_mismatched_direct = {
+        "my-agent/LOW": {"agent": "my-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "my-agent|low": {"agent": "my-agent", "tier": "LOW", "rank": "report", "harm_events": 5},
+    }
+    assert lookup(units_mismatched_direct, agent="my-agent", model="my-model", severity="LOW") == ("report", 5)
+
+
 def test_rankings_coerces_overflowing_integer_cost_to_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Extremely large JSON integer costs must not crash the public rankings entry point."""
     monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
@@ -1265,6 +1347,32 @@ def test_a_pack_another_model_resolved_is_no_resolve_of_the_one_that_failed_it(t
     (group,) = rankings.compute_rankings(tmp_path)["groups"]
     (row,) = group["ranked_models"]
     assert (row["n_total"], row["n_resolved"], row["n_success"], row["accuracy_proven"]) == (40, 20, 20, False)
+
+
+@pytest.mark.parametrize("named_by", ["index_pr", "server_credit", "nothing"])
+def test_fallback_credits_a_packs_index_status_only_to_the_attempt_that_resolved_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named_by: str
+) -> None:
+    """Two models opened a PR for one pack and it resolved later: only the one whose PR or run resolved it is credited."""
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
+    won = "https://github.com/smk762/demo/pull/302"
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-24.jsonl", [
+        _session_row("shared-1", agent=f"fix-loop:{model}", model=model, resolved=False, status_after="unverified",
+                     result_line="RESULT: unverified", pr_url=url, started_at=f"2026-12-24T0{hour}:00:00+00:00")
+        for hour, model, url in ((1, "lost", "https://github.com/smk762/demo/pull/301"), (2, "won", won))])
+    entry = {"id": "shared-1", "status": "resolved", "draft_pr_url": won if named_by == "index_pr" else ""}
+    (tmp_path / "agent_packs").mkdir()
+    (tmp_path / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [entry]}), encoding="utf-8")
+    if named_by == "server_credit":
+        _write_jsonl(tmp_path / "validated_changes.jsonl", [
+            {"agent": "fix-loop:won", "at": "2026-12-25T01:00:00+00:00", "packs": [{"id": "shared-1"}]}])
+
+    rep = rankings.compute_rankings(tmp_path)
+    assert rep["source"] == "pack_loop_fallback"
+    (group,) = rep["groups"]
+    credited = {m["model"]: (m["n_resolved"], m["n_success"]) for m in group["ranked_models"]}
+    won_counts = (0, 0) if named_by == "nothing" else (1, 1)
+    assert credited == {"lost": (0, 0), "won": won_counts}
 
 
 def test_fallback_ci_cleanup_not_misattributed_when_pack_has_multiple_models(

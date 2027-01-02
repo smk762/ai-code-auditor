@@ -407,3 +407,24 @@ def test_recurrence_counts_each_gc_reopen_event() -> None:
     report = hr.recurrence([run], real, replayed)
 
     assert report["gc_reopens_real"] == 2
+
+
+def test_replay_does_not_apply_event_to_seed_born_after_event(tmp_path: Path) -> None:
+    # Event at t1 (10:00) on a seed born at t2 (11:00), both before run.at (12:00):
+    # the seed must not be written before the t1 event runs.
+    seed_pack = {
+        "work_item_id": "pack-demo-seed1",
+        "kind": "nightly",
+        "status": "open",
+        "repo": {"name": "demo"},
+        "provenance": {"run_id": "repo-audit-20261201110000000000", "detected_at": "2026-12-01T11:00:00+00:00"},
+        "status_history": [
+            {"status": "wontfix", "at": "2026-12-01T10:00:00+00:00", "note": "manual"},
+        ],
+        "problem": {"title": "t", "summary": "s", "files": ["a.py"]},
+        "priority": {"severity": "MEDIUM"},
+        "governance": {},
+    }
+    run = hr.ReplayRun("run-2", datetime(2026, 12, 1, 12, 0, tzinfo=UTC), ["demo"], [])
+    res = hr.replay([run], [seed_pack], tmp_path)
+    assert res["events"].get("applied", 0) == 0

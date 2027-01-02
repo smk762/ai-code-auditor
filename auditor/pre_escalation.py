@@ -446,8 +446,8 @@ def _opened_outside_the_loop(output_dir: str | Path, pr_url: str) -> bool:
     from auditor import merge_poll, opened_pr_log
 
     m = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", pr_url)
-    if not m:
-        return False
+    if not m:  # nobody can say whose it is, so it isn't closed
+        return True
     try:
         repos = {name for name, slug in merge_poll.list_poll_targets() if slug.lower() == m[1].lower()}
     except (OSError, ValueError, yaml.YAMLError) as exc:  # nobody can say whose it is, so it isn't closed
