@@ -89,19 +89,30 @@ def test_sync_packs_lifecycle_unreadable_mirror_safety_and_untrusted_fencing(tmp
     assert second["kept_closed"] == [p0_id]
     assert second["obsoleted"] == [p1_id]
     assert (agent_pack.load_pack(tmp_path, p0_id) or {})["status"] == "resolved"
-    assert (agent_pack.load_pack(tmp_path, p1_id) or {})["status"] == "obsolete"
+    obs_doc = agent_pack.load_pack(tmp_path, p1_id) or {}
+    assert obs_doc["status"] == "obsolete"
+    # Obsoletion note must NEVER spoof Pack GC's `gc (...)` prefix counted by trust_metrics.gc_metric!
+    assert not str(obs_doc.get("status_note") or "").startswith("gc (")
 
-    # Unreadable mirror error NEVER obsoletes active packs!
+    # Unreadable mirror via real vt.run() (`status: "unknown"`) NEVER obsoletes active packs!
     reopen_report = report
     third = vp.sync_packs(tmp_path, reopen_report)
     assert third["reopened"] == [p1_id]
     assert (agent_pack.load_pack(tmp_path, p1_id) or {})["status"] == "open"
 
-    unreadable_report = {
-        "generated_at": "2027-01-02T03:00:00+00:00",
-        "repos": {"demo": {"error": "mirror unreadable: missing git dir", "targets": []}},
-    }
-    fourth = vp.sync_packs(tmp_path, unreadable_report)
+    mirrors_cfg = tmp_path / "mirrors.yaml"
+    mirrors_cfg.write_text(
+        f"mirrors:\n  - name: demo\n    path: {tmp_path / 'missing-mirror-dir'}\n",
+        encoding="utf-8",
+    )
+    real_unreadable_report = vt.run(
+        tmp_path,
+        mirrors_path=mirrors_cfg,
+        excludes={},
+        write=False,
+    )
+    assert real_unreadable_report["repos"]["demo"]["status"] == "unknown"
+    fourth = vp.sync_packs(tmp_path, real_unreadable_report)
     assert fourth["unread_repos"] == ["demo"]
     assert fourth["obsoleted"] == []
     assert (agent_pack.load_pack(tmp_path, p1_id) or {})["status"] == "open"
@@ -199,23 +210,46 @@ def test_property_evidence_bar_accepts_nontrivial_property_and_stateful_tests_ac
         encoding="utf-8",
     )
     rs_pack = {"kind": "verification", "location": {"file_path": "src/token.rs"}}
-    v_rs = evidence.judge_property_tests(multi_tree, ["src/token_prop.rs"], rs_pack)
+    rs_cands = evidence.property_test_candidates(["src/token_prop.rs"])
+    assert rs_cands == ["src/token_prop.rs"]
+    v_rs = evidence.judge_property_tests(multi_tree, rs_cands, rs_pack)
     assert v_rs["verified"] is True and v_rs["framework"] == "proptest"
+    dec_rs = evidence.decide(
+        rs_pack,
+        tool="cargo_test",
+        changed=["src/token_prop.rs"],
+        repro=None,
+        property_check=v_rs,
+        tests={"passed": 1, "failed": 0, "skipped": 0},
+    )
+    assert dec_rs.status == "resolved" and dec_rs.kind == "property"
 
     (multi_tree / "ledger").mkdir(parents=True)
     (multi_tree / "ledger" / "ledger_test.go").write_text(
         'package ledger\nimport ("testing"; "pgregory.net/rapid")\n'
         'func TestTransferConservation(t *testing.T) {\n'
         '    rapid.Check(t, func(t *rapid.T) {\n'
+        '        ch := \'(\'\n'
         '        n := rapid.IntRange(0, 100).Draw(t, "n")\n'
-        '        if n < 0 { t.Fatalf("negative: %d", n) }\n'
+        '        if n < 0 || ch == \')\' { t.Fatalf("negative: %d", n) }\n'
         '    })\n'
         '}\n',
         encoding="utf-8",
     )
     go_pack = {"kind": "verification", "location": {"file_path": "ledger/ledger.go"}}
-    v_go = evidence.judge_property_tests(multi_tree, ["ledger/ledger_test.go"], go_pack)
+    go_cands = evidence.property_test_candidates(["ledger/ledger_test.go"])
+    assert go_cands == ["ledger/ledger_test.go"]
+    v_go = evidence.judge_property_tests(multi_tree, go_cands, go_pack)
     assert v_go["verified"] is True and v_go["framework"] == "rapid"
+    dec_go = evidence.decide(
+        go_pack,
+        tool="go_test",
+        changed=["ledger/ledger_test.go"],
+        repro=None,
+        property_check=v_go,
+        tests={"passed": 1, "failed": 0, "skipped": 0},
+    )
+    assert dec_go.status == "resolved" and dec_go.kind == "property"
 
     # Trust policy & trailer registry include 'property' evidence kind
     assert "property" in trailers.EVIDENCE_KINDS

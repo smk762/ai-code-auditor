@@ -1736,10 +1736,10 @@ _JS_COMMENT_STR_RE = re.compile(
     r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`"
 )
 _RS_COMMENT_STR_RE = re.compile(
-    r"//[^\n]*|/\*[\s\S]*?\*/|r(#*)\"[\s\S]*?\"\1|\"(?:\\.|[^\"\\])*\""
+    r"//[^\n]*|/\*[\s\S]*?\*/|r(#*)\"[\s\S]*?\"\1|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\\n])'"
 )
 _GO_COMMENT_STR_RE = re.compile(
-    r"//[^\n]*|/\*[\s\S]*?\*/|`[\s\S]*?`|\"(?:\\.|[^\"\\])*\""
+    r"//[^\n]*|/\*[\s\S]*?\*/|`[\s\S]*?`|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\\n])+'"
 )
 
 
@@ -1759,6 +1759,8 @@ def _is_nontrivial_strategy(node: ast.AST) -> bool:
         fn_name = _attr_tail(node.func)
         if fn_name in _TRIVIAL_HYPOTHESIS_STRATEGIES:
             return False
+        if fn_name == "one_of":
+            return any(_is_nontrivial_strategy(a) for a in node.args)
         if fn_name == "sampled_from" and node.args and isinstance(node.args[0], (ast.Tuple, ast.List, ast.Set)):
             return len(node.args[0].elts) >= 2
         return True
@@ -1821,8 +1823,9 @@ def _state_machine_runners(tree_root: ast.Module, cls_name: str) -> tuple[tuple[
             for tgt in targets:
                 if isinstance(tgt, ast.Name) and tgt.id.startswith("Test"):
                     aliases.add(tgt.id)
-                    if tgt.id not in runners:
-                        runners.append(tgt.id)
+                    for cand_sym in (tgt.id, f"{tgt.id}::runTest"):
+                        if cand_sym not in runners:
+                            runners.append(cand_sym)
 
     # Check <Alias>.settings = settings(max_examples=...) or <cls_name>.TestCase.settings = settings(...)
     for sub in ast.walk(tree_root):
@@ -1860,14 +1863,22 @@ def _state_machine_runners(tree_root: ast.Module, cls_name: str) -> tuple[tuple[
         )
 
     for stmt in tree_root.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and _calls_runner(stmt):
+        if (
+            isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and stmt.name.startswith("test")
+            and _calls_runner(stmt)
+        ):
             if stmt.name not in runners:
                 runners.append(stmt.name)
             if (fn_low := _low_max_examples(stmt.decorator_list)) is not None:
                 low_n = fn_low
-        elif isinstance(stmt, ast.ClassDef):
+        elif isinstance(stmt, ast.ClassDef) and stmt.name.startswith("Test"):
             for m in stmt.body:
-                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and _calls_runner(m):
+                if (
+                    isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and m.name.startswith("test")
+                    and _calls_runner(m)
+                ):
                     sym = f"{stmt.name}::{m.name}"
                     if sym not in runners:
                         runners.append(sym)
@@ -2058,6 +2069,17 @@ def _non_py_property_lines(rel_path: str, source: str) -> tuple[str, set[str]]:
                     lines.add(f"b{idx}:{norm}")
         return ("rapid", lines)
     return ("", set())
+
+
+def property_test_candidates(changed: list[str], sources: frozenset[str] = frozenset()) -> list[str]:
+    """Paths in *changed* that may hold executable property/stateful tests, including idiomatic Go ``*_test.go`` and
+    Rust ``*.rs`` modules (where ``proptest!`` / ``#[kani::proof]`` live alongside or inside ``src/``)."""
+    out: list[str] = []
+    for p in changed:
+        norm = str(p or "").replace("\\", "/")
+        if is_test_file(p, sources) or norm.endswith(("_test.go", ".rs")):
+            out.append(p)
+    return out
 
 
 def _file_selectors_for(clean_rel: str, raw_wanted: list[str]) -> set[str]:
@@ -2282,7 +2304,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
             "reason": "no property or stateful test check ran for this verification pack",
         }
         ev["property"] = p_verdict
-        if not ch["tests"]:
+        if not property_test_candidates(changed, sources):
             return done(
                 "unverified",
                 "none",

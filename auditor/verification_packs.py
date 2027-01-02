@@ -44,7 +44,7 @@ def _one_line(value: Any, *, limit: int = 240) -> str:
 
 
 def _safe_repo_slug(repo: str) -> str:
-    slug = _SAFE_SLUG_RE.sub("-", str(repo or "").strip().lower()).strip("-")
+    slug = _SAFE_SLUG_RE.sub("-", str(repo or "").strip().lower()).strip("-")[:32].rstrip("-")
     return slug or "repo"
 
 
@@ -259,6 +259,11 @@ def _load_existing_verification_packs(
             if not pid or (wanted_repos and rname not in wanted_repos):
                 continue
             _record(agent_pack.load_pack(out, pid), fallback_id=pid)
+        pdir = agent_pack.packs_dir(out)
+        if pdir.is_dir():
+            for yml in sorted(pdir.glob("pack-verify-*.yaml")):
+                if yml.stem not in seen_ids:
+                    _record(agent_pack.load_pack(out, yml.stem), fallback_id=yml.stem)
     else:
         idx_file = agent_pack.index_path(out)
         idx_ok = False
@@ -324,7 +329,8 @@ def sync_packs(
                 continue
             if not isinstance(repo_data, Mapping):
                 continue
-            if repo_data.get("error"):
+            repo_status = str(repo_data.get("status") or "").strip().lower()
+            if repo_data.get("error") or repo_status not in ("", "read"):
                 unread_repos.append(str(repo_name))
                 continue
 
@@ -353,7 +359,7 @@ def sync_packs(
                 if old is None:
                     opened.append(pid)
                     if not dry_run:
-                        agent_pack.write_pack(pack, out, preserve_status=False)
+                        agent_pack.write_pack(pack, out, preserve_status=True)
                         touched_packs.append(pack)
                 elif old_status == "obsolete":
                     reopened.append(pid)
@@ -400,7 +406,7 @@ def sync_packs(
                             out,
                             old_id,
                             "obsolete",
-                            "gc (verification_targets): target no longer in ranked verification targets on origin/dev",
+                            "verification-targets report no longer ranks this target on origin/dev",
                             expect=("open",),
                         )
 

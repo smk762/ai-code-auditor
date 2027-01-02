@@ -3055,7 +3055,11 @@ def _judge_evidence(
             dev_tree, patched_tree = judge_trees()
             if dev_tree and patched_tree:
                 prop_verdict = evidence.judge_property_tests(
-                    patched_tree, ch["tests"], pack, named=named, base_tree=dev_tree
+                    patched_tree,
+                    evidence.property_test_candidates(changed, sources),
+                    pack,
+                    named=named,
+                    base_tree=dev_tree,
                 )
                 matched = not named and evidence.cites_a_file(pack)
             else:
