@@ -596,6 +596,17 @@ def test_the_turn_down_says_what_gets_past_the_label_and_that_is_true(world) -> 
     assert told[3] == "it was labelled waiting-for-pr when it was approved"
 
 
+def test_a_draft_approved_before_it_was_marked_ready_lands_on_that_approval(world) -> None:
+    """Lifting a hold has the server mark the draft ready (``pr_labeller.ready_lifted``): no push, so the approval counts."""
+    p = world.hub.pr(1, events=[_label("hold-lifted", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "hold-lifted"],
+                     draft=True)
+    world.run(2)
+    assert world.hub.dev == () and landing_queue.LABEL in p["labels"] and world.told == []  # a draft waits
+    p["draft"] = False
+    world.run(2)
+    assert world.hub.dev == ("c1",)
+
+
 def test_what_a_pr_touches_doesnt_block_it(world) -> None:
     world.hub.pr(1, events=[_label("touches-auth", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "touches-auth", "hold-lifted"])
     world.run(2)
