@@ -139,8 +139,9 @@ thing missing is proof (`test-missing`: write the test) or a person put `hold-li
 work always gets it, unless `hold-lifted` is on: only a person's review clears that. Push a fix and it tries the
 new commit the next night. A readiness pack counts as proven here when its check passes on the PR's files
 (`readiness_on_patch` in the `validate_patch` answer); the pack itself resolves once the check passes on `dev`. Code marks a proven draft ready only when its line says
-`Draft: evidence` and nothing else, and no `needs-human` is on it. Any other draft, or one with no line, stays a
-draft until you or a person mark it ready.
+`Draft: evidence` and nothing else, and no `needs-human` is on it. The one exception is a person's word: once an
+approver lifts the hold, the server marks a draft that says `evidence`, `sensitive` or both ready (§8). Any other draft,
+or one with no line, stays a draft until you or a person mark it ready.
 
 **Waived for want of a test.** A waiver is the last resort: `validate_patch` judges the run first and records
 the evidence it shows, so pass one only when the answer says what is missing. When a pack does resolve on a
@@ -305,6 +306,16 @@ don't need to label a PR yourself. You may add a label from this list when you k
 don't show (with the REST call in §3). Never add a label that isn't listed, and never remove `needs-human`,
 `hold-lifted`, `human-only` or a `touches-*` label: a person controls overrides. To **lift a hold** so the server
 won't re-add `needs-human` or `touches-*` on the next sweep, a person removes those labels and adds `hold-lifted`.
+When an approver of the landing queue (`config/landing_queue.yaml`) did, the server marks the draft ready within minutes,
+so the bots take its red CI, conflict or missing review. It stays a draft while another hold, a wait, an `*-in-progress`
+or an evidence label is on, when its `Draft:` line says it is blocked or gives a reason other than `evidence` and
+`sensitive`, or when it is a fork's. This happens once per lifting: a person who turns it back into a draft keeps it one.
+A PR the pack loop had handed to a person, a draft or not, goes back to the bots too, with one fresh set of tries per
+lifting: take off the label that says why (`fix-attempts-exhausted`, `agent-cant-fix` and the like) as well, as any reason
+left on still holds it. When those tries run out it comes back to a person, and only a new lifting (`hold-lifted` taken
+off and added again) gives it more.
+It approves nothing. **Lift the hold first, and add `approved-to-land` once the PR is green**: a bot's push cancels the
+approval.
 To **take a PR away from agents** (including a sensitive PR that already carries `needs-human` + `touches-*`), a
 person adds `human-only`. Agents never add or remove `hold-lifted` or `approved-to-land`: both are a person's word.
 The server removes the evidence labels itself once evidence on the head proves the fix.
@@ -336,7 +347,7 @@ Each primary label comes with at least one label that says why.
 | `agent-cant-fix` | An agent looked and says it can't fix this; its comment on the PR says why |
 | `agent-unavailable` | No agent that may work this PR can run unattended |
 | `human-only` | A person is handling this PR; agents must not push, fix or review it |
-| `hold-lifted` | A person lifted the hold; server will not re-add `needs-human` or `touches-*` |
+| `hold-lifted` | A person lifted the hold: the server won't re-add `needs-human` or `touches-*`, and marks a draft ready |
 | `approved-to-land` | A person approved this commit: the landing queue tests it on `dev` with others and merges it |
 | `conflict-in-progress` | A session is working the PR's conflict now; it is a draft until the session ends |
 | `ci-fix-in-progress` | A session is working the PR's red CI now; it is a draft until the session ends |

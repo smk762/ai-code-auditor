@@ -290,8 +290,9 @@ class _Pr:
 _WAY_PAST = (
     (UNPROVEN, "The evidence labels go by themselves once validate_patch proves this change. Taken off by hand they come "
                "back, so a person who wants it without that proof merges it on GitHub"),
-    (frozenset({pr_labels.NEEDS_HUMAN}), f"A person takes `{pr_labels.NEEDS_HUMAN}` off before approving, and adds "
-                                         f"`{pr_labels.HOLD_LIFTED}` if a touches-* label is on, or it comes back"),
+    (frozenset({pr_labels.NEEDS_HUMAN}), f"A person lifts the hold first: takes `{pr_labels.NEEDS_HUMAN}` and "
+                                         f"any touches-* label off and adds `{pr_labels.HOLD_LIFTED}`, or they come "
+                                         "back. Approve it once it is green: a bot's push cancels the approval"),
 )
 
 
@@ -299,14 +300,13 @@ def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
     """The PR and whether its label is an approval of the commit it has now."""
     p = _Pr(int(node["number"]), str(node["headRefOid"]), str(node["title"]))
     events = sorted((e for e in node["timelineItems"]["nodes"] if e), key=lambda e: when(e["createdAt"]))
-    mine = [e for e in events if (e.get("label") or {}).get("name", "").lower() == LABEL]
-    if not mine:
+    newest, by_approver = landing_entries.put_on(events, LABEL, cfg)
+    if newest is None:
         p.verdict, p.code, p.why = _WAITS, "unreadable", "GitHub doesn't show who put the label on"
         return p
-    actor = mine[-1].get("actor") or {}
-    p.approved_at, p.by = str(mine[-1]["createdAt"]), str(actor.get("login") or "")
+    p.approved_at, p.by = str(newest["createdAt"]), str((newest.get("actor") or {}).get("login") or "")
     at = when(p.approved_at)
-    if actor.get("__typename") != "User" or p.by.lower() not in cfg.approvers:
+    if not by_approver:
         p.verdict, p.code, p.why = _LEAVES, "not_an_approver", "the label was put on by someone whose approval doesn't count"
         return p
     if node.get("isCrossRepository") is not False:
