@@ -35,7 +35,7 @@ from auditor import person_close
 from auditor.contracts import utc_now_iso
 from auditor.decisions import close_idle, load_decisions, locked, save_decisions
 from auditor.structure import REPORT_NAME, load_report
-from auditor.structure_proposals import check, edges_key, proposals_path, view
+from auditor.structure_proposals import agents, check, edges_key, proposals_path, view
 from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -353,7 +353,7 @@ def one(output_dir: str | Path, cid: str) -> dict[str, Any] | None:
     return {"id": cid, "repo": row["repo"], "members": row["members"], "reported": row["reported"],
             "edges": row["edges"], "cuts": row["cuts"], "edges_key": edges_key(row["edges"]),
             "decision": row["decision"], "was": row["was"], "pack": _pack_ref(output_dir, cid) if row["decision"] else None,
-            "proposal_state": proposal_state(p), "proposal": p, "note_min": NOTE_MIN}
+            "proposal_state": proposal_state(p), "proposal": p, "note_min": NOTE_MIN, "agents": agents(row["repo"])}
 
 
 def _pack_ref(output_dir: str | Path, cid: str) -> dict[str, str] | None:

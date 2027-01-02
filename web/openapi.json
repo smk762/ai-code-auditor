@@ -5033,6 +5033,13 @@
       "CycleDetail": {
         "additionalProperties": false,
         "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalAgent"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
           "cuts": {
             "items": {
               "$ref": "#/components/schemas/Cut"
@@ -5147,9 +5154,49 @@
           "pack",
           "proposal_state",
           "proposal",
-          "note_min"
+          "note_min",
+          "agents"
         ],
         "title": "CycleDetail",
+        "type": "object"
+      },
+      "CycleHandoff": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "agent",
+          "prompt",
+          "url",
+          "instruction"
+        ],
+        "title": "CycleHandoff",
         "type": "object"
       },
       "CycleImport": {
@@ -19614,6 +19661,25 @@
         "title": "ProjectEnv",
         "type": "object"
       },
+      "ProposalAgent": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ProposalAgent",
+        "type": "object"
+      },
       "ProposalBrief": {
         "additionalProperties": false,
         "properties": {
@@ -34014,6 +34080,77 @@
           }
         ],
         "summary": "Post Cycle Decision",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/cycles/{cycle_id}/handoff": {
+      "get": {
+        "description": "The instruction asking one agent to propose a fix for a cycle: what the page copies, and what the agent fetches.\n\nRead-only, no auth: it starts no session. The POST it describes takes the agent's own token.",
+        "operationId": "get_cycle_handoff_audit_cycles__cycle_id__handoff_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cycle_id",
+            "required": true,
+            "schema": {
+              "title": "Cycle Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "a listed agent id, e.g. claude-code:claude-opus-5.6",
+            "in": "query",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "description": "a listed agent id, e.g. claude-code:claude-opus-5.6",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Agent",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CycleHandoff"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Cycle Handoff",
         "tags": [
           "ui"
         ]

@@ -580,6 +580,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/cycles/{cycle_id}/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cycle Handoff
+         * @description The instruction asking one agent to propose a fix for a cycle: what the page copies, and what the agent fetches.
+         *
+         *     Read-only, no auth: it starts no session. The POST it describes takes the agent's own token.
+         */
+        get: operations["get_cycle_handoff_audit_cycles__cycle_id__handoff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/cycles/{cycle_id}/proposal": {
         parameters: {
             query?: never;
@@ -4100,6 +4122,8 @@ export interface components {
         };
         /** CycleDetail */
         CycleDetail: {
+            /** Agents */
+            agents: components["schemas"]["ProposalAgent"][];
             /** Cuts */
             cuts: components["schemas"]["Cut"][];
             decision: components["schemas"]["CycleDecision"] | null;
@@ -4126,6 +4150,21 @@ export interface components {
             reported: boolean | null;
             /** Was */
             was: string | null;
+        };
+        /** CycleHandoff */
+        CycleHandoff: {
+            /** Agent */
+            agent: string;
+            /** Id */
+            id: string;
+            /** Instruction */
+            instruction: string;
+            /** Prompt */
+            prompt: string;
+            /** Repo */
+            repo: string;
+            /** Url */
+            url: string;
         };
         /** CycleImport */
         CycleImport: {
@@ -8665,6 +8704,13 @@ export interface components {
             project: string;
             /** Status */
             status: string;
+        };
+        /** ProposalAgent */
+        ProposalAgent: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
         };
         /** ProposalBrief */
         ProposalBrief: {
@@ -13546,6 +13592,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DecisionWithdrawn"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cycle_handoff_audit_cycles__cycle_id__handoff_get: {
+        parameters: {
+            query: {
+                /** @description a listed agent id, e.g. claude-code:claude-opus-5.6 */
+                agent: string;
+                format?: "json" | "text";
+            };
+            header?: never;
+            path: {
+                cycle_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CycleHandoff"];
                 };
             };
             /** @description Validation Error */

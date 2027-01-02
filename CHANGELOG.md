@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Ask an agent to propose a fix for a module cycle:** the cycle page has a "Request proposed fix" button and a list of
+  agents. It copies a line for the one picked, which fetches its instructions from `GET /audit/cycles/{id}/handoff?agent=`;
+  the proposal it posts shows on the page for a person to approve, edit or dismiss.
 - **Packs held by a dead claim are released every night** (`ai-audit release-stuck`, `--dry-run` to look): a pack claimed
   or in progress for 7 days with no status change, no open PR that names it and nobody on it goes back to `open`. Before,
   only the pack loop did that, and only for a pack it was about to work. Feedback stays, so a refused pack is still refused.
