@@ -73,6 +73,9 @@ No check catches these. Rely on review here, and close a gap with a check rather
 - Agents authenticate with their own work-scoped token (`AI_AUDIT_AGENT_TOKEN`); `AI_AUDIT_API_TOKEN` is for people
   and the CLI. This repo's own launchers are checked, but an interactive agent's env and MCP header come from the
   user's own config.
+- Who gave a `decided` answer on a refused pack: an agent records it for the user, and the server can't tell whether
+  the user was asked. It refuses one from a token minted for the sessions this host launches (`agent_tokens.launched`).
+  An agent on a person's own token, a scheduled one too, is held back only by its instructions.
 - A recurring agent job scheduled with a hand-written prompt instead of an entry in `config/agents.yaml`: no
   check sees it. An entry's `ask_first` and spend cap are told to the agent, not enforced on its session.
 

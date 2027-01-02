@@ -5160,10 +5160,10 @@ def get_agent_pack_bundle(
     ),
     x_api_token: str | None = Header(default=None, alias="X-API-Token"),
 ) -> JSONResponse:
-    """One-call mission bundle: world model + ranked specialist packs + capped briefs. In a repo with too many open PRs
-    agents can finish, the packs to claim are the HIGH and CRITICAL ones, and the briefs open with the PRs to clear first
-    (``clear_first``, ``auditor/pr_cap.py``)."""
-    from auditor import clear_packs, pr_cap
+    """One-call mission bundle: world model + ranked specialist packs + capped briefs. A pack agents already refused
+    is left out and counted in ``refused``. In a repo with too many open PRs agents can finish, the packs to claim are the
+    HIGH and CRITICAL ones, and the briefs open with the PRs to clear first (``clear_first``, ``auditor/pr_cap.py``)."""
+    from auditor import clear_packs, pack_feedback, pr_cap
     from auditor.agent_pack import CLAIMABLE_STATUSES, build_pack_bundle, index_path, rebuild_index
     from conductor.publish import agent_api_base, public_base_url
 
@@ -5186,6 +5186,7 @@ def get_agent_pack_bundle(
             limit_specialists=limit_specialists,
             status=status,
             public_base_url=public_base_url(),
+            refused=lambda pack_id: pack_feedback.refused(out, pack_id) is not None,
             reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
             capped=capped if gate.over else None,
         )
@@ -5194,6 +5195,10 @@ def get_agent_pack_bundle(
     bundle["clear_first"] = {**gate.public(), "prompt": pr_cap.clear_first(gate, agent_api_base())} if gate.over else None
     if gate.over:
         bundle["briefs_markdown"] = f"{bundle['clear_first']['prompt']}\n\n{bundle['briefs_markdown']}"
+    if bundle["refused"]:
+        bundle["hints"].append(f"{bundle['refused']} pack(s) agents already refused are left out. Those that wait for a "
+                               "person's decision: GET /audit/work/triage?kind=decide&format=text (MCP triage_list), to go "
+                               "through with your user.")
     return JSONResponse(bundle)
 
 
@@ -5418,7 +5423,7 @@ def post_pack_move(pack_id: str, request: _PackMoveRequest, background_tasks: Ba
 @app.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
 def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONResponse:
     """Record why an agent couldn't fix a pack (#242). Never changes the pack's status or any gate."""
-    from auditor import pack_feedback
+    from auditor import agent_tokens, pack_feedback
     from auditor.agent_pack import pack_file_path
 
     action_log.note(category=request.category)
@@ -5428,6 +5433,11 @@ def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONRespo
         raise HTTPException(status_code=422, detail="blocked_on_repo needs blocked_on (the PR or issue it waits for) or "
                                                     "owner_repo. If the fix lives in a repo scanned here, move the pack "
                                                     f"there instead: POST /audit/packs/{pack_id}/move")
+    if request.category == pack_feedback.DECIDED and agent_tokens.launched(action_log.token_sha()):
+        action_log.refuse("decided_unattended")
+        raise HTTPException(status_code=403, detail="decided is a person's answer, and this token is an unattended "
+                                                    "session's: nobody was asked. Send needs_human with the question, "
+                                                    "the options and what each costs")
     try:
         entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
                                      message=request.message, agent=action_log.agent() or request.agent,

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, audit_api, limits, pack_loop, pr_cap, pr_lease, pre_escalation
+from auditor import action_log, agent_tokens, audit_api, limits, pack_feedback, pack_loop, pr_cap, pr_lease, pre_escalation
 from auditor.agent_pack import rebuild_index, write_pack
 from tests.open_pr_board import GROK, HAIKU, NOW, OPUS, Board, check, install, review
 from tests.test_agent_pack import _mk_pack
@@ -202,6 +202,10 @@ def test_the_bundle_keeps_high_packs_and_opens_with_what_to_clear(full: Board, a
     assert got["held_back"] == 2 and got["briefs_markdown"].startswith("Clear open PRs first") and got["clear_first"]["count"] == LIMIT
     free = api.get("/audit/packs/bundle", SONNET, repo="demo")
     assert len(free["specialists"]) == 4 and free["clear_first"] is None and free["held_back"] == 0
+    # one agents refused waits for a person, whatever the cap: it is counted there, not as held back
+    pack_feedback.record(full.out, "pack-low", category="needs_human", message="a new major version, or leave it?")
+    got = api.get("/audit/packs/bundle", OPUS, repo="demo")
+    assert (got["held_back"], got["refused"]) == (1, 1) and any("triage" in h for h in got["hints"])
 
 
 def test_the_next_pack_is_a_high_one_or_the_prs_to_clear(full: Board, api: Api, monkeypatch) -> None:

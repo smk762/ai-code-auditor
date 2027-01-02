@@ -1718,6 +1718,7 @@ def build_pack_bundle(
     limit_specialists: int = 5,
     status: str = ",".join(BUNDLE_STATUSES),
     public_base_url: str = "",
+    refused: Callable[[str], bool] = lambda _pack_id: False,
     reserved: Callable[[list[str]], dict[str, str]] | None = None,
     capped: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
@@ -1727,6 +1728,7 @@ def build_pack_bundle(
     top-ranked specialist packs, with ``briefs_markdown`` capped at roughly
     ``token_budget`` tokens (``CHARS_PER_TOKEN`` chars each). Lowest-ranked specialists
     are dropped first; the ecosystem world pack is never dropped (only truncated).
+    *refused* says which packs agents already refused: they are left out, and ``refused`` counts them.
 
     *reserved* answers which of some pack ids are kept for one agent, and why (``clear_packs.reserved_reasons``): they
     are left out and named under ``reserved``. The caller passes it, because this module may not reach what it reads.
@@ -1749,10 +1751,12 @@ def build_pack_bundle(
         ),
         key=lambda t: (-t[0], str(t[1].get("id", ""))),
     )
-    open_to = [(r, e) for r, e in ranked if not (capped and capped(e))]
-    held_back, ranked = len(ranked) - len(open_to), open_to
-    held = reserved([str(e.get("id") or "") for _, e in ranked]) if reserved else {}
-    ranked = consolidation_first([(r, e) for r, e in ranked if str(e.get("id") or "") not in held])
+    offered = [(rank, entry) for rank, entry in ranked if not refused(str(entry.get("id") or ""))]
+    left_out = len(ranked) - len(offered)
+    open_to = [(r, e) for r, e in offered if not (capped and capped(e))]
+    held_back = len(offered) - len(open_to)
+    held = reserved([str(e.get("id") or "") for _, e in open_to]) if reserved else {}
+    ranked = consolidation_first([(r, e) for r, e in open_to if str(e.get("id") or "") not in held])
     candidates = len(ranked)
     ranked = ranked[: max(0, limit_specialists)]
 
@@ -1839,6 +1843,7 @@ def build_pack_bundle(
         "char_budget": char_budget,
         "approx_tokens": len(briefs_markdown) // CHARS_PER_TOKEN,
         "candidates": candidates,
+        "refused": left_out,
         "included_ids": included,
         "dropped_ids": dropped,
         # left out: another session's work on one would lose it to its comparison
