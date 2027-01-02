@@ -385,7 +385,7 @@ def test_the_nightly_pack_loop_caps_each_severity_and_has_no_total(monkeypatch, 
     seen: dict = {}
     monkeypatch.setattr(pack_loop, "run", lambda *a, **k: seen.update(k) or pack_loop.Report(started_at=""))
     monkeypatch.setattr(pack_loop, "preflight", lambda _b: "ok")
-    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://x")
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://x")
     set_limits({"spend.pack_loop_night_usd.anthropic": 10, "spend.pack_loop_night_usd.xai": 2,
                 "pack_loop.night_packs_per_severity.anthropic": 7})
     args = argparse.Namespace(nightly=True, budget_usd=None, per_pack_usd=None, limit=None, dry_run=False, until="",

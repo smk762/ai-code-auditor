@@ -1754,6 +1754,19 @@ def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
     return assign
 
 
+def _refuse_plain_http_base(command: str, base: str) -> None:
+    """Exit before *command* starts anything when an agent's token would cross the network in the clear on its way to
+    *base*: its sessions send theirs with their own tools, where no client of ours can refuse."""
+    from auditor import http_credential
+
+    if base and "://" not in base:
+        base = f"http://{base}"  # curl reads a bare host:port as plain http, so judge it as that
+    try:
+        http_credential.check(base, what="an agent's token")
+    except http_credential.CredentialRefused as exc:
+        raise SystemExit(f"{command}: AI_AUDIT_PUBLIC_BASE_URL: {exc}") from None
+
+
 def _run_pack_loop(args, out: str) -> None:
     """The run and, for the nightly one, its record as a run of the ``pack-loop`` standing agent (config/agents.yaml),
     which the watchdog misses when a night leaves none. Its spend is in the note, not counted against the job's cap:
@@ -1835,6 +1848,8 @@ def _work_packs(args, out: str) -> str:
     base = public_base_url()
     if not base and not args.dry_run:
         raise SystemExit("pack-loop: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
+    if not args.dry_run:
+        _refuse_plain_http_base("pack-loop", base)
     from auditor.agent_tokens import job_token
 
     api = pack_loop.Api(base, job_token())  # the loop's own calls: the host jobs' token (#310), never a session's
@@ -1907,6 +1922,8 @@ def _run_pr_scanner(args, out: str) -> None:
         return
     if not args.dry_run and not public_base_url():
         raise SystemExit("pr-scanner: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
+    if not args.dry_run:
+        _refuse_plain_http_base("pr-scanner", public_base_url())
     reps, failed, began = [], [], time.monotonic()
     for name in ([args.bot] if args.bot else pr_scanner.SESSION_BOTS):
         if time.monotonic() - began > pr_scanner.START_WITHIN_S:
@@ -2955,6 +2972,7 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
     base = public_base_url()
     if not base:
         sys.exit("ai-audit compare run: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
+    _refuse_plain_http_base("ai-audit compare run", base)
     api = pack_loop.Api(base, agent_tokens.job_token())
     if why := api.refused():
         sys.exit(f"ai-audit compare run: AI_AUDIT_PUBLIC_BASE_URL: {why}")

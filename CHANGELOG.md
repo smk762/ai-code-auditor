@@ -270,11 +270,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **BREAKING: the calls below no longer send a credential over plain `http://` to another host** unless
-  `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it. The other commands don't check the address yet (#1148), so prefer `https://`.
+  `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it. Some clients of GitHub and model providers don't check yet (#1148), so prefer
+  `https://`.
   v0.3.0's `.env.example` set `AI_AUDIT_PUBLIC_BASE_URL=http://<AGENT_HOST>:8765`, so an install that kept that line is
   affected. At an unlisted plain-http address these stop: the merge refreshes `ai-audit merge-poll` and `merge-refresh`
-  schedule and the calls of `ai-audit revalidate` (a token set), `ai-audit pack-loop` and `ai-audit compare run` (they
-  refuse to start with a token set), `ai-audit merge-bot` (it refuses to start), a status webhook with a token
+  schedule and the calls of `ai-audit revalidate` (a token set), `ai-audit pack-loop`, `ai-audit compare run`,
+  `ai-audit pr-scanner` and `ai-audit merge-bot` (they refuse to start), a status webhook with a token
   (skipped), search and repair with a `RAG_CHAT_API_KEY`, and an LLM or code embedding endpoint on the LAN with an API
   key, Claude's included (its configured endpoint, or `ANTHROPIC_BASE_URL`). This machine (`localhost`, `127.0.0.1`) is
   not affected. To migrate, either give the address as `https://`, or,
