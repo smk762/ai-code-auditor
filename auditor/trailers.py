@@ -43,6 +43,10 @@ _PR_OPEN = ("Push the branch and open a PR into dev without asking (never main),
             "Once the PR is open, register it with your own agent token (MCP pr_opened, or POST /audit/prs/opened "
             "with the repo and the PR number). The server records who opened it from that token. Registering does "
             "not merge the PR and does not change merge trust.")
+# What every text that offers a move says of its limit: without it agents, and the commands they gave their user, asked
+# for a move the server refuses.
+MOVE_LIMIT = ("A move to a repo more people can read (a private repo's pack to a public one) is refused, and the refusal says "
+              "what to do instead.")
 PR_STEP = (_PR_OPEN + " Then take it to a result by the house rules at GET /audit/house-rules on the audit API: "
            "watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts "
            "without asking, and once it is green merge only by asking the server (MCP merge_pr, or "

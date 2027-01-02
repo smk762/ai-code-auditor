@@ -144,7 +144,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `pack_move(pack_id, owner_repo, reason, path)`
 
-**Changes state (needs the token).** Hand a pack to the scanned repo whose code its fix changes, when that isn't the repo the pack is in: a copied or generated file, a shared library's behaviour, another service's API. The finding becomes a pack there, or joins the one that already says it, and this pack closes as its duplicate, so don't release or close it yourself. Check first that the finding is real: a wrong one is a wontfix, not a move. owner_repo is that repo's name, reason (20-1000 chars) why the fix lives there, path its path[:line] there when you know it.
+**Changes state (needs the token).** Hand a pack to the scanned repo whose code its fix changes, when that isn't the repo the pack is in: a copied or generated file, a shared library's behaviour, another service's API. The finding becomes a pack there, or joins the one that already says it, and this pack closes as its duplicate, so don't release or close it yourself. Check first that the finding is real: a wrong one is a wontfix, not a move. owner_repo is that repo's name, reason (20-1000 chars) why the fix lives there, path its path[:line] there when you know it. A move to a repo more people can read (a private repo's pack to a public one) is refused, and the refusal says what to do instead.
 
 ### `pack_set_status(pack_id, status, note, force, take_reserved, take_past_cap, fixes_dev)`
 

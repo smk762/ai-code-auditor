@@ -23,6 +23,7 @@ from auditor import (
     repo_paths,
     repo_visibility,
     suspension,
+    trailers,
     triage,
     work,
 )
@@ -419,6 +420,60 @@ def test_a_move_never_gives_a_finding_more_readers(suite, monkeypatch, seen: dic
     with pytest.raises(pack_move.MoveRefused, match="more readers"):
         _move(suite)
     assert packs() == before and _status(out, "pack-one") == "open"
+
+
+def _refusal(suite, **kw) -> str:
+    with pytest.raises(pack_move.MoveRefused, match="more readers") as refused:
+        _move(suite, **kw)
+    return str(refused.value)
+
+
+@pytest.mark.parametrize("path", ["src/server.py:2", ""])
+def test_a_refused_move_points_at_the_owners_answer(suite, monkeypatch, path: str) -> None:
+    out, _ = suite
+    title = "Drafts are readable without a token"
+    for pid, repo, said, status in (
+        ("pack-answer", "argus-mint", title, "wontfix"),
+        ("pack-open", "argus-mint", title, "open"),
+        ("pack-other", "argus-mint", "Another finding", "wontfix"),
+        ("pack-elsewhere", "argus-iris", title, "wontfix"),
+    ):
+        write_pack(_mk_pack(pid, repo=repo, kind="diff_audit", title=said), out)
+        if status != "open":
+            update_pack_status(out, pid, status, f"by design, says {pid}")
+    rebuild_index(out)
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    said = _refusal(suite, path=path)
+    assert "pack-answer there" in said and "by design, says pack-answer" in said and "blocked_on_repo" in said
+    assert not any(pid in said for pid in ("pack-open", "pack-other", "pack-elsewhere"))
+    assert _status(out, "pack-one") == "open"  # it points, it never closes
+
+
+def test_a_refused_move_with_no_answer_there_names_none(suite, monkeypatch) -> None:
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    said = _refusal(suite)
+    assert "wontfix" not in said and "Send blocked_on_repo feedback" in said
+
+
+def test_the_owners_answer_is_the_one_in_the_same_file_then_the_latest() -> None:
+    def entry(pid: str, path: str, at: str, **kw) -> dict:
+        return {"id": pid, "repo": "r", "title": "A finding", "status": "wontfix", "file_path": path,
+                "status_updated_at": at, **kw}
+
+    rows = [entry("old", "a.py", "2026-01-01"), entry("new", "b.py", "2026-02-01"),
+            entry("dup", "a.py", "2026-03-01", duplicate_of="old")]
+    assert pack_move._closed_there(rows, "r", "a  Finding", "a.py") == "old"
+    assert pack_move._closed_there(rows, "r", "A finding", "") == "new"
+    assert pack_move._closed_there(rows, "r", "", "a.py") == ""
+
+
+def test_every_text_that_offers_a_move_says_its_limit() -> None:
+    from auditor import mcp_server, pack_awareness
+
+    agents_md = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")
+    for text in (pack_awareness.render_flow("argus-mint"), " ".join(work.pack_steps("https://audit.example", "argus-mint")),
+                 mcp_server.pack_move.__doc__ or "", agents_md):
+        assert trailers.MOVE_LIMIT in " ".join(text.split())
 
 
 @pytest.mark.parametrize("titles, lines, path", [
