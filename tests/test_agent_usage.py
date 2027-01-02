@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, agent_usage, audit_api, pack_loop
+from auditor import action_log, agent_tokens, agent_usage, api_app, pack_loop
 from auditor.agent_pack import rebuild_index, write_pack
 from auditor.spend_ledger import SpendLedger, get_ledger
 from tests.test_agent_pack import _mk_pack
@@ -188,7 +188,7 @@ def test_through_the_api_each_token_counts_for_its_own_caller(tmp_path: Path, mo
     rebuild_index(tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
-    api = TestClient(audit_api.app, raise_server_exceptions=False)
+    api = TestClient(api_app.app, raise_server_exceptions=False)
     opus, sonnet = agent_tokens.add(OPUS, "work"), agent_tokens.add(SONNET, "work")
     agent_tokens.add(GROK, "work")
     post = lambda tok, st: api.post("/audit/packs/pack-a/status", headers={"X-API-Token": tok}, json={"status": st})

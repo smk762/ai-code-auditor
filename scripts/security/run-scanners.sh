@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Pinned deterministic scanners for night conductor.
-# Versions: semgrep 1.188.0 (the Dockerfile's SEMGREP_VERSION), gitleaks 8.30.1, osv-scanner 2.6.0 (bump in own PR).
+# Versions: semgrep 1.190.0 (the Dockerfile's SEMGREP_VERSION), gitleaks 8.30.1, osv-scanner 2.6.0 (bump in own PR).
 #
 # Exit contract (conductor/scanners.py): findings are reported in the SARIF files and each tool's own exit code
-# in exit-codes.txt, not in this script's status. The script exits 1 when a scanner isn't installed, or ran but
-# left no SARIF (a crash, a config or network error): that SARIF is then absent, never an empty "clean" stub.
+# in exit-codes.txt, not in this script's status. The script exits 1 when a scanner isn't installed, ran but left
+# no SARIF (a crash, a config or network error; that SARIF is then absent, never an empty "clean" stub), or left one
+# beside an exit code that means it failed (that SARIF is kept, but it isn't the whole scan).
 set -u
 # The night conductor runs from a systemd unit whose PATH has neither the venv nor ~/.local/bin,
 # so without this every scanner was "missing" (exit 127) and every night read as clean.
@@ -30,12 +31,21 @@ EMPTY='{"version":"2.1.0","runs":[]}'
 failed=0
 
 # done_tool <name> <exit code> <exit codes meaning "ran, nothing to report">...: record the code; with no SARIF,
-# write the empty one only when the tool said it ran clean, else leave it absent and mark the run failed.
+# write the empty one only when the tool said it ran clean, else leave it absent and mark the run failed. A SARIF
+# counts as a finished scan only beside one of those codes or 1 ("found something"): semgrep exits 2 on a broken
+# rule and still writes a SARIF without results.
 done_tool() {
   local name=$1 rc=$2 ok
   shift 2
   echo "$name=$rc" >> "$out/exit-codes.txt"
-  test -s "$out/$name.sarif" && return
+  if test -s "$out/$name.sarif"; then
+    for ok in 1 "$@"; do
+      [ "$rc" = "$ok" ] && return
+    done
+    echo "$name exited $rc: $name.sarif is not a finished scan" >&2
+    failed=1
+    return
+  fi
   rm -f "$out/$name.sarif"
   for ok in "$@"; do
     if [ "$rc" = "$ok" ]; then echo "$EMPTY" > "$out/$name.sarif"; return; fi

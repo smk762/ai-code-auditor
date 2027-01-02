@@ -268,11 +268,11 @@ def test_on_sqlite_the_migration_is_a_no_op_and_every_entry_point_says_unavailab
 
 
 def test_the_similar_route_on_sqlite_is_unavailable_not_an_error() -> None:
-    from auditor import audit_api
+    from auditor import api_app
 
-    r = TestClient(audit_api.app).get("/audit/packs/pack-nope/similar")
+    r = TestClient(api_app.app).get("/audit/packs/pack-nope/similar")
     assert r.status_code == 200 and r.json()["available"] is False and r.json()["matches"] == []
-    assert TestClient(audit_api.app).get("/audit/packs/p/similar?before=yesterday").status_code == 422
+    assert TestClient(api_app.app).get("/audit/packs/p/similar?before=yesterday").status_code == 422
 
 
 def test_a_text_query_without_a_repo_searches_every_repo(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -79,7 +79,7 @@ RUN scripts/install_locked.sh --deps-only image
 # PyPI, so semgrep and every transitive dependency its release pulls in are held to the sha256 recorded in
 # docker/semgrep-requirements.txt (test_image_tools checks the install reads only a hashed set; bump the
 # SEMGREP_VERSION here and the file together).
-ARG SEMGREP_VERSION=1.188.0
+ARG SEMGREP_VERSION=1.190.0
 COPY docker/semgrep-requirements.txt /tmp/semgrep-requirements.txt
 RUN uv venv --no-cache /opt/semgrep \
     && uv pip install --no-cache --compile-bytecode --require-hashes --python /opt/semgrep/bin/python \

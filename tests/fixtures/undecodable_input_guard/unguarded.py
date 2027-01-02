@@ -125,6 +125,16 @@ def rows_two_steps(path: Path) -> list:
     return out
 
 
+def rows_mapped_helper(path: Path) -> list:
+    def parse(line: str):
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError:
+            return None
+
+    return [r for r in map(parse, path.read_text(encoding="utf-8").splitlines()) if r is not None]  # expect: UDI002
+
+
 def git(repo: str, *args: str) -> str:
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout  # expect: UDI003
 
@@ -162,6 +172,11 @@ def git_extended(repo: str, *args: str) -> str:
 
 def apply(patch_file: str) -> str:
     return subprocess.run(["git", "apply", patch_file], capture_output=True, text=True).stderr  # expect: UDI003
+
+
+def subjects_from_bytes(repo: str) -> list[str]:
+    out = subprocess.run(["git", "-C", repo, "log", "--format=%s"], capture_output=True, check=True).stdout
+    return out.decode("utf-8").splitlines()  # expect: UDI003
 
 
 def report(path: Path) -> dict:

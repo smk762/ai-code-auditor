@@ -95,8 +95,13 @@ curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/reviewed" \
   -d '{"repo":"<repo>","pr":<pr>,"head":"<the commit you read>","level":"high"}'
 ```
 
-A later push needs a new marker. Agent PRs from packs are exempt from the size floor only (they carry
-`validate_patch` evidence), not from the sensitive, merge-policy or workflow gates.
+A later push needs a new marker, with one exception: the review still counts when all that came after it is merges of
+`dev` that git makes without a conflict, and your own change is what it was. The status then stays green by itself and
+names the commit that was reviewed, so don't review again and don't post a marker. Any commit of your own, a conflict
+you resolved, an edit inside the merge, a merge of another branch, a change of the PR's base, or `dev` changing the
+lines right around yours needs a new review. CI must be green on the new head either way. Agent PRs from packs are
+exempt from the size floor only (they carry `validate_patch` evidence), not from the sensitive, merge-policy or
+workflow gates.
 
 A session never ends with uncommitted changes that `dev` does not already contain, or with commits that
 aren't in a PR. If you stop before the work is done, push anyway and open a draft PR whose body says
@@ -165,6 +170,10 @@ curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H "X-API-Token
   -H "Content-Type: application/json" -d '{"repo": "<repo>", "pr": <pr>}'
 ```
 
+If it answers `"outcome": "queued"`, the landing queue has your PR: the server tests that commit on `dev` with other
+PRs and merges it. You're done. Don't push to it (a new commit loses its place) and don't ask again, unless a comment
+on the PR says it left the queue: then fix what it says, validate, and ask the route again.
+
 Otherwise, or when the route refuses, leave the PR open (ready for review unless it is a draft for a reason in §2)
 and comment one line on it saying why it waits (`route.reasons`, or the refusal's reasons). You're done. A refusal is the answer, not an
 obstacle: ask again only where its reason says to (CI still running, GitHub still working out whether it merges).
@@ -181,6 +190,8 @@ A person may approve a PR with the `approved-to-land` label instead of merging i
 with other approved PRs and merges it (`GET /audit/landing.json` says where it stands). Never put that label on or take
 it off, even where your GitHub login would allow it. Don't push to a PR that has it unless it conflicts, its CI is red or
 a person asks: a push takes the approval away. So does a validation that fails, can't be finished or is refused.
+An approval of a PR that still carries `needs-human`, `human-only`, `waiting-for-pr`, `blocked-by-dev`, `needs-evidence`
+or a `test-*`/`evidence-*` label is turned down: the server takes `approved-to-land` off and says which label is in the way.
 
 Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypass, no push to `dev` or `main`, no
 change to a ruleset or the merge App's settings, even where your GitHub login would allow it.
@@ -287,8 +298,18 @@ don't show (with the REST call in §3). Never add a label that isn't listed, and
 `hold-lifted`, `human-only` or a `touches-*` label: a person controls overrides. To **lift a hold** so the server
 won't re-add `needs-human` or `touches-*` on the next sweep, a person removes those labels and adds `hold-lifted`.
 To **take a PR away from agents** (including a sensitive PR that already carries `needs-human` + `touches-*`), a
-person adds `human-only`. Agents never add or remove `hold-lifted`. The server removes the evidence labels itself
-once evidence on the head proves the fix.
+person adds `human-only`. Agents never add or remove `hold-lifted` or `approved-to-land`: both are a person's word.
+The server removes the evidence labels itself once evidence on the head proves the fix.
+
+**Stale PRs.** An open agent PR with no commit, review or comment for 5 days is the nightly sweeper's
+(`auditor/stale_prs.py`). It closes an agent's own PR only when merging it would change nothing on `dev`, and not one
+that was reopened, approved or is held by a person. One whose packs other commits have fixed on `dev` since is told once
+and stays open. It tells two PRs for one pack of each other; merges `dev` into one that is behind, unless its head is
+reviewed; and lets the bots take its conflict, red CI or missing review, a draft held only by `touches-*` labels
+included. After 5 more days it says on the PR what it needs from a person. It never closes a PR for its age, lifts a
+hold, or touches one with `approved-to-land`, `human-only`, an `*-in-progress` label or a live lease. So expect a
+merge of `dev` you didn't make on a branch you left: pull before you commit. If you are still on such a PR, claim it
+(`POST /audit/work/unblock/<repo>/<pr>/claim`) or say so in a comment.
 
 Each primary label comes with at least one label that says why.
 
@@ -312,6 +333,7 @@ Each primary label comes with at least one label that says why.
 | `conflict-in-progress` | A session is working the PR's conflict now; it is a draft until the session ends |
 | `ci-fix-in-progress` | A session is working the PR's red CI now; it is a draft until the session ends |
 | `review-in-progress` | A session is reviewing the PR now; it is a draft until the session ends |
+| `validation-in-progress` | `validate_patch` is running on the PR's fix now; it is a draft until the run ends, then ready again if it was before |
 | `blocked-by-dev` | Red CI from outside this PR: `dev` needs the fix first, then `dev` is merged in here |
 | `waiting-for-pr` | Waits for the PR named in the description (`Waiting for #12`); comes back by itself once that one merges |
 | `needs-evidence` | No `validate_patch` evidence on this head yet: the flag gardener agents look for |

@@ -351,6 +351,8 @@ repos:
     # Guard fixtures: the class guards' seeded bad code (#655), not product code.
     exclude:
       - tests/fixtures/*_guard/**
+      # Frozen copies of rule files other repos once committed, kept as old versions to recognise. No agent reads them.
+      - tests/fixtures/pack_awareness_drift/**
 
 output_dir: reports
 embedding_index_path: index/code_embeddings.faiss

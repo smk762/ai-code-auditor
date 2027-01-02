@@ -1,0 +1,94 @@
+{
+  "repo": "",
+  "total": 4,
+  "rows": [
+    {
+      "id": "pack-forge-0060",
+      "kind": "refused",
+      "repo": "forge",
+      "title": "Two exports started together write the same file",
+      "severity": "HIGH",
+      "since": "2026-01-09T10:15:00+00:00",
+      "days": 18,
+      "reported": [
+        "needs_human",
+        "too_big"
+      ]
+    },
+    {
+      "id": "pack-forge-0061",
+      "kind": "refused",
+      "repo": "forge",
+      "title": "A cancelled upload keeps its row",
+      "severity": "MEDIUM",
+      "since": "2026-01-12T10:15:00+00:00",
+      "days": 15,
+      "reported": [
+        "false_positive"
+      ]
+    },
+    {
+      "id": "pack-harbour-0070",
+      "kind": "refused",
+      "repo": "harbour",
+      "title": "The retry limit is read from two settings",
+      "severity": "MEDIUM",
+      "since": "2026-01-24T10:15:00+00:00",
+      "days": 3,
+      "reported": [
+        "needs_human"
+      ]
+    },
+    {
+      "id": "pack-forge-0050",
+      "kind": "refused",
+      "repo": "forge",
+      "title": "Manifest rows accept any text as a hash",
+      "severity": "LOW",
+      "since": "2026-01-18T10:15:00+00:00",
+      "days": 9,
+      "reported": [
+        "needs_human"
+      ]
+    }
+  ],
+  "by_severity": {
+    "HIGH": 1,
+    "MEDIUM": 2,
+    "LOW": 1
+  },
+  "long_wait_days": 14,
+  "long_wait": 2,
+  "repos": [
+    {
+      "repo": "forge",
+      "waiting": 3
+    },
+    {
+      "repo": "harbour",
+      "waiting": 1
+    }
+  ],
+  "held": [
+    {
+      "id": "pack-harbour-0071",
+      "repo": "harbour",
+      "title": "An unused argument in the report builder",
+      "severity": "LOW",
+      "comparison": "low-sonnet-1"
+    }
+  ],
+  "answered": [
+    {
+      "id": "pack-harbour-0072",
+      "repo": "harbour",
+      "title": "Times are shown without their zone",
+      "severity": "MEDIUM",
+      "answer": "fix",
+      "note": "Always UTC, and say so next to the time.",
+      "by": "token",
+      "at": "2026-01-26T10:15:00+00:00",
+      "can_undo": true
+    }
+  ]
+}

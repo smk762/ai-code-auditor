@@ -1,6 +1,7 @@
 """How a repro test reaches the code (#696): recorded with a repro resolution, read by nothing that decides."""
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -93,7 +94,7 @@ def test_what_cannot_be_read_is_unknown_and_nothing_outside_the_tree_is_read(tre
     (tree / "tests" / "test_link.py").symlink_to(outside)
     assert set(repro_reach.shapes_of(tree, [
         "web/a.test.ts::x", "tests/test_gone.py::test_a", "tests/test_forge.py::test_missing",
-        "../outside/test_x.py::test_x", "/etc/test_x.py::test_x", "tests/test_link.py::test_x",
+        f"{os.path.relpath(outside, tree)}::test_x", f"{outside}::test_x", "tests/test_link.py::test_x",
     ]).values()) == {"unknown"}
 
 
@@ -119,7 +120,7 @@ def test_endpoint_records_the_reach_of_a_repro_resolution(mono) -> None:
 def test_endpoint_refuses_a_way_in_for_a_pack_not_in_the_request(mono) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     resp = TestClient(app).post("/audit/validate_patch", json={
         "repo": "mono", "patch": FIX, "pack_id": mono["pack"], "way_in": {"pack-other": "a route"}})
@@ -131,8 +132,8 @@ def test_nothing_that_decides_reads_the_reach() -> None:
     gate, trust metric, retention set or merge decision may read it."""
     root = Path(repro_reach.__file__).resolve().parent
     reads = re.compile(r"""repro_reach|\[\s*["']reach["']\s*\]|\.get\(\s*["']reach["']""")
-    writers = {"audit_api.py": {"from auditor import repro_reach", "repro_reach.record(",
-                                "d.evidence[\"reach\"] ="}}
+    writers = {"api_evidence.py": {"from auditor import repro_reach", "repro_reach.record(",
+                                   "d.evidence[\"reach\"] ="}}
     for f in sorted([*root.glob("*.py"), *(root.parent / "scripts").glob("*.py")]):
         if f.name == "repro_reach.py":
             continue

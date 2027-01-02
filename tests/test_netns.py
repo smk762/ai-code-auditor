@@ -20,9 +20,9 @@ def test_a_node_modules_link_out_of_bounds_is_not_made_readable(tmp_path, monkey
     (tmp_path / "tree/node_modules").symlink_to(tmp_path / target, target_is_directory=True)
     ro, rw = netns.fs_paths(tmp_path / "tree", [sys.executable])
     out_of_bounds = (tmp_path / target).resolve()
-    # the target itself, or a grant that holds it; the system temp dir that holds all of tmp_path is the one exception
-    exposing = [p for p in map(Path, ro + rw) if (p == out_of_bounds or p in out_of_bounds.parents)
-                and p not in tmp_path.resolve().parents]
+    # What a grant opens is where it leads, so a link counts as its target: the target itself, or a directory that holds
+    # it. No exception for the system temp dir: here it holds the stand-in HOME, so fs_paths must not grant it either.
+    exposing = [p for p in ro + rw if out_of_bounds.is_relative_to(Path(p).resolve())]
     assert exposing == []
 
 

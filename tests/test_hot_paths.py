@@ -8,14 +8,16 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_pack, audit_api, ui_topology, yamlio
+from auditor import agent_pack, api_app, api_core, api_evidence, audit_api, ui_topology, yamlio
 from auditor.agent_pack import rebuild_index, write_pack
 from tests.test_agent_pack import _mk_pack
+from tests.api_config import patch_api_config
 
 HOT_AGENT_CALLS = [
     ("GET", "/audit/packs/pack-hot", None),
@@ -41,7 +43,7 @@ def _yaml_reads(tmp_path: Path, monkeypatch, n_other: int) -> dict[str, int]:
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos: list = []
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
     reads = {"n": 0}
@@ -52,7 +54,7 @@ def _yaml_reads(tmp_path: Path, monkeypatch, n_other: int) -> dict[str, int]:
         return real(text)
 
     monkeypatch.setattr(agent_pack, "_load_yaml", counting)
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     costs = {}
     for method, url, body in HOT_AGENT_CALLS:
         reads["n"] = 0
@@ -137,30 +139,29 @@ def test_topology_rebuilds_outside_the_api_process(monkeypatch, tmp_path: Path) 
              "topology_generated_at": None, "min_files": 2}
     monkeypatch.setattr("auditor.ui_topology.topology_data", lambda out, **kw: calls.update(kw) or empty)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    assert TestClient(audit_api.app).get("/audit/topology/map.json").status_code == 200
+    assert TestClient(api_app.app).get("/audit/topology/map.json").status_code == 200
     assert calls == {"isolate": True}
 
 
 def test_slow_requests_are_counted_and_reported(monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_SLOW_REQUEST_MS", "0")
-    monkeypatch.setattr(audit_api, "_slow_requests", {})
-    client = TestClient(audit_api.app)
+    monkeypatch.setattr(api_core, "_slow_requests", {})
+    client = TestClient(api_app.app)
     client.get("/audit/health")
     body = client.get("/audit/health").json()
     assert body["slow_requests"]["GET /audit/health"]["count"] >= 1
 
 
 def test_slow_by_design_routes_are_not_counted(monkeypatch) -> None:
-    assert "/audit/validate_patch" in audit_api.SLOW_BY_DESIGN
-    routes = {getattr(r, "path", "") for r in audit_api.app.routes}
-    assert audit_api.SLOW_BY_DESIGN <= routes  # a renamed route can't silently drop its exemption
+    assert "/audit/validate_patch" in api_core.SLOW_BY_DESIGN
+    routes = {getattr(r, "path", "") for r in api_app.app.routes}
+    assert api_core.SLOW_BY_DESIGN <= routes  # a renamed route can't silently drop its exemption
 
 
 def test_validations_over_the_cap_get_429_not_a_queue(monkeypatch, set_limits) -> None:
     import threading
 
     set_limits({"validate.max_concurrent": 1})
-    monkeypatch.setattr(audit_api, "_validate_slots", None)
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
     started, release = threading.Event(), threading.Event()
 
@@ -170,9 +171,9 @@ def test_validations_over_the_cap_get_429_not_a_queue(monkeypatch, set_limits) -
         return audit_api.JSONResponse({"ok": True})
 
     # Replace the endpoint body only; the route keeps its dependencies (auth, the slot).
-    route = next(r for r in audit_api.app.routes if getattr(r, "path", "") == "/audit/validate_patch")
+    route = next(r for r in api_app.app.routes if getattr(r, "path", "") == "/audit/validate_patch")
     monkeypatch.setattr(route.dependant, "call", slow)
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     body = {"repo": "x", "patch": "p"}
     first = threading.Thread(target=lambda: client.post("/audit/validate_patch", json=body))
     first.start()
@@ -189,12 +190,12 @@ def test_validations_over_the_cap_get_429_not_a_queue(monkeypatch, set_limits) -
 def test_a_busy_validator_spreads_its_refused_clients_out(monkeypatch) -> None:
     from collections import deque
 
-    monkeypatch.setattr(audit_api, "_validate_refusals", deque(maxlen=500))
-    waits = [audit_api._retry_after_s(1000.0) for _ in range(100)]
-    top = audit_api.VALIDATE_RETRY_AFTER_MAX_S
+    monkeypatch.setattr(api_evidence, "_validate_refusals", deque(maxlen=500))
+    waits = [api_evidence._retry_after_s(1000.0) for _ in range(100)]
+    top = api_evidence.VALIDATE_RETRY_AFTER_MAX_S
     assert 30 <= waits[0] <= 40 and min(waits[-20:]) >= top and max(waits) <= top + top // 3
     assert len(set(waits[-20:])) > 1  # refused together, they don't return together
-    assert audit_api._retry_after_s(1061.0) <= 40  # a quiet minute resets it
+    assert api_evidence._retry_after_s(1061.0) <= 40  # a quiet minute resets it
 
 
 def _decision_reads(tmp_path: Path, monkeypatch, n_other: int) -> list[int]:
@@ -267,7 +268,7 @@ def test_action_records_and_agent_usage_are_served_never_built_in_the_api_proces
                       (agent_usage, "usage"), (agent_usage, "compute"), (agent_usage, "load_pack_records"),
                       (usage_store, "refresh")):
         monkeypatch.setattr(mod, name, built)
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     for url in ("/audit/actions/records.json", "/audit/actions/summary.json", "/audit/agents/usage.json",
                 "/audit/actions/records.json?action_type=claim&group_by=agent"):
         assert client.get(url).status_code == 200, url
@@ -281,9 +282,11 @@ def test_action_records_and_agent_usage_are_served_never_built_in_the_api_proces
     assert client.post("/audit/actions/refresh").status_code == 200 and calls == [str(tmp_path)]
 
 
-def test_the_refresh_builds_in_a_child_process(tmp_path: Path) -> None:
-    from auditor import usage_store
+def test_the_refresh_builds_in_a_child_process(tmp_path: Path, monkeypatch) -> None:
+    from auditor import action_record, usage_store
 
+    # patched in this process only: a spawned child imports the real one
+    monkeypatch.setattr(action_record, "records", lambda *a, **k: pytest.fail("built in the server's own process"))
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
     rebuild_index(tmp_path)
     head = usage_store.refresh_isolated(tmp_path)
@@ -347,7 +350,7 @@ def test_usage_json_is_built_once_until_the_ledger_changes(monkeypatch) -> None:
     builds = []
     real = usage_dashboard.usage_data
     monkeypatch.setattr(usage_dashboard, "usage_data", lambda r="month": builds.append(r) or real(r))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     first = client.get("/audit/usage.json", params={"range": "month"})
     assert first.status_code == 200 and first.headers["content-type"] == "application/json"
     assert client.get("/audit/usage.json", params={"range": "month"}).content == first.content
@@ -442,3 +445,22 @@ def test_the_cli_lists_packs_without_reading_their_files(tmp_path: Path, monkeyp
     assert listed()[0] == every
     agent_pack.index_path(tmp_path).write_text("{torn")
     assert listed()[0] == every
+
+
+def test_a_window_after_the_stored_record_is_refused_not_empty(tmp_path: Path) -> None:
+    from auditor import usage_store
+
+    until = usage_store.refresh(tmp_path)["until"]
+    later = (datetime.fromisoformat(until) + timedelta(days=3)).isoformat()
+    with pytest.raises(ValueError, match="stored record holds"):
+        usage_store.query(tmp_path, since=later)
+    assert usage_store.query(tmp_path)["records"] == []
+
+
+def test_a_branch_name_is_encoded_in_the_compare_url(monkeypatch) -> None:
+    from auditor import awaiting_evidence as ae
+
+    hub, asked = ae.GitHubHub(token="t"), []
+    monkeypatch.setattr(hub, "_call", lambda method, path, body=None, accept="": asked.append(path) or {})
+    hub.compare("o/r", "fix/a#b", "c" * 40)
+    assert asked == [f"/repos/o/r/compare/fix/a%23b...{'c' * 40}"] * 2

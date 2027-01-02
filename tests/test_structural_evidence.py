@@ -10,8 +10,9 @@ from fastapi.testclient import TestClient
 
 from auditor import agent_pack, evidence, pack_classes, revalidate, structure, trust_metrics, validator
 from auditor.agent_pack import AgentCodingPack, load_pack, write_pack
-from auditor.audit_api import app
+from auditor.api_app import app
 from tests.toy_env import toy_python
+from tests.api_config import patch_api_config
 
 BASE = {
     "app/__init__.py": "",
@@ -99,9 +100,23 @@ def test_a_crashed_or_timed_out_scan_is_an_error(tmp_path: Path, monkeypatch) ->
 
 def test_scan_tree_matches_and_never_follows_symlinks(tmp_path: Path) -> None:
     _write(tmp_path / "t", BASE)
-    (tmp_path / "out.py").write_text("def (:\n")
+    (tmp_path / "out.py").write_text("def leaked():\n    pass\n")  # valid: a followed link would be read as code
     (tmp_path / "t/app/link.py").symlink_to(tmp_path / "out.py")
-    assert structure.scan_tree_isolated(tmp_path / "t") == structure.scan_sources(BASE)
+    assert structure.scan_tree_isolated(tmp_path / "t") == {
+        **structure.scan_sources(BASE), "unparsed": ["app/link.py"], "complete": False}
+
+
+@pytest.mark.parametrize("link", ["app/a.py", "app"])
+def test_a_module_moved_behind_a_symlink_does_not_make_its_cycle_look_gone(tmp_path: Path, link: str) -> None:
+    root = tmp_path / "t"
+    _write(root, BASE)
+    base = structure.scan_tree(root)
+    moved = root / "build" / Path(link).name  # a directory the scan leaves out
+    moved.parent.mkdir()
+    (root / link).rename(moved)
+    (root / link).symlink_to(moved)
+    verdict = structure.judge(CYCLE, base, structure.scan_tree(root))
+    assert verdict["gone"] is False and link in verdict["reason"]
 
 
 CODE = ["app/a.py"]
@@ -183,7 +198,7 @@ def mono(tmp_path: Path, monkeypatch):
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(_Cfg.output_dir))
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")

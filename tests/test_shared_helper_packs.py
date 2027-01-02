@@ -406,6 +406,11 @@ def test_lifecycle_preservation_idempotency_obsolete_reopen_and_unscanned(tmp_pa
     assert a_reopened["status"] == "open"
     assert len(a_reopened["status_history"]) >= 2
 
+    # One a person closed as obsolete stays closed, and isn't counted as reopened
+    agent_pack.update_pack_status(tmp_path, pid_a, "obsolete", "That module goes next week.", person="token")
+    assert shp.emit_packs(report_back, tmp_path, registry=SAMPLE_REGISTRY)["reopened"] == 0
+    assert (agent_pack.load_pack(tmp_path, pid_a) or {})["status"] == "obsolete"
+
 
 def test_extraction_sync_does_not_close_cortex_dedupe_packs(tmp_path: Path) -> None:
     report = _make_report({

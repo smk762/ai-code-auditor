@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import sys
 import types
 from pathlib import Path
@@ -502,9 +503,7 @@ def test_autonomy_and_trust_modules_never_import_rankings_or_eval_bot() -> None:
     """Spend never moves rank: autonomy and trust modules must never import rankings or eval_bot."""
     auditor_dir = REPO_ROOT / "auditor"
     for name in ("autonomy.py", "trust_metrics.py", "trust_policy.py", "trust_status.py"):
-        path = auditor_dir / name
-        if not path.is_file():
-            continue
+        path = auditor_dir / name  # one that was moved fails here: name its new place, or it goes unchecked
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -949,6 +948,88 @@ def test_autonomy_rank_uses_slash_key_and_real_rank_order(tmp_path: Path) -> Non
     assert rep_task["groups"][0]["ranked_models"][0]["autonomy_rank"] == "pr"
 
 
+def test_autonomy_lookup_does_not_attribute_prefix_matching_identifiers(tmp_path: Path) -> None:
+    """Pooled autonomy lookup must not sweep in other identities that share a slash or pipe prefix."""
+    rows = [
+        _session_row("p-openai", agent="openai", model="gpt-3.5", severity="LOW", cost_usd=0.05),
+        _session_row("p-org", agent="org/agent", model="other", severity="LOW", cost_usd=0.05),
+        _session_row("p-gpt4", agent="other-agent", model="openai/gpt-4", severity="LOW", cost_usd=0.05),
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    _write_autonomy(
+        tmp_path,
+        {
+            "openai/LOW": {"rank": "merge", "harm_events": 0},
+            "openai/MEDIUM": {"agent": "openai", "tier": "MEDIUM", "rank": "pr", "harm_events": 1},
+            "openai/gpt-4/S1": {"rank": "report", "harm_events": 5},
+            "openai/gpt-4/LOW": {"agent": "openai/gpt-4", "tier": "LOW", "rank": "report", "harm_events": 2},
+            "openai|gpt-4|S1": {"rank": "report", "harm_events": 4},
+            "openai/gpt-4": {"rank": "report", "harm_events": 3},
+            "openai/S1": {"agent": "openai/gpt-4", "tier": "S1", "rank": "report", "harm_events": 6},
+            "org/agent/HIGH": {"rank": "merge", "harm_events": 0},
+            "org/agent|S1": {"rank": "pr", "harm_events": 2},
+            "org/agent/sub/LOW": {"rank": "report", "harm_events": 9},
+        },
+    )
+
+    rep = rankings.compute_rankings(tmp_path, by="task")
+    by_agent = {m["agent"]: (m["autonomy_rank"], m["harm_events"]) for m in rep["groups"][0]["ranked_models"]}
+    assert by_agent["openai"] == ("pr", 1)
+    assert by_agent["org/agent"] == ("pr", 2)
+    assert by_agent["other-agent"] == ("report", 16)
+
+
+def test_autonomy_lookup_respects_declared_agent_and_tier_on_direct_and_shared_model_units() -> None:
+    """Direct tier lookups reject conflicting declared ids/tiers, and declared agent takes precedence over model."""
+    lookup = getattr(rankings, "_" + "lookup_autonomy")
+    units = {
+        "openai/S1": {"agent": "openai/gpt-4", "tier": "S1", "rank": "report", "harm_events": 6},
+        "openai/MEDIUM": {"agent": "openai", "tier": "MEDIUM", "rank": "pr", "harm_events": 1},
+        "openai/LOW": {"agent": "openai", "tier": "HIGH", "rank": "report", "harm_events": 4},
+        "agent-a/LOW": {"agent": "agent-a", "model": "shared-model", "tier": "LOW", "rank": "report", "harm_events": 5},
+        "agent-b/LOW": {"agent": "agent-b", "model": "shared-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "solo/LOW": {"model": "solo-model", "tier": "LOW", "rank": "pr", "harm_events": 2},
+    }
+
+    # Direct key "openai/S1" belongs to agent "openai/gpt-4", not "openai".
+    assert lookup(units, agent="openai", model="gpt-3.5", severity="S1") == ("report", 5)
+    # Direct key "openai/LOW" declares tier HIGH, not LOW, so it must not match as tier LOW.
+    assert lookup(units, agent="openai", model="gpt-3.5", severity="LOW") == ("report", 5)
+    # Pooled lookup for agent-b must not pull in agent-a just because both share "shared-model".
+    assert lookup(units, agent="agent-b", model="shared-model", severity=None) == ("merge", 0)
+    # Tier scan must not pull in agent-a for a missing tier on agent-c with the same model.
+    assert lookup(units, agent="agent-c", model="shared-model", severity="LOW") == ("unknown", 0)
+    # A unit that declares only model (no agent) still matches by model.
+    assert lookup(units, agent="any-agent", model="solo-model", severity="LOW") == ("pr", 2)
+    assert lookup(units, agent="any-agent", model="solo-model", severity=None) == ("pr", 2)
+
+
+def test_autonomy_lookup_prefers_agent_tier_match_over_model_fallback() -> None:
+    """Tier-specific lookup must resolve the agent's own unit before falling back to a model-only unit."""
+    lookup = getattr(rankings, "_" + "lookup_autonomy")
+
+    # Canonical model-only key must not shadow a non-canonical agent key for the same tier.
+    units_canonical_model = {
+        "shared-model/LOW": {"model": "shared-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "my-agent|low": {"agent": "my-agent", "model": "shared-model", "tier": "LOW", "rank": "report", "harm_events": 4},
+    }
+    assert lookup(units_canonical_model, agent="my-agent", model="shared-model", severity="LOW") == ("report", 4)
+
+    # Insertion order in the tier scan must not let a model-only unit shadow an agent-specific unit.
+    units_noncanonical = {
+        "u1": {"model": "shared-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "u2": {"agent": "my-agent", "model": "shared-model", "tier": "LOW", "rank": "report", "harm_events": 4},
+    }
+    assert lookup(units_noncanonical, agent="my-agent", model="shared-model", severity="LOW") == ("report", 4)
+
+    # A direct key under the agent name that actually declares the model id must not shadow the agent's own unit.
+    units_mismatched_direct = {
+        "my-agent/LOW": {"agent": "my-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "my-agent|low": {"agent": "my-agent", "tier": "LOW", "rank": "report", "harm_events": 5},
+    }
+    assert lookup(units_mismatched_direct, agent="my-agent", model="my-model", severity="LOW") == ("report", 5)
+
+
 def test_rankings_coerces_overflowing_integer_cost_to_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Extremely large JSON integer costs must not crash the public rankings entry point."""
     monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
@@ -1050,6 +1131,25 @@ def test_rankings_real_lifecycle_cost_integration(tmp_path: Path) -> None:
     assert (row["initial_usd"], row["cleanup_usd"], row["total_lifecycle_usd"], row["plan_usd_estimate"]) == (
         pytest.approx(0.05), pytest.approx(0.15), pytest.approx(0.20), pytest.approx(0.50),
     )
+
+
+def test_rankings_falls_back_when_sample_comparisons_loader_raises_value_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A ValueError from load_sample_comparisons falls back instead of crashing rankings."""
+    bad_yaml = tmp_path / "comparisons.yaml"
+    bad_yaml.write_text(f"comparisons:\n  - name: demo\n    sample: {'1' * 5000}\n", encoding="utf-8")
+    monkeypatch.setenv("AI_AUDIT_COMPARISONS_CONFIG", str(bad_yaml))
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", [
+        _session_row("lc-fb-1", agent="fix-loop:gpt-5.6-luna", model="gpt-5.6-luna", severity="LOW", cost_usd=0.05),
+    ])
+
+    with caplog.at_level(logging.WARNING, logger="auditor.rankings"):
+        rep = rankings.compute_rankings(tmp_path, by="task_severity")
+
+    assert rep["source"] == "pack_loop_fallback"
+    assert rep["summary"]["total_records"] == 1
+    assert "using fallback" in caplog.text
 
 
 def test_empty_harm_list_does_not_hide_later_harm_sources(tmp_path: Path) -> None:
@@ -1191,7 +1291,7 @@ def test_the_cheapest_model_keeps_its_share_whatever_part_of_its_cost_is_ci(tmp_
 
 
 def test_a_failed_pack_is_priced_with_its_escalation(tmp_path: Path) -> None:
-    """Per resolve the challenger is cheaper ($0.056 v $0.062). Its extra failures, finished at HIGH for $1, make it
+    """Per resolve the challenger is cheaper ($0.00056 v $0.00062). Its extra failures, finished at HIGH for $1, make it
     the dearer one a pack."""
     config = _routing(tmp_path, {"LOW": ["steady"], "HIGH": ["senior"]})
     out = tmp_path / "out"
@@ -1247,3 +1347,199 @@ def test_a_pack_another_model_resolved_is_no_resolve_of_the_one_that_failed_it(t
     (group,) = rankings.compute_rankings(tmp_path)["groups"]
     (row,) = group["ranked_models"]
     assert (row["n_total"], row["n_resolved"], row["n_success"], row["accuracy_proven"]) == (40, 20, 20, False)
+
+
+@pytest.mark.parametrize("named_by", ["index_pr", "server_credit", "nothing"])
+def test_fallback_credits_a_packs_index_status_only_to_the_attempt_that_resolved_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named_by: str
+) -> None:
+    """Two models opened a PR for one pack and it resolved later: only the one whose PR or run resolved it is credited."""
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
+    won = "https://github.com/smk762/demo/pull/302"
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-24.jsonl", [
+        _session_row("shared-1", agent=f"fix-loop:{model}", model=model, resolved=False, status_after="unverified",
+                     result_line="RESULT: unverified", pr_url=url, started_at=f"2026-12-24T0{hour}:00:00+00:00")
+        for hour, model, url in ((1, "lost", "https://github.com/smk762/demo/pull/301"), (2, "won", won))])
+    entry = {"id": "shared-1", "status": "resolved", "draft_pr_url": won if named_by == "index_pr" else ""}
+    (tmp_path / "agent_packs").mkdir()
+    (tmp_path / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [entry]}), encoding="utf-8")
+    if named_by == "server_credit":
+        _write_jsonl(tmp_path / "validated_changes.jsonl", [
+            {"agent": "fix-loop:won", "at": "2026-12-25T01:00:00+00:00", "packs": [{"id": "shared-1"}]}])
+
+    rep = rankings.compute_rankings(tmp_path)
+    assert rep["source"] == "pack_loop_fallback"
+    (group,) = rep["groups"]
+    credited = {m["model"]: (m["n_resolved"], m["n_success"]) for m in group["ranked_models"]}
+    won_counts = (0, 0) if named_by == "nothing" else (1, 1)
+    assert credited == {"lost": (0, 0), "won": won_counts}
+
+
+def test_fallback_ci_cleanup_not_misattributed_when_pack_has_multiple_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a pack was tried by multiple models, pack_id-only CI rows must not be charged to the latest model."""
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
+    pr_a = "https://github.com/smk762/demo/pull/101"
+    sessions = [
+        _session_row(
+            "multi-1",
+            agent="fix-loop:model-a",
+            model="model-a",
+            severity="MEDIUM",
+            cost_usd=0.10,
+            resolved=False,
+            started_at="2026-12-24T01:00:00+00:00",
+            pr_url=pr_a,
+        ),
+        {
+            **_session_row(
+                "multi-1",
+                agent="fix-loop:model-b",
+                model="model-b",
+                severity="MEDIUM",
+                cost_usd=0.10,
+                resolved=False,
+                started_at="2026-12-24T02:00:00+00:00",
+            ),
+            "pr_url": "",
+        },
+        {
+            **_session_row(
+                "single-1",
+                agent="fix-loop:model-a",
+                model="model-a",
+                severity="MEDIUM",
+                cost_usd=0.10,
+                resolved=True,
+                started_at="2026-12-24T01:30:00+00:00",
+            ),
+            "pr_url": "",
+        },
+        {
+            **_session_row(
+                "single-1",
+                agent="fix-loop:model-a",
+                model="model-a",
+                severity="MEDIUM",
+                cost_usd=0.05,
+                resolved=True,
+                started_at="2026-12-24T01:45:00+00:00",
+            ),
+            "pr_url": "",
+        },
+    ]
+    ci_rows = [
+        # Ambiguous pack_id-only row on multi-model pack: must remain unattributed.
+        {
+            **_ci_row("multi-1", cost_usd=0.50, started_at="2026-12-24T03:00:00+00:00", model="model-b"),
+            "url": "",
+        },
+        # Unambiguous via matching pr_url: charged to model-a.
+        _ci_row("multi-1", pr_url=pr_a, cost_usd=0.25, started_at="2026-12-24T03:05:00+00:00", model="model-a"),
+        # Unambiguous single-model pack (even with a retry): charged to model-a.
+        {
+            **_ci_row("single-1", cost_usd=0.30, started_at="2026-12-24T03:10:00+00:00", model="model-a"),
+            "url": "",
+        },
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-24.jsonl", sessions)
+    _write_jsonl(tmp_path / "pack_loop" / "ci-2026-12-24.jsonl", ci_rows)
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    assert rep["source"] == "pack_loop_fallback"
+    (group,) = rep["groups"]
+    by_model = {m["model"]: m for m in group["ranked_models"]}
+    assert by_model["model-a"]["initial_usd"] == pytest.approx(0.20)
+    assert by_model["model-a"]["cleanup_usd"] == pytest.approx(0.60)
+    assert by_model["model-b"]["initial_usd"] == pytest.approx(0.10)
+    assert by_model["model-b"]["cleanup_usd"] == pytest.approx(0.0)
+
+
+def test_fallback_ci_cleanup_respects_window_and_conflicting_pr_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Out-of-window models still mark a pack ambiguous, and conflicting pr_url rows are not charged."""
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
+    old_sessions = [
+        {
+            **_session_row(
+                "window-multi",
+                agent="fix-loop:model-a",
+                model="model-a",
+                severity="MEDIUM",
+                cost_usd=0.10,
+                resolved=False,
+                started_at="2026-12-01T01:00:00+00:00",
+            ),
+            "pr_url": "",
+        },
+        {
+            **_session_row(
+                "old-only",
+                agent="fix-loop:model-a",
+                model="model-a",
+                severity="MEDIUM",
+                cost_usd=0.20,
+                resolved=False,
+                started_at="2026-12-01T02:00:00+00:00",
+            ),
+            "pr_url": "",
+        },
+    ]
+    new_sessions = [
+        {
+            **_session_row(
+                "window-multi",
+                agent="fix-loop:model-b",
+                model="model-b",
+                severity="MEDIUM",
+                cost_usd=0.10,
+                resolved=False,
+                started_at="2026-12-24T01:00:00+00:00",
+            ),
+            "pr_url": "",
+        },
+        _session_row(
+            "conflict-pr",
+            agent="fix-loop:model-b",
+            model="model-b",
+            severity="MEDIUM",
+            cost_usd=0.15,
+            resolved=False,
+            started_at="2026-12-24T01:15:00+00:00",
+            pr_url="https://github.com/smk762/demo/pull/201",
+        ),
+    ]
+    ci_rows = [
+        # Pack was tried by model-a before `since`, so pack_id-only CI row is ambiguous.
+        {
+            **_ci_row("window-multi", cost_usd=0.40, started_at="2026-12-24T02:00:00+00:00", model="model-b"),
+            "url": "",
+        },
+        # Single in-window lifecycle has pull/201; CI row for pull/999 must not be charged to it.
+        _ci_row(
+            "conflict-pr",
+            pr_url="https://github.com/smk762/demo/pull/999",
+            cost_usd=0.60,
+            started_at="2026-12-24T02:05:00+00:00",
+            model="model-b",
+        ),
+        # Pack only exists outside the window: must not raise KeyError or create a lifecycle.
+        {
+            **_ci_row("old-only", cost_usd=0.30, started_at="2026-12-24T02:10:00+00:00", model="model-a"),
+            "url": "",
+        },
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-01.jsonl", old_sessions)
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-24.jsonl", new_sessions)
+    _write_jsonl(tmp_path / "pack_loop" / "ci-2026-12-24.jsonl", ci_rows)
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity", since="2026-12-20")
+    assert rep["source"] == "pack_loop_fallback"
+    assert rep["summary"]["total_records"] == 2
+    (group,) = rep["groups"]
+    (row,) = group["ranked_models"]
+    assert row["model"] == "model-b"
+    assert row["initial_usd"] == pytest.approx(0.25)
+    assert row["cleanup_usd"] == pytest.approx(0.0)

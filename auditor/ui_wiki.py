@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from argus_cortex.fs import PathRefused, safe_join, safe_name
+
 from auditor import ui
 
 logger = logging.getLogger(__name__)
@@ -221,10 +223,11 @@ def page_data(output_dir: str | Path, repo: str, slug: str) -> dict[str, Any] | 
     d = _repo_dir(output_dir, repo)
     if entry is None or d is None or not isinstance(entry.get("file"), str) or not entry["file"]:
         return None
-    # resolved, so neither "..", an absolute name nor a link can lead out of the repo's wiki dir
+    # Confined to one safe segment under the repo's wiki dir, with symlinks resolved.
     try:
-        base, path = d.resolve(), (d / entry["file"]).resolve()
-    except (OSError, RuntimeError):
+        name = safe_name(entry["file"], label="wiki page file")
+        base, path = d.resolve(), safe_join(d, name, label="wiki page file")
+    except (PathRefused, OSError, RuntimeError):
         return None
     if path.parent != base or not path.is_file():
         return None
@@ -271,7 +274,7 @@ def last_regenerate(last: dict[str, Any] | None, repo: str) -> dict[str, Any] | 
         why.append(f"left for a later run, over the wiki budget: {', '.join(deferred)}")
     why += dict.fromkeys(f"stopped early: {b['stopped']}" for b in builds if b.get("stopped"))
     # the internal pages' reason: the public ones are often skipped because they aren't needed
-    if not written and not why and (skip := skipped.get(repo) or skipped.get(f"{repo}/internal")):
+    if not written and not why and (skip := skipped.get(f"{repo}/internal") or skipped.get(repo)):
         why.append(str(skip))
     return {"finished_at": last["finished_at"], "pages_written": written, "not_rebuilt": why,
             "cost_usd": float(last.get("cost_usd") or 0)}

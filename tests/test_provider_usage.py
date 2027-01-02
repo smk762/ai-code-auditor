@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import cli
-from auditor import audit_api, tally_client, ui_contract
+from auditor import api_app, tally_client, ui_contract
 from auditor.api_models.spend import GoogleUsage
 from auditor.spend_ledger import SpendLedger, budget_month_start
 
@@ -472,9 +472,9 @@ def test_google_usage_route_matches_ui_contract(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(tally_client, "open_peer", lambda req, timeout=30.0: _FakeResp(_sample_google_payload()))
     monkeypatch.setattr(tally_client, "get_ledger", lambda: _ledger_with_credits(tmp_path))
 
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     resp = client.get("/audit/usage/google.json")
     assert resp.status_code == 200
-    route = ui_contract.route_for(audit_api.app, "GET", "/audit/usage/google.json")
+    route = ui_contract.route_for(api_app.app, "GET", "/audit/usage/google.json")
     assert route is not None
     assert ui_contract.mismatch(route, resp.json()) == ""

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api, clear_packs, comparisons, pack_loop, trailers
+from auditor import api_app, clear_packs, comparisons, pack_loop, trailers
 from auditor.agent_pack import rebuild_index, update_pack_status, write_pack
 from tests.test_agent_pack import _client, _mk_pack
 from tests.test_mcp_server import HEADERS, _call, _rpc
@@ -155,7 +155,7 @@ def test_the_one_at_a_time_loop_keeps_the_single_pack_call_and_its_step_numbers(
 def test_the_route_the_prompt_and_the_page_serve_one_text(tmp_path, mirrored, monkeypatch) -> None:
     _client(tmp_path, monkeypatch)
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")
-    with TestClient(audit_api.app) as c:
+    with TestClient(api_app.app) as c:
         params = {"severity": "high", "count": "44", "repo": REPO}
         j = c.get("/audit/work/clear-packs", params=params).json()
         t = c.get("/audit/work/clear-packs", params={**params, "format": "text"})
@@ -202,7 +202,7 @@ def test_the_usage_names_every_argument_and_choice() -> None:
 
 def test_the_slash_command_and_the_route_answer_help_with_the_usage(tmp_path, mirrored, monkeypatch) -> None:
     _client(tmp_path, monkeypatch)
-    with TestClient(audit_api.app) as c:
+    with TestClient(api_app.app) as c:
         for params in ({"severity": "help"}, {"repo": "help"}, {"severity": "hgih", "repo": "nope"}):
             r = c.get("/audit/work/clear-packs", params=params)
             assert r.status_code == 422 and r.json()["detail"].endswith(clear_packs.USAGE), params
@@ -305,3 +305,97 @@ def test_work_next_treats_a_symlink_chain_past_the_stack_as_unusable(tmp_path, m
     assert got.status_code == 200
     body = got.json()
     assert body["pack"] is None and body["known"] is True and "no mirror" in body["none"]
+
+
+def test_a_pack_the_asking_agent_gave_up_is_held_back_from_it_alone(tmp_path, mirrored, monkeypatch) -> None:
+    """A long run can't carry every pack it released in skip (a URL cuts the list short, and MAX_SKIP caps it): the
+    server holds back what the asker's own token left stop feedback on. Anyone else is still offered it."""
+    from auditor import agent_tokens, pack_feedback
+
+    _no_samples(monkeypatch)
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKENS", str(tmp_path / "agent-tokens.json"))
+    haiku, sonnet = "claude-code:claude-haiku-5.5", "claude-code:claude-sonnet-5.6"
+    mine, theirs = agent_tokens.add(haiku, "work"), agent_tokens.add(sonnet, "work")
+    c = _client(tmp_path, monkeypatch)
+    ask = lambda tok="", **q: c.get("/audit/work/next", params={"repo": REPO, **q},
+                                    headers={"X-API-Token": tok} if tok else {}).json()
+    pack_feedback.record(tmp_path, "pack-crit", category="other", agent=haiku,
+                         message="real, but the fix changes a decision rule: released for a person")
+    pack_feedback.record(tmp_path, "pack-high-a", category="root_example", agent=haiku, copied_from="auditor/x.py:3",
+                         message="copies the pattern in auditor/x.py; this copy still needs its fix")
+    got = ask(mine)
+    assert got["pack"]["id"] == "pack-high-a"  # a report beside a fix is no give-up
+    assert got["held_back"] == {clear_packs.GAVE_UP: 1} and got["remaining"]["total"] == 5
+    for other in (ask(theirs), ask(), ask("not-a-token")):  # another agent, nobody, a token the server doesn't know
+        assert other["pack"]["id"] == "pack-crit" and other["held_back"] == {}
+    # the name in the feedback is the token's: a request can't hold a pack back from another agent by claiming its name
+    assert clear_packs.gave_up(tmp_path, "pack-crit", "") is False
+
+
+def test_a_decision_ends_the_hold_on_the_agent_that_refused(tmp_path, mirrored, monkeypatch) -> None:
+    """A person's answer puts the pack back for every agent: the one that asked is the likeliest to ask for work next."""
+    from auditor import pack_feedback
+
+    _no_samples(monkeypatch)
+    agent = "claude-code:claude-haiku-5.5"
+    pack_feedback.record(tmp_path, "pack-crit", category="needs_human", agent=agent, message="drop the route, or keep it?")
+    got = clear_packs.next_pack(tmp_path, REPO, agent=agent)
+    assert got["pack"]["id"] == "pack-high-a" and got["needs_decision"] == 1 and got["held_back"] == {}
+    pack_feedback.record(tmp_path, "pack-crit", category="decided", message="the user: keep the route", by="token")
+    assert clear_packs.next_pack(tmp_path, REPO, agent=agent)["pack"]["id"] == "pack-crit"
+    pack_feedback.record(tmp_path, "pack-crit", category="unclear", agent=agent, message="keep it where? two places fit")
+    assert clear_packs.next_pack(tmp_path, REPO, agent=agent)["held_back"] == {clear_packs.GAVE_UP: 1}
+
+
+def test_a_give_up_holds_the_pack_for_hold_days_and_then_ends(tmp_path, mirrored) -> None:
+    """The reason for a give-up may be gone later (a tool fixed, a brief rewritten), and the agent id is every later
+    session of that model: the hold ends, and newer feedback starts it again."""
+    from auditor import pack_feedback
+
+    agent = "claude-code:claude-haiku-5.5"
+    said = pack_feedback.record(tmp_path, "pack-crit", category="harness_problem", agent=agent,
+                                message="the validator failed without an error")
+    at, days = datetime.fromisoformat(said["at"]), timedelta(days=clear_packs.HOLD_DAYS)
+    held = lambda now: clear_packs.gave_up(tmp_path, "pack-crit", agent, now=now)
+    assert held(at + days - timedelta(seconds=1)) and not held(at + days)
+
+    log = next((tmp_path / pack_feedback.DIR_NAME).glob("*.jsonl"))
+    for stamp, still in ((at - days, False), ("not a date", False), (at.replace(tzinfo=None), True)):
+        log.write_text(json.dumps({**said, "at": str(stamp)}) + "\n")
+        assert held(at) is still, stamp
+    log.write_text(json.dumps({**said, "at": (at - days).isoformat()}) + "\n")
+    got = clear_packs.next_pack(tmp_path, REPO, agent=agent)
+    assert got["pack"]["id"] == "pack-crit" and got["held_back"] == {}  # offered again once the hold is over
+    pack_feedback.record(tmp_path, "pack-crit", category="unclear", agent=agent, message="the brief names no input")
+    assert held(datetime.now(UTC))
+    # by now two sessions have stopped on it, so it waits for a person: held from every agent, not this one alone
+    for asker in (agent, "claude-code:claude-sonnet-5.6", ""):
+        got = clear_packs.next_pack(tmp_path, REPO, agent=asker)
+        assert got["pack"]["id"] != "pack-crit" and got["needs_decision"] == 1 and got["held_back"] == {}
+    assert f"for {clear_packs.HOLD_DAYS} days" in clear_packs.instructions("https://audit.example")["prompt"]
+
+
+def test_skip_ids_past_the_cap_are_counted_not_dropped_in_silence(tmp_path, mirrored, monkeypatch) -> None:
+    _no_samples(monkeypatch)
+    c = _client(tmp_path, monkeypatch)
+    ids = [f"pack-none-{i}" for i in range(clear_packs.MAX_SKIP)] + ["pack-crit"]
+    got = c.get("/audit/work/next", params={"repo": REPO, "skip": ",".join(ids)}).json()
+    assert got["skip_dropped"] == 1 and got["pack"]["id"] == "pack-crit"  # the 201st id was ignored, and it says so
+    assert "skip_dropped" not in c.get("/audit/work/next", params={"repo": REPO, "skip": "pack-crit"}).json()
+    assert f"at most {clear_packs.MAX_SKIP} ids" in clear_packs.instructions("https://audit.example")["prompt"]
+
+
+def test_the_curl_for_the_next_pack_sends_the_askers_token() -> None:
+    """The text says a pack given up needn't go into skip because the server knows the asker from its token: the curl
+    it gives for the next pack has to send that token, or an agent without MCP is offered the same pack again."""
+    from auditor import work
+
+    flat = " ".join(clear_packs.instructions("https://audit.example", repo=REPO)["prompt"].split())
+    assert f'curl -s {work.AUTH_HEADER} "https://audit.example/audit/work/next?' in flat
+
+
+def test_the_text_sends_a_pack_the_server_does_not_hold_into_skip() -> None:
+    """A root_example report is no give-up, so the server offers that pack again: the text has to send it into skip, or
+    the loop is handed the same pack without end."""
+    flat = " ".join(clear_packs.instructions("https://audit.example", repo=REPO)["prompt"].split())
+    assert "with only a root_example report, or when it is offered to you again all the same" in flat

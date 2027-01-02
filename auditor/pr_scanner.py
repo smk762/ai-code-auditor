@@ -1,7 +1,7 @@
-"""The cleanup crew's three PR bots: every hour, a session for each agent PR that is blocked.
+"""The cleanup crew's three PR bots: every 15 minutes, a session for each agent PR that is blocked.
 
 The nightly and day pack loops look at their PRs once a run, so a PR that went red at 09:00 waited for the night. Each
-bot (:data:`BOTS`) looks hourly and works one kind of block: ``conflict_resolution_bot`` a conflict with
+bot (:data:`BOTS`) looks every 15 minutes and works one kind of block: ``conflict_resolution_bot`` a conflict with
 dev, ``red_ci_bot`` red CI, ``review_bot`` a PR whose only red check is the pre-merge review. Each has its own timer, so
 a long review never holds up a conflict, and its own switch, retry wait and share per pass (``config/agents.yaml``),
 standing agent (what stops it after failures) and status file. What a PR waits on is read from the forge every pass, so
@@ -14,6 +14,9 @@ pr-scanner --bot NAME`` runs one bot's pass; without ``--bot``, each bot's in tu
   :data:`REGISTERED_AFTER`, one whose author's model runs unattended (a Claude Code model, or
   ``pr_lease.SAME_MODEL``) is recorded by :func:`adopt` in ``prs.json``, author and source kept, and from then on the
   loop follows it like its own. Any other waits for its author at ``GET /audit/work/unblock``.
+* **A stale PR comes last.** One the nightly duty listed (:mod:`auditor.stale_prs`: idle for days, held for no more than
+  what it touches) is looked at although it is a draft, after every other, and its session starts only while less than
+  :data:`STALE_DAY_SHARE` of the day's cap is used.
 * **While it is worked** a PR is a draft labelled ``<task>-in-progress`` (:mod:`auditor.pr_progress`); a mark whose
   session died is taken off by the next pass.
 * **Who works it** is the agent that opened it, on its own model (:func:`auditor.pr_lease.unattended_model`). Where no
@@ -70,6 +73,8 @@ _ANY_OPEN = (*unblock.STATES, "green", "pending", "needs_human", "bad_branch", d
 # A pass of every bot in turn (no --bot) starts none later than this, so the last one's two sessions (90 minutes each)
 # still end inside the unit's TimeoutStartSec (4h), which would kill them.
 START_WITHIN_S = 3600
+STALE_DAY_SHARE = 0.5  # of spend.pr_scanner_day_usd: what a day's sessions may have spent before one on a stale PR starts
+STALE_WAITS = "it is stale, and the rest of the day's cap is kept for PRs blocked since"
 QUIET_EVERY = timedelta(minutes=50)  # a pass that did nothing is recorded at most this often
 
 
@@ -123,11 +128,19 @@ def bot(name: str, path: Path | None = None) -> Bot:
         raise ValueError(f"{legacy_name}: missing from {cfg_path.name}") from exc
     if rt is None:
         raise ValueError(f"{legacy_name}: {cfg_path.name} must define a runtime mapping")
-    if rt.retry_minutes is None or rt.max_sessions is None or not 1 <= rt.max_sessions <= 2:
+    retry, sessions = rt.retry_minutes, rt.max_sessions
+    if (
+        not isinstance(retry, int)
+        or isinstance(retry, bool)
+        or retry < 1
+        or not isinstance(sessions, int)
+        or isinstance(sessions, bool)
+        or not 1 <= sessions <= 2
+    ):
         raise ValueError(
             f"{legacy_name}: retry_minutes must be a whole number from 1, and max_sessions 1 or 2 (the unit's timeout)"
         )
-    return Bot(legacy_name, BOTS[legacy_name], rt.enabled, timedelta(minutes=rt.retry_minutes), rt.max_sessions)
+    return Bot(legacy_name, BOTS[legacy_name], rt.enabled, timedelta(minutes=retry), sessions)
 
 
 REGISTERED_WHY = "a registered PR: its author takes it at GET /audit/work/unblock"
@@ -368,6 +381,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
     sessions: list[str] = []
     provider_of: dict[str, str] = {}
     state_of_url: dict[str, str] = {}
+    stale: set[str] = set()  # those auditor.stale_prs listed: last in the selection, and never on the day's last half
     followed = pack_loop._load_prs(out)
     for item in unblock.selection(out, view=view, now=now):
         if item["state"] not in who.states:  # another bot's
@@ -392,6 +406,8 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
             sessions.append(url)
             provider_of[url] = pack_loop.provider_of(want[0])
             state_of_url[url] = str(item["state"])
+            if item.get("stale"):
+                stale.add(url)
     for url, why in rep.left.items():
         logger.info("%s: left %s: %s", who.name, url, why)
     if sessions:
@@ -418,6 +434,11 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
     if not rep.todo:
         return
 
+    def day_for(url: str) -> float:
+        """The day's cap for a session on *url*: a stale PR's starts only inside the first half, so a PR blocked later
+        in the day still finds room."""
+        return day_usd * STALE_DAY_SHARE if url in stale else day_usd
+
     room = 0.0
     if sessions:
         rep.spent_today_usd = spent(now)
@@ -429,6 +450,12 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
             rep.stopped = (f"budget: ${max(room, 0):.2f} left (spend.pr_scanner_day_usd ${day_usd:.2f}, "
                            f"${rep.spent_today_usd:.2f} spent today, ${held:.2f} held by running sessions), under one session's "
                            f"${pack_loop.CLAUDE_MIN_FIX_USD:.2f}")
+        elif stale and day_usd * STALE_DAY_SHARE - rep.spent_today_usd - held < pack_loop.CLAUDE_MIN_FIX_USD:
+            rep.later.update({u: STALE_WAITS for u in sessions if u in stale})
+            sessions = [u for u in sessions if u not in stale]
+            rep.todo = label_only + sessions
+            if not rep.todo:
+                return
         if rep.stopped:  # the PRs that need no session still go to a person
             room, rep.todo = 0.0, label_only
             if not rep.todo:
@@ -446,11 +473,13 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
             of either since this pass began."""
             if batch is label_only or (today := spent(now)) is None:
                 return 0.0
-            left_usd = min(per_session_usd, room - rep.spent, day_usd - today - held, month() - held)
+            left_usd = min(per_session_usd, room - rep.spent, day_for(batch[0]) - today - held, month() - held)
             return left_usd if left_usd >= pack_loop.CLAUDE_MIN_FIX_USD else 0.0
 
         with _hold(out, batch[0], fits) as here:
             if batch is not label_only and here < pack_loop.CLAUDE_MIN_FIX_USD:
+                if batch[0] in stale:
+                    rep.later[batch[0]] = STALE_WAITS
                 continue
 
             def left(_provider: str = pack_loop.ANTHROPIC, here: float = here) -> float:

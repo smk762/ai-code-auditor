@@ -3,6 +3,7 @@ the bar ran, not a later copy of it."""
 from __future__ import annotations
 
 import hashlib
+import tracemalloc
 from pathlib import Path
 
 from auditor import evidence, repro_fidelity
@@ -35,6 +36,21 @@ def test_the_repro_tests_files_come_first_and_the_caps_hold(tmp_path: Path) -> N
     assert first["repro"] and not got[1]["repro"]
     assert first["truncated"] and len(first["source"].encode()) == evidence.SOURCE_FILE_BYTES
     assert first["sha256"] == hashlib.sha256(big).hexdigest()  # of the whole file, not the cut
+
+
+def test_a_huge_test_file_is_hashed_without_holding_it(tmp_path: Path) -> None:
+    size = 64 << 20
+    _write(tmp_path, {"tests/test_huge.py": b""})
+    with (tmp_path / "tests/test_huge.py").open("r+b") as fh:
+        fh.truncate(size)  # sparse: takes no disk
+    tracemalloc.start()
+    try:
+        got = evidence.repro_test_sources(tmp_path, [], ["tests/test_huge.py"])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert got[0]["truncated"] and got[0]["sha256"] == hashlib.sha256(bytes(size)).hexdigest()
+    assert peak < size // 8
 
 
 def test_a_vitest_id_is_matched_to_its_file_and_an_escaping_path_is_skipped(tmp_path: Path) -> None:

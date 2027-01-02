@@ -2,7 +2,7 @@
 
 The whole documents an agent or the CLI reads (``/audit/trust.json``, ``/audit/trust/policy.json``,
 ``/audit/trust/eval.json``) stay in ``audit_api``; the pages read the parts of them they show (``auditor/ui_trust.py``).
-The grants and their writes are in ``audit_api`` too, with the person-only auth.
+The grants and their writes are in ``api_merge``, with the person-only auth.
 """
 from __future__ import annotations
 
@@ -200,7 +200,9 @@ def get_trust_tagging_json(out_dir: str = Depends(output_dir)) -> JSONResponse:
     live grants change. Read-only, no auth."""
     from auditor import tag_grants, trust_status
 
-    key = json.dumps([out_dir, sorted(str(g.get("id")) for g in tag_grants.live(out_dir))])
+    # the grants' content, not only their ids: a grant changed in place (same id, another level) is a new answer
+    grants = sorted(json.dumps(g, sort_keys=True, default=str) for g in tag_grants.live(out_dir))
+    key = json.dumps([out_dir, grants])
     with _tag_forecast_lock:
         c = dict(_tag_forecast_cache)
     if c["key"] == key and c["doc"] is not None and time.monotonic() - c["at"] < TAG_FORECAST_TTL_S:
@@ -252,7 +254,7 @@ def get_trust_comparison_assign(pack: str = Query(..., min_length=1, max_length=
 
     try:
         return JSONResponse(comparison_report.assign(out_dir, pack))
-    except KeyError:
+    except comparison_report.NotFound:
         raise HTTPException(status_code=404, detail=f"no pack {pack!r} in the pack index") from None
     except ComparisonsError as exc:
         raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {exc}") from exc

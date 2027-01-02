@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_record, audit_api, cost_efficiency, pr_fixes
+from auditor import action_record, api_app, cost_efficiency, pr_fixes
 
 T0 = datetime(2026, 12, 20, 10, tzinfo=UTC)
 NOW = T0 + timedelta(hours=12)
@@ -171,7 +171,7 @@ def test_a_push_that_left_the_pr_blocked_is_waste_in_the_cost_report(out: Path) 
 def test_the_route_serves_one_page_and_refuses_an_unknown_outcome(out: Path) -> None:
     (out / "pack_loop" / pr_fixes.scanner_status("red_ci_bot")).write_text(json.dumps(
         {"started_at": NOW.isoformat(), "looked_at": 2, "leased": ["x"], "left": {URL.format(2): "why"}, "later": {}}))
-    with TestClient(audit_api.app) as c:
+    with TestClient(api_app.app) as c:
         got = c.get("/audit/prs/fixes.json", params={"days": 365, "limit": 1})
         assert got.status_code == 200 and got.json()["limit"] == 1
         bots = {b["bot"]: b for b in got.json()["bots"]}

@@ -86,10 +86,10 @@ def test_a_timed_out_patched_run_never_starts_a_base_run(tmp_path) -> None:
 
 def test_a_patch_refused_on_the_first_tests_leaves_the_count_alone(mono, monkeypatch, set_limits) -> None:
     """The whole suite never ran, so nothing says it finishes in time now."""
-    from auditor import audit_api
+    from auditor import api_app
 
     set_limits({"validate.timeout_breaker_runs": 2})
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     timeout = ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["tests timed out after 900s"],
                                raw_output="")
     refused = ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["E"], raw_output="FAILED t.py::t",
@@ -116,7 +116,7 @@ def _timing_out(monkeypatch) -> list:
 
 def test_the_route_opens_the_circuit_refuses_fast_and_closes_on_a_new_commit(mono, monkeypatch,
                                                                              set_limits) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     set_limits({"validate.timeout_breaker_runs": 2, "validate.test_timeout_s": 900})
     runs = _timing_out(monkeypatch)
@@ -155,7 +155,7 @@ def test_the_route_keeps_a_pinned_circuits_count_when_the_dev_tip_times_out_on_t
         mono, monkeypatch, set_limits) -> None:
     """validate_patch pins when the request sends base_ref. The merge base is often the dev tip, so the next
     unpinned timeout is the same SHA; a later tip move must not drop that circuit."""
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     set_limits({"validate.timeout_breaker_runs": 2, "validate.test_timeout_s": 900})
     runs = _timing_out(monkeypatch)
@@ -188,7 +188,7 @@ def test_the_route_keeps_a_pinned_circuits_count_when_the_dev_tip_times_out_on_t
 
 
 def test_only_a_person_clears_it_through_the_api(mono, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     validate_circuit.record(mono["out"], "mono", SHA, timed_out_run=True, timeout_s=1200)
     validate_circuit.record(mono["out"], "mono", SHA, timed_out_run=True, timeout_s=1200)
@@ -204,7 +204,7 @@ def test_only_a_person_clears_it_through_the_api(mono, monkeypatch) -> None:
 
 @pytest.mark.parametrize("asked,ran", [(None, 1200), (300, 300), (99999, 1200)])
 def test_the_route_clamps_to_the_configured_limit(mono, monkeypatch, asked, ran) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     runs = _timing_out(monkeypatch)
     body = {"repo": "mono", "patch": FIX + NEW_TEST, **({"timeout_s": asked} if asked else {})}

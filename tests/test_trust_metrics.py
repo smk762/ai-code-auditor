@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import re
 
 import auditor.agent_pack  # ValidatedPass is looked up at call time: these files must load on dev
 from auditor import trust_metrics as tm
@@ -49,6 +50,12 @@ PYTEST = "validate_patch passed (repo=x, tool=pytest)"
 
 
 # ── false resolve / reopen ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize(("line", "want"), [("42", 42), (42, 42), ("42-45", 0), ("12.5", 0), ("N/A", 0), ([7], 0), (None, 0)])
+def test_a_line_that_is_not_a_number_reads_as_no_line_and_does_not_fail_the_view(line: object, want: int) -> None:
+    view = tm.pack_view({"work_item_id": "w", "repo": {"name": "r"}, "location": {"file_path": "a.py", "line": line}})
+    assert view.line == want
+
 
 def test_false_resolve_counts_validator_tools_and_manual() -> None:
     packs = [
@@ -440,6 +447,75 @@ def test_fetch_agent_prs_filters_and_paginates() -> None:
     assert tm.claimed_agents({"agents": ["cursor"]}) == ["cursor"] and tm.claimed_agents({}) == []
 
 
+def _capped_github(per_day: dict[str, int]):
+    """GitHub's search as it answers: every match in ``issueCount``, at most 1000 listed, 50 a page, no error."""
+    prs = [{"number": n, "title": "Fix ai-code-auditor findings", "body": "", "url": f"https://g/x/{n}",
+            "mergedAt": f"{day}T10:00:00Z", "repository": {"name": "x", "nameWithOwner": "o/x"}}
+           for n, day in enumerate(d for d, k in per_day.items() for _ in range(k))]
+
+    def gql(_query: str, v: dict) -> dict:
+        first, last = re.search(r"merged:(\S+?)\.\.(\S+)", v["q"]).groups()
+        hits = [p for p in prs if first <= p["mergedAt"][:10] <= last]
+        i = int(v["cursor"] or 0)
+        more = i + 50 < min(len(hits), 1000)
+        return {"search": {"issueCount": len(hits), "nodes": hits[:1000][i:i + 50],
+                           "pageInfo": {"hasNextPage": more, "endCursor": str(i + 50)}}}
+    return gql
+
+
+@pytest.mark.parametrize("per_day", [
+    {f"2026-12-{d:02d}": 70 for d in range(1, 32)},                     # a month over the cap
+    {"2026-12-01": 3, "2026-12-30": 1000, "2026-12-31": 1000},          # two full days at its end
+    {"2026-12-05": 1000},                                               # at the cap: no split
+])
+def test_every_merged_pr_is_listed_when_a_month_passes_the_search_cap(per_day) -> None:
+    """ai-code-auditor passed 1000 in December 2026: about 600 merged PRs fell off their agents' records."""
+    got = tm.fetch_agent_prs(_capped_github(per_day), "o", repos={"x"}, start="2026-12",
+                             now=datetime(2026, 12, 31, tzinfo=UTC))
+    assert len(got) == sum(per_day.values())
+
+
+def test_a_listing_that_cannot_be_whole_raises_and_keeps_the_saved_list(tmp_path, monkeypatch) -> None:
+    from auditor import merge_poll, pr_intel
+
+    now = datetime(2026, 12, 31, tzinfo=UTC)
+    with pytest.raises(tm.IncompleteSearch, match="1001 PRs in one day"):
+        tm.fetch_agent_prs(_capped_github({"2026-12-05": 1001}), "o", repos={"x"}, start="2026-12", now=now)
+    with pytest.raises(tm.IncompleteSearch, match="more than 2 pages"):
+        tm.fetch_agent_prs(_capped_github({"2026-12-05": 101}), "o", repos={"x"}, start="2026-12", now=now, max_pages=2)
+    saved = tmp_path / tm.PRS_CACHE_NAME
+    saved.write_text('{"prs": [{"number": 7}]}')
+    monkeypatch.setattr(tm, "suite_repos", lambda p=None: {"x"})
+    monkeypatch.setattr(merge_poll, "github_token", lambda: "t")
+    monkeypatch.setattr(pr_intel, "github_graphql", lambda _t: _capped_github({"2026-12-05": 1001}))
+    with pytest.raises(tm.IncompleteSearch):
+        tm.refresh_prs(tmp_path)
+    assert tm.load_prs_cache(tmp_path) == [{"number": 7}]
+
+
+@pytest.mark.parametrize("answer, why", [
+    ({"search": {"issueCount": 120, "nodes": [{"number": n, "url": f"https://g/x/{n}"} for n in range(50)],
+                 "pageInfo": {"hasNextPage": False}}}, "matches 120 PRs and listed 50"),
+    ({"search": None}, "gave no answer"),
+])
+def test_a_short_answer_from_github_does_not_pass_for_a_whole_listing(answer, why) -> None:
+    with pytest.raises(tm.IncompleteSearch, match=why):
+        tm.fetch_agent_prs(lambda _q, _v: answer, "o", repos={"x"}, start="2026-12",
+                           now=datetime(2026, 12, 31, tzinfo=UTC))
+
+
+def test_a_pr_merged_while_the_list_is_read_is_not_a_short_answer() -> None:
+    """The count goes up between two pages and the new PR isn't on either: the next refresh lists it."""
+    github = _capped_github({"2026-12-05": 60})
+
+    def gql(query: str, v: dict) -> dict:
+        got = github(query, v)
+        got["search"]["issueCount"] += bool(v["cursor"])
+        return got
+    got = tm.fetch_agent_prs(gql, "o", repos={"x"}, start="2026-12", now=datetime(2026, 12, 31, tzinfo=UTC))
+    assert len(got) == 60
+
+
 # ── end to end ───────────────────────────────────────────────────────────────
 
 def test_refresh_writes_report_and_appends_history(tmp_path: Path, memdb, monkeypatch) -> None:
@@ -492,7 +568,7 @@ def test_emit_links_a_comeback_to_its_resolved_pack(tmp_path: Path, monkeypatch)
 def test_api_serves_report_and_history(tmp_path: Path, memdb, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)
@@ -510,7 +586,7 @@ def test_api_serves_report_and_history(tmp_path: Path, memdb, monkeypatch) -> No
 def test_refresh_endpoint_requires_auth(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret")
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
@@ -788,6 +864,8 @@ def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, mem
     [one_of_three] = tm.lost_inputs({"inputs": {"scans": 3}}, {"inputs": {"scans": 1}})
     assert "1" in one_of_three and "3" in one_of_three
     assert tm.lost_inputs({"inputs": {"scans": 2}}, {"inputs": {"scans": 1}}) == []
+    [unreadable] = tm.lost_inputs({"inputs": {"scans": 32}}, {"inputs": {"scans": "abc"}})
+    assert "abc" in unreadable and "32" in unreadable and "under half" in unreadable
 
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     mirrors = tmp_path / "mirrors.yaml"
@@ -1229,6 +1307,12 @@ def test_unit_metric_keeps_the_latest_event_by_time_not_input_order() -> None:
         got = tm.unit_metric(packs, events, {}, [row])["cursor/LOW"]["prs"][0]
         assert got["unproven"] == ["p-waiver"], events
 
+    lint = "validate_patch passed (repo=a, tool=lint_only, evidence=test_only)"
+    packs = [newest_proven, view("p-lint", resolutions(lint, proven)), newest_waiver]
+    scoped = {**row, "mature": True, "verified_packs": [p.id for p in packs]}
+    [scope] = tm.scope_metric(packs, tm.resolution_events(packs), {}, [scoped]).values()
+    assert (scope["packs"], scope["unproven"], scope["no_tests"]) == (3, 1, 1)  # the waiver; the lint-only run
+
     def prior_packs(one: tm.PackView, events: list[dict]) -> int:
         prior_row = {"url": "u2", "repo": "a", "number": 2, "merged_at": "2026-11-03T00:00:00+00:00",
                      "observed": True, "attribution": "before_record", "pack_ids": [one.id],
@@ -1262,7 +1346,7 @@ def test_a_reverted_revert_does_not_count_its_pack_as_reverted() -> None:
     pack = "pack-x-1111111111"
     revert = commit("b", 5, f'Revert "fix"\n\nThis reverts commit {"a" * 40}.\n\nPack: {pack}')
     back = commit("c", 4, f'Revert "Revert \\"fix\\""\n\nThis reverts commit {"b" * 40}.')
-    assert tm.pack_commit_metric({"r": [back, revert]}, lambda _r, _c: [], now=now)["reverted_packs"] == []
     fix = commit("a", 6, f"fix\n\nPack: {pack}")
+    assert tm.pack_commit_metric({"r": [back, revert, fix]}, lambda _r, _c: [], now=now)["reverted_packs"] == []
     [got] = tm.pack_commit_metric({"r": [revert, fix]}, lambda _r, _c: [], now=now)["reverted_packs"]
     assert (got["pack"], got["revert"]) == (pack, "b" * 40)  # a plain revert still counts

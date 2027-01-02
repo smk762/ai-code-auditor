@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_record, audit_api, cost_efficiency
+from auditor import action_record, api_app, audit_api, cost_efficiency
 from auditor.action_record import ActionRecord
 from auditor.cost_efficiency import Work
 
@@ -489,7 +489,7 @@ def test_cost_guard_allows_clean_subpackage_imports(tmp_path: Path) -> None:
 def api(tmp_path: Path, monkeypatch) -> TestClient:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "missing.db"))
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 TOKEN = "tok-" + "c" * 28
@@ -613,6 +613,20 @@ def test_a_model_priced_at_zero_is_the_cheapest_not_the_dearest(monkeypatch) -> 
             for i, m in enumerate(["local-free", SONNET])]
     pairs = {(c["cheaper"], c["dearer"]) for c in cost_efficiency.cheaper_model_cells(work) if c["tier"] == "MEDIUM"}
     assert ("local-free", SONNET) in pairs and not any(d == "local-free" for _c, d in pairs), pairs
+
+
+def test_p90_of_ten_sizes_is_the_ninth_not_the_largest() -> None:
+    """pack-ai-code-auditor-f62c2f63f1: int(0.9 * n) indexed one past the 90th percentile, so with ten sizes the
+    reported p90 was the largest one."""
+    work = []
+    for n in range(1, 11):
+        w = Work(kind="session", id=f"s{n}", at=NOW, agent="a", model=OPUS, tier="LOW", repo="r", pack_id="p",
+                 bucket="shipped", cause=None, billing="api", usd=1.0, cost_basis="ledger")
+        w.added = n
+        w.size_band = "<20"
+        work.append(w)
+    (row,) = cost_efficiency.size_by_tier(work)
+    assert (row["sized"], row["p90_added"]) == (10, 9)
 
 
 def test_comparables_counts_a_bucketless_or_tierless_session_once_per_key() -> None:

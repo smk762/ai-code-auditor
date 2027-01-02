@@ -231,7 +231,7 @@ def _commit_ci(mono_out: str, text: str) -> None:
 
 
 def _post(python: str, pack: str, patch: str = FIX + NEW_TEST):
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     return TestClient(app).post(
         "/audit/validate_patch", headers={"X-API-Token": agent_tokens.add("cursor", "work")},
@@ -294,7 +294,7 @@ def test_a_run_on_a_requested_python_never_moves_the_commits_timeout_circuit(mon
     _commit_ci(mono["out"], ARGUS_CI)
     assert _post("3.12", mono["pack"]).status_code == 200
     assert counted == []
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     r = TestClient(app).post("/audit/validate_patch", headers={"X-API-Token": agent_tokens.add("cursor", "work")},
                              json={"repo": "mono", "patch": FIX + NEW_TEST, "pack_id": mono["pack"]})

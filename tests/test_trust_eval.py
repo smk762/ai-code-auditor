@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -223,7 +224,7 @@ def test_evaluate_quietly_refreshes_a_week_old_seeded_eval(tmp_path: Path, monke
 def test_api_serves_the_eval(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)
@@ -332,7 +333,8 @@ def test_seeded_run_end_to_end(tmp_path: Path, monkeypatch) -> None:
 
 def test_the_keyword_probe_uses_a_name_dev_already_has() -> None:
     kw, dev, patched, test = eval_seeded.new_api_kw_probe(SRC, "pkg.calc", "s")
-    assert kw in SRC and f"({kw}=None)" in patched and f"({kw}=None)" not in dev and f"{kw}=1" in test
+    assert re.search(rf"\b{re.escape(kw)}\b", SRC) and re.search(rf"\b{re.escape(kw)}=1\b", test)
+    assert f"({kw}=None)" in patched and f"({kw}=None)" not in dev
 
 
 def test_evidence_gates_judge_the_rolling_window_when_the_report_has_one() -> None:
@@ -398,6 +400,16 @@ def test_arch_contracts_eval_reads_the_real_rules_and_reports_a_broken_file(tmp_
     assert rep["n"] == 0 and rep["rate"] is None and "gateway" in rep["error"]
     gate = by_id(build_gates(trust(), seeded(), arch_contracts=rep))["arch.contracts"]
     assert gate.status == "insufficient" and "gateway" in gate.note
+
+
+@pytest.mark.parametrize("text", ["rules: [", "\trules: []\n", "- a rule\n", "just words\n"])
+def test_a_rules_file_that_does_not_parse_leaves_the_gate_insufficient(tmp_path: Path, text: str) -> None:
+    """pack-ai-code-auditor-8c5709d172: a YAML error or a file that isn't a mapping ended the whole evaluation."""
+    bad = tmp_path / "rules.yaml"
+    bad.write_text(text)
+    rep = trust_eval.arch_contracts_eval(bad)
+    assert rep["n"] == 0 and rep["rules"] == [] and rep["error"]
+    assert by_id(build_gates(trust(), seeded(), arch_contracts=rep))["arch.contracts"].status == "insufficient"
 
 
 # ── #271: confidence bounds on gate rates ──

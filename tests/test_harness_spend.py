@@ -189,13 +189,13 @@ def test_the_cli_reads_spend_and_records_a_later_cost(tmp_path: Path, ledger: Pa
 
 
 def test_the_route_gives_spend_against_gain(tmp_path: Path, ledger: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
 
     c = _add(tmp_path, spend_usd=3.0, expected_effect=0.2)
     hc.observe(tmp_path, c["id"], after={"value": 1.0, "n": 4, "min_n": 20})
     _add(tmp_path, change="unpriced")
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     body = client.get("/audit/trust/harness-changes.json").json()
     priced, unpriced = body["changes"][1], body["changes"][0]
     assert priced["state"] == "insufficient" and priced["usd_per_unit"] is None and priced["spend"]["usd"] == 3.0

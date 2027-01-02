@@ -1,5 +1,7 @@
 // The search box's logic: what the menu offers, a hit's plain text and address, and the recent list.
+import { isSitePath } from "./links";
 import { GROUPS } from "./nav";
+import { unfence } from "./untrusted";
 
 export type Row = { key: string; kind: string; title: string; note: string; url: string; severity?: string; status?: string };
 
@@ -18,12 +20,6 @@ export function menuRows(q: string): Row[] {
   const rank = (r: Row) => (r.title.toLowerCase().startsWith(words.join(" ")) ? 0 : words.every((w) => r.title.toLowerCase().includes(w)) ? 1 : 2);
   return rows.filter((r) => words.every((w) => `${r.title} ${r.note}`.toLowerCase().includes(w)))
     .sort((a, b) => rank(a) - rank(b)).slice(0, 6);
-}
-
-/** Text out of the untrusted-data block the API wraps it in for agents (auditor/untrusted.py). */
-export function unfence(text: string): string {
-  const m = /^(`{3,})untrusted-repo-data\n([\s\S]*)\n\1$/.exec(text.trim());
-  return (m?.[2] ?? text).trim();
 }
 
 /** A hit's address in this app, or "" when it isn't one of ours. */
@@ -91,7 +87,7 @@ export function readRecent(raw: string): Recent[] {
   try {
     const list = JSON.parse(raw || "[]") as unknown;
     return (Array.isArray(list) ? list as Recent[] : [])
-      .filter((r) => typeof r?.url === "string" && /^\/(?!\/)/.test(r.url) && typeof r.title === "string").slice(0, KEEP);
+      .filter((r) => typeof r?.url === "string" && isSitePath(r.url) && typeof r.title === "string").slice(0, KEEP);
   } catch {
     return [];
   }

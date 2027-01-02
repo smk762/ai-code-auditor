@@ -7,11 +7,12 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, authority_log, autonomy, suspension
+from auditor import agent_tokens, api_app, authority_log, autonomy, suspension
 from auditor.agent_pack import rebuild_index, write_pack
 from tests.test_agent_pack import _mk_pack
 
@@ -63,7 +64,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     rebuild_index(tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def test_a_suspended_agent_writes_nothing_but_reads_and_a_person_still_work(api: TestClient, tmp_path: Path) -> None:
@@ -304,3 +305,32 @@ def test_a_gate_report_stamped_ahead_of_the_clock_is_refused(tmp_path: Path) -> 
     skewed = _green()
     skewed["at"] = (now + timedelta(seconds=5)).isoformat()
     suspension.resume(row["id"], reason=REASON, gates_report=skewed, output_dir=tmp_path, now=now)
+
+
+@pytest.mark.parametrize("scope", ["r/ssrf/claude-code:claude-opus-5.5/extra", "smk762/r/ssrf/*", "", "/ssrf/*",
+                                   "r//*", "r/ssrf/"])
+def test_the_cli_refuses_a_scope_it_would_have_to_guess_at(tmp_path: Path, monkeypatch, scope: str) -> None:
+    """A fourth part was dropped and an empty one read as any, so the suspension wasn't the one asked for."""
+    import cli
+
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config", lambda: SimpleNamespace(
+        auth_mode=False, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
+    monkeypatch.setattr("sys.argv", ["ai-audit", "autonomy", "suspend", "--scope", scope, "--reason", REASON])
+    with pytest.raises(SystemExit, match="repo/class/agent"):
+        cli.main()
+    assert suspension.active(tmp_path) == []
+
+
+@pytest.mark.parametrize(("scope", "want"), [("r", ("r", "*", "*")), ("r/ssrf", ("r", "ssrf", "*")),
+                                             ("*/*/*", ("*", "*", "*"))])
+def test_the_cli_still_takes_a_short_scope(tmp_path: Path, monkeypatch, scope: str, want: tuple[str, ...]) -> None:
+    import cli
+
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config", lambda: SimpleNamespace(
+        auth_mode=False, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
+    monkeypatch.setattr("sys.argv", ["ai-audit", "autonomy", "suspend", "--scope", scope, "--reason", REASON])
+    cli.main()
+    (row,) = suspension.active(tmp_path)
+    assert (row["repo"], row["finding_class"], row["agent"]) == want
