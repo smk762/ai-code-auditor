@@ -1718,6 +1718,7 @@ def build_pack_bundle(
     limit_specialists: int = 5,
     status: str = ",".join(BUNDLE_STATUSES),
     public_base_url: str = "",
+    refused: Callable[[str], bool] = lambda _pack_id: False,
     reserved: Callable[[list[str]], dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """One-call mission bundle for a consuming agent working in *repo*.
@@ -1726,6 +1727,7 @@ def build_pack_bundle(
     top-ranked specialist packs, with ``briefs_markdown`` capped at roughly
     ``token_budget`` tokens (``CHARS_PER_TOKEN`` chars each). Lowest-ranked specialists
     are dropped first; the ecosystem world pack is never dropped (only truncated).
+    *refused* says which packs agents already refused: they are left out, and ``refused`` counts them.
 
     *reserved* answers which of some pack ids are kept for one agent, and why (``clear_packs.reserved_reasons``): they
     are left out and named under ``reserved``. The caller passes it, because this module may not reach what it reads.
@@ -1745,8 +1747,10 @@ def build_pack_bundle(
         ),
         key=lambda t: (-t[0], str(t[1].get("id", ""))),
     )
-    held = reserved([str(e.get("id") or "") for _, e in ranked]) if reserved else {}
-    ranked = consolidation_first([(r, e) for r, e in ranked if str(e.get("id") or "") not in held])
+    offered = [(rank, entry) for rank, entry in ranked if not refused(str(entry.get("id") or ""))]
+    left_out = len(ranked) - len(offered)
+    held = reserved([str(e.get("id") or "") for _, e in offered]) if reserved else {}
+    ranked = consolidation_first([(r, e) for r, e in offered if str(e.get("id") or "") not in held])
     candidates = len(ranked)
     ranked = ranked[: max(0, limit_specialists)]
 
@@ -1777,6 +1781,9 @@ def build_pack_bundle(
     order = {WORLD_ECOSYSTEM_ID: 0, WORLD_MEMORY_ID: 1}
     world_model.sort(key=lambda d: order.get(str(d.get("work_item_id")), 2))
 
+    from auditor import stigmergy
+
+    stig_field = stigmergy.StigmergyField(output_dir)
     specialists: list[dict[str, Any]] = []
     included: list[str] = []
     dropped: list[str] = []
@@ -1794,15 +1801,20 @@ def build_pack_bundle(
             continue
         position += 1
         pack = AgentCodingPack.from_dict(data, fallback_id=entry_id)
+        env = stig_field.for_pack(pack.work_item_id, pack_data=data)
         in_brief = False
         if not budget_exhausted:
             remaining = char_budget - used
-            full = pack.to_brief_md(note=False, link_base=public_base_url)  # note said once, at the top
-            compact = pack.to_compact_md()
+            full = pack.to_brief_md(note=False, link_base=public_base_url) + env.brief_section()  # note said once, at the top
+            compact_base = pack.to_compact_md()
+            env_compact = env.brief_section(compact=True)
+            compact = f"{compact_base}\n{env_compact}" if env_compact else compact_base
             if len(full) <= remaining:
                 md = full
             elif len(compact) <= remaining:
                 md, truncated = compact, True
+            elif len(compact_base) <= remaining:
+                md, truncated = compact_base, True
             else:
                 md = ""
                 budget_exhausted = True  # drop this and every lower-ranked pack
@@ -1816,7 +1828,13 @@ def build_pack_bundle(
         else:
             included.append(pack.work_item_id)
         specialists.append(
-            {**pack.to_dict(), "bundle_rank": position, "rank_score": round(rank, 3), "in_brief": in_brief}
+            {
+                **pack.to_dict(),
+                "environment": env.to_dict(),
+                "bundle_rank": position,
+                "rank_score": round(rank, 3),
+                "in_brief": in_brief,
+            }
         )
 
     base = public_base_url.rstrip("/")
@@ -1833,6 +1851,7 @@ def build_pack_bundle(
         "char_budget": char_budget,
         "approx_tokens": len(briefs_markdown) // CHARS_PER_TOKEN,
         "candidates": candidates,
+        "refused": left_out,
         "included_ids": included,
         "dropped_ids": dropped,
         # left out: another session's work on one would lose it to its comparison

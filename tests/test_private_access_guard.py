@@ -62,7 +62,7 @@ EXTRA_SEAMS: dict[str, str] = {
     "auditor.merge_hook._is_ancestor": "git merge-base, through validate_base._git",
     "auditor.evidence._vitest": "runs vitest, through _run",
     "auditor.evidence._pytest": "runs pytest, through _pytest_run",
-    "auditor.awaiting_evidence.GitHubHub._call": "one GitHub API request, through auditor.http_open.urlopen",
+    "auditor.awaiting_evidence.GitHubHub._call": "one GitHub REST call, through http_credential.request and http_open",
     "wiki.ask._anthropic": "Anthropic Messages call for the ask box, through auditor.llm_client.anthropic_create",
 }
 
@@ -477,7 +477,7 @@ def test_every_extra_seam_is_needed_and_still_patched() -> None:
         assert _private(sym.rpartition(".")[2]) and why, sym
         try:
             seam = pkgutil.resolve_name(sym)  # a module's function or a class's method
-        except AttributeError:
+        except (ImportError, AttributeError):
             seam = None
         assert callable(seam), f"{sym} is gone: drop it"
         assert sym not in seams(), f"{sym} is found from the source: drop it from EXTRA_SEAMS"

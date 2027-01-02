@@ -173,11 +173,11 @@ def test_the_embedder_keeps_its_key_from_a_plain_http_endpoint_and_its_health_ch
 
 
 def test_a_box_session_gets_no_config_that_sends_its_token_over_plain_http(tmp_path: Path) -> None:
-    from auditor import agent_box
+    from auditor import agent_box, http_credential
 
     box = agent_box.Box(name="n", dir=tmp_path, branch="b", slug="o/r")
     box.cfg.mkdir()
-    with pytest.raises(agent_box.BoxRefused, match="not sent over plain http to 192.0.2.10:8765"):
+    with pytest.raises(http_credential.CredentialRefused, match="not sent over plain http to 192.0.2.10:8765"):
         agent_box.write_session_files(box, agent_token="t0ken", base_url=LAN, blank=())
     assert list(box.cfg.iterdir()) == []
 

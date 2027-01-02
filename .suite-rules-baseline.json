@@ -386,12 +386,6 @@
   },
   {
    "rule": "unbounded-read",
-   "path": "auditor/awaiting_evidence.py",
-   "text": "raw = resp.read().decode(\"utf-8\", errors=\"replace\")",
-   "count": 1
-  },
-  {
-   "rule": "unbounded-read",
    "path": "auditor/pack_loop.py",
    "text": "return json.loads(r.read().decode() or \"{}\")",
    "count": 1

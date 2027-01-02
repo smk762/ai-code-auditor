@@ -14,6 +14,8 @@ from wiki.batch import Result, StageStats
 
 
 def test_consensus_needs_every_model() -> None:
+    assert llm.PROMPT_VERSION == "v5"
+    assert llm.RECONSIDER["v5"] == frozenset({"resource_leak", "missing_validation", "logic_error"})
     assert llm.consensus(["ssrf", "ssrf", "ssrf"]) == "ssrf"
     assert llm.consensus(["ssrf", "ssrf", "injection"]) == ""
     assert llm.consensus(["", "", ""]) == "" and llm.consensus([]) == ""
