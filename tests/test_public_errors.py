@@ -381,9 +381,11 @@ def test_a_cut_through_a_path_or_url_leaves_none_of_it() -> None:
         assert said.endswith("ValueError: bad row")
 
 
-def test_ingest_output_is_logged_without_credentials(client: TestClient, monkeypatch, caplog) -> None:
-    monkeypatch.setattr(audit_api.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
-        cmd, 2, "", "POST https://u:s3cret" + "p" * 3990 + "@h/ failed"))
+@pytest.mark.parametrize("code, status", [(0, 200), (2, 500)])
+def test_ingest_output_is_logged_without_credentials(client: TestClient, monkeypatch, caplog, code, status) -> None:
+    said = "POST https://u:s3cret" + "p" * 3990 + "@h/ done"  # both logged cuts fall inside the password
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(audit_api.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, code, said, said))
     r = client.post("/audit/ingest")
-    assert r.status_code == 500 and "exit 2" in r.text
-    assert "failed" in caplog.text and "s3cret" not in caplog.text and "ppp" not in caplog.text
+    assert r.status_code == status and "ppp" not in r.text
+    assert "***@h/ done" in caplog.text and "s3cret" not in caplog.text and "ppp" not in caplog.text

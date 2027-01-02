@@ -2746,10 +2746,10 @@ def trigger_ingest() -> JSONResponse:
         raise HTTPException(status_code=504, detail=f"Ingest timed out after {timeout_s}s.") from exc
     if result.returncode != 0:
         # stderr can name internal hosts, paths or credentialed URLs: log it, don't return it
-        logger.error("RAG ingest failed (exit %s): %s", result.returncode, redact_secrets(result.stderr)[-4000:])
+        logger.error("RAG ingest failed (exit %s): %s", result.returncode, log_output(result.stderr)[-4000:])
         raise HTTPException(
             status_code=500,
             detail=f"Ingest failed (exit {result.returncode}); see the audit-api log.",
         )
-    logger.info("RAG ingest succeeded: %s", result.stdout[-2000:])
+    logger.info("RAG ingest succeeded: %s", log_output(result.stdout)[-2000:])
     return JSONResponse({"status": "ok"})
