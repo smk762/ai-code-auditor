@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import action_log, audit_api, autonomy, trust_metrics
+from auditor import action_log, api_evidence, autonomy, trust_metrics
 from auditor.agent_pack import AgentCodingPack, write_pack
 
 CC = "claude-code:claude-opus-5.5"
@@ -535,11 +535,11 @@ def test_validate_patch_records_the_tokens_agent_never_the_requests(tmp_path: Pa
                                                                     token_agent: str) -> None:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     _resolved_pack(tmp_path)
-    req = audit_api._ValidatePatchRequest(repo="demo", patch=FIX, pack_id="pack-demo-1", agent="spoofed:x")
+    req = api_evidence._ValidatePatchRequest(repo="demo", patch=FIX, pack_id="pack-demo-1", agent="spoofed:x")
     _, tok = action_log.new_request()
     try:
         action_log.set_caller("agent" if token_agent else "token", agent=token_agent, scope="work")
-        audit_api._record_validated_change(req, {"passed": True, "base_sha": "abc"},
+        api_evidence._record_validated_change(req, {"passed": True, "base_sha": "abc"},
                                            [{"pack": {"id": "pack-demo-1", "updated": True, "status": "resolved"}}],
                                            FIX)
     finally:
@@ -552,9 +552,9 @@ def test_validate_patch_records_the_tokens_agent_never_the_requests(tmp_path: Pa
 def test_a_run_that_resolved_nothing_is_not_recorded(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     _resolved_pack(tmp_path)
-    req = audit_api._ValidatePatchRequest(repo="demo", patch=FIX, pack_id="pack-demo-1")
+    req = api_evidence._ValidatePatchRequest(repo="demo", patch=FIX, pack_id="pack-demo-1")
     for response, status in (({"passed": True}, "unverified"), ({"passed": False}, "resolved")):
-        audit_api._record_validated_change(req, response,
+        api_evidence._record_validated_change(req, response,
                                            [{"pack": {"id": "pack-demo-1", "updated": True, "status": status}}], FIX)
     assert not (tmp_path / merge_trust.RECORD_NAME).exists()
 

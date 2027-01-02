@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api, validate_slots
+from auditor import api_app, audit_api, validate_slots
 from auditor.validate_slots import Slots
 
 
@@ -81,9 +81,9 @@ def test_the_route_starts_an_idle_repo_and_refuses_the_busy_one(path: str, monke
             release.wait(10)
         return audit_api.JSONResponse({"ok": True})
 
-    route = next(r for r in audit_api.app.routes if getattr(r, "path", "") == path)
+    route = next(r for r in api_app.app.routes if getattr(r, "path", "") == path)
     monkeypatch.setattr(route.dependant, "call", body)
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
 
     def post(repo: str) -> int:
         return client.post(path, json={"repo": repo, "patch": "p"}).status_code

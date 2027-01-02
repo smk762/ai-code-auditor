@@ -1226,7 +1226,7 @@ class PackArm(Shape):
     loop_route: LoopRoute
 
 
-# ── grants (the routes are in audit_api) ─────────────────────────────────────
+# ── grants (the routes are in api_merge) ─────────────────────────────────────
 
 class MergeGrant(Shape):
     action: str

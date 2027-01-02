@@ -104,9 +104,19 @@ MERGE_POLICY: tuple[str, ...] = (
     "agents.yaml", "*/agents.yaml", "routing.yaml", "*/routing.yaml", "auditor/agents_config.py",
     # a person's harm labels move ranks (#546): the module and its store
     "auditor/harm_labels.py", "harm_labels.jsonl", "*/harm_labels.jsonl",
-    # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop), and
-    # the routes that refuse agent tokens a person's grants and labels (PERSON_ROUTES, WORK_ROUTES' enforcement)
-    "auditor/risk.py", "auditor/audit_api.py",
+    # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop)
+    "auditor/risk.py",
+    # the API: who a request is and what it may call, refusing agent tokens a person's grants and labels (PERSON_ROUTES,
+    # WORK_ROUTES' enforcement); the file that puts every route on the app; and the routes that merge, tag, grant, issue
+    # tokens, label harm, resolve or take a pack, or check their caller themselves. The ordinary routes (audit_api.py) are
+    # not held: the test below fails when one is served without its auth or in another's place, or reaches a decider
+    "auditor/api_core.py", "auditor/api_app.py", "auditor/api_merge.py", "auditor/api_tokens.py", "auditor/api_harm.py",
+    "auditor/api_evidence.py", "auditor/api_packs.py", "auditor/api_prs.py", "auditor/api_hooks.py",
+    "tests/test_api_authority.py",
+    # whether a patch's run is evidence. The runners that say its tests passed, and the two stores a run may be answered
+    # from instead; the two checks that say a structure or shared-helper pack's defect is gone, which resolves it
+    "auditor/validator.py", "auditor/validate_node.py", "auditor/validate_base_cache.py", "auditor/validate_result_cache.py",
+    "auditor/structure.py", "auditor/shared_helpers.py",
 )
 
 JUDGES: tuple[str, ...] = (
@@ -140,7 +150,7 @@ LOOP_CONTROLS: tuple[str, ...] = (
     "config/prompts.yaml", "config/guard_seeds.yaml", "config/autonomy.yaml", "config/limits.yaml",
     "config/comparisons.yaml", "config/models.yaml", "config/agents.yaml", "config/routing.yaml",
     "auditor/llm_client.py", "auditor/evidence.py", "auditor/eval_seeded.py", "auditor/guard_seeded.py",
-    "auditor/prompt_gate.py", "auditor/pack_loop.py", "auditor/person_packs.py", "auditor/fix_loop.py",
+    "auditor/prompt_gate.py", "auditor/pack_loop.py", "auditor/loop_handoff.py", "auditor/person_packs.py", "auditor/fix_loop.py",
     "auditor/providers.py", "auditor/provider_spend.py", "auditor/provider_credit.py", "auditor/spend_ledger.py",
     "auditor/limits.py", "auditor/risk.py", "auditor/model_registry.py", "auditor/agents_config.py",
     "auditor/protected_paths.py",  # this list, which the loop reads its own limits from

@@ -45,6 +45,7 @@ from argus_cortex import fs
 
 from auditor.contracts import ValidationResult
 from auditor.install_cause import public_cause
+from auditor.public_errors import public_error
 from auditor.safe_paths import tree_file
 from auditor import netns, tripwire, validate_cache
 
@@ -459,8 +460,9 @@ def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL, *, isolate
         proc = subprocess.Popen(net.wrap(cmd), cwd=cwd, env={**_env(), **(env or {})}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace", start_new_session=True)
     except OSError as exc:
-        return ValidationResult(passed=False, tool=tool, duration_ms=0, errors=[str(exc)],
-                                raw_output=f"env: node: No such file: {exc}")
+        said = public_error(exc)
+        return ValidationResult(passed=False, tool=tool, duration_ms=0, errors=[f"{tool} could not be run: {said}"],
+                                raw_output=f"env: node: No such file: {said}")
     try:
         out, _ = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:

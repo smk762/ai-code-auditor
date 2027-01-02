@@ -47,7 +47,7 @@ _FLAG = re.compile(r"(?i)(disabled?|skip|bypass|insecure|no_?auth|auth_?off|dev_
 _ENV = re.compile(r"\b(getenv|environ)\b")
 # path → (hits, why): access checks that are open by design. A stale entry fails, so the list only shrinks.
 ALLOWED: dict[str, tuple[int, str]] = {
-    "auditor/audit_api.py": (1, "_check_mutating_auth: AI_AUDIT_AUTH_OPEN=1 opens a local dev API's writes, and is "
+    "auditor/api_core.py": (1, "_check_mutating_auth: AI_AUDIT_AUTH_OPEN=1 opens a local dev API's writes, and is "
                                 "read only when no auth mode, shared token or agent token is configured; a "
                                 "configured API never reaches it"),
     "auditor/auth.py": (1, "enforce_cli_role: with auth_mode off (the host default, where timers and agents run the "

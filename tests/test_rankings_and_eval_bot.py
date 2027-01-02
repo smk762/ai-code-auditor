@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from auditor import eval_bot, governance_surfaces, model_registry, rankings
+from auditor import accuracy_bar, eval_bot, governance_surfaces, model_registry, rankings
 from auditor.profile import REPO_ROOT
 
 
@@ -74,7 +74,7 @@ def _ci_row(
     }
 
 
-def _write_autonomy(output_dir: Path, units: dict[str, dict[str, Any]]) -> None:
+def _write_autonomy(output_dir: Path, units: dict[str, dict[str, Any]] | list[dict[str, Any]]) -> None:
     (output_dir / "autonomy.json").write_text(json.dumps({"units": units}), encoding="utf-8")
 
 
@@ -907,6 +907,31 @@ def test_plan_billed_estimates_stay_separate_from_backed_api_usd(tmp_path: Path)
     assert opus["usd_per_resolved"] is None
     assert rep["summary"]["total_lifecycle_usd"] == pytest.approx(2.0)
     assert rep["summary"]["total_plan_usd_estimate"] == pytest.approx(11.0)
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_a_severity_filter_scopes_the_accuracy_floor_and_autonomy_of_a_task_group(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, standalone: bool) -> None:
+    """A by="task" group has no severity of its own: under ``severity=`` it is judged by that tier's floor and rank."""
+    rows = [
+        {**_session_row(f"pack-floor-{i}", agent="fix-loop:floor-model", model="floor-model", severity="HIGH"),
+         "kind": "security", "severity": "HIGH", "outcome": "resolved"}  # the flat keys the standalone reader takes
+        for i in range(5)
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    units = [{"agent": "fix-loop:floor-model", "tier": tier, "rank": rank}
+             for tier, rank in (("HIGH", "pr"), ("LOW", "merge"))]
+    # the standalone reader takes a list of units, the main one a mapping by "agent/TIER"
+    _write_autonomy(tmp_path, units if standalone else {f"{u['agent']}/{u['tier']}": u for u in units})
+    if standalone:  # get_rankings with no auditor.rankings to import
+        monkeypatch.setitem(sys.modules, "auditor.rankings", None)
+    compute = governance_surfaces.get_rankings
+
+    by_cell = compute(tmp_path, by="task_severity", severity="HIGH")["groups"][0]["ranked_models"][0]
+    by_task = compute(tmp_path, by="task", severity="HIGH")["groups"][0]["ranked_models"][0]
+
+    assert by_task["accuracy_floor"] == by_cell["accuracy_floor"] == accuracy_bar.floor_for("HIGH")
+    assert by_task["autonomy_rank"] == by_cell["autonomy_rank"] == "pr"
 
 
 def test_autonomy_lookup_normalizes_requested_severity_for_tier_scan() -> None:

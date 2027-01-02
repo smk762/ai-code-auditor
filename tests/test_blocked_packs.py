@@ -19,10 +19,13 @@ from auditor import (
     pack_gc,
     pack_loop,
     pack_move,
+    release_stuck,
     repo_paths,
     repo_visibility,
     suspension,
+    trailers,
     triage,
+    untrusted,
     work,
 )
 from auditor.agent_pack import (
@@ -38,6 +41,7 @@ from auditor.agent_pack import (
     write_pack,
 )
 from tests.test_agent_pack import _client, _mk_pack
+from tests.test_release_stuck import SLUGS, Hub
 
 MSG = "The cited file is a pinned copy of the owner's docs."
 WHY = "the file is a pinned copy of mint's docs, so mint's server has to change"
@@ -419,6 +423,79 @@ def test_a_move_never_gives_a_finding_more_readers(suite, monkeypatch, seen: dic
     assert packs() == before and _status(out, "pack-one") == "open"
 
 
+def _refusal(suite, **kw) -> str:
+    with pytest.raises(pack_move.MoveRefused, match="more readers") as refused:
+        _move(suite, **kw)
+    return str(refused.value)
+
+
+@pytest.mark.parametrize("path", ["src/server.py:2", ""])
+def test_a_refused_move_points_at_the_owners_answer(suite, monkeypatch, path: str) -> None:
+    out, _ = suite
+    title = "Drafts are readable without a token"
+    for pid, repo, said, status in (
+        ("pack-answer", "argus-mint", title, "wontfix"),
+        ("pack-open", "argus-mint", title, "open"),
+        ("pack-other", "argus-mint", "Another finding", "wontfix"),
+        ("pack-elsewhere", "argus-iris", title, "wontfix"),
+    ):
+        write_pack(_mk_pack(pid, repo=repo, kind="diff_audit", title=said), out)
+        if status != "open":
+            update_pack_status(out, pid, status, f"by design, says {pid}")
+    rebuild_index(out)
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    said = _refusal(suite, path=path)
+    assert "pack-answer there" in said and "by design, says pack-answer" in said and "blocked_on_repo" in said
+    assert not any(pid in said for pid in ("pack-open", "pack-other", "pack-elsewhere"))
+    assert untrusted.block("by design, says pack-answer") in said  # whoever closed it wrote that: data, not advice
+    assert _status(out, "pack-one") == "open"  # it points, it never closes
+
+
+@pytest.mark.parametrize("source, named", [("suite", False), ("heuristic", False), ("llm", True)])
+def test_another_hit_of_a_scanners_rule_is_no_answer(suite, monkeypatch, source: str, named: bool) -> None:
+    """A suite rule's title is its message, the same sentence on every hit, so an equal one is no sign of the same finding."""
+    out, _ = suite
+    for pid, repo in (("pack-hit", "argus-assay"), ("pack-other-hit", "argus-mint")):
+        pack = _mk_pack(pid, repo=repo, kind="nightly", title="inter-path-join: a path passed from outside is joined")
+        pack.provenance["source"] = source
+        write_pack(pack, out)
+    update_pack_status(out, "pack-other-hit", "wontfix", "the one caller here passes a constant")
+    rebuild_index(out)
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    assert ("pack-other-hit there" in _refusal(suite, pid="pack-hit")) is named
+
+
+def test_a_refused_move_with_no_answer_there_names_none(suite, monkeypatch) -> None:
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    said = _refusal(suite)
+    assert "wontfix" not in said and "Send blocked_on_repo feedback" in said
+
+
+def test_the_owners_answer_is_the_one_in_the_same_file_then_the_latest(suite, monkeypatch) -> None:
+    out, mirrors = suite
+    for pid, rel, note in (("pack-same-file", "src/server.py", "by design, the older answer"),
+                           ("pack-later", "src/other.py", "by design, the later answer"),
+                           ("pack-copy", "src/server.py", "Duplicate of pack-same-file: said twice")):
+        pack = _mk_pack(pid, repo="argus-mint", kind="diff_audit", title="Drafts are  readable without a Token")
+        pack.location["file_path"] = str(mirrors["argus-mint"] / rel)
+        write_pack(pack, out)
+        update_pack_status(out, pid, "wontfix", note)
+    rebuild_index(out)
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    monkeypatch.setattr(repo_paths, "mirror_paths", lambda: mirrors)
+    assert "pack-same-file there" in _refusal(suite)
+    assert "pack-later there" in _refusal(suite, path="")
+
+
+def test_every_text_that_offers_a_move_says_its_limit() -> None:
+    from auditor import mcp_server, pack_awareness
+
+    agents_md = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")
+    for text in (pack_awareness.render_flow("argus-mint"), " ".join(work.pack_steps("https://audit.example", "argus-mint")),
+                 mcp_server.pack_move.__doc__ or "", agents_md):
+        assert trailers.MOVE_LIMIT in " ".join(text.split())
+
+
 @pytest.mark.parametrize("titles, lines, path", [
     (("Scanner reports locked pymongo 4.9.2 affected by a CVE", "Scanner reports locked strawberry 0.316.0 affected by a CVE"),
      (0, 0), ""),
@@ -559,7 +636,7 @@ def test_an_ended_block_leaves_the_other_refusals_standing(suite, monkeypatch) -
     now = datetime.now(UTC) + timedelta(minutes=1)
     blocked_packs.refresh(out, api=_api("closed", now.isoformat()), now=now)
     assert _offered(suite) == [False] * 4 and _to_decide(out) == [(["pack-one"], ["needs_human"])]
-    pack_feedback.record(out, "pack-one", category="decided", message="the user: keep both")
+    pack_feedback.record(out, "pack-one", category="decided", message="the user: keep both", by="token")
     assert _offered(suite) == [True] * 4 and _to_decide(out) == []
 
 
@@ -619,9 +696,27 @@ def test_a_pack_waiting_for_a_person_does_not_expire_until_they_answer(suite, ca
         return [c.pack_id for c in plan["closures"] if c.rule == "expired"]
 
     assert expired(now + timedelta(days=2)) == ["pack-two"] == expired(now + timedelta(days=400))
-    pack_feedback.record(out, "pack-one", category="decided", message="the user: keep both")
+    pack_feedback.record(out, "pack-one", category="decided", message="the user: keep both", by="token")
     assert expired(now + timedelta(days=29)) == ["pack-two"]  # its whole time again, from the answer
     assert expired(now + timedelta(days=31)) == ["pack-one", "pack-two"]
+
+
+def test_a_pack_only_a_person_may_work_never_expires(suite) -> None:
+    """No agent may take one, so its 30 days ran out while it waited for its person (2027-01-02: 43 within two weeks)."""
+    out, _ = suite
+    for pid, path in (("pack-one", "config/prompts.yaml"), ("pack-two", "docs/api.md")):
+        pack = _mk_pack(pid, repo="argus-assay", kind="diff_audit")
+        pack.location["file_path"] = path
+        pack.provenance["detected_at"] = (NOW - timedelta(days=400)).isoformat()
+        write_pack(pack, out)
+    rebuild_index(out)
+    gone = pack_gc.plan(pack_gc.load_packs(out), [], {}, now=NOW, expiry_from=blocked_packs.expiry_from(out, now=NOW))
+    assert [(c.pack_id, c.rule) for c in gone["closures"]] == [("pack-two", "expired")]
+    # and an answer on it doesn't start the clock
+    pack_feedback.record(out, "pack-one", category="needs_human", message="drop the old route, or keep both?")
+    pack_feedback.record(out, "pack-one", category="decided", message="the user: keep both", by="token")
+    later = datetime.now(UTC) + timedelta(days=400)
+    assert blocked_packs.expiry_from(out, now=later)["pack-one"] == later
 
 
 def _claim(out: Path, pid: str, days: float) -> None:
@@ -634,19 +729,9 @@ def _claim(out: Path, pid: str, days: float) -> None:
     assert (load_pack(out, pid) or {})["status_updated_at"] == old
 
 
-class _Api:
-    """The status route's compare-and-set, on the local packs."""
-
-    def __init__(self, out: Path) -> None:
-        self.out, self.released = out, []
-
-    def release(self, pid: str, current: str, note: str) -> None:
-        update_pack_status(self.out, pid, "open", note, expect={current})
-        self.released.append(pid)
-
-
 @pytest.mark.parametrize("said", [["needs_human"], ["already_fixed", "already_fixed"]])
 def test_a_refused_packs_stale_claim_is_released_and_it_reaches_the_person(suite, monkeypatch, said: list[str]) -> None:
+    """By the nightly step alone: it keeps what an open PR names or what records progress, and the loop can't tell."""
     out, mirrors = suite
     monkeypatch.setattr(comparisons, "load", lambda *a, **k: [])
     for i, category in enumerate(said):
@@ -656,31 +741,23 @@ def test_a_refused_packs_stale_claim_is_released_and_it_reaches_the_person(suite
     _claim(out, "pack-two", 0.1)  # somebody is on it
     count = lambda: clear_packs.next_pack(out, "argus-assay", mirrors=mirrors)["needs_decision"]
     assert _to_decide(out) == [] and count() == 0
-    api = _Api(out)
-    pack_loop.run(out, api=api, binary="claude", limit=0, budget_usd=0, per_pack_usd=1, recover_map={},
+
+    by_loop: list[str] = []
+
+    class Api:
+        def release(self, pid: str, *_a: object) -> None:
+            by_loop.append(pid)
+
+    pack_loop.run(out, api=Api(), binary="claude", limit=0, budget_usd=0, per_pack_usd=1, recover_map={},
                   ci=lambda *a, **k: [], sync=lambda repo: "")
-    assert api.released == ["pack-one"] and _status(out, "pack-two") == "claimed"
+    assert by_loop == []
+
+    hub = Hub()
+    hub.add(7, message="fix\n\nPack: pack-one")  # its fix is in review: nothing to ask a person yet
+    assert release_stuck.run(out, hub=hub, slugs=SLUGS, refresh=lambda _out: [], mirrors={})["released"] == [] and count() == 0
+    release_stuck.run(out, hub=Hub(), slugs=SLUGS, refresh=lambda _out: [], mirrors={})
+    assert _status(out, "pack-one") == "open" and _status(out, "pack-two") == "claimed"
     assert _to_decide(out) == [(["pack-one"], sorted(set(said)))] and count() == 1
-
-
-def test_only_a_claim_still_stale_when_it_is_released_is(suite) -> None:
-    """Claimed again after the index was written, held by a PR, or refused by nobody: not this release's."""
-    out, _ = suite
-    pack_feedback.record(out, "pack-one", category="needs_human", message="drop the old route, or keep both?")
-    for pid in ("pack-one", "pack-two"):
-        _claim(out, pid, 30)
-    index = json.loads(index_path(out).read_text(encoding="utf-8"))
-    old = index_path(out).read_text(encoding="utf-8")
-    _claim(out, "pack-one", 0)
-    index_path(out).write_text(old, encoding="utf-8")
-    assert pack_loop.release_refused(out, _Api(out)) == []
-    _claim(out, "pack-one", 30)
-    for e in index["packs"]:
-        e["draft_pr_url"] = "https://github.com/smk762/argus-assay/pull/3"
-    index_path(out).write_text(json.dumps(index), encoding="utf-8")
-    assert pack_loop.release_refused(out, _Api(out)) == []
-    rebuild_index(out)
-    assert pack_loop.release_refused(out, _Api(out)) == ["pack-one"]  # pack-two: selection releases it with its session
 
 
 def _scan(out: Path, run: str, title: str = "Drafts are readable without a token at all") -> str:

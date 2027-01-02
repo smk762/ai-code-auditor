@@ -1333,9 +1333,10 @@ def _superseded(
 def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]], *,
                    config_dir: str | Path | None = None) -> list[dict[str, Any]]:
     """*proposals* with a person's rejections applied: ``status`` ``rejected`` and the ``decision``, or, once there
-    is new evidence, ``pending`` with ``returned_because``. Any other proposal keeps what it had. A status this
-    function overwrites is kept in ``base_status`` and put back once no rejection is in effect. One that isn't
-    rejected and whose snippet no longer fits its cell in *config_dir* is ``superseded``, with ``superseded_because``."""
+    is new evidence, ``pending`` with ``returned_because`` and ``prior_decision``. Any other proposal keeps what it
+    had. A status this function overwrites is kept in ``base_status`` and put back once no rejection is in effect.
+    One that isn't rejected and whose snippet no longer fits its cell in *config_dir* is ``superseded``, with
+    ``superseded_because``."""
     last = _last_decisions(output_dir)
     cfg_path = Path(config_dir) if config_dir is not None else REPO_ROOT / "config"
     cell_arms = _load_cell_arms(cfg_path)
@@ -1347,19 +1348,21 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
         was_superseded = bool(row.pop("superseded_because", None))
         if was_superseded:  # worked out by an earlier read and saved: work it out again
             row.pop("status", None)
-        # A decision on the row was put on by an earlier read and saved. ``base_status``, when it was recorded,
-        # is what the proposal had before the status written beside that decision. Work both out again here.
-        saved_decision = row.pop("decision", None)
+        # A decision or return on the row was put on by an earlier read and saved. ``base_status``, when it was
+        # recorded, is what the proposal had before the status written beside that decision. Work both out again here.
+        had_decision = row.pop("decision", None) is not None
+        had_return = row.pop("returned_because", None) is not None
+        had_prior = row.pop("prior_decision", None) is not None
         base_status = row.pop("base_status", missing)
+        was_decided = had_decision or had_return or had_prior or was_superseded or base_status is not missing
         # A missing ``base_status`` was never recorded: the status on the row is the proposal's own, so keep it.
         # A recorded None means it had no status. Those are not the same. Only strip the status written beside a
         # saved decision or superseded marker when a recorded base_status is there to put back, and never replace a
         # recorded one with None.
-        if (saved_decision is not None or was_superseded) and base_status is not missing:
+        if was_decided and base_status is not missing:
             row.pop("status", None)
             if base_status is not None:
                 row["status"] = base_status
-        row.pop("returned_because", None)
         proposal_id = row.get("proposal_id")
         d = last.get(str(proposal_id)) if proposal_id else None
         if d is not None and d.get("decision") == "rejected":
@@ -1368,10 +1371,14 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
             if base_status is missing:
                 base_status = row.get("status")
             row["base_status"] = base_status
-            row["decision"] = {k: d.get(k) for k in ("decision", "reason", "at", "recorded_by")}
-            row["status"] = "pending" if why else "rejected"
+            decided = {k: d.get(k) for k in ("decision", "reason", "at", "recorded_by")}
             if why:
+                row["status"] = "pending"
                 row["returned_because"] = why
+                row["prior_decision"] = decided
+            else:
+                row["decision"] = decided
+                row["status"] = "rejected"
         if row.get("status") != "rejected" and (stale := _superseded(row, cell_arms, subclass_arms)):
             if base_status is missing:
                 base_status = row.get("status")
@@ -1386,7 +1393,8 @@ def returned_note(proposal: Mapping[str, Any]) -> str:
     back = proposal.get("returned_because")
     if not back:
         return ""
-    was = (proposal.get("decision") or {}).get("reason") or "no reason kept"
+    prior = proposal.get("prior_decision") or proposal.get("decision") or {}
+    was = (prior.get("reason") if isinstance(prior, Mapping) else None) or "no reason kept"
     return f" It was rejected before ({was}) and is back because {back}."
 
 

@@ -2,7 +2,7 @@
 
 The whole documents an agent or the CLI reads (``/audit/trust.json``, ``/audit/trust/policy.json``,
 ``/audit/trust/eval.json``) stay in ``audit_api``; the pages read the parts of them they show (``auditor/ui_trust.py``).
-The grants and their writes are in ``audit_api`` too, with the person-only auth.
+The grants and their writes are in ``api_merge``, with the person-only auth.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from auditor.api_models.trust import (Comparisons, Finders, HarnessChanges, Pack
                                       TrustEarned, TrustEvidence, TrustFlow, TrustGates, TrustHeadline, TrustHistory,
                                       TrustRanks, TrustUnits, WriteRequests)
 from auditor.api_models.trust_policy import PolicyMerge, PolicyRules, PolicyTag
+from auditor.public_errors import public_error
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -86,7 +87,7 @@ def get_trust_units_json(out_dir: str = Depends(output_dir)) -> JSONResponse:
     try:
         return JSONResponse(ui_trust.units(out_dir))
     except ValueError as exc:
-        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {public_error(exc)}") from exc
 
 
 @router.get("/audit/trust/flow.json", responses=answers(TrustFlow))
@@ -102,7 +103,7 @@ def get_trust_flow_json(repo: str = "", range: Literal["day", "week"] = "week", 
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {public_error(exc)}") from exc
 
 
 @router.get("/audit/trust/earned.json", responses=answers(TrustEarned))
@@ -115,7 +116,7 @@ def get_trust_earned_json(out_dir: str = Depends(output_dir)) -> JSONResponse:
     try:
         return JSONResponse(trust_flow.earned(out_dir))
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
-        raise HTTPException(status_code=500, detail=f"the autonomy state is invalid: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"the autonomy state is invalid: {public_error(exc)}") from exc
 
 
 @router.get("/audit/trust/tagging/state.json", responses=answers(Tagging))
@@ -136,9 +137,9 @@ def _policy(out_dir: str) -> dict[str, Any]:
     try:
         return trust_policy.build(out_dir)
     except ComparisonsError as exc:
-        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {public_error(exc)}") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {public_error(exc)}") from exc
 
 
 @router.get("/audit/trust/policy/rules.json", responses=answers(PolicyRules))
@@ -184,7 +185,7 @@ def get_trust_ranks_json(agent: str = "", tier: str = "", out_dir: str = Depends
     try:
         return JSONResponse(trust_status.build(out_dir, agent=agent.strip(), tier=tier))
     except ValueError as exc:
-        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {public_error(exc)}") from exc
 
 
 TAG_FORECAST_TTL_S = 300  # GitHub is read a few times per granted repo and level: one answer serves reloads for this long
@@ -257,7 +258,7 @@ def get_trust_comparison_assign(pack: str = Query(..., min_length=1, max_length=
     except comparison_report.NotFound:
         raise HTTPException(status_code=404, detail=f"no pack {pack!r} in the pack index") from None
     except ComparisonsError as exc:
-        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {public_error(exc)}") from exc
 
 
 @router.get("/audit/trust/harness-changes.json", responses=answers(HarnessChanges))

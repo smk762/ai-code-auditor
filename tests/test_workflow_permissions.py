@@ -62,6 +62,39 @@ def test_the_lint_guards_run_on_a_pinned_ruff() -> None:
     assert ruff_lines and all(_RUFF_PIN.search(line) for line in ruff_lines), ruff_lines
 
 
+_SHELLCHECK_PIN = re.compile(
+    r"SHELLCHECK_URL: https://github.com/koalaman/shellcheck/releases/download/v(\d+\.\d+\.\d+)/"
+    r"shellcheck-v\1\.linux\.x86_64\.tar\.xz"
+)
+_SHELLCHECK_SHA = re.compile(r"SHELLCHECK_SHA256: ([0-9a-f]{64})")
+
+
+def _shellcheck_install_is_pinned(text: str) -> bool:
+    """True when lint.yml downloads one ShellCheck tarball, checks its sha256, and never apt-installs the tool."""
+    return bool(_SHELLCHECK_PIN.search(text) and _SHELLCHECK_SHA.search(text)
+                and "sha256sum -c" in text and "apt-get install" not in text
+                and "apt install shellcheck" not in text)
+
+
+def test_the_lint_shellcheck_runs_on_a_pinned_tarball() -> None:
+    """A new ShellCheck release can change what it catches; the runner image's package is unpinned."""
+    text = (WORKFLOWS / "lint.yml").read_text(encoding="utf-8")
+    assert _shellcheck_install_is_pinned(text), text
+    version = _SHELLCHECK_PIN.search(text).group(1)
+    assert f"shellcheck-v{version}" in text
+
+
+@pytest.mark.parametrize("text", [
+    "run: apt-get install -y shellcheck\n",
+    "SHELLCHECK_URL: https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz\n",
+    "SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754\nrun: sha256sum -c\n",
+    "run: shellcheck scripts/*.sh\n",
+    "",
+])
+def test_an_unpinned_or_missing_shellcheck_install_fails_the_pin_check(text: str) -> None:
+    assert not _shellcheck_install_is_pinned(text), text
+
+
 @pytest.mark.parametrize("text", [
     "run: pip install --upgrade pip\n",
     "run: pip install \\\n  ruff\n",

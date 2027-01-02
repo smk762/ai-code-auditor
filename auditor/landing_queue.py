@@ -87,7 +87,7 @@ _PASSING = frozenset({"mergeable_unknown", "ci_not_green", "pr_unreadable", "hol
 # The same for a PR queued by rank that isn't in a batch (in one, it would hold up the others).
 _SOON = _PASSING | {"dev_red", "no_merge_signal"}
 RANK_WAIT = timedelta(hours=24)  # for one wait, from the pass that first saw it
-FOR_GOOD = frozenset({"fails_ci", "conflict", "code_owned", "too_many_files", "empty", "github_refuses"})
+FOR_GOOD = frozenset({"fails_ci", "conflict", "needs_pr", "code_owned", "too_many_files", "empty", "github_refuses"})
 
 QUEUE_QUERY = """
 query($owner: String!, $name: String!, $label: String!) {
@@ -118,6 +118,10 @@ query($owner: String!, $name: String!, $label: String!) {
 
 class Conflict(Exception):
     """GitHub couldn't merge a commit into the branch."""
+
+
+class NeedsPr(Conflict):
+    """Direct landing can't edit a file as ``dev`` has it, whatever the patch (:class:`landing_submissions.NeedsPr`)."""
 
 
 class GitHubQueueHub(server_merge.GitHubMergeHub):
@@ -220,10 +224,12 @@ class GitHubQueueHub(server_merge.GitHubMergeHub):
                 if mode is None:
                     raise Conflict(f"{fp.path} does not exist on target tree")
                 if mode != "100644":
-                    raise Conflict(f"{fp.path} has git mode {mode!r}; direct landing supports 100644 files only")
+                    raise NeedsPr(f"{fp.path} has git mode {mode!r}; direct landing supports 100644 files only")
                 cur = self.file_at(slug, fp.path, parent_sha)
             try:
                 updated = landing_submissions.apply_file_patch(cur, fp)
+            except landing_submissions.NeedsPr as exc:
+                raise NeedsPr(str(exc)) from exc
             except landing_submissions.PatchConflict as exc:
                 raise Conflict(str(exc)) from exc
             if updated is None:
@@ -290,8 +296,9 @@ class _Pr:
 _WAY_PAST = (
     (UNPROVEN, "The evidence labels go by themselves once validate_patch proves this change. Taken off by hand they come "
                "back, so a person who wants it without that proof merges it on GitHub"),
-    (frozenset({pr_labels.NEEDS_HUMAN}), f"A person takes `{pr_labels.NEEDS_HUMAN}` off before approving, and adds "
-                                         f"`{pr_labels.HOLD_LIFTED}` if a touches-* label is on, or it comes back"),
+    (frozenset({pr_labels.NEEDS_HUMAN}), f"A person lifts the hold first: takes `{pr_labels.NEEDS_HUMAN}` and "
+                                         f"any touches-* label off and adds `{pr_labels.HOLD_LIFTED}`, or they come "
+                                         "back. Approve it once it is green: a bot's push cancels the approval"),
 )
 
 
@@ -299,14 +306,13 @@ def _approval(node: dict[str, Any], cfg: Config) -> _Pr:
     """The PR and whether its label is an approval of the commit it has now."""
     p = _Pr(int(node["number"]), str(node["headRefOid"]), str(node["title"]))
     events = sorted((e for e in node["timelineItems"]["nodes"] if e), key=lambda e: when(e["createdAt"]))
-    mine = [e for e in events if (e.get("label") or {}).get("name", "").lower() == LABEL]
-    if not mine:
+    newest, by_approver = landing_entries.put_on(events, LABEL, cfg)
+    if newest is None:
         p.verdict, p.code, p.why = _WAITS, "unreadable", "GitHub doesn't show who put the label on"
         return p
-    actor = mine[-1].get("actor") or {}
-    p.approved_at, p.by = str(mine[-1]["createdAt"]), str(actor.get("login") or "")
+    p.approved_at, p.by = str(newest["createdAt"]), str((newest.get("actor") or {}).get("login") or "")
     at = when(p.approved_at)
-    if actor.get("__typename") != "User" or p.by.lower() not in cfg.approvers:
+    if not by_approver:
         p.verdict, p.code, p.why = _LEAVES, "not_an_approver", "the label was put on by someone whose approval doesn't count"
         return p
     if node.get("isCrossRepository") is not False:
@@ -462,9 +468,11 @@ class _Pass:
         p.verdict, p.code, p.why = _LEAVES, code, why
         if p.is_submission:
             sid = str(p.key)
-            landing_submissions.mark_left(
-                sid, code=code, why=why, for_good=code in FOR_GOOD, output_dir=self.out, now=self.now
-            )
+            if not landing_submissions.mark_left(
+                # the time now, not when the pass began: a validation made during the pass is older than the conflict
+                sid, code=code, why=why, for_good=code in FOR_GOOD, output_dir=self.out, now=self.at()
+            ):
+                return  # held, replaced or landed meanwhile
             self.log("left", pr=sid, submission=sid, code=code, why=why, by_rank=True, direct=True)
             logger.warning("landing queue: %s %s left (%s): %s", self.slug, sid, code, why)
             return
@@ -726,9 +734,11 @@ class _Pass:
                         )
                     else:
                         merged = self.hub.merge_into(self.slug, work, p.head, f"Test #{p.number} for landing")
-                except Conflict:
-                    if not members:
-                        self.leave(p, "conflict", "it conflicts with dev")
+                except Conflict as exc:
+                    if not members and isinstance(exc, NeedsPr):
+                        self.leave(p, "needs_pr", f"it can't land without a PR: {exc}. Open a PR for it")
+                    elif not members:
+                        self.leave(p, "conflict", f"it conflicts with dev ({exc})" if p.is_submission else "it conflicts with dev")
                     continue  # it conflicts with a PR before it: it stays approved, for a later batch
                 except urllib.error.HTTPError as exc:
                     if exc.code >= 500 or exc.code in OUTAGE:  # GitHub or the token, not this PR
@@ -983,14 +993,22 @@ def run(output_dir: str | Path | None = None, *, cfg: Config | None = None, hub:
 
     profile.refuse("the landing queue (it merges the suite's PRs on GitHub)")
     cfg, now, out = cfg or load_config(), now or datetime.now(UTC), landing_entries.out_dir(output_dir)
-    if not cfg.enabled:
-        return {"stopped": "the landing queue is off (config/landing_queue.yaml)", "repos": {}}
     out.mkdir(parents=True, exist_ok=True)
     with (out / LOCK_NAME).open("w", encoding="utf-8") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {"stopped": "another pass is still running", "repos": {}}
+        try:
+            for rec in landing_submissions.send_to_prs(cfg, output_dir=out, now=now):
+                fsutil.append_line(out / LOG_NAME, json.dumps({
+                    "at": now.isoformat(timespec="seconds"), "repo": rec["repo"], "event": "left", "pr": rec["id"],
+                    "submission": rec["id"], "code": "direct_off", "why": "landing without a PR was switched off",
+                    "by_rank": True, "direct": True}, sort_keys=True))
+        except (OSError, ValueError):  # the PRs in the queue don't wait for it: the next pass tries again
+            logger.exception("landing queue: couldn't send the queued fixes to PRs")
+        if not cfg.enabled:
+            return {"stopped": "the landing queue is off (config/landing_queue.yaml)", "repos": {}}
         state = read_state(out)
 
         def save() -> None:

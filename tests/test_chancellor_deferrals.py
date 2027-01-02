@@ -249,14 +249,14 @@ def test_http_chancellor_defer_refuses_to_overwrite_corrupt_or_unreadable_store(
 ) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
 
     store = tmp_path / STORE_NAME
-    with TestClient(audit_api.app, raise_server_exceptions=False) as client:
+    with TestClient(api_app.app, raise_server_exceptions=False) as client:
         seed = client.post(
             "/audit/chancellor/defer",
             json={"item_id": "pr:repo#1", "duration": "7d", "note": "existing", "fingerprint": {}},
@@ -304,3 +304,14 @@ def test_until_change_without_a_fingerprint_is_refused_and_a_stored_one_wakes(tm
         defer_item(tmp_path, item_id="pr:repo#9", duration="until-change")
     old = DeferralRecord(item_id="pr:repo#9", duration="until-change", deferred_at="2026-12-01T00:00:00+00:00")
     assert evaluate_deferral(old, current_fingerprint={"head_sha": "a"}) == (False, "no_fingerprint")
+
+
+def test_int_val_handles_infinite_float_without_overflow() -> None:
+    rec = DeferralRecord(
+        item_id="pr:repo#9",
+        duration="until-change",
+        deferred_at="2026-12-01T00:00:00+00:00",
+        fingerprint={"blocks_count": 1},
+    )
+    assert evaluate_deferral(rec, current_fingerprint={"blocks_count": float("inf")})[0] is False
+    assert evaluate_deferral(rec, current_fingerprint={"blocks_count": float("-inf")})[0] is False

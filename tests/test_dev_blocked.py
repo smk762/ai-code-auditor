@@ -71,6 +71,15 @@ def test_when_a_parked_pr_is_let_go(pr, dev, behind, want) -> None:
     assert dev_blocked.verdict(SLUG, "h1", _api(pr, dev, behind), NOW)[0] == want
 
 
+def test_a_next_line_character_inside_a_record_does_not_split_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-c13e2360c2: str.splitlines also breaks at U+0085, so a record with that character raw
+    inside a field was cut in two, json.loads failed, and the whole read failed with it."""
+    record = {"title": "a\x85b", "n": 1}
+    line = json.dumps(record, ensure_ascii=False)
+    monkeypatch.setattr(dev_blocked.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=line + "\n"))
+    assert dev_blocked.gh_api("repos/o/r/pulls", ".") == [record]
+
+
 def test_a_check_still_running_holds_merge_and_clear() -> None:
     """Dev has passed every red check, but another check on the PR is still in progress and may fail.
     Merging, or clearing because the branch already holds all of dev, would let the PR go before that check finishes."""
@@ -405,3 +414,10 @@ def test_parking_labels_and_comments_and_never_hands_over(tmp_path: Path, monkey
         raise subprocess.CalledProcessError(1, "gh")
 
     assert dev_blocked.park(URL, tmp_path, "x", label=fails) is False
+
+
+def test_labelled_at_matches_mixed_case_label_argument() -> None:
+    ts = "2026-12-20T12:00:00Z"
+    api = lambda _ep, _jq: [{"name": "Blocked-By-Dev", "at": ts}, {"n": 1}]
+    got = dev_blocked.labelled_at("smk762/demo", 1, "Blocked-By-Dev", api)
+    assert got == datetime(2026, 12, 20, 12, 0, tzinfo=UTC)

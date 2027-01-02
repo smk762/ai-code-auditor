@@ -126,6 +126,11 @@ def is_pack_pr(body: str | None) -> bool:
     return bool(_PACK_PR_RE.search(body or ""))
 
 
+def pack_pr_ids(body: str | None) -> list[str]:
+    """The pack ids that make *body* a pack PR's (:func:`is_pack_pr`), in order, each once."""
+    return list(dict.fromkeys(re.findall(_PACK_ID, "\n".join(m.group() for m in _PACK_PR_RE.finditer(body or "")))))
+
+
 _CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 
 

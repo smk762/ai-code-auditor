@@ -15,7 +15,8 @@ from fastapi.testclient import TestClient
 
 from auditor import (
     agent_tokens,
-    audit_api,
+    api_app,
+    approval_list,
     github_auth,
     http_open,
     landing_queue,
@@ -597,6 +598,17 @@ def test_the_turn_down_says_what_gets_past_the_label_and_that_is_true(world) -> 
     assert told[3] == "it was labelled waiting-for-pr when it was approved"
 
 
+def test_a_draft_approved_before_it_was_marked_ready_lands_on_that_approval(world) -> None:
+    """Lifting a hold has the server mark the draft ready (``pr_labeller.after_lifting``): no push, so the approval counts."""
+    p = world.hub.pr(1, events=[_label("hold-lifted", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "hold-lifted"],
+                     draft=True)
+    world.run(2)
+    assert world.hub.dev == () and landing_queue.LABEL in p["labels"] and world.told == []  # a draft waits
+    p["draft"] = False
+    world.run(2)
+    assert world.hub.dev == ("c1",)
+
+
 def test_what_a_pr_touches_doesnt_block_it(world) -> None:
     world.hub.pr(1, events=[_label("touches-auth", at=-40), _label(at=-20)], labels=[landing_queue.LABEL, "touches-auth", "hold-lifted"])
     world.run(2)
@@ -739,7 +751,7 @@ def test_the_summary_answers_the_trials_bar(world) -> None:
 def test_only_the_hosts_jobs_and_people_may_start_a_pass_and_anyone_may_read_it(world, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)
     monkeypatch.setattr(landing_queue, "run", lambda out: {"stopped": "", "repos": {}})
-    client = TestClient(audit_api.app, raise_server_exceptions=False)
+    client = TestClient(api_app.app, raise_server_exceptions=False)
     agent = agent_tokens.add("claude-code:claude-opus-5.6", "work", note="test")
     job = agent_tokens.add(agent_tokens.JOB_AGENT, "work")
     assert client.post("/audit/landing/run").status_code == 401
@@ -807,3 +819,37 @@ def test_the_timer_asks_the_server_with_the_jobs_token_and_reads_the_status_with
                      ("GET", "http://127.0.0.1:8765/audit/landing.json", None)]
     with pytest.raises(ValueError, match="http"):
         landing_queue.ask_server("file:///etc")
+
+
+# ── the approval list's steps (auditor/approval_list.py) ─────────────────────
+
+def _follow(pr: dict, steps: list[str], at: float) -> None:
+    """Do what the steps say, in their order, a minute apart, on the landing queue's fake GitHub."""
+    for n, step in enumerate(steps):
+        if "Ready for review" in step:
+            pr["draft"] = False
+        if "Take needs-human off" in step:
+            pr["labels"].remove("needs-human")
+        for label in ("hold-lifted", "approved-to-land"):
+            if f"add {label}" in step:
+                pr["labels"].append(label)
+                pr["events"].append(_label(label, at=at + n))
+
+
+def test_following_the_steps_lands_the_pr(world) -> None:
+    labels = ["needs-human", "touches-auth"]
+    pr = world.hub.pr(1, labels=list(labels), draft=True, events=[_label("needs-human", at=-40), _label("touches-auth", at=-40)])
+    _follow(pr, approval_list.steps({"labels": labels, "draft": True, "owned": False, "fork": False}, queue=True)["steps"], at=-20)
+    world.run(2)
+    assert world.hub.dev == ("c1",) and world.told == []
+
+
+def test_approved_under_a_hold_it_is_turned_down_and_the_note_says_what_lands_it(world) -> None:
+    pr = world.hub.pr(1, labels=["needs-human", "approved-to-land"], events=[_label("needs-human", at=-40), _label(at=-20)])
+    world.run()
+    assert [n for n, _ in world.told] == [1] and world.hub.dev == ()
+    assert "Take needs-human off, then add approved-to-land once more" in approval_list.TURNED_DOWN
+    pr["labels"].remove("needs-human")
+    pr["events"].append(_label(at=1))
+    world.run(2)
+    assert world.hub.dev == ("c1",)

@@ -11,6 +11,11 @@ these settings from the environment any more.
   budgets (one per model provider), whose default (null) means that provider runs no session.
 - **Bad file** (not YAML, not a mapping, an unknown key, a wrong type, a value out of range): ``LimitsError`` at
   load, like ``config/ecosystem.yaml``'s validation. Nothing falls back to a default for a value that is there.
+- **A newer shared file under a running process**: a checkout updated mid-run can bring ``config/limits.yaml`` a key
+  this process's older code doesn't know (it ended a night's pack loop on 2027-01-02). Once a process has loaded its
+  limits, such a key in the shared file is left out with a warning and the rest applies; a limit set before and gone
+  from that file (renamed, say) keeps its value, except a spend cap, which takes its default. Every other fault, and
+  an unknown key at the first load or in the host's or a profile's file, is still a ``LimitsError``.
 - **Uncapped**: a ``usd`` entry set to ``null`` has no cap, as an empty ``AI_AUDIT_BUDGET_*`` variable used to.
   ``0`` is a cap of nothing (the call is refused), not "no cap".
 - **This host's spend caps**: ``~/.config/ai-code-auditor/limits/limits.yaml`` (``AI_AUDIT_LOCAL_LIMITS`` names another
@@ -180,6 +185,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "readiness.pack_loop_eligible": (FLAG, False),
     "readiness.doc_refs_interval_days": (DAYS0, 7.0),
     "pre_merge_review.min_added_lines": (COUNT, 400),
+    # a repo's open PRs an agent could finish, at which no new pack below HIGH is taken there (auditor/pr_cap.py)
+    "agent_prs.max_open_per_repo": (COUNT, 15),
     # the pre-merge audit trial (auditor/pr_audit.py)
     "pr_audit.min_added_lines": (COUNT, 100),
     "pr_audit.share_pct": (Kind(False, 0.0, 100.0), 50.0),
@@ -237,6 +244,10 @@ RETIRED_PREFIX = "AI_AUDIT_BUDGET_"  # any lane or provider, known or not
 
 class LimitsError(ValueError):
     """config/limits.yaml (or a profile's) holds a value this module refuses."""
+
+
+class UnknownKey(LimitsError):
+    """A key ``SPEC`` doesn't have: a typo, or one newer than this code."""
 
 
 def local_path() -> Path:
@@ -328,7 +339,7 @@ def _check(key: str, value: Any, where: Path) -> Any:
     if key not in SPEC and any(k.startswith(f"{key}.") for k in SPEC):
         raise LimitsError(f"{where}: {key} is a section, got {value!r}: set the keys under it, or leave the section out")
     if key not in SPEC:
-        raise LimitsError(f"{where}: unknown key {key!r} (the keys are in auditor/limits.py SPEC)")
+        raise UnknownKey(f"{where}: unknown key {key!r} (the keys are in auditor/limits.py SPEC)")
     kind, _ = SPEC[key]
     if kind.shape == "flag":
         if not isinstance(value, bool):
@@ -353,8 +364,10 @@ def _check(key: str, value: Any, where: Path) -> Any:
     return int(value) if kind.integer else float(value)
 
 
-def _read(path: Path, *, profile_copy: bool = False, local: bool = False) -> dict[str, Any] | None:
-    """The file's checked values, or None when the file does not exist."""
+def _read(path: Path, *, profile_copy: bool = False, local: bool = False,
+          unknown: list[str] | None = None) -> dict[str, Any] | None:
+    """The file's checked values, or None when the file does not exist. With *unknown*, a key ``SPEC`` doesn't have is
+    added to it and left out, instead of refused."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -377,7 +390,14 @@ def _read(path: Path, *, profile_copy: bool = False, local: bool = False) -> dic
         raw = yamlio.safe_load_unique(text) if local else yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise LimitsError(f"{path}: not valid YAML: {exc}") from exc
-    values = {k: _check(k, v, path) for k, v in _flatten(raw or {}, path).items()}
+    values: dict[str, Any] = {}
+    for k, v in _flatten(raw or {}, path).items():
+        try:
+            values[k] = _check(k, v, path)
+        except UnknownKey:
+            if unknown is None:
+                raise
+            unknown.append(k)
     if local:
         other = sorted(k for k in values if not k.startswith(LOCAL_ONLY))
         if other:
@@ -429,8 +449,15 @@ def load() -> dict[str, Any]:
             return _cache[1]
         _warn_retired()  # on a read of the files only: this runs on every lookup, and the walk of the environment was most of it
         values = {k: default for k, (_, default) in SPEC.items()}
+        # the same files read before: this process started on a good set, so an unknown key is newer than its code
+        before = _cache[1] if _cache and _cache[0][1] == stamp[1] and [f[0] for f in _cache[0][0]] == [str(p) for p in files] else None
+        unknown: list[str] = []
         for i, p in enumerate(files):
-            got = _read(p, local=i == 1, profile_copy=i > 1)
+            got = _read(p, local=i == 1, profile_copy=i > 1, unknown=unknown if i == 0 and before is not None else None)
+            if i == 0 and unknown and before is not None:
+                values.update({k: v for k, v in before.items() if k not in (got or {}) and not k.startswith(LOCAL_ONLY)})
+                logger.warning("%s: left out %s, which this process's code doesn't know: the file is newer than the code "
+                               "it started with (or the key is a typo). Restart it to apply them", p, ", ".join(unknown))
             if got:
                 values.update(got)
         _cache = (stamp, values)

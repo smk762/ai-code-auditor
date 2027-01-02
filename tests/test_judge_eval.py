@@ -142,6 +142,21 @@ def test_known_false_takes_llm_packs_last_called_false_at_dev_when_the_agent_sai
     assert skipped == {"resolved since": 1, "no reason given": 1, "not a scanned source file": 1}
 
 
+def test_a_decision_hides_no_false_positive_unless_a_person_said_the_finding_is_real(tmp_path: Path) -> None:
+    """``decided`` is the last word on a pack, not on whether its finding is real: one an agent relayed before answers
+    were a person's own says nothing of that, and a person's "fix it" says it is."""
+    out = tmp_path / "out"
+    m, _, _ = _mirror(tmp_path)
+    for pid in ("pack-r-relayed", "pack-r-fix"):
+        _pack(out, pid, m)
+        _feedback(out, pid, ("false_positive", REASON), ("decided", "the user: see the note in the issue"))
+    log = out / "pack_feedback" / "pack-r-fix.jsonl"
+    first, last = log.read_text().splitlines()
+    log.write_text(first + "\n" + json.dumps({**json.loads(last), "by": "token", "answer": {"answer": "fix"}}) + "\n")
+    got, skipped = judge_eval.known_false(out, {"r": m})
+    assert [k.pack for k in got] == ["pack-r-relayed"] and skipped == {"a person said it is real since": 1}
+
+
 def test_dev_at_never_falls_from_origin_to_a_local_head_of_another_history(tmp_path: Path) -> None:
     """pack-ai-code-auditor-663a6c67a4: an origin ref that exists but has no commit at or before *when* is not
     swapped for the local branch, whose history differs; the caller is told nothing by a silent switch."""

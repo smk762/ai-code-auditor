@@ -37,7 +37,7 @@ PRESET_DAYS: dict[str, int | None] = {
     "14d": 14,
     "until-change": None,
 }
-CANONICAL_PREFIXES = ("pr:", "adr:", "harness:", "approval:", "eval:")
+CANONICAL_PREFIXES = ("pr:", "adr:", "harness:", "approval:", "eval:", "pack:")
 
 
 class DeferralError(ValueError):
@@ -267,7 +267,7 @@ def _int_val(mapping: Mapping[str, Any], key: str) -> int:
         return 0
     try:
         return int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 

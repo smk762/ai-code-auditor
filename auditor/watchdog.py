@@ -178,7 +178,7 @@ def check_models(*, scan_probe: Callable[[], tuple[bool, str, str]] | None = Non
         ok, reason, label = False, f"{type(exc).__name__}: {exc}", "scan"
     out.append(Check(f"model:scan ({label})", "ok" if ok else "fail", reason[:400],
                      "" if ok else "Check AI_AUDIT_LLM_PROVIDER/MODEL/ENDPOINT and the key in .env, then recreate "
-                                   "audit-api (docker compose up -d audit-api) so it reads them"))
+                                   "audit-api (docker compose up -d --build audit-api) so it reads them"))
     models = load_conductor_models()
     lanes: dict[str, list[str]] = {}
     for lane, model in (("conductor", models.conductor), ("workers", models.workers),
@@ -898,13 +898,13 @@ def check_container(name: str, *, runner: Callable[[list[str]], subprocess.Compl
         proc = run(cmd)
     except (OSError, subprocess.SubprocessError) as exc:
         return [Check(f"{name}: reachable", "fail", f"docker exec failed: {exc}",
-                      f"Is docker running and the {name} container up? (docker compose up -d {name})")]
+                      f"Is docker running and the {name} container up? (docker compose up -d --build {name})")]
     try:
         report = json.loads(proc.stdout or "")
     except ValueError:
         err = (proc.stderr or proc.stdout or "").strip()[-400:]
         step = (f"Rebuild {name} so its ai-audit has the watchdog (docker compose up -d --build {name})"
-                if "invalid choice" in err else f"Start {name}: docker compose up -d {name}")
+                if "invalid choice" in err else f"Start {name}: docker compose up -d --build {name}")
         return [Check(f"{name}: reachable", "fail", f"exit {proc.returncode}: {err or 'no output'}", step)]
     # The container always runs its checks (CONTAINER_CHECKS), and each reports at least one result: a payload
     # with none (an error object, `"checks": []`, a malformed entry) is a failed run, never "nothing to report".

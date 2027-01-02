@@ -9,9 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Triage shows dates:** each task on `/ui/work/triage` says when it was last reported and when it expires, and the list
+  can be ordered by either (`sort=expires` or `oldest` on `GET /audit/work/triage` and MCP `triage_list`). Only diff-audit
+  and invariants packs expire, and not while they wait for your decision.
+- **A weekly look for triage packs already solved:** `ai-audit triage-prescan` (free) lists the packs whose code changed on
+  dev since they were reported. The standing job `triage-prescan` has an agent read them and close the solved ones with the
+  commit that fixed each. What it finds still open isn't listed again until its code changes.
+- **A cap on open PRs agents can finish (two-week trial):** in a repo with 15 or more of them (`agent_prs.max_open_per_repo`
+  in `config/limits.yaml`), an agent takes no new pack below HIGH. `packs_next`, the bundle, the claim route (409
+  `open_pr_cap`) and the work page answer with the PRs to clear first, oldest first; the night loops skip new packs there and
+  say so. PRs waiting for a person never count, an agent none of them is open to may still claim, and so may anyone while
+  GitHub can't be read. Instructions for an agent: `GET /audit/work/clear-first`. A pack said to be named by a person
+  (`take_past_cap`, `named=1`) passes: that is a record in the action log, not a barrier.
+- **The PRs ready for you to approve, in one list:** the pull requests page (and `GET /audit/prs/approvals.json`) shows the held
+  PRs that miss only the owner's word, with the steps that land each, and counts what the other held ones still miss. It
+  only reads.
+- **Ask an agent to propose a fix for a module cycle:** the cycle page has a "Request proposed fix" button and a list of
+  agents. It copies a line for the one picked, which fetches its instructions from `GET /audit/cycles/{id}/handoff?agent=`;
+  the proposal it posts shows on the page for a person to approve, edit or dismiss.
 - **Packs held by a dead claim are released every night** (`ai-audit release-stuck`, `--dry-run` to look): a pack claimed
   or in progress for 7 days with no status change, no open PR that names it and nobody on it goes back to `open`. Before,
   only the pack loop did that, and only for a pack it was about to work. Feedback stays, so a refused pack is still refused.
+  One whose fix already merged goes to `unverified` instead, and the nightly revalidation proves it first; pack GC gives the
+  others their whole 30 days from the release, once.
 - **Stale agent PRs are the nightly sweeper's (`ai-audit stale-prs`):** an agent PR with no commit, review or comment for
   5 days (`nightly.stale_pr_days`) is closed when merging it would change nothing on `dev`, is told when other commits
   fixed its packs, gets `dev` merged in when it is behind, or is listed for the cleanup bots, which until now passed over
@@ -44,6 +64,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A date the rankings can't read is refused, not ignored:** `ai-audit rankings --since` or `--until` with a typo, and
+  `GET /audit/rankings` (422), now say so. Before, the report covered every run ever.
+- **Updating the checkout no longer ends a running pack loop over a new limit:** a key in `config/limits.yaml` that the running
+  process's code doesn't know is left out with a warning, and the rest of the file applies. At a start, and for any other
+  fault in a limits file, it still refuses.
+- **Checksums of vendored files are no longer reported as leaked keys:** a gitleaks hit on a `.dh-shared.json` or vendored
+  `manifest.json` line is left out when the value is the sha256 of the file that line names, at the same commit. Any other
+  hit stands. The frozen rule files in `tests/fixtures/pack_awareness_drift` are no longer scanned as live instructions.
+- **A severity filter now holds for rankings grouped by task:** the accuracy floor, primary and standby eligibility and
+  the autonomy rank are those of the requested severity, not of no severity.
+- **A `torch.load` without `weights_only=True` is reported again:** semgrep's rule for it is left out because it also
+  flags the safe calls, and nothing replaced it. The scans now run bandit's B614, which tells them apart.
 - **Trust ranks read every merged agent PR again:** the list came from a GitHub search per repo and month, and a search
   returns at most 1000 results without saying so. This repo passed that in December, so about 600 merged PRs fell off
   their agents' records. A range over the cap is now split by date, and a listing that can't be whole,
@@ -180,6 +212,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Landing without a PR validates less (still off, #2660):** a fix whose lines `dev` only shifted now lands, where its lines
+  match in exactly one place, instead of counting as a conflict. One that does conflict may be submitted again once, after a
+  new `validate_patch` run. A queued fix is no longer shown as stale because `dev` moved: its batch tests it on current `dev`.
+  The limit counts per pack, a rewritten fix included. `packs_next` tells an agent of its fixes that left the queue
+  (`unlanded`), a hold outlasts a conflict, and a file only a PR can change no longer asks for another validation (#3219).
+  Switching it off sends the fixes still queued to PRs.
+- **Packs only a person may work no longer expire:** the nightly pack GC closed them 30 days after they were last reported,
+  though no agent may take them. They now stay open until someone works them or the code they cite is gone.
 - **A pre-merge review survives a merge of `dev`:** the `pre-merge review` status stays green on the new head when only
   clean merges of `dev` came after the reviewed commit and the PR's own change is the same, and it names that commit.
   Anything else still needs a new review (`auditor/review_carry.py`).
@@ -230,16 +270,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **BREAKING: the calls below no longer send a credential over plain `http://` to another host** unless
-  `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it. The other commands don't check the address yet (#1148), so prefer `https://`.
+  `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it. Some clients of GitHub and model providers don't check yet (#1148), so prefer
+  `https://`.
   v0.3.0's `.env.example` set `AI_AUDIT_PUBLIC_BASE_URL=http://<AGENT_HOST>:8765`, so an install that kept that line is
   affected. At an unlisted plain-http address these stop: the merge refreshes `ai-audit merge-poll` and `merge-refresh`
-  schedule and the calls of `ai-audit revalidate` (a token set), `ai-audit pack-loop` and `ai-audit compare run` (they
-  refuse to start with a token set), a status webhook with a token (skipped), search and
-  repair with a `RAG_CHAT_API_KEY`, and an LLM or code embedding endpoint on the LAN with an API key. This machine
-  (`localhost`, `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or, if you trust that network, list
-  its `host:port` (comma-separated) in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, in the suite file or `.env`. `merge-poll` now exits
-  1 when it could send none of the merges it found for this reason; it keeps them, and the next poll after the fix
-  sends them.
+  schedule and the calls of `ai-audit revalidate` (a token set), `ai-audit pack-loop`, `ai-audit compare run`,
+  `ai-audit pr-scanner` and `ai-audit merge-bot` (they refuse to start), a status webhook with a token
+  (skipped), search and repair with a `RAG_CHAT_API_KEY`, and an LLM or code embedding endpoint on the LAN with an API
+  key, Claude's included (its configured endpoint, or `ANTHROPIC_BASE_URL`). This machine (`localhost`, `127.0.0.1`) is
+  not affected. To migrate, either give the address as `https://`, or,
+  if you trust that network, list its `host:port` (comma-separated) in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, in the suite file
+  or `.env`. `merge-poll` now exits 1 when it could send none of the merges it found for this reason; it keeps them,
+  and the next poll after the fix sends them.
 - **OpenRouter may work 80 packs of a severity a night, up from 40:** the 80 sessions left in the `low-openrouter-1`
   sample can fit one night. Its $3 night budget and its month cap are unchanged.
 - **`ai-audit prompt-gate` counts only the waivers given on that run:** one kept in the gate file from an earlier run is

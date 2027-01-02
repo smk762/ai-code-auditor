@@ -287,7 +287,7 @@ The stock `postgres:16` image has no `vector` extension. To turn the feature on 
 4. Compare row counts with the old database, table by table. Then point `DATABASE_URL` at the new one, run `alembic upgrade
    head` (or `ai-audit embeddings init` if already at head), then `ai-audit embeddings backfill --dry-run` and
    `backfill`.
-5. Start the writers again: `docker compose up -d`, and
+5. Start the writers again: `docker compose up -d --build`, and
    `xargs systemctl --user start < ~/ai-audit-timers.txt` (a glob would miss stopped timers).
 6. Keep the old volume until a nightly run has passed on the new one.
 

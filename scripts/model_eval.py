@@ -77,7 +77,7 @@ from auditor.config import ModelProviderConfig, load_ecosystem_config
 from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.fsutil import atomic_write_text
-from auditor.llm_client import PROMPTS, LLMClient, _parse_findings_json
+from auditor.llm_client import PROMPTS, LLMClient, _parse_findings_json, anthropic_sdk_client
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import PRICES
@@ -1228,7 +1228,7 @@ def _main() -> int:
 
     global RUN_NOTE
     RUN_NOTE = f"model_eval {out.name}"
-    client = anthropic.Anthropic(max_retries=4)
+    client = anthropic_sdk_client(max_retries=4)
     ret_rows: list[dict[str, Any]] | None = None
     ret_cost, ret_reruns = 0.0, 0
     if retained and compare:

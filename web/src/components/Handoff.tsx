@@ -20,13 +20,14 @@ export function skippedNote(skipped: Handoff["skipped"]): string {
 }
 
 /** `handOff(ids, repo)` fetches and copies the instruction in one click; put `<HandoffBox>` where it should show.
- *  Without a repo the ids may span repos: one part each, the 25 most severe per repo. */
+ *  Without a repo the ids may span repos: one part each, the 25 most severe per repo. `named`: a person picked these
+ *  packs, so they go before the open pull requests an agent would otherwise be told to clear first. */
 export function useHandoff() {
   const [state, setState] = useState<State>(CLOSED);
   const turn = useRef(0);
-  const handOff = useCallback(async (ids: string[], repo = "") => {
+  const handOff = useCallback(async (ids: string[], repo = "", named = false) => {
     const mine = ++turn.current;
-    const query = { ids: ids.join(","), repo };
+    const query = { ids: ids.join(","), repo, ...(named ? { named } : {}) };
     const job = get("/audit/work/handoff", { query }) as Promise<Handoff>;
     const copying = copyLater(job.then((h) => h.instruction || h.prompt));
     setState({ ...CLOSED, open: true, busy: true, repo });

@@ -41,7 +41,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -196,20 +196,29 @@ def gave_up(output_dir: str | Path, pack_id: str, agent: str, *, now: datetime |
                                and _recent(f.get("at"), now) for f in stops)
 
 
-def to_decide(output_dir: str | Path, repo: str = "", *, sampled: Collection[str] | None = None) -> dict[str, list[dict[str, Any]]]:
+def to_decide(output_dir: str | Path, repo: str = "", *, sampled: Collection[str] | None = None,
+              entries: list[dict[str, Any]] | None = None) -> dict[str, list[dict[str, Any]]]:
     """The packs of *repo* (every repo's when empty) that wait for a person's decision, each with the refusals it
     waits on: the ``decide`` tasks, and the ``needs_decision`` count of ``packs_next``. A claimed one isn't among them:
-    somebody holds it, or the pack loop releases the claim once it is stale (``pack_loop.release_refused``)."""
+    somebody holds it, or the nightly step releases the claim once it is dead (:mod:`auditor.release_stuck`). *entries*:
+    index entries already read, to ask about only those."""
     out = Path(output_dir)
     sampled = awaiting_sample(out) if sampled is None else sampled
-    ids = [str(e["id"]) for e in work.work_entries(out)
+    ids = [str(e["id"]) for e in (work.work_entries(out) if entries is None else entries)
            if e.get("id") and (not repo or e["repo"] == repo) and str(e.get("status") or "open") in work.HANDED_OVER]
     return {pid: stops for pid in ids
             if pid not in sampled and pack_feedback.for_person(stops := pack_feedback.pack_refusals(out, pid))}
 
 
+def _never_capped(p: Any) -> bool:
+    from auditor.pr_cap import TOP
+
+    return p.severity in TOP or p.raised
+
+
 def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip: list[str] | None = None,
-              mirrors: dict[str, Path] | None = None, agent: str = "") -> dict[str, Any]:
+              mirrors: dict[str, Path] | None = None, agent: str = "",
+              cap: Callable[[], Any] | None = None) -> dict[str, Any]:
     """The next pack an interactive agent should take in *repo*, or ``none`` with why; never claims it.
 
     ``pack`` is the most severe eligible pack, ``remaining`` how many eligible packs are left per severity (this one
@@ -218,6 +227,8 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
     the repo's open packs the nightly loop's own rules skip (feedback said blocked, out of tries, a harness file...), and
     ``needs_decision`` how many of the repo's packs, of any severity, agents refused and a person has to decide
     (:func:`to_decide`: the triage list's ``decide`` tasks).
+    *cap* answers the cap on open PRs (``pr_cap.check``), asked only when the next pack is below HIGH: over it, a HIGH or
+    CRITICAL pack is still handed out, and with none left ``none`` comes with the PRs to ``clear_first``.
     Raises ValueError for a bad severity."""
     from auditor import comparisons, pack_loop
     from auditor.repo_paths import mirror_paths
@@ -227,7 +238,7 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
     skip_ids = {s.strip() for s in (skip or []) if s and s.strip()}
     res: dict[str, Any] = {"repo": repo, "severity": (severity or "all").lower(), "pack": None, "brief": "",
                            "remaining": {"total": 0, "by_severity": {}}, "held_back": {}, "not_eligible": 0,
-                           "needs_decision": 0}
+                           "needs_decision": 0, "clear_first": None}
     if repo not in known_repos(out):
         return {**res, "known": False,
                 "none": f"the ai-code-auditor has no packs for a repo named {repo!r}: stop, and check the name"}
@@ -264,10 +275,26 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
     if not eligible:
         return {**res, "none": f"no eligible {res['severity']} pack is left in {repo}"}
     p = eligible[0]
+    if cap and not _never_capped(p) and (gate := cap()).over:
+        if not (top := [e for e in eligible if _never_capped(e)]):
+            return {**res, "clear_first": gate.public(),
+                    "none": f"{gate.repo} has {gate.count} open PRs agents can finish (limit {gate.limit}): clear one first"}
+        p = top[0]
     res["pack"] = {"id": p.id, "severity": p.severity, "title": untrusted.block(p.title) if p.title else "",
-                   "status": p.status, "path": work._rel(repo, p.file_path) if p.file_path else "",
+                   "status": p.status, "path": untrusted.block(work._rel(repo, p.file_path)) if p.file_path else "",
                    "finding_class": p.finding_class}
     return res
+
+
+def unlanded(output_dir: str | Path, repo: str, agent: str, base_url: str) -> dict[str, Any] | None:
+    """*agent*'s fixes in *repo* that left the landing queue, which come before a new pack (``ids``, ``prompt``), or None."""
+    from auditor import landing_submissions
+
+    try:
+        return landing_submissions.unlanded_first(repo, agent, base_url, output_dir=output_dir)
+    except (OSError, ValueError):  # a damaged store must not keep every agent from its next pack
+        logger.warning("clear-packs: couldn't read the landing submissions", exc_info=True)
+        return None
 
 
 # ── the loop's text ──────────────────────────────────────────────────────────
@@ -317,7 +344,9 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         f"\"{base}/audit/work/next?{next_q}\" (your token only says who asks, so the packs you gave up are left "
         "out). It answers the most severe open pack the nightly loop would pick, "
         "with its brief, and how many are left per severity (`remaining`). It claims nothing. It never hands out a "
-        "pack a fixed comparison sample is waiting to work. An answer with `none` means stop.",
+        "pack a fixed comparison sample is waiting to work. An answer with `none` means stop, unless it has "
+        "`clear_first`: then the repo has too many open PRs. Clear one as its text says, and ask again. "
+        "If it has `unlanded`, fixes of yours never reached dev: do what its `prompt` says first, also with `none`.",
         *[f"{i}. {step}" for i, step in enumerate(steps, start=2)],
         f"{len(steps) + 2}. Then the next pack, from step 1. A pack you gave feedback on and released is not "
         f"offered to you again for {HOLD_DAYS} days: the server knows it from your token (`held_back` counts them), so it "
@@ -328,7 +357,7 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "Stop when any of these holds, and say which:",
         (f"- You have taken {n} pack{'s' if n != 1 else ''} (each claim counts, whatever its result)." if n else
          "- No count was given: go on until packs_next answers none."),
-        "- packs_next answers `none`.",
+        "- packs_next answers `none` without `clear_first`, or with one whose PRs you can't move.",
         f"- {misses} packs in a row ended without a decision. A decision is: resolved, a PR open, or feedback given "
         "and the pack released or set wontfix. A crash, a timeout or giving up without feedback is not.",
         "- A claim or validate_patch answer's `attribution` carries a `warning`: your connection has no agent token, "

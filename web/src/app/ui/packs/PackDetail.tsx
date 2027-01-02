@@ -45,7 +45,7 @@ function StatusForm({ pack, onSaved }: { pack: Detail; onSaved: (status: string)
     setSaid(null);
     try {
       const out = await send("post", "/audit/packs/{pack_id}/status", { path: { pack_id: pack.id } },
-        { status, force: false, take_reserved: false, note: status === "resolved" ? "" : why, override_reason: status === "resolved" ? why : "" });
+        { status, force: false, take_reserved: false, take_past_cap: false, fixes_dev: false, note: status === "resolved" ? "" : why, override_reason: status === "resolved" ? why : "" });
       setNote("");
       setChoice(null);
       setSaid({ ok: true, text: `Saved: ${words(out.status)}` });

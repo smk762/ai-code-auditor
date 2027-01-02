@@ -580,6 +580,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/cycles/{cycle_id}/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cycle Handoff
+         * @description The instruction asking one agent to propose a fix for a cycle: what the page copies, and what the agent fetches.
+         *
+         *     Read-only, no auth: it starts no session. The POST it describes takes the agent's own token.
+         */
+        get: operations["get_cycle_handoff_audit_cycles__cycle_id__handoff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/cycles/{cycle_id}/proposal": {
         parameters: {
             query?: never;
@@ -593,6 +615,26 @@ export interface paths {
          *     and the stored proposal with ``stale``/``offered``; ``proposal`` is null when none was written.
          */
         get: operations["get_cycle_proposal_audit_cycles__cycle_id__proposal_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/decisions.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Decisions Json
+         * @description The packs that wait for a person's decision, most severe and longest waiting first, and the last answers.
+         */
+        get: operations["get_decisions_json_audit_decisions_json_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1075,6 +1117,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/packs/{pack_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pack Decision
+         * @description One pack to decide on: the finding, every report on it, packs near it, and its answer if it has one.
+         */
+        get: operations["get_pack_decision_audit_packs__pack_id__decision_get"];
+        put?: never;
+        /**
+         * Post Pack Decision
+         * @description A person's answer: fix it, not a defect, or leave it. A 409 says why the pack takes none now.
+         */
+        post: operations["post_pack_decision_audit_packs__pack_id__decision_post"];
+        /**
+         * Delete Pack Decision
+         * @description Take an answer back, while nothing has acted on it: the pack waits for a person again.
+         */
+        delete: operations["delete_pack_decision_audit_packs__pack_id__decision_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/packs/{pack_id}/detail.json": {
         parameters: {
             query?: never;
@@ -1129,7 +1199,8 @@ export interface paths {
         put?: never;
         /**
          * Set Agent Pack Status
-         * @description Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json).
+         * @description Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json). One a person closed moves only
+         *     for a person's own credential.
          */
         post: operations["set_agent_pack_status_audit_packs__pack_id__status_post"];
         delete?: never;
@@ -1150,6 +1221,28 @@ export interface paths {
          * @description Cached PR intel (refreshed by the hourly merge poll). 404 until the first refresh.
          */
         get: operations["get_pr_intel_json_audit_prs_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/prs/approvals.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Approvals
+         * @description The PRs held for a person with nothing else missing, each with the steps to land it, and what every other held PR
+         *     still misses (``auditor/approval_list.py``). Read-only, no auth: an approval is the owner's label on GitHub, and no
+         *     route here sets it.
+         */
+        get: operations["get_approvals_audit_prs_approvals_json_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2408,6 +2501,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/work/clear-first": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Work Clear First
+         * @description A repo's open PRs agents can finish, against the cap on them, and which to clear before a new pack
+         *     (``auditor/pr_cap.py``). With an agent's token, ``yours`` marks those it may take and ``capped`` says whether its
+         *     claim on a pack below HIGH would be refused. Read-only, no auth: a PR is picked up through the unblock flow.
+         */
+        get: operations["get_work_clear_first_audit_work_clear_first_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/work/clear-packs": {
         parameters: {
             query?: never;
@@ -2443,7 +2558,8 @@ export interface paths {
          *
          *     Read-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one
          *     repo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because
-         *     the loop's CI pass follows CI (#417).
+         *     the loop's CI pass follows CI (#417). For a repo with too many open PRs agents can finish, the text opens with
+         *     those to clear first (``auditor/pr_cap.py``), unless every pack is HIGH or above, or ``named=1``.
          */
         get: operations["get_work_handoff_audit_work_handoff_get"];
         put?: never;
@@ -2907,6 +3023,48 @@ export interface components {
             /** Ran At */
             ran_at: string | null;
         };
+        /** ApprovalReview */
+        ApprovalReview: {
+            /** Findings */
+            findings: number | null;
+            /** Fixed */
+            fixed: number | null;
+            /** Note */
+            note: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "" | "corrected" | "marked" | "reviewed";
+            /** Reviewer */
+            reviewer: string;
+            /** Same Agent */
+            same_agent: boolean;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "passed" | "not_needed" | "missing" | "not_recorded";
+        };
+        /**
+         * Approvals
+         * @description ``auditor/approval_list.py``: what only the owner's word holds up, and what the other held PRs miss.
+         */
+        Approvals: {
+            groups: components["schemas"]["SortCounts"];
+            /** Held */
+            held: components["schemas"]["UnfinishedPr"][];
+            /** Missing */
+            missing: components["schemas"]["MissingCount"][];
+            /** Notes */
+            notes: string[];
+            /** Ready */
+            ready: components["schemas"]["ReadyPr"][];
+            /** Unheld */
+            unheld: components["schemas"]["UnfinishedPr"][];
+            /** Unread */
+            unread: components["schemas"]["UnreadRepo"][];
+        };
         /** AreaRecurrence */
         AreaRecurrence: {
             /** Any */
@@ -3090,7 +3248,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "suspended" | "run" | "spend" | "jobs" | "prs_p0" | "prs_blocked" | "decisions" | "packs_high" | "packs_unverified" | "merges_unread" | "merges_unproven" | "alert";
+            kind: "suspended" | "run" | "spend" | "jobs" | "prs_p0" | "prs_blocked" | "decisions" | "packs_high" | "packs_unverified" | "merges_unread" | "merges_unproven" | "pack_decisions" | "alert";
             /**
              * Level
              * @enum {string}
@@ -3623,6 +3781,57 @@ export interface components {
             /** Bots */
             bots: components["schemas"]["CleanupBot"][];
         };
+        /**
+         * ClearFirst
+         * @description A repo's open PRs agents can finish, against the cap on them (``auditor/pr_cap.py``).
+         */
+        ClearFirst: {
+            /** Capped */
+            capped: boolean;
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "under" | "over" | "unknown" | "none_workable" | "person";
+            /** Count */
+            count: number | null;
+            /** Instruction */
+            instruction: string;
+            /** Limit */
+            limit: number;
+            /** More */
+            more: number;
+            /** Over */
+            over: boolean;
+            /** Prompt */
+            prompt: string;
+            /** Prs */
+            prs: components["schemas"]["ClearFirstPr"][];
+            /** Repo */
+            repo: string;
+            /** Why */
+            why: string;
+        };
+        /** ClearFirstPr */
+        ClearFirstPr: {
+            /** Author */
+            author: string;
+            /** Days */
+            days: number;
+            /**
+             * Need
+             * @enum {string}
+             */
+            need: "red" | "conflict" | "test_missing" | "review" | "merge";
+            /** Number */
+            number: number;
+            /** Url */
+            url: string;
+            /** What */
+            what: string;
+            /** Yours */
+            yours: boolean;
+        };
         /** ClearPacks */
         ClearPacks: {
             /** Count */
@@ -4051,6 +4260,8 @@ export interface components {
         };
         /** CycleDetail */
         CycleDetail: {
+            /** Agents */
+            agents: components["schemas"]["ProposalAgent"][];
             /** Cuts */
             cuts: components["schemas"]["Cut"][];
             decision: components["schemas"]["CycleDecision"] | null;
@@ -4077,6 +4288,21 @@ export interface components {
             reported: boolean | null;
             /** Was */
             was: string | null;
+        };
+        /** CycleHandoff */
+        CycleHandoff: {
+            /** Agent */
+            agent: string;
+            /** Id */
+            id: string;
+            /** Instruction */
+            instruction: string;
+            /** Prompt */
+            prompt: string;
+            /** Repo */
+            repo: string;
+            /** Url */
+            url: string;
         };
         /** CycleImport */
         CycleImport: {
@@ -4197,6 +4423,117 @@ export interface components {
             };
             /** Unit */
             unit: string;
+        };
+        /** DecisionItem */
+        DecisionItem: {
+            answered: components["schemas"]["Given"] | null;
+            /** Brief Html */
+            brief_html: string;
+            closed: components["schemas"]["PersonsClose"] | null;
+            /** Days */
+            days: number;
+            /** Id */
+            id: string;
+            /** Kept Off */
+            kept_off: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "refused" | "reconsider";
+            /** Line */
+            line: number;
+            /** Path */
+            path: string;
+            /** Person Only */
+            person_only: string;
+            /** Related */
+            related: components["schemas"]["RelatedPack"][];
+            /** Repo */
+            repo: string;
+            /** Reports */
+            reports: components["schemas"]["Report"][];
+            /** Requests */
+            requests: components["schemas"]["ReconsiderRequest"][];
+            /** Requests Total */
+            requests_total: number;
+            /** Severity */
+            severity: string;
+            /** Since */
+            since: string;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+            /** Version */
+            version: string;
+            /** Waiting */
+            waiting: boolean;
+            /** Why Not */
+            why_not: string;
+        };
+        /** DecisionQueue */
+        DecisionQueue: {
+            /** Answered */
+            answered: components["schemas"]["GivenAnswer"][];
+            /** By Severity */
+            by_severity: {
+                [key: string]: number;
+            };
+            /** Held */
+            held: components["schemas"]["HeldPack"][];
+            /** Long Wait */
+            long_wait: number;
+            /** Long Wait Days */
+            long_wait_days: number;
+            /** Repo */
+            repo: string;
+            /** Repos */
+            repos: components["schemas"]["RepoWaiting"][];
+            /** Rows */
+            rows: components["schemas"]["DecisionRow"][];
+            /** Total */
+            total: number;
+        };
+        /** DecisionRequest */
+        DecisionRequest: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "fix" | "not_a_defect" | "leave" | "reopen" | "keep_closed";
+            /**
+             * Note
+             * @description which way to fix it, or why not to
+             */
+            note: string;
+            /**
+             * Version
+             * @description the pack's `version` as it was read: an older one is refused
+             */
+            version: string;
+        };
+        /** DecisionRow */
+        DecisionRow: {
+            /** Days */
+            days: number;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "refused" | "reconsider";
+            /** Repo */
+            repo: string;
+            /** Reported */
+            reported: string[];
+            /** Severity */
+            severity: string;
+            /** Since */
+            since: string;
+            /** Title */
+            title: string;
         };
         /** DecisionSpeed */
         DecisionSpeed: {
@@ -5337,6 +5674,46 @@ export interface components {
             /** Weeks */
             weeks: components["schemas"]["GateWeek"][];
         };
+        /** Given */
+        Given: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "fix" | "not_a_defect" | "leave" | "reopen" | "keep_closed";
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Can Undo */
+            can_undo: boolean;
+            /** Note */
+            note: string;
+        };
+        /** GivenAnswer */
+        GivenAnswer: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "fix" | "not_a_defect" | "leave" | "reopen" | "keep_closed";
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Can Undo */
+            can_undo: boolean;
+            /** Id */
+            id: string;
+            /** Note */
+            note: string;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
+        };
         /** GoldItem */
         GoldItem: {
             /** Desc */
@@ -5803,6 +6180,26 @@ export interface components {
             /** Runs */
             runs: number;
         };
+        /** HeldFor */
+        HeldFor: {
+            /** Label */
+            label: string;
+            /** What */
+            what: string;
+        };
+        /** HeldPack */
+        HeldPack: {
+            /** Comparison */
+            comparison: string;
+            /** Id */
+            id: string;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
+        };
         /** HistoryEntry */
         HistoryEntry: {
             /** Agent */
@@ -6075,6 +6472,11 @@ export interface components {
             commit_sha: string;
             /** Commit Url */
             commit_url: string;
+            /**
+             * Conflicts
+             * @default 0
+             */
+            conflicts: number;
             /** Context Fingerprint */
             context_fingerprint: string;
             /** Evidence */
@@ -6093,6 +6495,11 @@ export interface components {
             hold_reason: string;
             /** Id */
             id: string;
+            /**
+             * Left At
+             * @default
+             */
+            left_at: string;
             /** Left Code */
             left_code: string;
             /** Left Reason */
@@ -6101,6 +6508,11 @@ export interface components {
             packs: string[];
             /** Paths */
             paths: string[];
+            /**
+             * Pr
+             * @default 0
+             */
+            pr: number;
             /** Repo */
             repo: string;
             stages: components["schemas"]["SubmissionStages"];
@@ -6463,6 +6875,15 @@ export interface components {
             /** Spent */
             spent: number;
         };
+        /** LoopHeldBack */
+        LoopHeldBack: {
+            /** Packs */
+            packs: number;
+            /** Repo */
+            repo: string;
+            /** Why */
+            why: string;
+        };
         /** LoopOutcome */
         LoopOutcome: {
             /** Billing */
@@ -6507,10 +6928,14 @@ export interface components {
         };
         /** LoopRun */
         LoopRun: {
+            /** Cap Unknown */
+            cap_unknown: components["schemas"]["LoopUncounted"][];
             /** Ci */
             ci: components["schemas"]["LoopCi"][];
             /** Eligible */
             eligible: number;
+            /** Held Back */
+            held_back: components["schemas"]["LoopHeldBack"][];
             /** Outcomes */
             outcomes: components["schemas"]["LoopOutcome"][];
             /** Preflight */
@@ -6541,6 +6966,13 @@ export interface components {
             sessions: number;
             /** Spent */
             spent: number;
+        };
+        /** LoopUncounted */
+        LoopUncounted: {
+            /** Repo */
+            repo: string;
+            /** Why */
+            why: string;
         };
         /** MachineUsage */
         MachineUsage: {
@@ -6720,6 +7152,20 @@ export interface components {
             packs_skipped: number;
             /** Repo */
             repo: string;
+        };
+        /** MissingCount */
+        MissingCount: {
+            /** Count */
+            count: number;
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "conflict" | "ci" | "review" | "evidence" | "changes" | "waits" | "draft" | "working" | "unknown";
+            /** Only */
+            only: number;
+            /** What */
+            what: string;
         };
         /** Mission */
         Mission: {
@@ -7606,6 +8052,17 @@ export interface components {
             /** Refound */
             refound: number;
         };
+        /** PersonsClose */
+        PersonsClose: {
+            /** Answer */
+            answer: ("fix" | "not_a_defect" | "leave" | "reopen" | "keep_closed") | "";
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Note */
+            note: string;
+        };
         /** Pin */
         Pin: {
             /** Agent */
@@ -8442,6 +8899,13 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** ProposalAgent */
+        ProposalAgent: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+        };
         /** ProposalBrief */
         ProposalBrief: {
             /** At */
@@ -8686,6 +9150,48 @@ export interface components {
             /** Value */
             value?: number | null;
         };
+        /** ReadyPr */
+        ReadyPr: {
+            /** Additions */
+            additions: number;
+            /** Author */
+            author: string;
+            /**
+             * Ci
+             * @enum {string}
+             */
+            ci: "green" | "red" | "pending" | "none";
+            /** Days */
+            days: number;
+            /** Deletions */
+            deletions: number;
+            /** Draft */
+            draft: boolean;
+            /** Files */
+            files: number;
+            /** Head */
+            head: string;
+            /** Held For */
+            held_for: components["schemas"]["HeldFor"][];
+            /**
+             * How
+             * @enum {string}
+             */
+            how: "label" | "github";
+            /** Number */
+            number: number;
+            /** Repo */
+            repo: string;
+            review: components["schemas"]["ApprovalReview"];
+            /** Steps */
+            steps: string[];
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
+        };
         /** RecentMerge */
         RecentMerge: {
             /** At */
@@ -8708,6 +9214,19 @@ export interface components {
             source: string;
             /** Url */
             url?: string | null;
+            /** Who */
+            who: string;
+        };
+        /** ReconsiderRequest */
+        ReconsiderRequest: {
+            /** At */
+            at: string;
+            /** Evidence */
+            evidence: string;
+            /** Evidence At */
+            evidence_at: string;
+            /** Message Html */
+            message_html: string;
             /** Who */
             who: string;
         };
@@ -8793,6 +9312,21 @@ export interface components {
             new_classes: string[];
             /** Version */
             version: string;
+        };
+        /** RelatedPack */
+        RelatedPack: {
+            /** Id */
+            id: string;
+            /** Refused */
+            refused: boolean;
+            /** Repo */
+            repo: string;
+            /** Same File */
+            same_file: boolean;
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
         };
         /** RepeatOffender */
         RepeatOffender: {
@@ -9100,6 +9634,13 @@ export interface components {
             /** Sha */
             sha: string;
         };
+        /** RepoWaiting */
+        RepoWaiting: {
+            /** Repo */
+            repo: string;
+            /** Waiting */
+            waiting: number;
+        };
         /** RepoWork */
         RepoWork: {
             /** In Flight */
@@ -9110,6 +9651,21 @@ export interface components {
             todo: number;
             /** Unverified */
             unverified: number;
+        };
+        /** Report */
+        Report: {
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Category */
+            category: string;
+            /** Message */
+            message: string;
+            /** Message Html */
+            message_html: string;
+            /** Who */
+            who: string;
         };
         /** ReportFile */
         ReportFile: {
@@ -9563,6 +10119,26 @@ export interface components {
             };
             /** Total */
             total: number;
+        };
+        /** SavedDecision */
+        SavedDecision: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "fix" | "not_a_defect" | "leave" | "reopen" | "keep_closed";
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Id */
+            id: string;
+            /** Kept Off */
+            kept_off: string;
+            /** Note */
+            note: string;
+            /** Status */
+            status: string;
         };
         /** SavedGoldLabel */
         SavedGoldLabel: {
@@ -10031,6 +10607,19 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** SortCounts */
+        SortCounts: {
+            /** Agent */
+            agent: number;
+            /** Moving */
+            moving: number;
+            /** Other */
+            other: number;
+            /** Person */
+            person: number;
+            /** Ready */
+            ready: number;
+        };
         /** Span */
         Span: {
             /** Since */
@@ -10178,6 +10767,8 @@ export interface components {
         StatusSaved: {
             /** Attribution */
             attribution: components["schemas"]["AgentCredit"] | components["schemas"]["NoAgentCredit"];
+            /** Cap Note */
+            cap_note: string;
             /** Draft Pr Url */
             draft_pr_url: string | null;
             /** Id */
@@ -10754,7 +11345,10 @@ export interface components {
             /** Urgent */
             urgent: number;
         };
-        /** TriageTask */
+        /**
+         * TriageTask
+         * @description path, title and asked come in untrusted-data blocks (``untrusted.fields``): agents read this route too.
+         */
         TriageTask: {
             /** Asked */
             asked: string;
@@ -10762,6 +11356,10 @@ export interface components {
             by_severity: {
                 [key: string]: number;
             };
+            /** Decide Url */
+            decide_url: string;
+            /** Expires At */
+            expires_at: string;
             /** Ids */
             ids: string[];
             /**
@@ -10777,6 +11375,8 @@ export interface components {
             repo: string;
             /** Reported */
             reported: string[];
+            /** Seen At */
+            seen_at: string;
             /** Severity */
             severity: string;
             /** Title */
@@ -11013,6 +11613,30 @@ export interface components {
             /** Why */
             why: string;
         };
+        /** UnfinishedPr */
+        UnfinishedPr: {
+            /** Author */
+            author: string;
+            /**
+             * Ci
+             * @enum {string}
+             */
+            ci: "green" | "red" | "pending" | "none";
+            /** Days */
+            days: number;
+            /** Missing */
+            missing: ("conflict" | "ci" | "review" | "evidence" | "changes" | "waits" | "draft" | "working" | "unknown")[];
+            /** Number */
+            number: number;
+            /** Repo */
+            repo: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
+        };
         /** Unit */
         Unit: {
             /** Agent */
@@ -11172,6 +11796,13 @@ export interface components {
             kinds: string[];
             /** Model */
             model: string;
+        };
+        /** UnreadRepo */
+        UnreadRepo: {
+            /** Repo */
+            repo: string;
+            /** Why */
+            why: string;
         };
         /** UnverifiedHeld */
         UnverifiedHeld: {
@@ -11729,6 +12360,13 @@ export interface components {
             /** Started At */
             started_at: string;
         };
+        /** WithdrawnDecision */
+        WithdrawnDecision: {
+            /** Id */
+            id: string;
+            /** Status */
+            status: string;
+        };
         /**
          * WontfixFinding
          * @description ``note`` closed the pack; ``feedback`` is what an agent reported, where the note is empty or points at it.
@@ -12065,6 +12703,11 @@ export interface components {
             /** Expect Status */
             expect_status?: string[] | null;
             /**
+             * Fixes Dev
+             * @default false
+             */
+            fixes_dev: boolean;
+            /**
              * Force
              * @default false
              */
@@ -12084,6 +12727,11 @@ export interface components {
              * @enum {string}
              */
             status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
+            /**
+             * Take Past Cap
+             * @default false
+             */
+            take_past_cap: boolean;
             /**
              * Take Reserved
              * @default false
@@ -13253,6 +13901,41 @@ export interface operations {
             };
         };
     };
+    get_cycle_handoff_audit_cycles__cycle_id__handoff_get: {
+        parameters: {
+            query: {
+                /** @description a listed agent id, e.g. claude-code:claude-opus-5.6 */
+                agent: string;
+                format?: "json" | "text";
+            };
+            header?: never;
+            path: {
+                cycle_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CycleHandoff"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_cycle_proposal_audit_cycles__cycle_id__proposal_get: {
         parameters: {
             query?: never;
@@ -13271,6 +13954,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CycleDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_decisions_json_audit_decisions_json_get: {
+        parameters: {
+            query?: {
+                /** @description omit: every repo */
+                repo?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionQueue"];
                 };
             };
             /** @description Validation Error */
@@ -13777,9 +14492,7 @@ export interface operations {
     };
     get_landing_submission_audit_landing_submissions__submission_id__get: {
         parameters: {
-            query?: {
-                dev_tip?: string;
-            };
+            query?: never;
             header?: never;
             path: {
                 submission_id: string;
@@ -14021,6 +14734,111 @@ export interface operations {
             };
         };
     };
+    get_pack_decision_audit_packs__pack_id__decision_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pack_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_pack_decision_audit_packs__pack_id__decision_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path: {
+                pack_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedDecision"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_pack_decision_audit_packs__pack_id__decision_delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path: {
+                pack_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WithdrawnDecision"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_pack_detail_json_audit_packs__pack_id__detail_json_get: {
         parameters: {
             query?: never;
@@ -14150,6 +14968,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrReport"];
+                };
+            };
+        };
+    };
+    get_approvals_audit_prs_approvals_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approvals"];
                 };
             };
         };
@@ -15683,6 +16521,13 @@ export interface operations {
                     "application/json": components["schemas"]["RegenerateStarted"];
                 };
             };
+            /** @description Another refresh is running, or wiki.refresh_paused is set. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -15765,6 +16610,40 @@ export interface operations {
             };
         };
     };
+    get_work_clear_first_audit_work_clear_first_get: {
+        parameters: {
+            query: {
+                repo: string;
+                format?: "json" | "text";
+            };
+            header?: {
+                "x-api-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClearFirst"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_work_clear_packs_audit_work_clear_packs_get: {
         parameters: {
             query?: {
@@ -15812,8 +16691,12 @@ export interface operations {
                 format?: "json" | "text";
                 /** @description the pack loop's variant: its last step stops at the open PR */
                 loop?: boolean;
+                /** @description a person picked these packs: no open PR comes before them (recorded at the claim, not checked) */
+                named?: boolean;
             };
-            header?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -15955,9 +16838,11 @@ export interface operations {
                 repo?: string;
                 /** @description one kind of task; empty: all */
                 kind?: "" | "urgent" | "file" | "person" | "decide";
+                /** @description expires: the soonest to expire first; oldest: the longest since last reported; empty: the most worth doing */
+                sort?: "" | "expires" | "oldest";
                 limit?: number;
                 offset?: number;
-                /** @description text: for an agent, with the scanned repo's and agents' words in an untrusted block */
+                /** @description text: a list for an agent to read. In both forms the repo's and agents' words are in untrusted blocks */
                 format?: "json" | "text";
             };
             header?: never;

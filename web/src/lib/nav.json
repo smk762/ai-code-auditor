@@ -2,6 +2,7 @@
   "groups": [
     { "label": "Review", "items": [
       { "href": "/", "label": "Overview", "icon": "layout-dashboard" },
+      { "href": "/ui/decisions", "label": "Decisions", "icon": "signpost" },
       { "href": "/ui/repos", "label": "Repos", "icon": "folder-git-2" },
       { "href": "/ui/findings", "label": "Findings", "icon": "bug", "children": [
         { "href": "/ui/findings", "label": "List" },

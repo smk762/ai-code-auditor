@@ -9,7 +9,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
-from auditor.api_models.work import ClearPacks, PackLoop, Triage, Unblock, WorkHistory, WorkPack, WorkQueue
+from auditor.api_models.work import ClearFirst, ClearPacks, PackLoop, Triage, Unblock, WorkHistory, WorkPack, WorkQueue
+from auditor.public_errors import public_error
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -96,14 +97,41 @@ def get_work_clear_packs(
     return JSONResponse(res)
 
 
+@router.get("/audit/work/clear-first", responses=answers(ClearFirst))
+def get_work_clear_first(
+    repo: str = Query(..., min_length=1, max_length=200),
+    format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
+    x_api_token: str | None = Header(default=None),
+    out_dir: str = Depends(output_dir),
+):
+    """A repo's open PRs agents can finish, against the cap on them, and which to clear before a new pack
+    (``auditor/pr_cap.py``). With an agent's token, ``yours`` marks those it may take and ``capped`` says whether its
+    claim on a pack below HIGH would be refused. Read-only, no auth: a PR is picked up through the unblock flow."""
+    from auditor import agent_tokens, clear_packs, pr_cap
+    from conductor.publish import agent_api_base
+
+    if repo.strip() not in clear_packs.known_repos(out_dir):
+        raise HTTPException(status_code=404, detail=f"the ai-code-auditor has no packs for a repo named {repo.strip()!r}")
+    try:
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    agent = grant.agent if grant is not None and not agent_tokens.is_job(grant.agent) else ""
+    res = pr_cap.answer(out_dir, repo.strip(), agent, agent_api_base())
+    return PlainTextResponse(res["prompt"]) if format == "text" else JSONResponse(res)
+
+
 @router.get("/audit/work/triage", responses=answers(Triage))
 def get_work_triage(
     repo: str = Query(default="", max_length=200, description="omit: every repo"),
     kind: Literal["", "urgent", "file", "person", "decide"] = Query(default="", description="one kind of task; empty: all"),
+    sort: Literal["", "expires", "oldest"] = Query(default="", description="expires: the soonest to expire first; oldest: "
+                                                                            "the longest since last reported; empty: the "
+                                                                            "most worth doing"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    format: Literal["json", "text"] = Query(default="json", description="text: for an agent, with the scanned repo's and "
-                                                                        "agents' words in an untrusted block"),
+    format: Literal["json", "text"] = Query(default="json", description="text: a list for an agent to read. In both forms the "
+                                                                        "repo's and agents' words are in untrusted blocks"),
     out_dir: str = Depends(output_dir),
 ):
     """The tasks worth a daytime session, per repo (``auditor/triage.py``): each urgent pack, each file with many open
@@ -113,10 +141,11 @@ def get_work_triage(
     from conductor.publish import agent_api_base
 
     try:
-        got = triage.listing(out_dir, repo.strip(), kind=kind, base_url=agent_api_base(), limit=limit, offset=offset)
+        got = triage.listing(out_dir, repo.strip(), kind=kind, base_url=agent_api_base(), limit=limit, offset=offset,
+                             sort=sort)
     except comparisons.ComparisonsError as exc:  # which packs a sample holds is unknown: list none, and say why
-        raise HTTPException(status_code=503, detail=f"config/comparisons.yaml can't be read: {exc}") from exc
-    return PlainTextResponse(triage.as_text(got)) if format == "text" else JSONResponse(got)
+        raise HTTPException(status_code=503, detail=f"config/comparisons.yaml can't be read: {public_error(exc)}") from exc
+    return PlainTextResponse(triage.as_text(got)) if format == "text" else JSONResponse(triage.as_json(got))
 
 
 @router.get("/audit/work/unblock", responses=answers(Unblock))

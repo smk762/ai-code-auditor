@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 import sqlite3
 import subprocess
 import urllib.error
@@ -19,6 +20,7 @@ from auditor import static_tools, validate_circuit, watchdog
 from auditor.merge_poll import fetch_branch_tip, poll_dev_tips
 from auditor.merge_state import StateUnreadable
 from auditor.spend_ledger import SpendLedger
+from tests.repo_files import repo_files
 
 DAY = 86400.0
 T0 = datetime(2026, 11, 14, tzinfo=timezone.utc).timestamp()
@@ -242,6 +244,14 @@ def test_the_container_checks_are_named_for_it_and_an_old_image_says_rebuild() -
     assert watchdog.check_container("audit-api", runner=down)[0].status == "fail"
 
 
+def test_every_hint_to_start_a_container_builds_its_image() -> None:
+    """The compose file's command may need a newer image than the one on the host, which then doesn't start."""
+    files = [f for f in repo_files("*.py", "*.md", "*.sh", "*.yaml", "*.yml", "*.ts", "*.tsx", "*.service") if "tests" not in f.parts]
+    told = {f: f.read_text(encoding="utf-8", errors="replace") for f in files}
+    assert sum("compose up -d --build" in text for text in told.values()) >= 5
+    assert not [str(f) for f, text in told.items() if re.search(r"compose up -d(?! --build)", text)]
+
+
 @pytest.mark.parametrize(("code", "stdout"), [
     (1, '{"error": "settings failed to load"}'),
     (0, '{"checks": []}'),
@@ -431,10 +441,10 @@ def test_a_crashing_check_is_reported_and_the_rest_still_run(monkeypatch) -> Non
 def test_the_report_route_serves_the_last_run(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     assert client.get("/audit/watchdog.json").status_code == 404
     watchdog.write_report([watchdog.Check("poll", "ok", "fine")], tmp_path)
     body = client.get("/audit/watchdog.json").json()

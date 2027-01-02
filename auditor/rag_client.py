@@ -134,12 +134,21 @@ def chat_url() -> str:
     return f"http://{host or '127.0.0.1'}:9150"
 
 
+class SearchFailed(RuntimeError):
+    """rag-chat gave no answer. The message, for the log and the CLI, can name its address and quote its reply;
+    ``public`` is what an API reply says."""
+
+    def __init__(self, message: str, *, public: str) -> None:
+        super().__init__(message)
+        self.public = public
+
+
 def search(query: str, *, repo: str | None = None, kind: str | None = None, tags: list[str] | None = None,
            top_k: int = 5, session: Any = None, url: str | None = None, timeout: float = 60) -> dict[str, Any]:
     """Search the audit collection through rag-chat's ``POST /search``.
 
     Returns rag-chat's ``{collection, tags, hits: [{score, title, url, doc_id, tags, text, ...}]}``.
-    Raises ``ValueError`` for an empty query and ``RuntimeError`` (with rag-chat's detail) when
+    Raises ``ValueError`` for an empty query and :class:`SearchFailed` (with rag-chat's detail) when
     rag-chat can't be reached or answers with an error.
     """
     query = (query or "").strip()
@@ -162,26 +171,32 @@ def search(query: str, *, repo: str | None = None, kind: str | None = None, tags
         headers = http_credential.with_bearer(target, key, {"Content-Type": "application/json"},
                                               what="RAG_CHAT_API_KEY")
     except http_credential.CredentialRefused as exc:
-        raise RuntimeError(f"rag-chat not asked: {exc}") from exc
+        raise SearchFailed(f"rag-chat not asked: {exc}", public="rag-chat was not asked: its URL is not one the API key "
+                           "may be sent to; see the audit-api log") from exc
     try:
         resp = session.post(target, data=json.dumps(body), headers=headers, timeout=timeout)
     except Exception as exc:
-        raise RuntimeError(f"rag-chat unreachable at {target}: {exc}") from exc
+        raise SearchFailed(f"rag-chat unreachable at {target}: {exc}",
+                           public="rag-chat is unreachable; see the audit-api log") from exc
     if resp.status_code == 404:
-        raise RuntimeError(f"{target} returned 404: this rag-chat predates POST /search (agent-composer#25)")
+        raise SearchFailed(f"{target} returned 404: this rag-chat predates POST /search (agent-composer#25)",
+                           public="rag-chat returned 404: it predates POST /search (agent-composer#25)")
     if resp.status_code == 401:
-        raise RuntimeError("rag-chat requires an API key: set RAG_CHAT_API_KEY")
+        raise SearchFailed("rag-chat requires an API key: set RAG_CHAT_API_KEY",
+                           public="rag-chat requires an API key: set RAG_CHAT_API_KEY")
     if not 200 <= resp.status_code < 300:
         try:
             detail = resp.json().get("detail")
         except (ValueError, AttributeError):  # not JSON, or not an object
             detail = (resp.text or "")[:300]
-        raise RuntimeError(f"rag-chat search HTTP {resp.status_code}: {detail}")
+        raise SearchFailed(f"rag-chat search HTTP {resp.status_code}: {detail}",
+                           public=f"rag-chat answered the search with HTTP {resp.status_code}; see the audit-api log")
     try:
         return resp.json()
     except ValueError as exc:  # a proxy or misrouted RAG_CHAT_URL answering 2xx with HTML
-        raise RuntimeError(
-            f"rag-chat search returned non-JSON from {target}: {(resp.text or '')[:300]}"
+        raise SearchFailed(
+            f"rag-chat search returned non-JSON from {target}: {(resp.text or '')[:300]}",
+            public="rag-chat search returned non-JSON: check RAG_CHAT_URL",
         ) from exc
 
 

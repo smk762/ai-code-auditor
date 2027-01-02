@@ -171,3 +171,4 @@ class StatusSaved(Shape):
     status_updated_at: str
     draft_pr_url: str | None
     attribution: AgentCredit | NoAgentCredit
+    cap_note: str

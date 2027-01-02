@@ -13,7 +13,7 @@ because exception text can carry paths, hosts or DSNs.
 Every tool is listed in ``TOOLS`` with its risk (``read`` or ``write``), which sets its MCP annotations.
 ``docs/mcp.md``'s tool reference is generated from it (``scripts/gen_mcp_docs.py``), and a test fails on drift.
 
-The app is handed in by ``mount`` rather than imported, so this module never imports ``audit_api``.
+The app is handed in by ``mount`` rather than imported, so this module never imports the API's modules.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from starlette.routing import Route
 
 from auditor import agent_tokens, clear_packs, governance_surfaces, trailers, untrusted
 from auditor.validate_client import request_timeout_s
-from auditor.pack_feedback import Category as FeedbackCategory
+from auditor.pack_feedback import AgentCategory as FeedbackCategory
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ with evidence: for a bug or security pack, a test in the patch that fails on dev
 If a pack is wrong or you are blocked, call pack_feedback before moving on, then release the claim
 (pack_set_status(id, "open")). Search the wiki and packs with search before crawling code.
 To work packs one after another, packs_next(repo, severity) gives the next one to claim, and the clear_packs prompt
-is the whole loop with its stop conditions.
+is the whole loop. On clear_first, clear an open PR (unblock_list).
 
 """ + trailers.PR_STEP + "\n\n" + trailers.TAG_RULE + "\n\n" + untrusted.NOTE + """
 
@@ -149,7 +149,7 @@ def _explain(resp: httpx.Response) -> str:
     if code == 409:  # a held pack's 409 already says where to look next
         # Only a 409 whose own text names packs_bundle gets that advice: any other conflict (a wiki refresh already
         # running, a refusal with no next step in it) must not send the agent to a tool the answer never offered.
-        return detail if "packs_bundle" in detail else f"{detail}. Retry once; if it conflicts again, tell the user."
+        return detail if "packs_bundle" in detail or "unblock_list" in detail else f"{detail}. Retry once; if it conflicts again, tell the user."
     return f"{code}: {detail}"
 
 
@@ -198,15 +198,19 @@ async def packs_bundle(ctx: Context, repo: str, token_budget: int = 2500, q: str
     capped at about token_budget tokens. specialists lists those packs by bundle_rank, in_brief false for one that
     didn't fit; titles has each one's path and title by that number. world_model is ids: pack_brief on one gives its
     whole text, which the briefs may cut. q boosts packs matching a keyword. Pick one specialist, read its pack_brief
-    if it isn't in the briefs, and claim it with pack_set_status before you start."""
+    if it isn't in the briefs, and claim it with pack_set_status before you start. With clear_first, the repo has too
+    many open PRs agents can finish: only HIGH and CRITICAL packs are listed, and the briefs open with the PRs to clear."""
     got = (await _call(ctx, "GET", "/audit/packs/bundle", params={
         "repo": repo, "token_budget": token_budget, "q": q, "limit_specialists": limit_specialists})).json()
     # the route sends every pack whole, 70 kB and more ahead of the briefs: a client that saves a long answer to a file
     # had its agent read those from the top and never reach the briefs
     packs = got.pop("specialists")
     # paths and titles are the scanned repos' text: they go in one untrusted block, as in triage_list
-    titles = "\n".join(f"{p['bundle_rank']}. {' '.join(str(p['location'].get('file_path') or '').split())} | "
-                       f"{' '.join(str(p['narrative'].get('title') or '').split())}" for p in packs)
+    def said(text: Any) -> str:
+        return " ".join(untrusted.unwrap(str(text or "")).split())
+
+    titles = "\n".join(f"{p['bundle_rank']}. {said(p['location'].get('file_path'))} | {said(p['narrative'].get('title'))}"
+                       for p in packs)
     return {
         "briefs_markdown": got.pop("briefs_markdown"),
         **got,
@@ -241,29 +245,35 @@ async def packs_list(ctx: Context, repo: str = "", status: str = "", kind: str =
 
 
 @_tool("read")
-async def work_handoff(ctx: Context, ids: str, repo: str = "") -> dict[str, Any]:
+async def work_handoff(ctx: Context, ids: str, repo: str = "", named: bool = False) -> dict[str, Any]:
     """Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are
     handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from
     other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs
-    handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap)."""
-    return (await _call(ctx, "GET", "/audit/work/handoff", params={"repo": repo, "ids": ids})).json()
+    handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap). In a repo with too many open PRs the
+    prompt opens with those to clear first; named says a person picked these packs, which come before them. Say so only
+    when one did: it stops nobody, but the claim is in the action log as named."""
+    return (await _call(ctx, "GET", "/audit/work/handoff", params={"repo": repo, "ids": ids, **({"named": True} if named else {})})).json()
 
 
 @_tool("read")
 async def triage_list(ctx: Context, repo: str = "", kind: Literal["", "urgent", "file", "person", "decide"] = "",
-                      limit: int = 10) -> dict[str, Any]:
+                      limit: int = 10, sort: Literal["", "expires", "oldest"] = "") -> dict[str, Any]:
     """The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL
     or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make),
     decide (a pack agents refused, which nothing offers again until the user decides: put the options and what each
-    costs to them, as its hand-off says).
+    costs to them, as its hand-off says; they answer on the page its decide_url names).
     Any task with a why, urgent ones included, needs a person and a harness-change record: agree it with the user
     first. reported has the categories a decide task's pack was refused with. Each task has its pack ids; about describes the tasks by number, with the latest
-    refusal of a decide task. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
-    got = (await _call(ctx, "GET", "/audit/work/triage", params={"repo": repo, "kind": kind, "limit": limit})).json()
-    # paths and titles are the scanned repos' text, and a refusal quotes it: they leave the tasks and go in one
-    # untrusted block
-    about = "\n".join(f"{n}. {' '.join(t.pop('path').split())} | {' '.join(t.pop('title').split())}"
-                      + (f" | {asked}" if (asked := t.pop("asked")) else "")
+    refusal of a decide task. seen_at is when a task's packs were last reported and expires_at when the first of them may
+    be closed for age; sort by either with expires or oldest. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
+    got = (await _call(ctx, "GET", "/audit/work/triage", params={"repo": repo, "kind": kind, "limit": limit,
+                                                                     "sort": sort})).json()
+    # paths and titles are the scanned repos' text, and a refusal quotes it: each comes in its own untrusted block, and
+    # they leave the tasks for a single one
+    def said(task: dict[str, Any], key: str) -> str:
+        return " ".join(untrusted.unwrap(task.pop(key)).split())
+
+    about = "\n".join(f"{n}. {said(t, 'path')} | {said(t, 'title')}" + (f" | {asked}" if (asked := said(t, "asked")) else "")
                       for n, t in enumerate(got["tasks"], start=1))
     for n, t in enumerate(got["tasks"], start=1):
         t["task"] = n
@@ -277,8 +287,10 @@ async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical
     would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back
     (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list).
     needs_decision counts the packs agents refused, never offered here: triage_list(repo, kind="decide") has them, to go
-    through with the user. none says why there is nothing to take. It claims nothing: claim it with pack_set_status, and
-    on a 409 ask again with the pack in skip."""
+    through with the user. none says why there is nothing to take; with clear_first, too many open PRs wait for an agent
+    there, and its prompt says which to clear before you ask again. With unlanded, fixes of yours left the landing queue: do what its
+    prompt says first. It claims nothing: claim it with pack_set_status, and
+    on a 409 for a held pack ask again with the pack in skip."""
     return (await _call(ctx, "GET", "/audit/work/next", params={
         "repo": repo, "severity": severity, "skip": ",".join(skip or [])})).json()
 
@@ -292,15 +304,20 @@ async def pack_brief(ctx: Context, pack_id: str) -> str:
 
 @_tool("write")
 async def pack_set_status(ctx: Context, pack_id: str, status: Literal["claimed", "in_progress", "open", "wontfix"],
-                          note: str = "", force: bool = False, take_reserved: bool = False) -> dict[str, Any]:
+                          note: str = "", force: bool = False, take_reserved: bool = False,
+                          take_past_cap: bool = False, fixes_dev: bool = False) -> dict[str, Any]:
     """Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it
     as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another.
     force takes a claim over; use it only for your own earlier claim. A claim also fails on a pack reserved for a
-    comparison between models; take_reserved takes it, only when a person named that pack to you. A pack resolves only through
+    comparison between models; take_reserved takes it, only when a person named that pack to you. And it fails while
+    the repo has too many open PRs agents can finish: the answer lists those to clear first (unblock_list). HIGH and
+    CRITICAL packs pass; take_past_cap is for a pack a person named, fixes_dev for the fix of a red dev. A pack a person
+    closed is refused whatever you send: ask with pack_feedback (reconsider). A pack resolves only through
     validate_patch, never here."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/status",
                         body={"status": status, "note": note, "force": force,
-                              **({"take_reserved": True} if take_reserved else {})})).json()
+                              **{k: True for k, on in (("take_reserved", take_reserved), ("take_past_cap", take_past_cap),
+                                                       ("fixes_dev", fixes_dev)) if on}})).json()
 
 
 @_tool("write")
@@ -505,21 +522,26 @@ async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: in
 async def pack_feedback(ctx: Context, pack_id: str,
                         category: FeedbackCategory,
                         message: str, agent: str = "", copied_from: str = "",
-                        blocked_on: str = "", owner_repo: str = "") -> dict[str, Any]:
+                        blocked_on: str = "", owner_repo: str = "", evidence: str = "",
+                        evidence_at: str = "") -> dict[str, Any]:
     """Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test
     could reproduce it, the tests can't run (blocked_by_env), the fix waits on something elsewhere (blocked_on_repo:
     with blocked_on the URL of the PR or issue it waits for, or owner_repo when there is none; hand-offs leave the pack
     out until that closes, or for two weeks; when the fix lives in another scanned repo, call pack_move instead), it needs more than one PR (too_big), dev already has the
     fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear.
     needs_human: what to do is a person's choice and you have nobody to ask; put the question, the options and what
-    each costs in message. The pack is then offered to no agent until the user decides. decided: the user's answer to
-    a refused pack, only after they gave it, with the option chosen and why. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
-    brief. It never changes the pack's status, so release your claim separately.
+    each costs in message. The pack is then offered to no agent until the user decides, on the decision page
+    (/ui/decisions?item= and its id): only they record that answer, so give them the link. message (10-2000 chars) says
+    what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately.
     Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category
-    root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy."""
+    root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy.
+    A pack a person closed is only theirs to reopen: category reconsider asks them, with message saying why and
+    evidence they didn't have (a commit, a PR or issue, path:line). Once they have kept it closed, only newer evidence
+    asks again: evidence_at says when it came about."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/feedback",
                         body={"category": category, "message": message, "agent": agent,
-                              "copied_from": copied_from, "blocked_on": blocked_on, "owner_repo": owner_repo})).json()
+                              "copied_from": copied_from, "blocked_on": blocked_on, "owner_repo": owner_repo,
+                              **({"evidence": evidence, "evidence_at": evidence_at} if evidence or evidence_at else {})})).json()
 
 
 @_tool("write")
@@ -528,7 +550,8 @@ async def pack_move(ctx: Context, pack_id: str, owner_repo: str, reason: str, pa
     generated file, a shared library's behaviour, another service's API. The finding becomes a pack there, or joins
     the one that already says it, and this pack closes as its duplicate, so don't release or close it yourself.
     Check first that the finding is real: a wrong one is a wontfix, not a move. owner_repo is that repo's name, reason
-    (20-1000 chars) why the fix lives there, path its path[:line] there when you know it."""
+    (20-1000 chars) why the fix lives there, path its path[:line] there when you know it. A move to a repo more people
+    can read (a private repo's pack to a public one) is refused, and the refusal says what to do instead."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/move",
                         body={"owner_repo": owner_repo, "reason": reason, "path": path})).json()
 

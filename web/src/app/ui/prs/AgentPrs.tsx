@@ -267,7 +267,7 @@ function PreMergeAudit() {
   );
 }
 
-/** Stage 2 PR-free landing submissions (#2660): per-change inspection, stage timestamps, stale-base notice, person hold
+/** Stage 2 PR-free landing submissions (#2660): per-change inspection, stage timestamps, replaced notice, person hold
  *  controls, and recent PR-free landed commits. */
 type SubmissionsReport = Json<"/audit/landing/submissions">;
 type Submission = SubmissionsReport["submissions"][number];
@@ -284,7 +284,7 @@ const SUBMISSION_COLS = (pick: (id: string) => void, selected: string): Column<S
   { key: "state", label: "State", value: (s) => s.state, render: (s) => (
     <>
       <Tag tone={s.state === "landed" ? "ok" : s.held || s.stale ? "warn" : undefined}>{s.state}</Tag>
-      {s.stale && <> <Tag tone="warn" title={s.stale_reason}>stale base</Tag></>}
+      {s.stale && <> <Tag tone="warn" title={s.stale_reason}>replaced</Tag></>}
     </>
   ) },
   { key: "added_lines", label: "+Lines", num: true },
@@ -328,7 +328,7 @@ function DirectLandingSubmissions() {
   }
 
   return (
-    <Card title="Stage 2 PR-free landing changes" info="Low-risk fixes (LOW tier, up to 100 added lines, non-sensitive paths, real validate_patch evidence) submitted directly by merge-rank agents for batch testing and 1-commit-per-fix landing onto dev (#2660)." hint="Inspect stage timestamps, stale base commits, and hold an unlanded submission before it lands.">
+    <Card title="Stage 2 PR-free landing changes" info="Low-risk fixes (LOW tier, up to 100 added lines, non-sensitive paths, real validate_patch evidence) submitted directly by merge-rank agents for batch testing and 1-commit-per-fix landing onto dev (#2660)." hint="Inspect stage timestamps and hold an unlanded submission before it lands.">
       {!d ? <Waiting error={error} /> : (
         <>
           <StaleNote error={error} />
@@ -336,8 +336,9 @@ function DirectLandingSubmissions() {
           {chosen && (
             <div className="detail-box" style={{ marginTop: 12 }}>
               <div><b>Selected change:</b> <Code>{chosen.id}</Code> · <Code>{chosen.repo}</Code> · base <Code>{sha(chosen.base_sha, 12)}</Code>{chosen.commit_sha && <> · landed <ExtLink href={chosen.commit_url}><Code>{sha(chosen.commit_sha, 12)}</Code></ExtLink></>}</div>
-              {chosen.stale && <p><Tag tone="warn">Older / stale commit</Tag> {chosen.stale_reason}</p>}
+              {chosen.stale && <p><Tag tone="warn">Replaced</Tag> {chosen.stale_reason}</p>}
               {chosen.held && <p><Tag tone="warn">Held</Tag> {chosen.hold_reason} (by <Code>{chosen.held_by || "person"}</Code> at <Code>{chosen.held_at}</Code>)</p>}
+              {chosen.state === "left" && <p><Tag tone="warn">Left the queue</Tag> {chosen.left_reason}{chosen.pr > 0 && <> · now PR #{chosen.pr}</>}</p>}
               <div className="muted">
                 <b>Stages:</b> submitted <Code>{chosen.stages.submitted || "—"}</Code> · validated <Code>{chosen.stages.validated || "—"}</Code> · queued <Code>{chosen.stages.queued || "—"}</Code> · batch tested <Code>{chosen.stages.tested || "—"}</Code> · landed <Code>{chosen.stages.landed || "—"}</Code>
               </div>

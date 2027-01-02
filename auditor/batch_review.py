@@ -59,7 +59,7 @@ from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.job_models import Plan
 from auditor.llm_cache import ReviewCache, unit_key
-from auditor.llm_client import BatchQueue, LLMClient, _parse_findings_json, claude_params, cut_short
+from auditor.llm_client import BatchQueue, LLMClient, _parse_findings_json, anthropic_sdk_client, claude_params, cut_short
 from auditor.repo_paths import rel_path
 from auditor.repo_resolver import resolve_scan_root
 from auditor.outside_models import GeminiBatches
@@ -381,7 +381,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     if not dry_run:
         import anthropic
 
-        client = anthropic.Anthropic(max_retries=4)
+        client = anthropic_sdk_client(max_retries=4)
         def ended_since(api: Any, batch_id: str, by: str, *waits: int, **kw: Any) -> None:
             """Harvest a batch of an earlier night, and record how it ended for each unit a mix dealt."""
             ends: dict[str, tuple[str, str]] = {}

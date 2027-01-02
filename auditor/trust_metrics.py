@@ -96,7 +96,7 @@ from typing import Any
 
 import yaml
 
-from auditor import yamlio
+from auditor import person_close, yamlio
 from auditor.evidence import tests_from
 from auditor.finding_match import came_back_score, is_rule_id, reworded_score
 from auditor.fsutil import atomic_write_text
@@ -131,7 +131,7 @@ OVERRIDE_PREFIX = "manual override: "  # agent_pack.OVERRIDE_PREFIX; not importe
 
 # Pack kinds that describe one finding. The others describe topology or proposals, not a bug.
 NON_FINDING_KINDS = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
-    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe"})
+    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe", "verification"})
 REOPEN_STATUSES = frozenset({"open", "claimed", "in_progress"})
 _TOOL_RE = re.compile(r"\btool=([a-z_+]+)")
 _EVIDENCE_RE = re.compile(r"\bevidence=([a-z_]+)")
@@ -180,6 +180,8 @@ class PackView:
     severity: str = ""  # priority.severity: the pack's risk tier (auditor/risk.py) for trust ranks (#546)
     source: str = ""  # provenance.source: the detector ("semgrep", "llm", ...)
     finding_id: str = ""  # provenance.finding_id: a scanner's own id, e.g. semgrep:<rule id>:<path>:<line>
+    closed_by_person: bool = False  # a person's close stands on it (auditor/person_close.py): only they end it
+    kept_at: datetime | None = None  # when they last said to keep it closed; pack GC fills it in
 
     @property
     def is_finding(self) -> bool:
@@ -207,7 +209,7 @@ def _line(value: Any) -> int:
     """A finding's line as an int; a value that isn't one (an LLM's "42-45", "N/A") reads as no line, 0."""
     try:
         return int(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -236,6 +238,7 @@ def pack_view(data: dict[str, Any]) -> PackView:
         recurrence_of=str(gov.get("recurrence_of") or ""),
         duplicate_of=str(gov.get("duplicate_of") or ""),
         snippet=str(loc.get("code_snippet") or ""),
+        closed_by_person=person_close.record(data) is not None,
         finding_class=str((gov.get("finding_class") or {}).get("id") or "")
         if isinstance(gov.get("finding_class"), dict) else "",
         evidence=ev if isinstance(ev := (data.get("verification") or {}).get("evidence")
@@ -2016,7 +2019,7 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
                if r.get("kind") == "commit" else {}),
             "attribution": r.get("attribution"), "observed": bool(r.get("observed")), "packs": pids,
             "classes": classes, "reverts": list(r.get("reverts") or []), "fixes": list(r.get("fixes") or []),
-            "came_back": [{"pack": pid, **came_back[pid]} for pid in pids if pid in came_back],
+            "came_back": [{**came_back[pid], "pack": pid} for pid in pids if pid in came_back],
             "unproven": [pid for pid in pids if _unproven(pid, last_event)],
             "pack_tiers": {pid: tier_of(pid) for pid in pids},
             "fix_commits": list(r.get("fix_commits") or []),

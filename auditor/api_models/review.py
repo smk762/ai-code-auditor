@@ -49,7 +49,7 @@ class NightHeadline(Shape):
 
 class Attention(Shape):
     kind: Literal["suspended", "run", "spend", "jobs", "prs_p0", "prs_blocked", "decisions", "packs_high",
-                  "packs_unverified", "merges_unread", "merges_unproven", "alert"]
+                  "packs_unverified", "merges_unread", "merges_unproven", "pack_decisions", "alert"]
     level: Literal["critical", "warn"]
     text: str
 
@@ -526,6 +526,9 @@ class LandingSubmissionView(Shape):
     commit_url: str
     left_code: str
     left_reason: str
+    left_at: str = ""
+    conflicts: int = 0
+    pr: int = 0
     superseded_by: str
     superseded_at: str = ""
     stages: SubmissionStages

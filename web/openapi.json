@@ -1303,6 +1303,138 @@
         "title": "Alerts",
         "type": "object"
       },
+      "ApprovalReview": {
+        "additionalProperties": false,
+        "properties": {
+          "findings": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Findings"
+          },
+          "fixed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixed"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "",
+              "corrected",
+              "marked",
+              "reviewed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reviewer": {
+            "title": "Reviewer",
+            "type": "string"
+          },
+          "same_agent": {
+            "title": "Same Agent",
+            "type": "boolean"
+          },
+          "state": {
+            "enum": [
+              "passed",
+              "not_needed",
+              "missing",
+              "not_recorded"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "note",
+          "reviewer",
+          "outcome",
+          "findings",
+          "fixed",
+          "same_agent"
+        ],
+        "title": "ApprovalReview",
+        "type": "object"
+      },
+      "Approvals": {
+        "additionalProperties": false,
+        "description": "``auditor/approval_list.py``: what only the owner's word holds up, and what the other held PRs miss.",
+        "properties": {
+          "groups": {
+            "$ref": "#/components/schemas/SortCounts"
+          },
+          "held": {
+            "items": {
+              "$ref": "#/components/schemas/UnfinishedPr"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "missing": {
+            "items": {
+              "$ref": "#/components/schemas/MissingCount"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "ready": {
+            "items": {
+              "$ref": "#/components/schemas/ReadyPr"
+            },
+            "title": "Ready",
+            "type": "array"
+          },
+          "unheld": {
+            "items": {
+              "$ref": "#/components/schemas/UnfinishedPr"
+            },
+            "title": "Unheld",
+            "type": "array"
+          },
+          "unread": {
+            "items": {
+              "$ref": "#/components/schemas/UnreadRepo"
+            },
+            "title": "Unread",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ready",
+          "held",
+          "unheld",
+          "unread",
+          "missing",
+          "groups",
+          "notes"
+        ],
+        "title": "Approvals",
+        "type": "object"
+      },
       "AreaRecurrence": {
         "additionalProperties": false,
         "properties": {
@@ -1896,6 +2028,7 @@
               "packs_unverified",
               "merges_unread",
               "merges_unproven",
+              "pack_decisions",
               "alert"
             ],
             "title": "Kind",
@@ -3665,6 +3798,139 @@
         "title": "CleanupStatus",
         "type": "object"
       },
+      "ClearFirst": {
+        "additionalProperties": false,
+        "description": "A repo's open PRs agents can finish, against the cap on them (``auditor/pr_cap.py``).",
+        "properties": {
+          "capped": {
+            "title": "Capped",
+            "type": "boolean"
+          },
+          "code": {
+            "enum": [
+              "under",
+              "over",
+              "unknown",
+              "none_workable",
+              "person"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "more": {
+            "title": "More",
+            "type": "integer"
+          },
+          "over": {
+            "title": "Over",
+            "type": "boolean"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "prs": {
+            "items": {
+              "$ref": "#/components/schemas/ClearFirstPr"
+            },
+            "title": "Prs",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "capped",
+          "over",
+          "code",
+          "count",
+          "limit",
+          "why",
+          "prs",
+          "more",
+          "prompt",
+          "instruction"
+        ],
+        "title": "ClearFirst",
+        "type": "object"
+      },
+      "ClearFirstPr": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "need": {
+            "enum": [
+              "red",
+              "conflict",
+              "test_missing",
+              "review",
+              "merge"
+            ],
+            "title": "Need",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "what": {
+            "title": "What",
+            "type": "string"
+          },
+          "yours": {
+            "title": "Yours",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "number",
+          "url",
+          "days",
+          "need",
+          "what",
+          "author",
+          "yours"
+        ],
+        "title": "ClearFirstPr",
+        "type": "object"
+      },
       "ClearPacks": {
         "additionalProperties": false,
         "properties": {
@@ -5032,6 +5298,13 @@
       "CycleDetail": {
         "additionalProperties": false,
         "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalAgent"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
           "cuts": {
             "items": {
               "$ref": "#/components/schemas/Cut"
@@ -5146,9 +5419,49 @@
           "pack",
           "proposal_state",
           "proposal",
-          "note_min"
+          "note_min",
+          "agents"
         ],
         "title": "CycleDetail",
+        "type": "object"
+      },
+      "CycleHandoff": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "agent",
+          "prompt",
+          "url",
+          "instruction"
+        ],
+        "title": "CycleHandoff",
         "type": "object"
       },
       "CycleImport": {
@@ -5523,6 +5836,309 @@
           "tiers"
         ],
         "title": "Decision",
+        "type": "object"
+      },
+      "DecisionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "answered": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Given"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "brief_html": {
+            "title": "Brief Html",
+            "type": "string"
+          },
+          "closed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonsClose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kept_off": {
+            "title": "Kept Off",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "refused",
+              "reconsider"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "person_only": {
+            "title": "Person Only",
+            "type": "string"
+          },
+          "related": {
+            "items": {
+              "$ref": "#/components/schemas/RelatedPack"
+            },
+            "title": "Related",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/Report"
+            },
+            "title": "Reports",
+            "type": "array"
+          },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/ReconsiderRequest"
+            },
+            "title": "Requests",
+            "type": "array"
+          },
+          "requests_total": {
+            "title": "Requests Total",
+            "type": "integer"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "boolean"
+          },
+          "why_not": {
+            "title": "Why Not",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "repo",
+          "title",
+          "severity",
+          "path",
+          "line",
+          "status",
+          "person_only",
+          "waiting",
+          "why_not",
+          "kept_off",
+          "since",
+          "days",
+          "version",
+          "closed",
+          "requests",
+          "requests_total",
+          "answered",
+          "reports",
+          "related",
+          "brief_html"
+        ],
+        "title": "DecisionItem",
+        "type": "object"
+      },
+      "DecisionQueue": {
+        "additionalProperties": false,
+        "properties": {
+          "answered": {
+            "items": {
+              "$ref": "#/components/schemas/GivenAnswer"
+            },
+            "title": "Answered",
+            "type": "array"
+          },
+          "by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Severity",
+            "type": "object"
+          },
+          "held": {
+            "items": {
+              "$ref": "#/components/schemas/HeldPack"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "long_wait": {
+            "title": "Long Wait",
+            "type": "integer"
+          },
+          "long_wait_days": {
+            "title": "Long Wait Days",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/RepoWaiting"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "total",
+          "rows",
+          "by_severity",
+          "long_wait_days",
+          "long_wait",
+          "repos",
+          "held",
+          "answered"
+        ],
+        "title": "DecisionQueue",
+        "type": "object"
+      },
+      "DecisionRequest": {
+        "properties": {
+          "answer": {
+            "enum": [
+              "fix",
+              "not_a_defect",
+              "leave",
+              "reopen",
+              "keep_closed"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "note": {
+            "description": "which way to fix it, or why not to",
+            "maxLength": 2000,
+            "title": "Note",
+            "type": "string"
+          },
+          "version": {
+            "description": "the pack's `version` as it was read: an older one is refused",
+            "maxLength": 64,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer",
+          "note",
+          "version"
+        ],
+        "title": "DecisionRequest",
+        "type": "object"
+      },
+      "DecisionRow": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "refused",
+              "reconsider"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "reported": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reported",
+            "type": "array"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "repo",
+          "title",
+          "severity",
+          "since",
+          "days",
+          "reported"
+        ],
+        "title": "DecisionRow",
         "type": "object"
       },
       "DecisionSpeed": {
@@ -9144,6 +9760,108 @@
         "title": "GatesExit",
         "type": "object"
       },
+      "Given": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "enum": [
+              "fix",
+              "not_a_defect",
+              "leave",
+              "reopen",
+              "keep_closed"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "can_undo": {
+            "title": "Can Undo",
+            "type": "boolean"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer",
+          "note",
+          "by",
+          "at",
+          "can_undo"
+        ],
+        "title": "Given",
+        "type": "object"
+      },
+      "GivenAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "enum": [
+              "fix",
+              "not_a_defect",
+              "leave",
+              "reopen",
+              "keep_closed"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "can_undo": {
+            "title": "Can Undo",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer",
+          "note",
+          "by",
+          "at",
+          "can_undo",
+          "id",
+          "repo",
+          "title",
+          "severity"
+        ],
+        "title": "GivenAnswer",
+        "type": "object"
+      },
       "GoldItem": {
         "additionalProperties": false,
         "properties": {
@@ -10678,6 +11396,59 @@
         "title": "HeadlineInputs",
         "type": "object"
       },
+      "HeldFor": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "what": {
+            "title": "What",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "what"
+        ],
+        "title": "HeldFor",
+        "type": "object"
+      },
+      "HeldPack": {
+        "additionalProperties": false,
+        "properties": {
+          "comparison": {
+            "title": "Comparison",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "title",
+          "severity",
+          "comparison"
+        ],
+        "title": "HeldPack",
+        "type": "object"
+      },
       "HistoryEntry": {
         "additionalProperties": false,
         "properties": {
@@ -11460,6 +12231,11 @@
             "title": "Commit Url",
             "type": "string"
           },
+          "conflicts": {
+            "default": 0,
+            "title": "Conflicts",
+            "type": "integer"
+          },
           "context_fingerprint": {
             "title": "Context Fingerprint",
             "type": "string"
@@ -11499,6 +12275,11 @@
             "title": "Id",
             "type": "string"
           },
+          "left_at": {
+            "default": "",
+            "title": "Left At",
+            "type": "string"
+          },
           "left_code": {
             "title": "Left Code",
             "type": "string"
@@ -11520,6 +12301,11 @@
             },
             "title": "Paths",
             "type": "array"
+          },
+          "pr": {
+            "default": 0,
+            "title": "Pr",
+            "type": "integer"
           },
           "repo": {
             "title": "Repo",
@@ -12720,6 +13506,30 @@
         "title": "LoopDay",
         "type": "object"
       },
+      "LoopHeldBack": {
+        "additionalProperties": false,
+        "properties": {
+          "packs": {
+            "title": "Packs",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "why",
+          "packs"
+        ],
+        "title": "LoopHeldBack",
+        "type": "object"
+      },
       "LoopOutcome": {
         "additionalProperties": false,
         "properties": {
@@ -12883,6 +13693,13 @@
       "LoopRun": {
         "additionalProperties": false,
         "properties": {
+          "cap_unknown": {
+            "items": {
+              "$ref": "#/components/schemas/LoopUncounted"
+            },
+            "title": "Cap Unknown",
+            "type": "array"
+          },
           "ci": {
             "items": {
               "$ref": "#/components/schemas/LoopCi"
@@ -12893,6 +13710,13 @@
           "eligible": {
             "title": "Eligible",
             "type": "integer"
+          },
+          "held_back": {
+            "items": {
+              "$ref": "#/components/schemas/LoopHeldBack"
+            },
+            "title": "Held Back",
+            "type": "array"
           },
           "outcomes": {
             "items": {
@@ -12935,7 +13759,9 @@
           "eligible",
           "preflight",
           "outcomes",
-          "ci"
+          "ci",
+          "held_back",
+          "cap_unknown"
         ],
         "title": "LoopRun",
         "type": "object"
@@ -13005,6 +13831,25 @@
           "prs"
         ],
         "title": "LoopTally",
+        "type": "object"
+      },
+      "LoopUncounted": {
+        "additionalProperties": false,
+        "properties": {
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "why"
+        ],
+        "title": "LoopUncounted",
         "type": "object"
       },
       "MachineUsage": {
@@ -13570,6 +14415,46 @@
           "action"
         ],
         "title": "MirrorSkip",
+        "type": "object"
+      },
+      "MissingCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "key": {
+            "enum": [
+              "conflict",
+              "ci",
+              "review",
+              "evidence",
+              "changes",
+              "waits",
+              "draft",
+              "working",
+              "unknown"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "only": {
+            "title": "Only",
+            "type": "integer"
+          },
+          "what": {
+            "title": "What",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "what",
+          "count",
+          "only"
+        ],
+        "title": "MissingCount",
         "type": "object"
       },
       "Mission": {
@@ -16564,6 +17449,50 @@
         "title": "Persistence",
         "type": "object"
       },
+      "PersonsClose": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fix",
+                  "not_a_defect",
+                  "leave",
+                  "reopen",
+                  "keep_closed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "title": "Answer"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "at",
+          "answer",
+          "note"
+        ],
+        "title": "PersonsClose",
+        "type": "object"
+      },
       "Pin": {
         "additionalProperties": false,
         "properties": {
@@ -19130,6 +20059,25 @@
         "title": "ProjectEnv",
         "type": "object"
       },
+      "ProposalAgent": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ProposalAgent",
+        "type": "object"
+      },
       "ProposalBrief": {
         "additionalProperties": false,
         "properties": {
@@ -19898,6 +20846,115 @@
         "title": "Reading",
         "type": "object"
       },
+      "ReadyPr": {
+        "additionalProperties": false,
+        "properties": {
+          "additions": {
+            "title": "Additions",
+            "type": "integer"
+          },
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "ci": {
+            "enum": [
+              "green",
+              "red",
+              "pending",
+              "none"
+            ],
+            "title": "Ci",
+            "type": "string"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "deletions": {
+            "title": "Deletions",
+            "type": "integer"
+          },
+          "draft": {
+            "title": "Draft",
+            "type": "boolean"
+          },
+          "files": {
+            "title": "Files",
+            "type": "integer"
+          },
+          "head": {
+            "title": "Head",
+            "type": "string"
+          },
+          "held_for": {
+            "items": {
+              "$ref": "#/components/schemas/HeldFor"
+            },
+            "title": "Held For",
+            "type": "array"
+          },
+          "how": {
+            "enum": [
+              "label",
+              "github"
+            ],
+            "title": "How",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "review": {
+            "$ref": "#/components/schemas/ApprovalReview"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "number",
+          "title",
+          "url",
+          "head",
+          "days",
+          "additions",
+          "deletions",
+          "files",
+          "author",
+          "draft",
+          "ci",
+          "held_for",
+          "review",
+          "how",
+          "why",
+          "steps"
+        ],
+        "title": "ReadyPr",
+        "type": "object"
+      },
       "RecentMerge": {
         "additionalProperties": false,
         "properties": {
@@ -19998,6 +21055,40 @@
           "source"
         ],
         "title": "RecentMerge",
+        "type": "object"
+      },
+      "ReconsiderRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "evidence": {
+            "title": "Evidence",
+            "type": "string"
+          },
+          "evidence_at": {
+            "title": "Evidence At",
+            "type": "string"
+          },
+          "message_html": {
+            "title": "Message Html",
+            "type": "string"
+          },
+          "who": {
+            "title": "Who",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "who",
+          "message_html",
+          "evidence",
+          "evidence_at"
+        ],
+        "title": "ReconsiderRequest",
         "type": "object"
       },
       "Recurrence": {
@@ -20246,6 +21337,45 @@
           "items"
         ],
         "title": "RelabelQueue",
+        "type": "object"
+      },
+      "RelatedPack": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "refused": {
+            "title": "Refused",
+            "type": "boolean"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "same_file": {
+            "title": "Same File",
+            "type": "boolean"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "title",
+          "severity",
+          "same_file",
+          "refused"
+        ],
+        "title": "RelatedPack",
         "type": "object"
       },
       "RepeatOffender": {
@@ -21328,6 +22458,25 @@
         "title": "RepoTip",
         "type": "object"
       },
+      "RepoWaiting": {
+        "additionalProperties": false,
+        "properties": {
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "waiting"
+        ],
+        "title": "RepoWaiting",
+        "type": "object"
+      },
       "RepoWork": {
         "additionalProperties": false,
         "properties": {
@@ -21355,6 +22504,45 @@
           "unverified"
         ],
         "title": "RepoWork",
+        "type": "object"
+      },
+      "Report": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "message_html": {
+            "title": "Message Html",
+            "type": "string"
+          },
+          "who": {
+            "title": "Who",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "who",
+          "by",
+          "category",
+          "message",
+          "message_html"
+        ],
+        "title": "Report",
         "type": "object"
       },
       "ReportFile": {
@@ -22761,6 +23949,57 @@
           "items"
         ],
         "title": "RuntimeUnchecked",
+        "type": "object"
+      },
+      "SavedDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "enum": [
+              "fix",
+              "not_a_defect",
+              "leave",
+              "reopen",
+              "keep_closed"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kept_off": {
+            "title": "Kept Off",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "answer",
+          "note",
+          "by",
+          "at",
+          "status",
+          "kept_off"
+        ],
+        "title": "SavedDecision",
         "type": "object"
       },
       "SavedGoldLabel": {
@@ -24330,6 +25569,40 @@
         "title": "SkippedPacks",
         "type": "object"
       },
+      "SortCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "integer"
+          },
+          "moving": {
+            "title": "Moving",
+            "type": "integer"
+          },
+          "other": {
+            "title": "Other",
+            "type": "integer"
+          },
+          "person": {
+            "title": "Person",
+            "type": "integer"
+          },
+          "ready": {
+            "title": "Ready",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent",
+          "ready",
+          "person",
+          "moving",
+          "other"
+        ],
+        "title": "SortCounts",
+        "type": "object"
+      },
       "Span": {
         "additionalProperties": false,
         "properties": {
@@ -24753,6 +26026,10 @@
             ],
             "title": "Attribution"
           },
+          "cap_note": {
+            "title": "Cap Note",
+            "type": "string"
+          },
           "draft_pr_url": {
             "anyOf": [
               {
@@ -24787,7 +26064,8 @@
           "status_note",
           "status_updated_at",
           "draft_pr_url",
-          "attribution"
+          "attribution",
+          "cap_note"
         ],
         "title": "StatusSaved",
         "type": "object"
@@ -26458,6 +27736,7 @@
       },
       "TriageTask": {
         "additionalProperties": false,
+        "description": "path, title and asked come in untrusted-data blocks (``untrusted.fields``): agents read this route too.",
         "properties": {
           "asked": {
             "title": "Asked",
@@ -26469,6 +27748,14 @@
             },
             "title": "By Severity",
             "type": "object"
+          },
+          "decide_url": {
+            "title": "Decide Url",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
           },
           "ids": {
             "items": {
@@ -26506,6 +27793,10 @@
             "title": "Reported",
             "type": "array"
           },
+          "seen_at": {
+            "title": "Seen At",
+            "type": "string"
+          },
           "severity": {
             "title": "Severity",
             "type": "string"
@@ -26535,6 +27826,9 @@
           "ids",
           "reported",
           "asked",
+          "seen_at",
+          "expires_at",
+          "decide_url",
           "url"
         ],
         "title": "TriageTask",
@@ -27268,6 +28562,80 @@
         "title": "UnblockItem",
         "type": "object"
       },
+      "UnfinishedPr": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "ci": {
+            "enum": [
+              "green",
+              "red",
+              "pending",
+              "none"
+            ],
+            "title": "Ci",
+            "type": "string"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "missing": {
+            "items": {
+              "enum": [
+                "conflict",
+                "ci",
+                "review",
+                "evidence",
+                "changes",
+                "waits",
+                "draft",
+                "working",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "number",
+          "title",
+          "url",
+          "days",
+          "author",
+          "ci",
+          "missing",
+          "why"
+        ],
+        "title": "UnfinishedPr",
+        "type": "object"
+      },
       "Unit": {
         "additionalProperties": false,
         "properties": {
@@ -27735,6 +29103,25 @@
           "kinds"
         ],
         "title": "UnpricedModel",
+        "type": "object"
+      },
+      "UnreadRepo": {
+        "additionalProperties": false,
+        "properties": {
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "why"
+        ],
+        "title": "UnreadRepo",
         "type": "object"
       },
       "UnverifiedHeld": {
@@ -29549,6 +30936,25 @@
         "title": "WindowSoFar",
         "type": "object"
       },
+      "WithdrawnDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "WithdrawnDecision",
+        "type": "object"
+      },
       "WontfixFinding": {
         "additionalProperties": false,
         "description": "``note`` closed the pack; ``feedback`` is what an agent reported, where the note is empty or points at it.",
@@ -30420,6 +31826,11 @@
             ],
             "title": "Expect Status"
           },
+          "fixes_dev": {
+            "default": false,
+            "title": "Fixes Dev",
+            "type": "boolean"
+          },
           "force": {
             "default": false,
             "title": "Force",
@@ -30448,6 +31859,11 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "take_past_cap": {
+            "default": false,
+            "title": "Take Past Cap",
+            "type": "boolean"
           },
           "take_reserved": {
             "default": false,
@@ -33328,6 +34744,77 @@
         ]
       }
     },
+    "/audit/cycles/{cycle_id}/handoff": {
+      "get": {
+        "description": "The instruction asking one agent to propose a fix for a cycle: what the page copies, and what the agent fetches.\n\nRead-only, no auth: it starts no session. The POST it describes takes the agent's own token.",
+        "operationId": "get_cycle_handoff_audit_cycles__cycle_id__handoff_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cycle_id",
+            "required": true,
+            "schema": {
+              "title": "Cycle Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "a listed agent id, e.g. claude-code:claude-opus-5.6",
+            "in": "query",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "description": "a listed agent id, e.g. claude-code:claude-opus-5.6",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Agent",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CycleHandoff"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Cycle Handoff",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/cycles/{cycle_id}/proposal": {
       "get": {
         "description": "One cycle with its imports and ``edges_key`` (what a proposal must be written for), its decision,\nand the stored proposal with ``stale``/``offered``; ``proposal`` is null when none was written.",
@@ -33367,6 +34854,54 @@
         },
         "security": [],
         "summary": "Get Cycle Proposal",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/decisions.json": {
+      "get": {
+        "description": "The packs that wait for a person's decision, most severe and longest waiting first, and the last answers.",
+        "operationId": "get_decisions_json_audit_decisions_json_get",
+        "parameters": [
+          {
+            "description": "omit: every repo",
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "omit: every repo",
+              "maxLength": 200,
+              "title": "Repo",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Decisions Json",
         "tags": [
           "ui"
         ]
@@ -34435,16 +35970,6 @@
               "title": "Submission Id",
               "type": "string"
             }
-          },
-          {
-            "in": "query",
-            "name": "dev_tip",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Dev Tip",
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -34834,6 +36359,260 @@
         ]
       }
     },
+    "/audit/packs/{pack_id}/decision": {
+      "delete": {
+        "description": "Take an answer back, while nothing has acted on it: the pack waits for a person again.",
+        "operationId": "delete_pack_decision_audit_packs__pack_id__decision_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WithdrawnDecision"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
+        "summary": "Delete Pack Decision",
+        "tags": [
+          "ui"
+        ]
+      },
+      "get": {
+        "description": "One pack to decide on: the finding, every report on it, packs near it, and its answer if it has one.",
+        "operationId": "get_pack_decision_audit_packs__pack_id__decision_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Pack Decision",
+        "tags": [
+          "ui"
+        ]
+      },
+      "post": {
+        "description": "A person's answer: fix it, not a defect, or leave it. A 409 says why the pack takes none now.",
+        "operationId": "post_pack_decision_audit_packs__pack_id__decision_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedDecision"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
+        "summary": "Post Pack Decision",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/packs/{pack_id}/detail.json": {
       "get": {
         "description": "One pack for its page: the brief as safe HTML, status history, evidence, feedback, class guard, and the\nfinding, PRs and wiki pages it goes with. ``/audit/packs/{pack_id}`` is the pack as stored.",
@@ -34998,7 +36777,7 @@
     },
     "/audit/packs/{pack_id}/status": {
       "post": {
-        "description": "Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json).",
+        "description": "Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json). One a person closed moves only\nfor a person's own credential.",
         "operationId": "set_agent_pack_status_audit_packs__pack_id__status_post",
         "parameters": [
           {
@@ -35131,6 +36910,29 @@
         },
         "security": [],
         "summary": "Get Pr Intel Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/prs/approvals.json": {
+      "get": {
+        "description": "The PRs held for a person with nothing else missing, each with the steps to land it, and what every other held PR\nstill misses (``auditor/approval_list.py``). Read-only, no auth: an approval is the owner's label on GitHub, and no\nroute here sets it.",
+        "operationId": "get_approvals_audit_prs_approvals_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Approvals"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [],
+        "summary": "Get Approvals",
         "tags": [
           "ui"
         ]
@@ -37917,6 +39719,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "Another refresh is running, or wiki.refresh_paused is set."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -38120,6 +39925,82 @@
         ]
       }
     },
+    "/audit/work/clear-first": {
+      "get": {
+        "description": "A repo's open PRs agents can finish, against the cap on them, and which to clear before a new pack\n(``auditor/pr_cap.py``). With an agent's token, ``yours`` marks those it may take and ``capped`` says whether its\nclaim on a pack below HIGH would be refused. Read-only, no auth: a PR is picked up through the unblock flow.",
+        "operationId": "get_work_clear_first_audit_work_clear_first_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearFirst"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Work Clear First",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/work/clear-packs": {
       "get": {
         "description": "The clear-packs loop for an interactive agent (``auditor/clear_packs.py``): the text the MCP prompt\n``clear_packs`` gives and the work page's form copies a line fetching. Read-only, no auth: every step it describes\nneeds the agent's token.",
@@ -38210,7 +40091,7 @@
     },
     "/audit/work/handoff": {
       "get": {
-        "description": "Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.\n\nRead-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one\nrepo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because\nthe loop's CI pass follows CI (#417).",
+        "description": "Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.\n\nRead-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one\nrepo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because\nthe loop's CI pass follows CI (#417). For a repo with too many open PRs agents can finish, the text opens with\nthose to clear first (``auditor/pr_cap.py``), unless every pack is HIGH or above, or ``named=1``.",
         "operationId": "get_work_handoff_audit_work_handoff_get",
         "parameters": [
           {
@@ -38263,6 +40144,34 @@
               "description": "the pack loop's variant: its last step stops at the open PR",
               "title": "Loop",
               "type": "boolean"
+            }
+          },
+          {
+            "description": "a person picked these packs: no open PR comes before them (recorded at the claim, not checked)",
+            "in": "query",
+            "name": "named",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "a person picked these packs: no open PR comes before them (recorded at the claim, not checked)",
+              "title": "Named",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
             }
           }
         ],
@@ -38597,6 +40506,23 @@
             }
           },
           {
+            "description": "expires: the soonest to expire first; oldest: the longest since last reported; empty: the most worth doing",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "expires: the soonest to expire first; oldest: the longest since last reported; empty: the most worth doing",
+              "enum": [
+                "",
+                "expires",
+                "oldest"
+              ],
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
             "in": "query",
             "name": "limit",
             "required": false,
@@ -38620,13 +40546,13 @@
             }
           },
           {
-            "description": "text: for an agent, with the scanned repo's and agents' words in an untrusted block",
+            "description": "text: a list for an agent to read. In both forms the repo's and agents' words are in untrusted blocks",
             "in": "query",
             "name": "format",
             "required": false,
             "schema": {
               "default": "json",
-              "description": "text: for an agent, with the scanned repo's and agents' words in an untrusted block",
+              "description": "text: a list for an agent to read. In both forms the repo's and agents' words are in untrusted blocks",
               "enum": [
                 "json",
                 "text"

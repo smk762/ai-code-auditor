@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, audit_api, opened_prs
+from auditor import action_log, agent_tokens, api_prs, opened_prs
 
 HEAD = "ab" * 20
 OTHER = "cd" * 20
@@ -49,6 +49,20 @@ def test_an_open_pr_into_dev_is_recorded_with_whether_a_pack_backs_it() -> None:
 def test_a_pr_that_is_not_open_against_dev_is_refused(meta: dict, messages: list) -> None:
     with pytest.raises(ValueError):
         opened_prs.judge(meta, messages)
+
+
+@pytest.mark.parametrize("body", [
+    "Why.\n\nPack: pack-demo-s1\n\nGenerated with a tool",
+    "## Audit packs\n\n| Pack | Class |\n|---|---|\n| `pack-demo-s1` `A title` | silent_failure |\n\nGenerated with a tool",
+])
+def test_a_pack_pr_names_the_packs_its_body_does(body: str) -> None:
+    """The co-author line in a paragraph of its own hides the commit's ``Pack:`` trailer, so the body has to do."""
+    meta = {"state": "open", "base": {"ref": "dev"}, "head": {"sha": "e" * 40}, "body": body}
+    commit = "fix: a.py\n\nPack: pack-demo-s1\nEvidence: repro\n\nCo-Authored-By: A <a@example.com>"
+    found = opened_prs.judge(meta, [commit])
+    assert found.pack_backed and found.packs == ("pack-demo-s1",)
+    plain = opened_prs.judge({**meta, "body": "It mentions pack-demo-s1."}, [commit])
+    assert not plain.pack_backed and plain.packs == ()
 
 
 def test_a_missing_pr_and_a_forge_error_are_different(monkeypatch) -> None:
@@ -307,7 +321,7 @@ def api(client: TestClient, monkeypatch) -> TestClient:
 def test_the_agent_is_the_tokens_and_a_shared_token_records_nothing(api: TestClient, tmp_path: Path,
                                                                     monkeypatch) -> None:
     """The body cannot name an agent, and the shared token writes no line."""
-    src = inspect.getsource(audit_api.post_opened_pr)
+    src = inspect.getsource(api_prs.post_opened_pr)
     assert "body.agent" not in src and "request.agent" not in src
     assert "action_log.agent()" in src
 

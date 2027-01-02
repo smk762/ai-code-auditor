@@ -10,8 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from auditor import agent_pack, evidence, shared_helper_packs as shp, shared_helpers, suite_rules, validator
-from auditor.audit_api import app
+from auditor.api_app import app
 from tests.toy_env import toy_python
+from tests.api_config import patch_api_config
 
 RULE = "cortex-util-copy"
 PATH = "app/util.py"
@@ -188,7 +189,7 @@ def test_endpoint_resolves_only_a_patch_that_replaces_the_copy(patch, status: st
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", _Cfg.output_dir)
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")

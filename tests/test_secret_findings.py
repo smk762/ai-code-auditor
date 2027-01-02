@@ -100,6 +100,7 @@ def test_a_key_above_the_snippet_window_is_never_quoted_in_part(tmp_path: Path) 
     snippet = pack.location["code_snippet"]
     assert "<secret:private-key>" in snippet
     assert not [r for r in rows if r in snippet]  # the first key's body, cut from its header by the window
+    assert not any(body[i:i + 20] in snippet for i in range(len(body) - 19))  # no fragment of it either
 
 
 def test_every_kind_is_mapped_to_secret_exposure() -> None:

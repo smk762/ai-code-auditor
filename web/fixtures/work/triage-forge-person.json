@@ -5,8 +5,8 @@
     {
       "kind": "person",
       "repo": "forge",
-      "path": "config/limits.yaml",
-      "title": "The cap is read once per process",
+      "path": "```untrusted-repo-data\nconfig/limits.yaml\n```",
+      "title": "```untrusted-repo-data\nThe cap is read once per process\n```",
       "why": "a harness file (prompt, guard, seed, evidence, autonomy, loop control): needs a person and a harness-change",
       "severity": "MEDIUM",
       "by_severity": {
@@ -20,7 +20,10 @@
       ],
       "reported": [],
       "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0040,pack-forge-0041&format=text",
-      "asked": ""
+      "asked": "",
+      "decide_url": "",
+      "seen_at": "2026-12-10T08:00:00+00:00",
+      "expires_at": ""
     }
   ],
   "total": 1,

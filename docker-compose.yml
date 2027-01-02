@@ -106,7 +106,7 @@ services:
       sh -lc '
         python -m auditor.bootstrap_db &&
         alembic upgrade head &&
-        exec uvicorn auditor.audit_api:app --host 0.0.0.0 --port 8765
+        exec uvicorn auditor.api_app:app --host 0.0.0.0 --port 8765
       '
 
   # The web app (web/): static pages, and one address for the browser, since nginx sends every API path on to

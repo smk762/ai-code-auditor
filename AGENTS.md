@@ -45,7 +45,11 @@ connect a client.
 1. **Bundle** — `GET /audit/packs/bundle?repo=<name>` (or `ai-audit packs --bundle --repo <name>`).
 2. **Claim** — `POST /audit/packs/<id>/status {"status":"claimed"}` for the specialist pack you pick. A **409**
    means another agent already holds it (the body names its status and note): pick another pack. `"force": true`
-   takes it over; use it only for your own earlier claim.
+   takes it over; use it only for your own earlier claim. A 409 that lists open PRs means the repo has as many as agents
+   may leave unfinished (`agent_prs.max_open_per_repo`): clear one of those first (`GET /audit/work/clear-first?repo=<name>`,
+   then the unblock flow) and claim again. HIGH and CRITICAL packs are never held back, nor one a person named
+   (`"take_past_cap": true`) or the fix for a red `dev` (`"fixes_dev": true`). `take_past_cap`, like the
+   hand-off's `named=1`, is a record in the action log, not a barrier: nothing checks that a person named the pack.
 3. **Fix** — `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack and injects
    acceptance criteria / tests / constraints; `--audit-api-base` overrides the API base, but rag-chat accepts only its configured audit API or a host in
    its `AUDIT_API_ALLOWED_HOSTS`), **or** implement
@@ -112,14 +116,22 @@ closes, or for two weeks), a `"message"` of what you saw and tried (10–2000 ch
 separately. A pack agents refused is offered to no agent again (one report of `needs_human`, `false_positive`, `too_big` or
 `blocked_*`, or any two sessions' reports): it waits in `GET /audit/work/triage?kind=decide&format=text` (MCP `triage_list`) for a
 person. A `blocked_on_repo` report holds it only until the block ends, with nothing to decide. When what to do is a person's choice, ask your user, with the options and what each gains, costs and breaks,
-and act on the answer; when the pack was refused, first send the answer as `decided`, which puts it back at once; with nobody to ask, or if they choose to wait,
-send `needs_human` with the question and the options. When the flagged code copies a pattern from elsewhere in the repo, fixed or not, send `root_example`
+and act on the answer. When the pack was refused, only your user records the answer, on the decision page
+(`/ui/decisions?item=<id>`) or with their own `ai-audit decide answer` (`ai-audit decide list` shows the `--version` it needs): every agent token is refused. Give them the link,
+which answer to press and a note to paste, and work the pack once its brief ends with their `decided` report. With nobody
+to ask, or if they choose to wait, send `needs_human` with the question and the options. When the flagged code copies a pattern from elsewhere in the repo, fixed or not, send `root_example`
 with `"copied_from": "<path>:<line>"` of the original: `ai-audit feedback-patterns` ranks the places several packs
 name, so the root example gets fixed or banned instead of each copy.
+
+A pack a person closed is only theirs to reopen: every route refuses an agent's token, a passing `validate_patch`
+included. With something they didn't have, ask: the same feedback call with `"category": "reconsider"`, a message saying why
+and `"evidence"` (a commit, a PR or issue, `path:line`). The pack stays closed, and the request waits on the decision page.
+Once they have said to keep it closed, only newer evidence asks again: send `"evidence_at"` too, when it came about.
 
 When the finding is real but its fix lives in another suite repo (a copied or generated file, a shared library, another
 service's API), hand it over: `POST /audit/packs/<id>/move` (MCP `pack_move`) with `"owner_repo"`, a `"reason"` and the
 `"path"` there if you know it. It becomes a pack in that repo and this one closes as its duplicate.
+A move to a repo more people can read (a private repo's pack to a public one) is refused, and the refusal says what to do instead.
 
 ```bash
 curl -X POST "$B/audit/packs/<id>/feedback" -H 'Content-Type: application/json' \
@@ -279,7 +291,8 @@ HTTP:
 - `GET /audit/packs?layer=specialist&repo=…&q=…&status=open`
 - `GET /audit/packs/bundle?repo=…&token_budget=2500`
 - `POST /audit/packs/{id}/status` `{status, note?}`
-- `GET /audit/packs/{id}` / `/brief`
+- `GET /audit/packs/{id}/brief` (`GET /audit/packs/{id}` is the pack as stored, for programs: the repo text it quotes
+  is not marked)
 
 On disk: `reports/agent_packs/INDEX.json` (includes `layers`, `kind_counts`, `status_counts`).
 

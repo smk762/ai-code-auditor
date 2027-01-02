@@ -43,6 +43,10 @@ _PR_OPEN = ("Push the branch and open a PR into dev without asking (never main),
             "Once the PR is open, register it with your own agent token (MCP pr_opened, or POST /audit/prs/opened "
             "with the repo and the PR number). The server records who opened it from that token. Registering does "
             "not merge the PR and does not change merge trust.")
+# What every text that offers a move says of its limit: without it agents, and the commands they gave their user, asked
+# for a move the server refuses.
+MOVE_LIMIT = ("A move to a repo more people can read (a private repo's pack to a public one) is refused, and the refusal says "
+              "what to do instead.")
 PR_STEP = (_PR_OPEN + " Then take it to a result by the house rules at GET /audit/house-rules on the audit API: "
            "watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts "
            "without asking, and once it is green merge only by asking the server (MCP merge_pr, or "
@@ -72,13 +76,16 @@ LOOP_PR_STEP = (_PR_OPEN + " Then stop: don't watch CI or wait for it. The pack 
                 "conflicts itself and sends a session to fix it if it's red.")
 
 KEYS = ("Pack", "Evidence", "Class", "Waiver", "Agent", "Co-Authored-By")
-EVIDENCE_KINDS = ("repro", "tests", "test_only", "non_code", "structure", "waiver")
+EVIDENCE_KINDS = ("repro", "property", "tests", "test_only", "non_code", "structure", "waiver")
 # What each kind needs before validate_patch resolves a pack on it, in a line (the full rules: auditor/evidence.py).
 # Shown on the trust policy page; test_trust_policy checks every kind has one.
 EVIDENCE_NEEDS = {
     "repro": "A test in the patch that fails on dev and passes with the fix (not one that only fails for a name the "
              "patch adds). Bug and security packs that change code need it; it proves any other pack too, a docs or "
              "config fix included, where a touched project got lint alone.",
+    "property": "Verification-target packs (#917): the patch adds or extends a non-trivial property-based or stateful "
+                "model test (hypothesis / RuleBasedStateMachine, fast-check, proptest, rapid) covering the cited module "
+                "with real assertions, and the test suite ran and passed.",
     "tests": "Other packs that change code: the project's tests ran and passed (lint alone, or all skipped, is not "
              "enough).",
     "test_only": "The patch changes only tests, and they ran and passed. Not for a bug or security pack that cites "

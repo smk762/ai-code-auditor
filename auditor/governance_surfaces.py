@@ -1,6 +1,6 @@
 """Thin CLI, HTTP API, and MCP surface wiring for rankings, eval-bot, and Chancellor (#2267, #2268).
 
-Centralizes surface adaptation so ``cli.py``, ``auditor/audit_api.py``, and ``auditor/mcp_server.py``
+Centralizes surface adaptation so ``cli.py``, ``auditor/api_app.py``, and ``auditor/mcp_server.py``
 need only one-line interior mounts. Delegates seamlessly via :func:`importlib.import_module` to
 ``auditor.rankings``, ``auditor.eval_bot``, ``auditor.chancellor``, and ``auditor.chancellor_deferrals``
 whenever those modules are installed, and provides deterministic, read-safe standalone fallbacks when
@@ -53,17 +53,19 @@ PRESET_DAYS: dict[str, int | None] = {
     "14d": 14,
     "until-change": None,
 }
-CANONICAL_ITEM_PREFIXES: tuple[str, ...] = ("pr:", "adr:", "harness:", "approval:", "eval:")
+CANONICAL_ITEM_PREFIXES: tuple[str, ...] = ("pr:", "adr:", "harness:", "approval:", "eval:", "pack:")
 _EVERY_CARD = 100_000
 # The feed each of CANONICAL_ITEM_PREFIXES comes from, in the same order.
 _PREFIX_FEEDS: tuple[str, ...] = (
-    "needs_human_prs", "proposed_adrs", "unapplied_harness_commands", "pending_approvals", "eval_proposals")
+    "needs_human_prs", "proposed_adrs", "unapplied_harness_commands", "pending_approvals", "eval_proposals",
+    "pack_decisions")
 CHANCELLOR_FEEDS: tuple[str, ...] = (
     "needs_human_prs",
     "unapplied_harness_commands",
     "proposed_adrs",
     "pending_approvals",
     "eval_proposals",
+    "pack_decisions",
 )
 ADR_SKIP_FILES = frozenset({"0000-template.md", "readme.md"})
 
@@ -120,7 +122,7 @@ def _load_optional_module(module_name: str) -> Any | None:
     try:
         return importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
-        if exc.name == module_name:
+        if exc.name == module_name or (exc.name and module_name.startswith(exc.name + ".")):
             return None
         raise
 
@@ -861,6 +863,7 @@ def _fallback_compute_rankings(
 
     for (g_task, g_sev, g_sub), by_model in sorted(grouped.items(), key=lambda kv: (kv[0][0] or "", kv[0][2] or "", kv[0][1] or "")):
         ranked_models: list[dict[str, Any]] = []
+        eff_sev = g_sev or want_sev or None  # by="task" groups have none, though the severity filter still holds
         for (agent, model), recs in by_model.items():
             n_total = len(recs)
             if n_total < min_sample:
@@ -882,13 +885,12 @@ def _fallback_compute_rankings(
             )
             sufficient_sample = n_total >= MIN_CONFIDENT_N
             confidence = "high" if sufficient_sample else ("short" if n_total >= SHORT_SAMPLE_N else "low")
-            meets_accuracy_floor = accuracy_bar.could_meet(n_resolved, ci_hi, g_sev)
-            accuracy_proven = sufficient_sample and accuracy_bar.proven(ci_lo, g_sev)
+            meets_accuracy_floor = accuracy_bar.could_meet(n_resolved, ci_hi, eff_sev)
+            accuracy_proven = sufficient_sample and accuracy_bar.proven(ci_lo, eff_sev)
 
             circuit_tripped = False
             circuit_reason = ""
             trip_task = g_task or want_task or None
-            trip_sev = g_sev or want_sev or None
             targets = {model, agent, _canonical_model_id(model)}
             for entry in tripped_entries:
                 ids = {entry["model"], _canonical_model_id(entry["model"]), entry["agent"], entry["key"]}
@@ -896,7 +898,7 @@ def _fallback_compute_rankings(
                     continue
                 if entry["task_type"] and entry["task_type"] != trip_task:
                     continue
-                if entry["severity"] and entry["severity"] != trip_sev:
+                if entry["severity"] and entry["severity"] != eff_sev:
                     continue
                 circuit_tripped = True
                 circuit_reason = entry["reason"]
@@ -910,7 +912,7 @@ def _fallback_compute_rankings(
                 u_tier = str(unit.get("tier") or "").upper()
                 if u_agent and u_agent != agent and _canonical_model_id(u_agent) != _canonical_model_id(model):
                     continue
-                if g_sev and u_tier and u_tier != g_sev:
+                if eff_sev and u_tier and u_tier != eff_sev:
                     continue
                 autonomy_rank = str(unit.get("rank") or "") or autonomy_rank
                 harm_events += int(unit.get("harm_events") or 0)
@@ -930,7 +932,7 @@ def _fallback_compute_rankings(
                     "confidence": confidence,
                     "meets_accuracy_floor": meets_accuracy_floor,
                     "accuracy_proven": accuracy_proven,
-                    "accuracy_floor": accuracy_bar.floor_for(g_sev),
+                    "accuracy_floor": accuracy_bar.floor_for(eff_sev),
                     "initial_usd": initial_usd,
                     "cleanup_usd": cleanup_usd,
                     "total_lifecycle_usd": total_lifecycle_usd,
@@ -1059,7 +1061,13 @@ def get_rankings(
     since: str = "",
     until: str = "",
 ) -> dict[str, Any]:
-    """Compute rankings via ``auditor.rankings.compute_rankings`` when installed, else standalone fallback."""
+    """Compute rankings via ``auditor.rankings.compute_rankings`` when installed, else standalone fallback.
+
+    A *since* or *until* that can't be read is refused here (``ValueError``), for both: each ignores one, which would
+    rank every record as if it were in the window."""
+    for bound, given in (("since", since), ("until", until)):
+        if given and _parse_ts(given) is None:
+            raise ValueError(f"{bound} must be an ISO date or time, such as 2026-12-01, got {given!r}")
     mod = _load_optional_module("auditor.rankings")
     fn = getattr(mod, "compute_rankings", None) if mod is not None else None
     if callable(fn):
@@ -2132,7 +2140,7 @@ def run_dependency_sweeper(
     return report
 
 
-# ── HTTP API Router (mounted in auditor/audit_api.py; NO ui tag) ─────────────
+# ── HTTP API Router (mounted in auditor/api_app.py; NO ui tag) ─────────────
 
 
 class ChancellorDeferRequest(BaseModel):
@@ -2284,8 +2292,8 @@ def register_mcp_tools(
         limit: int = 25,
     ) -> dict[str, Any]:
         """Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied
-        harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. `unread_feeds`
-        names each feed that couldn't be read and why: those are unknown, not empty. Read-only; never spends paid
+        harness commands, proposed ADRs, pending approvals, strict-Weismann eval proposals, and the packs agents
+        refused (at most 5 have a card: feed_counts has them all, not_listed the rest). `unread_feeds` names each feed that couldn't be read and why: those are unknown, not empty. Read-only; never spends paid
         LLM tokens."""
         return (
             await _call(
@@ -2306,7 +2314,7 @@ def register_mcp_tools(
         fingerprint: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with
-        pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for
+        pr:, adr:, harness:, approval:, eval:, or pack:). Pass fingerprint to snapshot material state for
         until-change and smart auto-wake; omitted fingerprints snapshot the live card when present.
         until-change without a snapshot is refused.
         Person-authenticated write."""
@@ -2399,7 +2407,7 @@ def register_cli_parsers(sub: argparse._SubParsersAction[Any]) -> None:
     ch_dig.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print digest as JSON")
 
     ch_def = ch_sub.add_parser("defer", help="Snooze a Chancellor card ('Decide later') for a preset duration")
-    ch_def.add_argument("item_id", help="Canonical Chancellor item ID (pr:, adr:, harness:, approval:, or eval:)")
+    ch_def.add_argument("item_id", help="Canonical Chancellor item ID (pr:, adr:, harness:, approval:, eval:, or pack:)")
     ch_def.add_argument(
         "--for",
         dest="for_duration",
@@ -2477,6 +2485,11 @@ def _print_chancellor_digest(digest: Mapping[str, Any]) -> None:
     for card in cards:
         tag = " [DEFERRED]" if card.get("deferred") else ""
         print(f"  - ({card.get('feed')}) {card.get('item_id')}: {card.get('title')}{tag}")
+    if more := (digest.get("not_listed") or {}).get("pack_decisions"):
+        from auditor.work import decision_page
+        from conductor.publish import public_base_url
+
+        print(f"  + {more} more pack(s) wait for your decision: {decision_page(public_base_url())}")
     for feed in digest.get("unread_feeds") or []:
         missed = ", ".join(feed.get("missed") or [])
         print(f"  ! {feed.get('feed')} {'read only in part' if feed.get('partial') else 'UNREAD'}: "

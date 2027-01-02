@@ -99,7 +99,7 @@ test("a row's status is saved from the list; resolving goes to the form that ask
   const move = page.getByLabel("Move pack-forge-0000", { exact: true });
   await move.selectOption("wontfix");
   await expect(page.getByText("Moved pack-forge-0000 to wontfix")).toBeVisible();
-  expect(api.sent).toEqual([{ status: "wontfix", note: "set from the work list", force: false, take_reserved: false, override_reason: "" }]);
+  expect(api.sent).toEqual([{ status: "wontfix", note: "set from the work list", force: false, take_reserved: false, take_past_cap: false, fixes_dev: false, override_reason: "" }]);
   await move.selectOption("resolved");
   await expect(panelOf(page)).toBeVisible();
   await expect(page.getByText("give a reason in the pack's status form")).toBeVisible();
@@ -536,6 +536,18 @@ test("triage lists a repo's tasks by kind, and a task is picked up with its own 
   await expect(page.getByLabel("Agent instruction")).toHaveCount(0); // the last task's line never stays over another list
 });
 
+test("triage says when a task was reported and expires, and orders the whole list by either", async ({ page, api }) => {
+  await page.clock.setFixedTime(new Date("2026-12-16T09:00:00Z"));
+  await page.goto("/ui/work/triage?repo=forge");
+  await expect(rows(page).first()).toContainText("2 d ago");
+  await expect(rows(page).first()).toContainText("in 27 d");
+  await page.getByLabel(/^Order/).selectOption("expires");
+  await expect(page).toHaveURL(/sort=expires/);
+  await expect(rows(page).first()).toContainText("forge/cli.py");
+  await expect(rows(page).first()).toContainText("in 3 d");
+  expect(api.calls.some((c) => c.includes("/work/triage") && c.includes("sort=expires"))).toBe(true);
+});
+
 test("the queue draws the backlog by status and by repo, and explains its words", async ({ page }) => {
   await page.goto("/ui/work");
   const c = (EVERY as unknown as { counts: Record<string, number> }).counts;
@@ -661,4 +673,45 @@ test("a blocked pack says why, can't be ticked, and links what unblocks it", asy
   await expect(note.getByRole("link", { name: "PR example/harbour#9" })).toHaveAttribute("href", blocked.unblocked_by.url);
   await expect(note).toContainText("Mentioned in the report: example/forge#5");
   await expect(panelOf(page).getByRole("button", { name: "Copy agent instruction" })).toHaveCount(0);
+});
+
+test("a repo with too many open PRs says which to clear first, unless the packs were picked by hand", async ({ page, api }) => {
+  await page.goto("/ui/work?repo=forge");
+  await expect(rows(page).first()).toBeVisible();
+  const first = page.getByRole("region", { name: "Open pull requests to clear first" });
+  await expect(first).toHaveCount(0);
+  await page.goto("/ui/work?repo=harbour");
+  await expect(first).toContainText("Agents can finish 16 here, and the limit is 15");
+  await expect(first.getByLabel("Clear-first instruction")).toHaveValue(/audit\/work\/clear-first\?repo=harbour&format=text/);
+  await first.getByText("The pull requests, oldest first").click();
+  await expect(first.locator("tbody tr")).toHaveCount(3);
+  await expect(first).toContainText("And 13 more.");
+  api.answer("/audit/work/handoff", { json: fixture("packs/handoff.json") });
+  const asked = () => api.calls.filter((c) => c.includes("/work/handoff")).map((c) => new URL(c.split(" ")[1] ?? "", "http://x").searchParams.get("named"));
+  const give = page.getByRole("button", { name: /^Hand over the next/ });
+  await give.click();
+  await expect.poll(asked).toEqual([null]);
+  await first.getByLabel(/Hand over packs anyway/).check();
+  await give.click();
+  await expect.poll(asked).toEqual([null, "true"]);
+});
+
+test("the tick that hands packs over anyway stays with its repo on Back", async ({ page, api }) => {
+  // both repos over the limit, so the box shows in each
+  api.answer("/audit/work/clear-first", { json: fixture("work/clear-first-harbour.json") });
+  const box = page.getByLabel(/Hand over packs anyway/);
+  await page.goto("/ui/work?repo=forge");
+  await expect(box).not.toBeChecked();
+  await page.evaluate(() => window.history.pushState(null, "", "/ui/work?repo=harbour")); // as a link would
+  await expect(page.getByLabel("Clear-first instruction")).toBeVisible();
+  await box.check();
+  await page.goBack();
+  await expect(page).toHaveURL(/repo=forge/);
+  await expect(box).not.toBeChecked();
+});
+
+test("the last run says which repos' packs waited for open PRs", async ({ page }) => {
+  await page.goto("/ui/work/pack-loop");
+  await expect(page.getByText("4 packs in harbour waited for open pull requests")).toBeVisible();
+  await expect(page.getByText("The open pull requests in forge weren't counted")).toBeVisible();
 });

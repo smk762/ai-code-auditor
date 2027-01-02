@@ -127,6 +127,18 @@ def _not_an_agent_session(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_open_pr_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No claim or page in a test counts a repo's real open PRs on GitHub (``auditor/pr_sort.py``): a test of that gives
+    its own ``read_github``."""
+    from auditor import pr_sort
+
+    def offline(slug: str) -> dict:
+        raise OSError("tests don't read GitHub")
+
+    monkeypatch.setattr(pr_sort, "read_github", offline)
+
+
+@pytest.fixture(autouse=True)
 def _no_agent_box(monkeypatch: pytest.MonkeyPatch) -> None:
     """A pack-loop session runs on the host whatever ``config/agent_box.yaml`` says, and whatever the shell's
     ``AI_AUDIT_AGENT_BOX`` is: a session must never start a container. A test about the box sets it itself."""
@@ -439,7 +451,7 @@ def _hold_ui_answers_to_their_models():
 
     def request(self, method, url, *args, **kwargs):
         response = real(self, method, url, *args, **kwargs)
-        app = getattr(sys.modules.get("auditor.audit_api"), "app", None)
+        app = getattr(sys.modules.get("auditor.api_app"), "app", None)
         if app is not None and not routes:
             routes.update(id(r) for r in ui_contract.ui_routes(app))
         if app is not None and self.app is app and response.status_code == 200 and "json" in response.headers.get("content-type", ""):
@@ -459,7 +471,7 @@ def client(tmp_path, monkeypatch: pytest.MonkeyPatch):
     """API test client with output_dir pointed at tmp_path."""
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     return TestClient(app)

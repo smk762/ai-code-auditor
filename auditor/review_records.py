@@ -23,6 +23,8 @@ commit of the PR no older than the one read.
 :func:`listing` is the read path (``GET /audit/prs/reviews.json``): the records without the reviewers' words about
 any finding, only counts. Nothing decides by a record: the ``pre-merge review`` status, merge trust, decide, the
 merge route and grants do not read this module or its file, and a record is not a review marker.
+The cap on open PRs (:mod:`auditor.pr_cap`) reads it for one thing that merges and approves nothing: a PR whose
+newest commit an agent has reviewed no longer holds that agent back from a new pack.
 """
 from __future__ import annotations
 

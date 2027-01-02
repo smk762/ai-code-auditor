@@ -9,7 +9,9 @@ owns its fix. For one that does wait for something, two things here:
   :func:`auditor.pack_feedback.lapsed` ends a block by that, or by age when the report names none or GitHub has no
   such PR or issue.
 * :func:`expiry_from` keeps the 30-day expiry from closing a pack while it is blocked, and gives it the whole time
-  again after. A pack waiting for a person's decision is kept open the same way. Feedback never closes one.
+  again after. A pack waiting for a person's decision is kept open the same way, and so is one only a person may work
+  (:func:`auditor.person_packs.person_only`), for as long as it is open: no agent can take it before its time is up.
+  Feedback never closes one.
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from auditor import pack_feedback
+from auditor import pack_feedback, person_packs
 from auditor.dev_blocked import Api, gh_api, when
 from auditor.fsutil import atomic_write_text
 
@@ -40,7 +42,10 @@ def _blocks(entries: list[dict[str, Any]]) -> list[tuple[dict[str, Any], datetim
 def expiry_from(output_dir: str | Path, *, now: datetime) -> dict[str, datetime]:
     """When each pack ever left blocked may start to expire: *now* while it is still blocked, else when its last block
     ended or a later verdict replaced it. A report whose time can't be read holds nothing back. A pack agents refused
-    is the same: *now* while it waits for a person, then from their ``decided`` answer."""
+    is the same: *now* while it waits for a person, then from their ``decided`` answer. One only a person may work is
+    always *now*: age never closes it, only what shows its finding is gone."""
+    from auditor import work
+
     closed = pack_feedback.closed_refs(output_dir)
     root = Path(output_dir) / pack_feedback.DIR_NAME
     found: dict[str, datetime] = {}
@@ -58,6 +63,7 @@ def expiry_from(output_dir: str | Path, *, now: datetime) -> dict[str, datetime]
         waits = any(e.get("category") != "blocked_on_repo" for e in pack_feedback.pack_refusals(output_dir, pid, now=now))
         if start := now if waits else max(answered, default=None):
             found[pid] = max(start, found.get(pid, start))
+    found.update({str(e["id"]): now for e in work.work_entries(Path(output_dir)) if person_packs.person_only(e)})
     return found
 
 

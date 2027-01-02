@@ -5,14 +5,16 @@
 set -eu
 : "${BOX_EGRESS:?BOX_EGRESS (comma-separated hosts) is required}"
 : "${BOX_ALLOW:?BOX_ALLOW (the box network subnet) is required}"
-: "${TMPDIR:?TMPDIR (the proxy's writable tmpfs) is required}"
+: "${TMPDIR:?TMPDIR (writable tmpfs for the proxy) is required}"
 # MaxClients is shared by every running session, and one npm install opens hundreds of connections; past it,
 # tinyproxy drops new ones.
 conf="$TMPDIR/tinyproxy.conf"
 filter="$TMPDIR/filter"
 : > "$filter"
 for host in $(echo "$BOX_EGRESS" | tr ',' ' '); do
-  case "$host" in *[!A-Za-z0-9.-]*|'') echo "bad host: $host" >&2; exit 2;; esac
+  case "$host" in
+    *[!A-Za-z0-9.-]* | "") echo "bad host: $host" >&2; exit 2 ;;
+  esac
   printf '^%s:443$\n' "$(echo "$host" | sed 's/\./\\./g')" >> "$filter"
 done
 cat > "$conf" <<CONF

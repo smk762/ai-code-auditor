@@ -198,9 +198,9 @@ class Runner:
     @property
     def client(self) -> Any:
         if self._client is None:
-            import anthropic
+            from auditor.llm_client import anthropic_sdk_client
 
-            self._client = anthropic.Anthropic(max_retries=4)
+            self._client = anthropic_sdk_client(max_retries=4)
         return self._client
 
     def _load_state(self) -> dict[str, Any]:

@@ -311,10 +311,12 @@ def test_a_header_behind_a_prefix_with_no_key_after_it_is_not_a_hit() -> None:
 
 def test_many_headers_behind_long_prefixes_are_screened_quickly() -> None:
     import time
-    text = (":1-2" * 300 + PEM.splitlines()[0] + "\n") * 200
+    # bare header lines (no key body, so no finding) then one real key: the key must still be found, fast
+    text = (":1-2" * 300 + PEM.splitlines()[0] + "\n") * 200 + PEM + "\n"
     start = time.perf_counter()
-    secret_screen.screen_text(text, cache=False)
+    screened = secret_screen.screen_text(text, cache=False)
     assert time.perf_counter() - start < 5
+    assert PEM not in screened.text and len(screened.hits) >= 1
 
 
 def test_a_long_line_of_double_slashes_is_screened_in_linear_time() -> None:
@@ -359,7 +361,10 @@ def test_the_same_text_is_screened_the_same_way_so_cached_prefixes_stay_identica
     first = c.request_params(c.build_prompt_blocks(_unit(), "/m/demo"))["messages"][0]["content"]
     other = c.request_params(c.build_prompt_blocks(_unit(ORDINARY), "/m/demo"))["messages"][0]["content"]
     assert _leaks(first) == [] and _leaks(other) == []
-    assert [b for b in first if "cache_control" in b] == [b for b in other if "cache_control" in b]
+    # the whole prefix up to the last cache breakpoint is the cached part: every block in it must match, not only the
+    # marked ones
+    stop = max(i for i, b in enumerate(first) if "cache_control" in b) + 1
+    assert first[:stop] == other[:stop] and len(first[:stop]) >= 2
     assert "<secret:url-password>" in other[1]["text"]
 
 
@@ -423,17 +428,23 @@ def test_scan_sync_other_providers(provider: str, monkeypatch: pytest.MonkeyPatc
     import auditor.llm_client as lc
 
     sent: list[dict[str, Any]] = []
+    urls: list[str] = []
+    endpoint = "http://127.0.0.1:9/v1/chat/completions"
+    # each provider answers in its own wire shape: an OpenAI-compatible server returns choices, not Ollama's "response"
+    chat = {"choices": [{"message": {"content": "[]"}, "finish_reason": "stop"}]}
+    ollama = {"response": "[]"}
 
     def post(url: str, json: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
         sent.append(json)
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"response": "[]"})
+        urls.append(url)
+        body = chat if provider == "openai-compatible" else ollama
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: body)
 
     monkeypatch.setattr(lc.requests, "post", post)
-    c = LLMClient(provider_config=ModelProviderConfig(provider=provider, model="m",
-                                                      endpoint="http://127.0.0.1:9/v1/chat/completions"))
+    c = LLMClient(provider_config=ModelProviderConfig(provider=provider, model="m", endpoint=endpoint))
     c._local_ollama = False  # no GPU lease in a test
-    c.analyze_code(_unit(), "/m/demo")
-    assert len(sent) == 1 and _leaks(sent) == []
+    assert c.analyze_code(_unit(), "/m/demo") == []  # the answer parses to no findings, through the provider's shape
+    assert len(sent) == 1 and _leaks(sent) == [] and urls == [endpoint]  # sent once, to the configured endpoint
 
 
 def test_scan_audit_lane_batch() -> None:
