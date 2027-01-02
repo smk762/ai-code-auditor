@@ -94,12 +94,12 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
         if owner_repo == source_repo:
             raise MoveRefused(f"pack {pack_id} is {owner_repo}'s already")
         if more_readers:
-            answer = None if pack.provenance.get("source") in _RULE_TITLED else _closed_there(
-                output_dir, work.work_entries(Path(output_dir)), owner_repo, pack.narrative.get("title"),
+            answer = "" if pack.provenance.get("source") in _RULE_TITLED else _closed_there(
+                work.work_entries(Path(output_dir)), owner_repo, pack.narrative.get("title"),
                 str(known[owner_repo] / rel) if rel else "")
             raise MoveRefused(f"{owner_repo} is, or may be, open to more readers than {source_repo or 'the repo this is in'}, "
                               "and a move copies the finding there. "
-                              + (_answered(*answer) if answer else "")
+                              + (_answered(answer, load_pack(output_dir, answer) or {}) if answer else "")
                               + f"{'Otherwise send' if answer else 'Send'} blocked_on_repo feedback instead, with "
                               "owner_repo, and leave the hand-over to a person")
         said, loc = pack.narrative, pack.location
@@ -197,30 +197,19 @@ def _same_finding(entries: list[dict[str, Any]], new: AgentCodingPack) -> str:
     return str(min(same, key=lambda e: order.index(str(e.get("status") or "open")))["id"]) if same else ""
 
 
-def _closed_there(output_dir: str | Path, entries: list[dict[str, Any]], owner_repo: str, title: Any,
-                  file_path: str) -> tuple[str, dict[str, Any]] | None:
-    """*owner_repo*'s ``wontfix`` pack with the same title (its id and the pack), if any: one in *file_path* first, then
-    the last closed. Looser than :func:`_same_finding` (a caller may name no file), because it only points: nothing closes
-    on it. A rule id names a rule, not a finding, so it points at nothing (as a scanner's pack does: the caller leaves
-    those out, :data:`_RULE_TITLED`). One closed in bulk is passed over:
-    nobody judged that code (``agent_pack.bulk_wontfix_others``)."""
-    from auditor.agent_pack import BULK_WONTFIX_MAX, bulk_wontfix_others, load_pack, wontfix_closes
-
+def _closed_there(entries: list[dict[str, Any]], owner_repo: str, title: Any, file_path: str) -> str:
+    """The id of *owner_repo*'s ``wontfix`` pack with the same title, or "": one in *file_path* first, then the last
+    closed. Looser than :func:`_same_finding` (a caller may name no file), because it only points: nothing closes on it.
+    A rule id names a rule, not a finding, so it points at nothing, as does a scanner's pack: the caller leaves those
+    out (:data:`_RULE_TITLED`)."""
     wanted = _title(title)
     if not wanted or finding_match.is_rule_id(wanted):
-        return None
+        return ""
     rel = repo_paths.rel_path(owner_repo, file_path) if file_path else ""
     same = [e for e in entries if e.get("repo") == owner_repo and e.get("status") == "wontfix"
             and not e.get("duplicate_of") and _title(e.get("title")) == wanted]
-    same.sort(key=lambda e: (bool(rel) and repo_paths.rel_path(owner_repo, str(e.get("file_path") or "")) == rel,
-                             str(e.get("status_updated_at") or "")), reverse=True)
-    closes = wontfix_closes(output_dir) if same else {}
-    for e in same:
-        pack = load_pack(output_dir, str(e["id"])) or {}
-        if bulk_wontfix_others(str(pack.get("status_note") or ""), str(pack.get("status_updated_at") or ""),
-                               closes) < BULK_WONTFIX_MAX:
-            return str(e["id"]), pack
-    return None
+    return str(max(same, key=lambda e: (bool(rel) and repo_paths.rel_path(owner_repo, str(e.get("file_path") or "")) == rel,
+                                        str(e.get("status_updated_at") or "")))["id"]) if same else ""
 
 
 def _answered(pack_id: str, pack: dict[str, Any]) -> str:

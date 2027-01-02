@@ -29,7 +29,6 @@ from auditor import (
     work,
 )
 from auditor.agent_pack import (
-    BULK_WONTFIX_MAX,
     AgentCodingPack,
     build_pack_bundle,
     dedupe_packs,
@@ -450,22 +449,6 @@ def test_a_refused_move_points_at_the_owners_answer(suite, monkeypatch, path: st
     assert not any(pid in said for pid in ("pack-open", "pack-other", "pack-elsewhere"))
     assert untrusted.block("by design, says pack-answer") in said  # whoever closed it wrote that: data, not advice
     assert _status(out, "pack-one") == "open"  # it points, it never closes
-
-
-def test_a_refused_move_points_at_no_bulk_close(suite, monkeypatch) -> None:
-    """Nobody judged a pack closed in bulk, so it answers nothing: the checked one is named, though it is older."""
-    out, _ = suite
-    title = "Drafts are readable without a token"
-    write_pack(_mk_pack("pack-checked", repo="argus-mint", kind="diff_audit", title=title), out)
-    update_pack_status(out, "pack-checked", "wontfix", "by design: a draft is public")
-    for n in range(BULK_WONTFIX_MAX + 1):
-        pack = _mk_pack(f"pack-bulk-{n}", repo="argus-mint", kind="diff_audit", title=title)
-        pack.apply_status("wontfix", "closed with the rest")
-        write_pack(pack, out)
-    rebuild_index(out)
-    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
-    said = _refusal(suite)
-    assert "pack-checked there" in said and "pack-bulk" not in said
 
 
 @pytest.mark.parametrize("source, named", [("suite", False), ("heuristic", False), ("llm", True)])
