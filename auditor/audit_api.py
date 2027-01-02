@@ -1761,7 +1761,7 @@ def validate_repo(request: _ValidateRequest) -> JSONResponse:
         result = _validate(repo, timeout_s=max(10, min(request.timeout_s, test_timeout_s())))
     except Exception as exc:
         logger.exception("validate failed for repo %r", request.repo)
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="Validation failed; see the audit-api log.") from exc
 
     return JSONResponse({
         "repo": request.repo,
@@ -1846,7 +1846,7 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
         result = run_diff_audit(repo, diff_text, background=request.background)
     except Exception as exc:
         logger.exception("diff-audit failed for repo %r", request.repo)
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="Diff audit failed; see the audit-api log.") from exc
 
     from auditor.agent_pack import emit_packs_from_findings
     from conductor.publish import public_base_url
@@ -2181,7 +2181,10 @@ def git_create_branch(request: _GitBranchRequest) -> JSONResponse:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("git_create_branch failed for %r", request.repo)
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=500,
+            detail="Internal error creating repair branch; see the audit-api log.",
+        ) from exc
 
     return JSONResponse({
         "repo":        request.repo,
@@ -2272,7 +2275,10 @@ def git_push(request: _GitPushRequest) -> JSONResponse:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("git_push failed for %r", request.repo)
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=500,
+            detail="Internal error pushing repair branch; see the audit-api log.",
+        ) from exc
 
     return JSONResponse({
         "repo":           request.repo,
@@ -2724,4 +2730,5 @@ def trigger_ingest() -> JSONResponse:
             status_code=500,
             detail=f"Ingest failed (exit {result.returncode}); see the audit-api log.",
         )
-    return JSONResponse({"status": "ok", "output": result.stdout[-2000:]})
+    logger.info("RAG ingest succeeded: %s", result.stdout[-2000:])
+    return JSONResponse({"status": "ok"})
