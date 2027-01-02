@@ -180,7 +180,7 @@ def _write(output_dir: str | Path, cid: str, d: dict[str, Any], reopen: tuple[st
     prev = load_pack(output_dir, pack_id(cid)) or {}
     pack = build_pack(cid, d, **kw)
     write_pack(pack, output_dir)  # carries the status over
-    if str(prev.get("status") or "open") in reopen:
+    if str(prev.get("status") or "open") in reopen and not pack.person_closed():
         pack.apply_status("open", why)
         write_pack(pack, output_dir, preserve_status=False)
     return pack.status or "open"
@@ -549,7 +549,7 @@ def _write_private_import(output_dir: str | Path, item_id: str, d: dict[str, Any
     prev = load_pack(output_dir, pid) or {}
     pack = build_private_import_pack(item_id, d, public_base_url=public_base_url, run_id=run_id)
     write_pack(pack, output_dir)
-    if str(prev.get("status") or "open") in reopen:
+    if str(prev.get("status") or "open") in reopen and not pack.person_closed():
         pack.apply_status("open", why)
         write_pack(pack, output_dir, preserve_status=False)
     return str(pack.status or "open")

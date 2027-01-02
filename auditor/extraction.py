@@ -507,7 +507,7 @@ def _write_approved(output_dir: str | Path, cid: str, decision: dict[str, Any],
     pack = build_pack(cid, decision, copies, public_base_url=public_base_url, run_id=run_id)
     prev = load_pack(output_dir, pack.work_item_id) or {}
     write_pack(pack, output_dir)  # carries the status over
-    if str(prev.get("status") or "open") in ("obsolete", "wontfix"):
+    if str(prev.get("status") or "open") in ("obsolete", "wontfix") and not pack.person_closed():
         pack.apply_status("open", "extraction approved")
         write_pack(pack, output_dir, preserve_status=False)
     return {"pack_id": pack.work_item_id, "status": pack.status, "left": sum(c["state"] != "gone" for c in copies),

@@ -44,15 +44,18 @@ from auditor.agent_pack import pack_file_path
 from auditor.textio import read_text_lenient
 
 Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "blocked_on_repo", "too_big", "unclear",
-                   "already_fixed", "harness_problem", "needs_human", "decided", "root_example", "other"]
+                   "already_fixed", "harness_problem", "needs_human", "decided", "root_example", "reconsider", "other"]
 CATEGORIES: tuple[str, ...] = get_args(Category)
 # What the feedback route and MCP take: every category but a person's answer, which has its own route.
 AgentCategory = Literal["false_positive", "cant_reproduce", "blocked_by_env", "blocked_on_repo", "too_big", "unclear",
-                        "already_fixed", "harness_problem", "needs_human", "root_example", "other"]
+                        "already_fixed", "harness_problem", "needs_human", "root_example", "reconsider", "other"]
+RECONSIDER = "reconsider"  # an agent asks a person to look again at a pack they closed (:mod:`auditor.reconsider`)
 # A report, not a verdict on the pack: the brief asks for it fixed or not, so it may follow a real verdict and must
 # never hide one from a reader of "the pack's latest feedback" (:func:`verdicts`).
-REPORT_ONLY = frozenset({"root_example"})
+REPORT_ONLY = frozenset({"root_example", RECONSIDER})
 DECIDED = "decided"  # a person's answer (:mod:`auditor.pack_decisions`): it ends every refusal before it
+ON_A_CLOSE = frozenset({"reopen", "keep_closed"})  # the answers to a ``reconsider`` request, not to a refusal
+SAYS_REAL = frozenset({"fix", "leave", "reopen"})  # the answers by which a person stands by the finding
 # What an agent may stop on: every category but a report and a person's answer.
 STOP_CATEGORIES: tuple[str, ...] = tuple(c for c in CATEGORIES if c not in REPORT_ONLY and c != DECIDED)
 # One of these is a refusal by itself; of the other stop categories it takes REFUSALS (:func:`refused`).
@@ -75,6 +78,8 @@ CATEGORY_HINTS = {
                "record it, never this route",
     "root_example": "the flagged code copies a pattern from elsewhere in the repo: name it in copied_from (path:line), "
                     "whether or not you fixed this copy",
+    "reconsider": "only on a pack a person closed: ask them to look again, with what they didn't have (the evidence). It "
+                  "stays closed until they answer",
     "other": "anything else",
 }
 DIR_NAME = "pack_feedback"
@@ -83,6 +88,7 @@ MAX_MESSAGE = 2000
 MAX_AGENT = 100
 BRIEF_LIMIT = 5
 MAX_COPIED_FROM = 300
+MAX_EVIDENCE = 500
 MAX_BLOCKED_ON = 300
 MAX_MENTIONED = 5
 RECHECK_DAYS = 14        # how long a block that names no PR or issue stands before the pack is checked again
@@ -102,6 +108,11 @@ _LOCK = threading.Lock()
 # What an agent id may show outside a block: `<tool>:<model>` characters, never a sentence to read as advice.
 _AGENT_UNSAFE = re.compile(r"[^\w.:@/+-]")
 _AGENT_NAME = re.compile(r"(?:agent|job)(?:[^a-z0-9]|$)")  # agent:x, job:x: what action_log.caller() says of a token
+
+
+def names_an_agent(by: str) -> bool:
+    """Whether *by* is how the action log names an agent's or a job's token, never a person."""
+    return bool(_AGENT_NAME.match(by.strip().casefold()))
 
 
 def _path(output_dir: str | Path, pack_id: str) -> Path:
@@ -164,7 +175,7 @@ def _one_line(entry: dict[str, Any]) -> str:
 
 def record(output_dir: str | Path, pack_id: str, *, category: str, message: str, agent: str = "",
            copied_from: str = "", blocked_on: str = "", owner_repo: str = "", by: str = "",
-           answer: dict[str, str] | None = None) -> dict[str, Any]:
+           answer: dict[str, Any] | None = None, evidence: str = "", evidence_at: str = "") -> dict[str, Any]:
     """Append one entry for *pack_id* and return it. Raises ``ValueError`` on a bad category, message,
     *copied_from* or *blocked_on*, on ``root_example`` without a *copied_from*, on a *blocked_on* with any
     category but ``blocked_on_repo``, and on ``decided`` when nothing refuses the pack or no person gives it.
@@ -178,7 +189,7 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
     if not MIN_MESSAGE <= len(message) <= MAX_MESSAGE:
         raise ValueError(f"message must be {MIN_MESSAGE}-{MAX_MESSAGE} characters: say what you saw and tried")
     by = by.strip()
-    if _AGENT_NAME.match(by.casefold()) or ((category == DECIDED or answer) and not by):
+    if names_an_agent(by) or ((category == DECIDED or answer) and not by):
         raise ValueError("decided is a person's answer: only a person records it, on the decision page or with their own "
                          "`ai-audit decide answer`")
     copied_from = clean_copied_from(copied_from)
@@ -188,7 +199,12 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
     owner_repo = clean_owner_repo(owner_repo)
     if (blocked_on or owner_repo) and category != "blocked_on_repo":
         raise ValueError("blocked_on and owner_repo go with category blocked_on_repo")
-    if category == DECIDED:  # it ends every stop before it, so never one that an answer can't settle
+    evidence = evidence.strip()
+    if (evidence or evidence_at) and category != RECONSIDER:
+        raise ValueError("evidence and evidence_at go with category reconsider")
+    if len(evidence) > MAX_EVIDENCE:
+        raise ValueError(f"evidence must be at most {MAX_EVIDENCE} characters: point at it (a commit, a PR or issue, path:line)")
+    if category == DECIDED and (answer or {}).get("answer") not in ON_A_CLOSE:  # it ends every stop before it, so never one that an answer can't settle
         stops = pack_refusals(output_dir, pack_id)
         if not stops:
             raise ValueError("decided answers a refused pack, and no refusal stands on this one: act on the user's answer")
@@ -211,13 +227,17 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
         entry["by"] = by[:MAX_AGENT]
     if answer:
         entry["answer"] = dict(answer)
+    if evidence:
+        entry["evidence"] = evidence
+    if evidence_at:
+        entry["evidence_at"] = evidence_at
     return _append(output_dir, pack_id, entry)
 
 
 def take_back(output_dir: str | Path, pack_id: str, *, by: str) -> dict[str, Any]:
     """Withdraw the pack's last entry, a person's answer: from here on every reader sees the log as it was before
     (:func:`in_force`). ``ValueError`` when the last entry isn't an answer, so nothing an agent wrote is ever dropped."""
-    if not by.strip() or _AGENT_NAME.match(by.strip().casefold()):
+    if not by.strip() or names_an_agent(by):
         raise ValueError("only a person takes an answer back")
     last = (for_pack(output_dir, pack_id) or [{}])[-1]
     if not last.get("answer"):
@@ -278,20 +298,26 @@ def last_verdict(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 def left_as_is(entries: list[dict[str, Any]]) -> bool:
     """Whether the last word on the finding is a person's "real, but leave it": a closed pack that was not wrong."""
-    return ((last_verdict(entries) or {}).get("answer") or {}).get("answer") == "leave"
+    last = last_verdict(entries)
+    return ((last or {}).get("answer") or {}).get("answer") == "leave" and not said_real_since(entries, last)
+
+
+def said_real_since(entries: list[dict[str, Any]], entry: dict[str, Any] | None) -> bool:
+    """Whether a person stood by the finding after *entry* (:data:`SAYS_REAL`). "Keep it closed" says nothing new of it."""
+    later = entries[next((n for n, e in enumerate(entries) if e is entry), -1) + 1:]
+    return any(e.get("category") == DECIDED and (e.get("answer") or {}).get("answer") in SAYS_REAL for e in later)
 
 
 def called_wrong(entries: list[dict[str, Any]]) -> bool:
-    """Whether someone called the finding wrong, and no person has said since that it is real (fix it, or leave it)."""
-    real = max((n for n, e in enumerate(entries) if e.get("category") == DECIDED and e.get("answer")), default=-1)
-    return any(e.get("category") == "false_positive" for e in entries[real + 1:])
+    """Whether someone called the finding wrong, and no person has said since that it is real (:data:`SAYS_REAL`)."""
+    return any(e.get("category") == "false_positive" and not said_real_since(entries, e) for e in entries)
 
 
 def told_to_fix(output_dir: str | Path, pack_id: str) -> datetime | None:
-    """When a person last answered that the pack is to be fixed, or None: its tries are counted from then
+    """When a person last answered that the pack is to be fixed, or reopened it, or None: its tries are counted from then
     (``pack_loop.select``), or the answer would reach nobody once agents had used them up."""
     said = [e for e in for_pack(output_dir, pack_id) if e.get("category") == DECIDED]
-    return _when(said[-1].get("at")) if said and (said[-1].get("answer") or {"answer": "fix"}).get("answer") == "fix" else None
+    return when(said[-1].get("at")) if said and (said[-1].get("answer") or {"answer": "fix"}).get("answer") in ("fix", "reopen") else None
 
 
 def brief_section(entries: list[dict[str, Any]], limit: int = BRIEF_LIMIT) -> str:
@@ -492,12 +518,12 @@ def closed_refs(output_dir: str | Path) -> dict[str, datetime]:
     """The PRs and issues named by blocked packs that have closed, and when; {} before the first nightly read."""
     try:
         rows = json.loads((Path(output_dir) / REFS_NAME).read_text(encoding="utf-8"))["closed"]
-        return {str(url): at for url, raw in rows.items() if (at := _when(raw))}
+        return {str(url): at for url, raw in rows.items() if (at := when(raw))}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
 
 
-def _when(raw: Any) -> datetime | None:
+def when(raw: Any) -> datetime | None:
     try:
         at = datetime.fromisoformat(str(raw or "").replace("Z", "+00:00"))
     except ValueError:
@@ -511,7 +537,7 @@ def lapsed(entry: dict[str, Any], closed: dict[str, datetime], *, now: datetime 
     :data:`RECHECK_DAYS`. A report whose time can't be read has ended: a block nothing could end is worse than one
     more look."""
     now = now or datetime.now(UTC)
-    at = _when(entry.get("at"))
+    at = when(entry.get("at"))
     if at is None:
         return now
     ref = str(entry.get("blocked_on") or "")
@@ -563,7 +589,7 @@ def refusals(entries: list[dict[str, Any]], *, raised_at: datetime | None = None
     if blocking := [e for e in stops if e.get("category") in BLOCKING]:
         return blocking
     if raised_at:
-        stops = [e for e in stops if (at := _when(e.get("at"))) and at > raised_at]
+        stops = [e for e in stops if (at := when(e.get("at"))) and at > raised_at]
     sessions = {(str(e.get("agent") or ""), str(e.get("at") or "")[:10]) for e in stops}
     return stops if len(sessions) >= REFUSALS else []
 
@@ -576,7 +602,7 @@ def pack_refusals(output_dir: str | Path, pack_id: str, *, now: datetime | None 
         from auditor.pre_escalation import get_pack_escalation
 
         if raised := get_pack_escalation(output_dir, pack_id):
-            return refusals(entries, raised_at=_when(raised.escalated_at))
+            return refusals(entries, raised_at=when(raised.escalated_at))
     return stops
 
 
@@ -625,7 +651,7 @@ def blocked_view(entry: dict[str, Any] | None) -> dict[str, Any] | None:
         if ref["label"].lower() not in seen:
             seen.add(ref["label"].lower())
             mentioned.append(ref)
-    at = _when(entry.get("at"))
+    at = when(entry.get("at"))
     return {"agent": str(entry.get("agent") or ""), "at": str(entry.get("at") or ""), "message": message,
             "owner_repo": str(entry.get("owner_repo") or ""),
             "recheck_at": (at + timedelta(days=RECHECK_DAYS)).isoformat() if at and not named else "",

@@ -301,7 +301,8 @@ async def pack_set_status(ctx: Context, pack_id: str, status: Literal["claimed",
     """Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it
     as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another.
     force takes a claim over; use it only for your own earlier claim. A claim also fails on a pack reserved for a
-    comparison between models; take_reserved takes it, only when a person named that pack to you. A pack resolves only through
+    comparison between models; take_reserved takes it, only when a person named that pack to you. A pack a person closed
+    is refused whatever you send: ask with pack_feedback (reconsider). A pack resolves only through
     validate_patch, never here."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/status",
                         body={"status": status, "note": note, "force": force,
@@ -510,7 +511,8 @@ async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: in
 async def pack_feedback(ctx: Context, pack_id: str,
                         category: FeedbackCategory,
                         message: str, agent: str = "", copied_from: str = "",
-                        blocked_on: str = "", owner_repo: str = "") -> dict[str, Any]:
+                        blocked_on: str = "", owner_repo: str = "", evidence: str = "",
+                        evidence_at: str = "") -> dict[str, Any]:
     """Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test
     could reproduce it, the tests can't run (blocked_by_env), the fix waits on something elsewhere (blocked_on_repo:
     with blocked_on the URL of the PR or issue it waits for, or owner_repo when there is none; hand-offs leave the pack
@@ -521,10 +523,14 @@ async def pack_feedback(ctx: Context, pack_id: str,
     (/ui/decisions?item= and its id): only they record that answer, so give them the link. message (10-2000 chars) says
     what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately.
     Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category
-    root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy."""
+    root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy.
+    A pack a person closed is only theirs to reopen: category reconsider asks them, with message saying why and
+    evidence they didn't have (a commit, a PR or issue, path:line). Once they have kept it closed, only newer evidence
+    asks again: evidence_at says when it came about."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/feedback",
                         body={"category": category, "message": message, "agent": agent,
-                              "copied_from": copied_from, "blocked_on": blocked_on, "owner_repo": owner_repo})).json()
+                              "copied_from": copied_from, "blocked_on": blocked_on, "owner_repo": owner_repo,
+                              **({"evidence": evidence, "evidence_at": evidence_at} if evidence or evidence_at else {})})).json()
 
 
 @_tool("write")

@@ -66,7 +66,7 @@ def close_idle(output_dir: str | Path, pid: str, status: str, note: str) -> str 
         current = pack.status or "open"
         if current not in _IDLE:
             raise DecisionConflict(f"{pid} is {current}: an agent is working on it. Finish or release it first.")
-        if current != status:
+        if current != status and not pack.person_closed():  # one a person closed stays as they left it
             pack.apply_status(status, note)
             write_pack(pack, output_dir, preserve_status=False)
     return current

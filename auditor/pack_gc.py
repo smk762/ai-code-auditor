@@ -92,6 +92,10 @@ never have reported it.
 Two safety holds apply. A repo whose latest scan reports nothing although the scan before it
 didn't is skipped (likely a broken scan). A plan that would close more than half of a repo's open
 packs, or of its wontfix packs, and more than ``HOLD_MIN``, is held unless ``force``.
+
+A wontfix pack a person closed (``governance.closed_by_person``) is never closed or reopened here: only a person ends it.
+When ``wontfix_reason_changed`` would have reopened it, the change is kept on their close as evidence and they are asked
+(:mod:`auditor.reconsider`); the report lists those under ``reconsider``.
 """
 from __future__ import annotations
 
@@ -110,6 +114,7 @@ from pathlib import Path
 from typing import Any
 
 from argus_cortex.fs import safe_join
+from argus_cortex.hashing import sha256_hex
 
 from auditor import vendored
 from auditor.fsutil import atomic_write_text
@@ -367,6 +372,7 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
     status_of = {p.id: p.status for p in packs}
     considered: dict[tuple[str, str], int] = defaultdict(int)  # (repo, status) -> packs looked at
     closures: list[Closure] = []
+    reconsider: list[Closure] = []  # closed by a person, and the code their reason cites has changed: they are asked
     skipped: dict[str, str] = {}
     for p in packs:
         if repo and p.repo != repo:
@@ -382,6 +388,11 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
             skipped[p.repo] = f"latest scan {seq[-1].run_id} reports nothing; the one before it didn't"
         m = mirrors.get(p.repo)
         seq = seq if p.repo not in skipped else []
+        if p.status == "wontfix" and p.closed_by_person:
+            considered[(p.repo, p.status)] -= 1  # a person's close is only theirs to end: no rule here applies to it
+            if not p.duplicate_of and (why := _reason_changed(p, m)):
+                reconsider.append(Closure(p.id, p.repo, p.path, p.title, p.kind, "wontfix_reason_changed", why, "wontfix", "wontfix"))
+            continue
         if p.status == "wontfix":
             c = _judge_wontfix(p, seq, m, keeper_status=status_of.get(p.duplicate_of, ""), excluded=excluded,
                                globs=path_excludes.get(p.repo, ()))
@@ -404,7 +415,7 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
             held[r] = f"{held[r]}; {msg}" if r in held else msg
         held = {r: f"{msg}; rerun with force" for r, msg in held.items()}
         closures = [c for c in closures if (c.repo, c.from_status) not in tripped]
-    return {"closures": closures, "held": held, "skipped": skipped,
+    return {"closures": closures, "reconsider": reconsider, "held": held, "skipped": skipped,
             "open_considered": sum(n for (_, st), n in considered.items() if st == "open"),
             "wontfix_considered": sum(n for (_, st), n in considered.items() if st == "wontfix")}
 
@@ -567,10 +578,11 @@ def _touches(changed: list[tuple[int, int]], lo: int, hi: int) -> bool:
 
 
 def _decision(p: PackView) -> tuple[str, datetime | None]:
-    """The note and time of the latest move to wontfix."""
+    """The note and time of the latest move to wontfix, or the later time a person said to keep it closed."""
     for h in reversed(p.history):
         if h.get("status") == "wontfix":
-            return str(h.get("note") or ""), _parse_ts(h.get("at"))
+            at = _parse_ts(h.get("at"))
+            return str(h.get("note") or ""), max(at, p.kept_at) if at and p.kept_at else at
     return "", None
 
 
@@ -772,7 +784,7 @@ def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: s
                     if data is None:
                         continue
                     pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
-                    if pack.status != c.from_status:  # changed since planning
+                    if pack.status != c.from_status or pack.person_closed():  # changed since planning
                         continue
                     pack.apply_status(c.to_status, f"gc ({c.rule}): {c.reason}"[:2000])
                     pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": c.from_status,
@@ -848,14 +860,21 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
     misses = _int_env("AI_AUDIT_PACK_GC_MISSES", 3)
     unchanged_misses = _int_env("AI_AUDIT_PACK_GC_UNCHANGED_MISSES", UNCHANGED_MISSES)
     ttl = _int_env("AI_AUDIT_PACK_GC_DIFF_TTL_DAYS", 30)
-    from auditor import blocked_packs
+    from auditor import agent_pack, blocked_packs, reconsider
     from auditor.static_tools import dropped_rules
 
+    for v in packs:
+        if v.closed_by_person:
+            v.kept_at = reconsider.kept_at(out, v.id)
     p = plan(packs, scans, mirrors, now=now, misses=misses, unchanged_misses=unchanged_misses, ttl_days=ttl,
              force=force, repo=repo,
              excluded=dropped_rules(), path_excludes=path_excludes(),
              expiry_from=blocked_packs.expiry_from(out, now=now))
     closed = 0 if dry_run else apply(out, p["closures"], public_base_url=public_base_url)
+    for c in [] if dry_run else p["reconsider"]:
+        why = c.reason.split("; recheck the reason")[0]
+        agent_pack.note_evidence(out, c.pack_id, "recheck", sha256_hex(why.split(" changed on ")[0].encode())[:12], why,
+                                 public_base_url=public_base_url)
     by_rule: dict[str, int] = defaultdict(int)
     by_repo: dict[str, int] = defaultdict(int)
     for c in p["closures"]:
@@ -867,6 +886,7 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
         "open_considered": p["open_considered"], "wontfix_considered": p["wontfix_considered"],
         "planned": len(p["closures"]), "closed": closed,
         "reopen_planned": sum(c.to_status == "open" for c in p["closures"]),
+        "reconsider": [asdict(c) for c in p["reconsider"]],
         "by_rule": dict(by_rule), "by_repo": dict(sorted(by_repo.items())),
         "held": p["held"], "skipped": p["skipped"],
         "closures": [asdict(c) for c in p["closures"]],
