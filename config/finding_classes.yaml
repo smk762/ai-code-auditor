@@ -396,6 +396,7 @@ static_rules:
     B602: injection
     B603: injection
     B608: injection
+    B614: injection
   semgrep:
     requests-without-timeout: missing_timeout
     tainted-path: path_traversal
