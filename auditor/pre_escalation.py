@@ -159,11 +159,19 @@ def _field(obj: Any, key: str) -> Any:
     return obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
 
 
-def _pool_shares(tasks: Mapping[str, Any], tiers: tuple[str, ...], pools: tuple[str, ...]) -> dict[str, float]:
+def _pool_shares(tasks: Mapping[str, Any], tiers: tuple[str, ...], pools: tuple[str, ...],
+                 subclasses: Mapping[str, Any] | None = None) -> dict[str, float]:
     """Each model token in *pools* of *tiers*, with the largest regular share it holds there (0 for a standby arm)."""
     shares: dict[str, float] = {}
-    for by_tier in tasks.values():
-        for tier in tiers if isinstance(by_tier, Mapping) else ():
+    tier_maps: list[Mapping[str, Any]] = [m for m in tasks.values() if isinstance(m, Mapping)]
+    for by_tier in list(tier_maps):
+        subs = by_tier.get("subclasses")
+        if isinstance(subs, Mapping):
+            tier_maps.extend(sm for sm in subs.values() if isinstance(sm, Mapping))
+    if isinstance(subclasses, Mapping):
+        tier_maps.extend(sm for sm in subclasses.values() if isinstance(sm, Mapping))
+    for by_tier in tier_maps:
+        for tier in tiers:
             for pool in pools:
                 arms = _field(by_tier.get(tier), pool)
                 for arm in arms if isinstance(arms, (list, tuple)) else ():
@@ -181,13 +189,22 @@ def frontier_models(routing_cfg: Any = None) -> frozenset[str]:
     A model that holds as much of ``LOW`` or ``MEDIUM`` as of ``HIGH`` is on trial there, not frontier: a pack it
     fails still goes one tier up, to the others."""
     tasks = _field(routing_cfg, "tasks") if routing_cfg is not None and not isinstance(routing_cfg, (str, Path)) else None
+    subclasses = _field(routing_cfg, "bug_security_subclasses") if routing_cfg is not None and not isinstance(routing_cfg, (str, Path)) else None
     if not isinstance(tasks, Mapping):
         raw = _read_raw_routing_mapping(routing_cfg)
         tasks = raw.get("tasks") if isinstance(raw, Mapping) else None
     if not isinstance(tasks, Mapping):
         return frozenset()
-    high = _pool_shares(tasks, ("HIGH",), ("regular_share", "standby"))
-    lower = _pool_shares(tasks, ("LOW", "MEDIUM"), ("regular_share",))
+    high = _pool_shares(
+        tasks,
+        ("HIGH",),
+        ("regular_share", "standby"),
+        subclasses=subclasses if isinstance(subclasses, Mapping) else None,
+    )
+    # Only top-level LOW/MEDIUM cells identify models on general lower-tier duty: routing a specialized LOW/MEDIUM
+    # bug_security subclass (e.g. concurrency_async) to a frontier HIGH model never demotes that model from frontier.
+    top_only = {k: {tk: tv for tk, tv in v.items() if tk != "subclasses"} if isinstance(v, Mapping) else v for k, v in tasks.items()}
+    lower = _pool_shares(top_only, ("LOW", "MEDIUM"), ("regular_share",), subclasses=None)
     return frozenset(t for t, share in high.items() if t not in lower or share > lower[t])
 
 
