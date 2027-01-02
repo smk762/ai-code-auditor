@@ -42,7 +42,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit pr-audit` | The pre-merge audit trial (#617): both arms so far, or audit one open PR's added lines now (run --dry-run prices it, free) |
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
 | `ai-audit awaiting-evidence` | The nightly evidence sweeper: re-validate open PRs labelled needs-evidence, clear the labels of a proven one, label one it can't prove sweeper-unblock-failed |
-| `ai-audit release-stuck` | Set packs held by a dead claim back to open: stale, no open PR, nobody on them; the nightly run does it |
+| `ai-audit release-stuck` | Free packs held by a dead claim: stale, no open PR, nobody on them; the nightly run does it |
 | `ai-audit pr-labels` | Label open agent PRs from the facts (#1456): needs-human, needs-evidence and why (house rules §8); the nightly run does every one |
 | `ai-audit pr-card` | Write the status card at the top of open PRs' bodies from the facts (auditor/pr_card.py); the nightly run does every open PR in AI_AUDIT_PR_CARD_REPOS |
 | `ai-audit stale-prs` | The evidence sweeper's other duty: close, update, list for the bots or report each open agent PR idle for nightly.stale_pr_days (auditor/stale_prs.py) |
