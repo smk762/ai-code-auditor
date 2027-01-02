@@ -37,6 +37,12 @@ _WAITS_ON = re.compile(
 _DRAFT_LINE = re.compile(r"^[ \t]*\**Draft:\**[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
 
 
+def stated(body: str | None) -> frozenset[str]:
+    """The reasons a ``Draft:`` line gives, without what explains them; empty for no line or no reason."""
+    m = _DRAFT_LINE.search(body or "")
+    return (pr_labels.draft_reasons(f"Draft: {_REASONS_END.split(m.group(1), maxsplit=1)[0]}") if m else None) or frozenset()
+
+
 def draft_blocks(body: str | None, labels: set[str]) -> str:
     """Why a draft's own ``Draft:`` line keeps agents off it, or "". With a ``touches-*`` label a missing line says
     nothing (a session leaves such a PR a draft: :mod:`auditor.pr_progress`), nor does one naming the sensitive area in
@@ -47,7 +53,7 @@ def draft_blocks(body: str | None, labels: set[str]) -> str:
         return "its `Draft:` line says it waits on something else"
     if labels & pr_labels.TOUCHES:
         return ""
-    reasons = pr_labels.draft_reasons(f"Draft: {_REASONS_END.split(m.group(1), maxsplit=1)[0]}") if m else None
+    reasons = stated(body)
     if reasons and reasons <= {pr_labels.DRAFT_EVIDENCE, pr_labels.DRAFT_SENSITIVE}:
         return ""
     return "it is a draft for a reason its `Draft:` line doesn't give in the rules' words"

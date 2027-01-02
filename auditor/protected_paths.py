@@ -150,7 +150,7 @@ LOOP_CONTROLS: tuple[str, ...] = (
     "config/prompts.yaml", "config/guard_seeds.yaml", "config/autonomy.yaml", "config/limits.yaml",
     "config/comparisons.yaml", "config/models.yaml", "config/agents.yaml", "config/routing.yaml",
     "auditor/llm_client.py", "auditor/evidence.py", "auditor/eval_seeded.py", "auditor/guard_seeded.py",
-    "auditor/prompt_gate.py", "auditor/pack_loop.py", "auditor/person_packs.py", "auditor/fix_loop.py",
+    "auditor/prompt_gate.py", "auditor/pack_loop.py", "auditor/loop_handoff.py", "auditor/person_packs.py", "auditor/fix_loop.py",
     "auditor/providers.py", "auditor/provider_spend.py", "auditor/provider_credit.py", "auditor/spend_ledger.py",
     "auditor/limits.py", "auditor/risk.py", "auditor/model_registry.py", "auditor/agents_config.py",
     "auditor/protected_paths.py",  # this list, which the loop reads its own limits from
