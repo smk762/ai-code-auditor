@@ -93,6 +93,29 @@ def test_a_command_whose_agents_send_a_token_refuses_to_start_at_a_plain_http_ba
         cli.main()
 
 
+@pytest.mark.parametrize("base", [LAN, "192.0.2.10:8765"])
+def test_a_comparison_run_refuses_to_start_at_a_plain_http_base_with_no_job_token(
+        base: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With no token of its own to keep back, the run still starts sessions that send theirs."""
+    from types import SimpleNamespace
+
+    import cli
+    from auditor import comparison_sample, pack_loop
+
+    def started(*_a: object, **_k: object) -> None:
+        raise AssertionError("the command went on")
+
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", base)
+    monkeypatch.setattr("auditor.agent_tokens.job_token", lambda: "")
+    monkeypatch.setattr("auditor.comparisons.by_name", lambda _name: SimpleNamespace(name="c"))
+    monkeypatch.setattr(comparison_sample, "plan", lambda *_a, **_k: {"complete": False})
+    for module, name in ((pack_loop, "preflight"), (comparison_sample, "run")):
+        monkeypatch.setattr(module, name, started)
+    args = cli._build_parser().parse_args(["compare", "run", "c", "--budget-usd", "1"])
+    with pytest.raises(SystemExit, match="compare run: .*not sent over plain http to 192.0.2.10:8765"):
+        cli._run_compare_sample(args, str(tmp_path))
+
+
 def test_rag_chat_and_the_webhooks_keep_their_token_from_a_plain_http_host(nothing_sent: list[str],
                                                                           monkeypatch: pytest.MonkeyPatch) -> None:
     from auditor import rag_client
