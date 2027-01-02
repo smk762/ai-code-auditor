@@ -2526,7 +2526,7 @@ export interface paths {
         /**
          * Get Work Triage
          * @description The tasks worth a daytime session, per repo (``auditor/triage.py``): each urgent pack, each file with many open
-         *     packs, and what only a person may change. Read-only, no auth: a task is picked up through the hand-off its ``url``
+         *     packs, what only a person may change, and each pack agents refused until a person decides. Read-only, no auth: a task is picked up through the hand-off its ``url``
          *     names, and an agent claims its packs there.
          */
         get: operations["get_work_triage_audit_work_triage_get"];
@@ -10743,6 +10743,8 @@ export interface components {
         };
         /** TriageRepo */
         TriageRepo: {
+            /** Decide */
+            decide: number;
             /** File */
             file: number;
             /** Person */
@@ -10754,6 +10756,8 @@ export interface components {
         };
         /** TriageTask */
         TriageTask: {
+            /** Asked */
+            asked: string;
             /** By Severity */
             by_severity: {
                 [key: string]: number;
@@ -10764,7 +10768,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "urgent" | "file" | "person";
+            kind: "urgent" | "file" | "person" | "decide";
             /** Packs */
             packs: number;
             /** Path */
@@ -10772,9 +10776,7 @@ export interface components {
             /** Repo */
             repo: string;
             /** Reported */
-            reported: {
-                [key: string]: number;
-            };
+            reported: string[];
             /** Severity */
             severity: string;
             /** Title */
@@ -15952,9 +15954,11 @@ export interface operations {
                 /** @description omit: every repo */
                 repo?: string;
                 /** @description one kind of task; empty: all */
-                kind?: "" | "urgent" | "file" | "person";
+                kind?: "" | "urgent" | "file" | "person" | "decide";
                 limit?: number;
                 offset?: number;
+                /** @description text: for an agent, with the scanned repo's and agents' words in an untrusted block */
+                format?: "json" | "text";
             };
             header?: never;
             path?: never;

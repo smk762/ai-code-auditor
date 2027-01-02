@@ -64,8 +64,8 @@ Rule                    Closes an open finding pack when
 ``expired``             (``TTL_KINDS``: diff_audit and invariants packs.) Open for more than
                         ``ttl_days`` since last seen. These are one-off reviews no scan re-detects (#657). Invariants
                         packs carry no file: TTL is the only rule that closes them, and only from ``open``.
-                        The days a pack is blocked on something elsewhere don't count, and it gets the
-                        whole time again after (``blocked_packs.expiry_from``).
+                        The days a pack is blocked on something elsewhere, or waits for a person's
+                        decision, don't count, and it gets the whole time again after (``blocked_packs.expiry_from``).
 ``rule_excluded``       (semgrep and bandit packs.) The scanner rule the pack records (``provenance``:
                         :func:`static_tools.recorded_rule`, never a rule id quoted in prose) is dropped
                         (:func:`static_tools.dropped_rules`): a semgrep rule in
