@@ -346,8 +346,11 @@ def test_bundle_brief_and_handoff_include_environment_and_never_write_files(
     assert "Environment (server-derived):" in page_h["prompt"]
     assert "#17 (https://github.com/smk762/demo/pull/17, symbol_caller)" in page_h["prompt"]
     claim = '{"status":"claimed","take_reserved":true}'
+    loop_prompt = loop_h["prompt"]
+    if hasattr(work, "LOOP_CHOICE") and hasattr(work, "USER_CHOICE"):
+        loop_prompt = loop_prompt.replace(work.LOOP_CHOICE, work.USER_CHOICE)
     assert (
-        loop_h["prompt"]
+        loop_prompt
         .replace(trailers.LOOP_PR_STEP, trailers.PR_STEP)
         .replace(claim, '{"status":"claimed"}')
         .replace(
