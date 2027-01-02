@@ -291,3 +291,10 @@ def test_prs_github_cant_read_dont_stop_every_later_night(tmp_path, monkeypatch)
     assert (first["sized"], first["failed"]) == (0, pr_sizes.STOP_AFTER) and "in a row" in first["stopped"]
     second = pr_sizes.refresh(tmp_path, hub=_ReadHub(routes), now=NOW + timedelta(days=1))
     assert second["sized"] == 1 and pr_sizes.load(tmp_path)[urls[-1]]["added"] == 5
+
+
+def test_two_prs_on_one_head_tie_to_the_lower_number_whatever_the_order():
+    """The parent must not depend on the order the candidates were listed in."""
+    commits = [A, B, C, HEAD]
+    assert diff_size.parent(commits, {7: B, 4: B}, own=9, own_head=HEAD) == (4, B)
+    assert diff_size.parent(commits, {4: B, 7: B}, own=9, own_head=HEAD) == (4, B)
