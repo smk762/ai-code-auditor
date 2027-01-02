@@ -14,6 +14,10 @@ Used by :mod:`auditor.pack_loop` (and :mod:`auditor.landing_queue`) to:
    share a file, a caller/callee symbol reference, or a non-hub 1-hop import edge (modules imported
    by more than :data:`DEFAULT_HUB_IMPORTERS` internal files are dampened as utility hubs).
 
+A graph costs seconds of CPU-bound parsing on a large repo, and an API request holds the GIL for it. So one is kept per
+mirror until the mirror's commit changes, with what was read at that commit, and callers that need the same work at the
+same moment share one run of it (:func:`_shared`). A failure is shared with those waiting and never kept.
+
 Imports only leaf modules so both ``pack_loop`` and ``landing_queue`` can import it with zero module
 cycles (``tests/test_own_structure.py``).
 """
@@ -25,7 +29,10 @@ import logging
 import posixpath
 import re
 import subprocess
-from collections.abc import Iterable, Mapping, Sequence
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -43,6 +50,9 @@ GIT_TIMEOUT_S = 30
 MAX_BLOB_BYTES = 512_000
 MAX_GREP_SYMBOLS = 6
 MAX_SYMBOL_CALL_FILES = 25
+MAX_KEPT_GRAPHS = 12     # the mirrors used last; one graph each, with up to 512 file texts
+MAX_KEPT_ANSWERS = 4096  # per graph and kind: greps, enclosing symbols, branch diffs
+MAX_KEPT_FILE_ANSWERS = 8
 _PLAIN_BRANCH = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
 _HUNK_OLD_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+")
 _SKIP_DIRS = frozenset({
@@ -191,6 +201,15 @@ def _resolve_ref(mirror: Path, preferred: str = "origin/dev") -> tuple[str, str]
     return "", ""
 
 
+def _branch_tips(mirror: Path) -> dict[str, str]:
+    """``{branch: commit}`` of every ``origin`` branch in *mirror*; empty when git can't say."""
+    res = _git_bytes(mirror, "for-each-ref", "--format=%(objectname) %(refname:lstrip=3)", "refs/remotes/origin")
+    if res is None or res.returncode != 0:
+        return {}
+    lines = res.stdout.decode("utf-8", "replace").splitlines()
+    return {name: sha for sha, _, name in (line.partition(" ") for line in lines) if name}
+
+
 def _enclosing_symbol_from_text(suffix: str, text: str, line: int) -> str:
     if line <= 0 or not text:
         return ""
@@ -211,6 +230,11 @@ def _usable_symbol(sym: str) -> bool:
     )
 
 
+def _keep[K, V](cache: dict[K, V], key: K, value: V) -> None:
+    if len(cache) < MAX_KEPT_ANSWERS:
+        cache[key] = value
+
+
 @dataclass
 class _RepoGraph:
     """Cached import graph and tree metadata for one ``(mirror, dev_sha, hub_importers)``."""
@@ -226,6 +250,20 @@ class _RepoGraph:
     hubs: frozenset[str]                       # files with > hub_importers reverse importers
     _blob_cache: dict[str, str] = field(default_factory=dict)
     _grep_cache: dict[str, tuple[frozenset[str], frozenset[str]]] = field(default_factory=dict)
+    _symbol_cache: dict[tuple[str, int], str] = field(default_factory=dict)
+    _diff_cache: dict[str, dict[str, list[int]] | None] = field(default_factory=dict)  # branch tip -> its changes
+
+    def enclosing_symbol(self, rel_path: str, line: int) -> str:
+        """The function or class around *line* of *rel_path* at ``self.sha``, or ``""``."""
+        key = (rel_path, line)
+        if (known := self._symbol_cache.get(key)) is not None:
+            return known
+        text = self.read_blob(rel_path)
+        if not text:  # maybe a failed read: ask again next time
+            return ""
+        sym = _enclosing_symbol_from_text(PurePosixPath(rel_path).suffix, text, line)
+        _keep(self._symbol_cache, key, sym)
+        return sym
 
     def read_blob(self, rel_path: str) -> str:
         if rel_path in self._blob_cache:
@@ -273,7 +311,7 @@ class _RepoGraph:
                 raw_paths.append(p)
         if len(raw_paths) > callers.MAX_RAW_HITS:
             ans: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
-            self._grep_cache[symbol] = ans
+            _keep(self._grep_cache, symbol, ans)
             return ans
         src_files: set[str] = set()
         test_files: set[str] = set()
@@ -284,7 +322,7 @@ class _RepoGraph:
             elif len(src_files) < MAX_SYMBOL_CALL_FILES:
                 src_files.add(p)
         ans = (frozenset(src_files), frozenset(test_files))
-        self._grep_cache[symbol] = ans
+        _keep(self._grep_cache, symbol, ans)
         return ans
 
     def non_hub_hop1(self, files: Iterable[str]) -> frozenset[str]:
@@ -483,6 +521,101 @@ def _build_repo_graph(mirror: Path, *, hub_importers: int = DEFAULT_HUB_IMPORTER
     )
 
 
+_shared_lock = threading.Lock()
+_running: dict[Hashable, Future[Any]] = {}
+_graphs: OrderedDict[tuple[str, int], _RepoGraph] = OrderedDict()
+_file_answers: OrderedDict[tuple[str, ...], tuple[Any, Any]] = OrderedDict()
+
+
+def _shared[T](key: Hashable, work: Callable[[], T]) -> T:
+    """What *work* returns, run once for all the threads asking for *key* while it runs. Nothing is kept after that."""
+    with _shared_lock:
+        running = _running.get(key)
+        mine: Future[Any] | None = None
+        if running is None:
+            mine = _running[key] = Future()
+    if mine is None:
+        assert running is not None
+        return running.result()
+    try:
+        result = work()
+    except BaseException as exc:
+        with _shared_lock:
+            del _running[key]
+        mine.set_exception(exc)
+        raise
+    with _shared_lock:
+        del _running[key]
+    mine.set_result(result)
+    return result
+
+
+def kept_for_files[T](name: str, files: Sequence[Path], read: Callable[[], T]) -> T:
+    """What *read* makes of *files*, kept until one of them changes. Callers share the one value: nobody may change it."""
+    slot = (name, *map(str, files))
+
+    def signature() -> tuple[tuple[int, int, int] | None, ...]:
+        out: list[tuple[int, int, int] | None] = []
+        for f in files:
+            try:
+                st = f.stat()
+                out.append((st.st_mtime_ns, st.st_size, st.st_ino))
+            except OSError:
+                out.append(None)
+        return tuple(out)
+
+    now = signature()  # before the read: a file replaced during it is read again next time
+
+    def kept() -> tuple[T] | None:
+        with _shared_lock:
+            had = _file_answers.get(slot)
+            return (had[1],) if had is not None and had[0] == now else None
+
+    def work() -> T:
+        if hit := kept():
+            return hit[0]
+        value = read()
+        with _shared_lock:
+            _file_answers[slot] = (now, value)
+            _file_answers.move_to_end(slot)
+            while len(_file_answers) > MAX_KEPT_FILE_ANSWERS:
+                _file_answers.popitem(last=False)
+        return value
+
+    hit = kept()
+    return hit[0] if hit else _shared(("files", slot, now), work)
+
+
+def _repo_graph(mirror: Path, *, hub_importers: int) -> _RepoGraph | None:
+    """*mirror*'s graph at the commit it is on now: the kept one, or a new build."""
+    ref, sha = _resolve_ref(mirror)
+    if not sha:
+        return None
+    slot = (str(mirror), hub_importers)
+
+    def current() -> _RepoGraph | None:
+        with _shared_lock:
+            kept = _graphs.get(slot)
+            if kept is None or (kept.ref, kept.sha) != (ref, sha):
+                return None
+            _graphs.move_to_end(slot)
+            return kept
+
+    def build() -> _RepoGraph | None:
+        if kept := current():  # built between this caller's look and its turn
+            return kept
+        built = _build_repo_graph(mirror, hub_importers=hub_importers)
+        if built is not None:
+            with _shared_lock:
+                _graphs[slot] = built
+                _graphs.move_to_end(slot)
+                while len(_graphs) > MAX_KEPT_GRAPHS:
+                    _graphs.popitem(last=False)
+        return built
+
+    return current() or _shared(("graph", slot, ref, sha), build)
+
+
 @dataclass(frozen=True)
 class OpenPrEntry:
     """One open unmerged PR on ``dev`` with its derived :class:`BlastRadius`."""
@@ -534,7 +667,7 @@ class BlastRadiusTracker:
         if repo in self._graphs:
             return self._graphs[repo]
         mirror = self._mirror_for(repo)
-        g = _build_repo_graph(mirror, hub_importers=self.hub_importers) if mirror is not None else None
+        g = _repo_graph(mirror, hub_importers=self.hub_importers) if mirror is not None else None
         self._graphs[repo] = g
         return g
 
@@ -563,11 +696,8 @@ class BlastRadiusTracker:
             suffix = PurePosixPath(rel).suffix
             if suffix not in {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
                 continue
-            text = g.read_blob(rel)
-            if not text:
-                continue
             for ln in lines[:12]:
-                sym = _enclosing_symbol_from_text(suffix, text, ln)
+                sym = g.enclosing_symbol(rel, ln)
                 if _usable_symbol(sym):
                     symbols.add(sym)
                 if len(symbols) >= MAX_GREP_SYMBOLS:
@@ -604,8 +734,14 @@ class BlastRadiusTracker:
 
     def _collect_open_pr_metadata(self) -> dict[str, list[dict[str, Any]]]:
         """Gather known open unmerged PR metadata per repo from local reports (zero GitHub calls)."""
-        if self._open_pr_meta is not None:
-            return self._open_pr_meta
+        if self._open_pr_meta is None:
+            out = self.output_dir
+            self._open_pr_meta = kept_for_files(
+                "open_prs", [out / "pack_escalations.json", out / "agent_packs" / "INDEX.json",
+                             out / "pack_loop" / "prs.json", out / "pr_intel.json"], self._read_open_pr_metadata)
+        return self._open_pr_meta
+
+    def _read_open_pr_metadata(self) -> dict[str, list[dict[str, Any]]]:
         by_repo: dict[str, dict[str, dict[str, Any]]] = {}
         pack_files: dict[str, tuple[str, str, int]] = {}
         terminal_urls: set[str] = set()
@@ -729,26 +865,22 @@ class BlastRadiusTracker:
                     if fp := _clean_rel(repo, str(f)):
                         rec["files"].add(fp)
 
-        self._open_pr_meta = {r: list(entries.values()) for r, entries in by_repo.items()}
-        return self._open_pr_meta
+        return {r: list(entries.values()) for r, entries in by_repo.items()}
 
-    def _branch_diff_file_lines(self, g: _RepoGraph, branch: str) -> dict[str, list[int]] | None:
-        """Changed ``{file: [base_lines]}`` for ``origin/<branch>`` vs ``g.sha``; ``None`` if branch already merged,
-        ``{}`` if ref isn't in the mirror."""
-        if not branch or not _PLAIN_BRANCH.match(branch) or ".." in branch:
-            return {}
-        remote_ref = f"refs/remotes/origin/{branch}"
-        ver = _git_bytes(g.mirror, "rev-parse", "--verify", "--quiet", f"{remote_ref}^{{commit}}")
-        if ver is None or ver.returncode != 0:
-            return {}
-        # If origin/<branch> is already an ancestor of origin/dev, the PR has merged: skip it!
-        anc = _git_bytes(g.mirror, "merge-base", "--is-ancestor", remote_ref, g.sha)
+    def _branch_diff_file_lines(self, g: _RepoGraph, tip: str) -> dict[str, list[int]] | None:
+        """Changed ``{file: [base_lines]}`` for the branch at commit *tip* vs ``g.sha``; ``None`` if it has already merged,
+        ``{}`` if git can't tell."""
+        if tip in g._diff_cache:
+            return g._diff_cache[tip]
+        # If the branch is already an ancestor of origin/dev, the PR has merged: skip it!
+        anc = _git_bytes(g.mirror, "merge-base", "--is-ancestor", tip, g.sha)
         if anc is not None and anc.returncode == 0:
+            _keep(g._diff_cache, tip, None)
             return None
         diff = _git_bytes(
             g.mirror,
             "diff", "--no-color", "--no-ext-diff", "--unified=0",
-            f"{g.sha}...{remote_ref}",
+            f"{g.sha}...{tip}",
         )
         if diff is None or diff.returncode != 0:
             return {}
@@ -776,6 +908,8 @@ class BlastRadiusTracker:
                     ln = int(m_old.group(1))
                     if ln > 0 and len(file_lines[cur_file]) < 12:
                         file_lines[cur_file].append(ln)
+        if anc is not None:  # else a merged branch may be among these: look again next time
+            _keep(g._diff_cache, tip, file_lines)
         return file_lines
 
     def open_prs_for_repo(self, repo: str) -> list[OpenPrEntry]:
@@ -792,12 +926,22 @@ class BlastRadiusTracker:
         if not meta:
             self._open_prs[repo] = []
             return []
+        # a copy: record_opened_pr adds to this tracker's list
+        work = json.dumps(meta, sort_keys=True, default=sorted)
+        entries = list(_shared(("prs", str(g.mirror), g.hub_importers, g.sha, repo, work),
+                               lambda: self._read_open_prs(repo, g, meta)))
+        self._open_prs[repo] = entries
+        return entries
+
+    def _read_open_prs(self, repo: str, g: _RepoGraph, meta: list[dict[str, Any]]) -> list[OpenPrEntry]:
+        tips = _branch_tips(g.mirror) if any(rec.get("branch") for rec in meta) else {}
         entries: list[OpenPrEntry] = []
         for rec in meta:
             file_lines: dict[str, list[int]] = {}
             branch = str(rec.get("branch") or "")
             if branch:
-                got = self._branch_diff_file_lines(g, branch)
+                tip = tips.get(branch, "")
+                got = self._branch_diff_file_lines(g, tip) if tip else {}
                 if not got:
                     # None (already merged into origin/dev) or {} (pruned / nonexistent remote branch on mirror)
                     continue
@@ -817,7 +961,6 @@ class BlastRadiusTracker:
                         blast_radius=br,
                     )
                 )
-        self._open_prs[repo] = entries
         return entries
 
     def record_opened_pr(
