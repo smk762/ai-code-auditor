@@ -4,8 +4,10 @@
 checks read the app as it is served (``auditor/api_app.py``) and fail when one of those files serves a write without the
 auth check, takes a protected route's place, or changes the middleware. Those files may only hold routes: each runs
 nothing when it loads but its own definitions, chooses nothing by where it runs, and uses of the protected modules only
-what is listed here, by whichever name it reaches them. What a handler does through a function of an unprotected module is
-for review.
+what is listed here, by whichever name it reaches them. The checks allow the shapes those files have and refuse the rest.
+
+They are for mistakes and ordinary shortcuts, not for code written to look like something else: that, and what a handler
+does through a function of an unprotected module, is for review.
 
 On the protected list itself (``auditor/protected_paths.py``): what a list here allows is the owner's to change.
 """
@@ -25,7 +27,7 @@ from types import FunctionType, MethodType, ModuleType
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from starlette.routing import Route
@@ -129,13 +131,30 @@ USES: dict[str, dict[str, set[str]]] = defaultdict(dict, {
 })
 # Not on the protected list, but each sets a pack's status, or a person's answer to one.
 PACK_WRITERS = {"auditor.agent_pack", "auditor.pack_decisions", "auditor.proposal_approval"}
-# The calls audit_api.py makes while it loads: each makes a value of its own, or declares a route or a model.
+# The calls a file makes while it loads, and what each must be the name of ("" for Python's own): each makes a value of its
+# own, or declares a route or a model.
 LOADS_WITH = {
-    "APIRouter", "Depends", "Field", "Header", "Path", "Path(__file__).resolve", "Query", "answers", "list",
-    "logging.getLogger", "re.compile", "set", "str", "sys.path.insert", "threading.Event", "threading.Lock", "','.join",
+    "APIRouter": {"fastapi.APIRouter"}, "Depends": {"fastapi.Depends"}, "Header": {"fastapi.Header"}, "Query": {"fastapi.Query"},
+    "Path": {"fastapi.Path"}, "Field": {"pydantic.Field"}, "answers": {"auditor.api_models.answers"},
+    "dataclass": {"dataclasses.dataclass"}, "timedelta": {"datetime.timedelta"}, "logging.getLogger": {"logging"},
+    "re.compile": {"re"}, "threading.Event": {"threading"}, "threading.Lock": {"threading"},
+    "frozenset": {""}, "list": {""}, "set": {""}, "str": {""}, "','.join": {""},
+}
+ROUTER_TAKES = {"include_in_schema", "tags"}
+ROUTE_TAKES = {"dependencies", "include_in_schema", "response_class", "response_model", "responses", "status_code", "tags"}
+# All the web framework a file may import, each under its own name.
+FRAMEWORK = {"APIRouter", "BackgroundTasks", "Depends", "HTTPException", "Header", "Path", "Query", "Request",
+             "FileResponse", "JSONResponse", "PlainTextResponse", "RedirectResponse", "Response", "StreamingResponse"}
+# All a file may do with a request it is given. None hands on the app, its routes or the request itself.
+REQUEST_READS = {
+    "request.base_url", "request.is_disconnected", "request.scope['path']", "request.url",
+    "request.app.state.is_person(request)", "request.app.state.output_dir()", "request.app.state.wiki_regenerating()",
 }
 # What a file does as it loads beside declaring: its source, and why that is fine.
 STATEMENTS = {
+    ORDINARY: {
+        "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))": "the repo's own root",
+    },
     "auditor/routes/moved.py": {
         "for _path in PAGES:\n    router.add_api_route(_path, get_page, methods=['GET'], include_in_schema=False)":
             "one GET handler, which only redirects, on each address in a list the file spells out",
@@ -145,9 +164,9 @@ STATEMENTS = {
 CHOICES = (ast.IfExp, ast.BoolOp, ast.Compare, ast.If, ast.Match, ast.Try, ast.TryStar, ast.While, ast.For, ast.With,
            ast.NamedExpr)
 ENVIRONMENT = {"os", "platform", "socket", "sys"}  # the modules that tell
-# What api_core and api_app put on ``app.state`` for the routes: each reads, and none lets a request change the app.
-APP_STATE = {"output_dir", "is_person", "wiki_regenerating"}
-FIRST_PARTY = {"auditor", "conductor", "ecosystem", "scripts"}
+FIRST_PARTY = {p.parent.name for p in ROOT.glob("*/*.py")} | {p.stem for p in ROOT.glob("*.py")}
+SHARED = {"UI_TAG", "output_dir", "person"}  # what the route files take from auditor/routes/__init__.py, and only that
+OWNERS = "if the change needs it, the lists in tests/test_api_authority.py are the owner's to change"
 # Python's ways to reach or change a module without naming it in an import.
 INDIRECT = {"__builtins__", "__import__", "builtins", "delattr", "eval", "exec", "gc", "getattr", "globals", "importlib",
             "inspect", "locals", "modules", "pkgutil", "runpy", "setattr", "vars"}
@@ -315,30 +334,79 @@ def _problems(src: str, path: str = ORDINARY) -> list[str]:
     """What *src*, as the file *path*, may not do."""
     tree = ast.parse(src)
     given = _inline_build_router(tree)
-    tree.body = [n for n in tree.body if ast.unparse(n) not in STATEMENTS.get(path, {})]
+    bound = _bound(tree)
+    if bound["TYPE_CHECKING"] == ["typing.TYPE_CHECKING"]:  # imports for a type checker: the same rules, as they stand
+        tree.body = [m for n in tree.body for m in (n.body if _is_typing_only(n) else [n])]
+        bound = _bound(tree)
+    bound.update({name: [*bound[name], "given"] for name in given})
+    allowed = [n for n in tree.body if ast.unparse(n) in STATEMENTS.get(path, {})]
+    out = [f"{n.lineno}: {m.id} is not spelled out in this file" for n in allowed for m in ast.walk(n)
+           if isinstance(m, ast.Name) and isinstance(m.ctx, ast.Load) and m.id != "router" and not _spelled_out(m.id, n, bound)]
+    tree.body = [n for n in tree.body if n not in allowed]
     declares = (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Expr, ast.Assign,
                 ast.AnnAssign)
-    out = [f"{n.lineno}: a {type(n).__name__} while it loads" for n in tree.body if not isinstance(n, declares)]
-    out += _at_load_beyond(tree)
+    out += [f"{n.lineno}: a {type(n).__name__} while it loads" for n in tree.body if not isinstance(n, declares)]
+    out += _at_load_beyond(tree, bound)
     defs = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     routes = [d for n in defs for d in n.decorator_list if isinstance(d, ast.Call) and _is_route(d)]
     out += [f"{d.lineno}: a decorator that is no route" for n in defs for d in n.decorator_list if d not in routes]
     named = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "router"]
     if len(named) != (1 + len(routes) if named else 0):
         out.append("names its router other than to declare a route")
-    out += _depends_beyond(tree, routes, given)
-    out += _app_beyond(tree)
+    out += _routes_beyond(tree, routes, bound) + _request_beyond(tree) + _sets_beyond(tree)
     return out + [f"{n.lineno}: {name}" for n, name in _names(tree) if name in INDIRECT] + _uses_beyond(tree, path)
 
 
 def _inline_build_router(tree: ast.Module) -> set[str]:
-    """Puts the body of a ``build_router`` in the file's own: ``api_app`` calls it as it loads. Returns what it is given."""
+    """Puts the body of a ``build_router`` after its signature in the file's own: ``api_app`` calls it as it loads. Returns
+    the arguments ``api_app`` has to give."""
     build = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_router"), None)
     if build is None or build.decorator_list or ast.unparse(build.body[-1]) != "return router":
         return set()  # as any other function that names a router: a problem
     at = tree.body.index(build)
-    tree.body[at:at + 1] = build.body[:-1]
-    return {a.arg for a in build.args.kwonlyargs}
+    body, build.body = build.body[:-1], [ast.Pass()]
+    tree.body[at + 1:at + 1] = body
+    return {a.arg for a, default in zip(build.args.kwonlyargs, build.args.kw_defaults, strict=True) if default is None}
+
+
+def _is_typing_only(n: ast.stmt) -> bool:
+    return (isinstance(n, ast.If) and ast.unparse(n.test) == "TYPE_CHECKING" and not n.orelse
+            and all(isinstance(m, (ast.Import, ast.ImportFrom)) for m in n.body))
+
+
+def _bound(tree: ast.Module) -> dict[str, list[str]]:
+    """Each name the file binds as it loads, and to what, once for every time: the import it is, ``def``, ``literal`` or
+    ``made``."""
+    out: dict[str, list[str]] = defaultdict(list)
+    literal = {id(t) for n in tree.body if isinstance(n, ast.Assign) and _is_literal(n.value) for t in n.targets}
+    for n in _at_load(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out[n.name].append("def")
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                out[a.asname or a.name.split(".")[0]].append(a.name)
+        elif isinstance(n, ast.ImportFrom):
+            for a in n.names:
+                out[a.asname or a.name].append(f"{n.module}.{a.name}")
+        elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            out[n.id].append("literal" if id(n) in literal else "made")
+    return out
+
+
+def _is_literal(n: ast.expr) -> bool:
+    try:
+        ast.literal_eval(n)
+    except ValueError:
+        return False
+    return True
+
+
+def _spelled_out(name: str, at: ast.stmt, bound: dict[str, list[str]]) -> bool:
+    """Whether *name*, read in *at*, is Python's own, a library's, a function or a literal of this file, or a loop's."""
+    if any(isinstance(m, ast.Name) and m.id == name and isinstance(m.ctx, ast.Store) for m in ast.walk(at)):
+        return bound[name] == ["made"]
+    return not bound[name] or (len(bound[name]) == 1 and bound[name][0] != "made"
+                               and bound[name][0].split(".")[0] not in FIRST_PARTY)
 
 
 def _names(tree: ast.Module) -> Iterator[tuple[ast.AST, str]]:
@@ -370,72 +438,95 @@ def _at_load(tree: ast.Module) -> Iterator[ast.AST]:
         todo += [c for c in ast.iter_child_nodes(n) if id(c) not in body]
 
 
-def _at_load_beyond(tree: ast.Module) -> list[str]:
+def _at_load_beyond(tree: ast.Module, bound: dict[str, list[str]]) -> list[str]:
     """Each thing the file does as it loads but make a value. A choice is one too: what is served would then depend on
     where the file runs, and these checks read it in one place."""
     out: list[str] = []
     tells = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names if a.name in ENVIRONMENT}
     tells |= {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module in ENVIRONMENT
               for a in n.names}
-    fine = {id(n) for c in _at_load(tree) if isinstance(c, ast.Call) and ast.unparse(c.func) in LOADS_WITH for n in ast.walk(c.func)}
     for n in _at_load(tree):
-        if isinstance(n, ast.Call) and ast.unparse(n.func) not in LOADS_WITH and not _is_route(n):
-            out.append(f"{n.lineno}: calls {ast.unparse(n.func)} while it loads")
+        if isinstance(n, ast.Call) and not _is_route(n):
+            does = ast.unparse(n.func)
+            if (bound[does.split(".")[0]] or [""])[0] not in LOADS_WITH.get(does, set()) or len(bound[does.split(".")[0]]) > 1:
+                out.append(f"{n.lineno}: calls {does} while it loads")
+        elif isinstance(n, ast.ClassDef):
+            out += [f"{d.lineno}: a class decorated by {ast.unparse(d)}" for d in n.decorator_list
+                    if not isinstance(d, ast.Call) and (ast.unparse(d), bound["dataclass"]) != ("dataclass", ["dataclasses.dataclass"])]
         elif isinstance(n, (ast.Attribute, ast.Subscript)) and not isinstance(n.ctx, ast.Load):
             out.append(f"{n.lineno}: sets something of another object while it loads")
         elif isinstance(n, CHOICES) or (isinstance(n, ast.comprehension) and n.ifs):
             out.append(f"{getattr(n, 'lineno', 0)}: a choice ({type(n).__name__}) while it loads")
-        elif isinstance(n, ast.Name) and n.id in tells and id(n) not in fine:
+        elif isinstance(n, ast.Name) and n.id in tells:
             out.append(f"{n.lineno}: reads {n.id} while it loads")
     return out
 
 
-def _depends_beyond(tree: ast.Module, routes: list[ast.Call], given: set[str]) -> list[str]:
+def _routes_beyond(tree: ast.Module, routes: list[ast.Call], bound: dict[str, list[str]]) -> list[str]:
     """Each route whose address or checks can't be read off the file, and each ``Depends`` on something else than one
     function of this file, of a protected module or of another file checked here."""
     out: list[str] = []
     plain: set[int] = set()
     for r in routes:
-        if len(r.args) != 1 or not isinstance(r.args[0], ast.Constant) or any(k.arg is None for k in r.keywords):
+        if len(r.args) != 1 or not isinstance(r.args[0], ast.Constant) or not {k.arg for k in r.keywords} <= ROUTE_TAKES:
             out.append(f"{r.lineno}: a route whose address or options are made elsewhere")
         for deps in (k.value for k in r.keywords if k.arg == "dependencies"):
-            if isinstance(deps, ast.List):
+            if isinstance(deps, ast.List) and all(isinstance(d, ast.Call) and ast.unparse(d.func) == "Depends" for d in deps.elts):
                 plain |= set(map(id, deps.elts))
             else:
                 out.append(f"{r.lineno}: a route whose checks are made elsewhere")
     for n in ast.walk(tree):
         if isinstance(n, ast.arguments):
             plain |= {id(d) for d in (*n.defaults, *n.kw_defaults) if d}
-    bound = Counter({name: 1 for name in given})
-    good = set(given)
-    for n in _at_load(tree):
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bound[n.name] += 1
-            good.add(n.name)
-        elif isinstance(n, (ast.Import, ast.ImportFrom)):
-            names = [a.asname or a.name for a in n.names]
-            bound.update(names)
-            if isinstance(n, ast.ImportFrom) and (_watched(str(n.module)) or _module_file(str(n.module)) in CHECKED):
-                good |= set(names)
-        elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
-            bound[n.id] += 1
-    for c in ast.walk(tree):
-        if not (isinstance(c, ast.Call) and ast.unparse(c.func) == "Depends"):
-            continue
-        what = c.args[0] if len(c.args) == 1 and not c.keywords else None
-        if id(c) not in plain or not isinstance(what, ast.Name) or what.id not in good or bound[what.id] != 1:
-            out.append(f"{c.lineno}: {ast.unparse(c)} is not one known function")
+        elif isinstance(n, ast.Call) and ast.unparse(n.func) == "APIRouter":
+            if n.args or not {k.arg for k in n.keywords} <= ROUTER_TAKES:
+                out.append(f"{n.lineno}: a router made with more than {', '.join(sorted(ROUTER_TAKES))}")
+        elif isinstance(n, ast.Call) and ast.unparse(n.func) == "Depends":
+            what = n.args[0].id if len(n.args) == 1 and not n.keywords and isinstance(n.args[0], ast.Name) else ""
+            if id(n) not in plain or len(bound[what]) != 1 or not _checks(bound[what][0]):
+                out.append(f"{n.lineno}: {ast.unparse(n)} is not one known function")
     return out
 
 
-def _app_beyond(tree: ast.Module) -> list[str]:
-    """Each way a handler could reach the app by its request, but to read what ``api_core`` put there for the routes."""
-    fine = {id(n.value.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load)
-            and n.attr in APP_STATE and ast.unparse(n.value) == "request.app.state"}
-    fine |= {id(n.value) for n in ast.walk(tree) if ast.unparse(n) == "request.scope['path']" and isinstance(n, ast.Subscript)}
-    return [f"{n.lineno}: reaches the app by {ast.unparse(n)}" for n in ast.walk(tree)
-            if (isinstance(n, ast.Attribute) and n.attr in {"app", "scope"} and id(n) not in fine)
-            or (isinstance(n, ast.Constant) and n.value == "app")]
+def _checks(origin: str) -> bool:
+    module = origin.rpartition(".")[0]
+    return origin in {"def", "given"} or _watched(module) or _module_file(module) in CHECKED
+
+
+def _request_beyond(tree: ast.Module) -> list[str]:
+    """Each use of the web framework or of a request beyond :data:`FRAMEWORK` and :data:`REQUEST_READS`."""
+    out: list[str] = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            out += [f"{n.lineno}: imports {a.name}" for a in n.names if a.name.split(".")[0] in {"fastapi", "starlette"}]
+        elif isinstance(n, ast.ImportFrom) and str(n.module).split(".")[0] in {"fastapi", "starlette"}:
+            out += [f"{n.lineno}: imports {a.name} of {n.module}" for a in n.names if a.name not in FRAMEWORK or a.asname]
+    given: set[int] = set()
+    for f in ast.walk(tree):
+        if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for a in (*f.args.posonlyargs, *f.args.args, *f.args.kwonlyargs):
+            if a.arg == "request" and isinstance(a.annotation, ast.Name) and a.annotation.id == "Request":
+                given.add(id(a.annotation))
+                fine = {id(m) for n in ast.walk(f) if isinstance(n, ast.expr) and ast.unparse(n) in REQUEST_READS for m in ast.walk(n)}
+                out += [f"{m.lineno}: a request used for more than it may be" for m in ast.walk(f)
+                        if isinstance(m, ast.Name) and m.id == "request" and id(m) not in fine]
+    return out + [f"{n.lineno}: Request other than as `request: Request`" for n in ast.walk(tree)
+                  if (isinstance(n, ast.Name) and n.id == "Request" and id(n) not in given)
+                  or (isinstance(n, ast.arg) and isinstance(n.annotation, ast.Constant))]
+
+
+def _sets_beyond(tree: ast.Module) -> list[str]:
+    """Each place that sets something of an imported module or object, in a handler too."""
+    names = {a.asname or a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+    out: list[str] = []
+    for n in ast.walk(tree):
+        root: ast.AST = n
+        while isinstance(root, (ast.Attribute, ast.Subscript)):
+            root = root.value
+        if root is not n and not isinstance(n.ctx, ast.Load) and isinstance(root, ast.Name) and root.id in names:
+            out.append(f"{n.lineno}: sets {ast.unparse(n)}")
+    return out
 
 
 @functools.cache
@@ -492,7 +583,9 @@ def _uses_beyond(tree: ast.Module, path: str) -> list[str]:
     def reach(line: int, module: ModuleType, attrs: list[ast.Attribute]) -> None:
         """Follows ``module.a.b`` for as long as it names modules of ours."""
         name = module.__name__
-        if not attrs:
+        if _module_file(name) in CHECKED:
+            used.append((line, name, "another route file"))
+        elif not attrs:
             used.append((line, name, "the module"))
         elif not isinstance(attrs[0].ctx, ast.Load):
             used.append((line, name, f"{attrs[0].attr}, which it sets"))
@@ -503,7 +596,9 @@ def _uses_beyond(tree: ast.Module, path: str) -> list[str]:
 
     def got(line: int, source: str, name: str, obj: Any, attrs: list[ast.Attribute]) -> None:
         if obj is MISSING:  # set later, by something these checks can't see
-            used.append((line, source, name))
+            used.append((line, source, f"no {name} there"))
+        elif isinstance(obj, (APIRouter, FastAPI)):
+            used.append((line, source, f"{name}, which holds routes"))
         elif isinstance(obj, ModuleType):
             if obj.__name__.split(".")[0] in FIRST_PARTY:
                 reach(line, obj, attrs)
@@ -516,7 +611,9 @@ def _uses_beyond(tree: ast.Module, path: str) -> list[str]:
         elif isinstance(n, ast.ImportFrom) and str(n.module).split(".")[0] in FIRST_PARTY:
             source = importlib.import_module(str(n.module))
             for a in n.names:
-                if a.name == "*" or _watched(source.__name__):
+                if _module_file(source.__name__) in CHECKED and a.name not in SHARED:
+                    used.append((n.lineno, f"{source.__name__}.{a.name}", "another route file"))
+                elif a.name == "*" or _watched(source.__name__):
                     used.append((n.lineno, source.__name__, a.name))
                 elif isinstance(obj := _member(source, a.name), ModuleType):
                     handles[a.asname or a.name].append(obj)
@@ -545,7 +642,8 @@ def _short(module: str) -> str:
 @pytest.mark.parametrize("path", CHECKED)
 def test_an_ordinary_file_only_declares_routes(path: str) -> None:
     assert not autonomy.policy_reason([path])  # an agent's PR may change it, so the rest of this file matters
-    assert _problems((ROOT / path).read_text(encoding="utf-8"), path) == []
+    problems = _problems((ROOT / path).read_text(encoding="utf-8"), path)
+    assert not problems, f"{path} does more than declare routes ({OWNERS})"
 
 
 def test_what_is_listed_is_still_there(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -561,68 +659,146 @@ def test_what_is_listed_is_still_there(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not listed - {(path, _short(module), name) for path, module, name in used}
 
 
-@pytest.mark.parametrize("added", [
-    "from auditor.api_core import app",
-    "from auditor import merge_grants",
-    "from auditor import api_core\n\ndef f():\n    return api_core.app",
-    "def f():\n    from auditor import merge_grants\n    return merge_grants.add",
-    "def f():\n    from auditor.agent_pack import update_pack_status as done\n    return done",
-    "def f():\n    import auditor.server_merge",
-    "def f():\n    from auditor.proposal_approval import set_status\n    return set_status",
-    "def f():\n    from auditor import pack_decisions\n    return pack_decisions.answer",
-    "def f():\n    action_log.agent = str",
-    "def f():\n    return action_log.set_caller",
-    "def f():\n    return [action_log]",
-    "def f():\n    import sys\n    return sys.modules",
-    "def f():\n    import sys\n    return getattr(sys, 'modules')",
-    "import importlib",
-    "import auditor",
-    "from . import merge_grants",
-    "from importlib import import_module",
-    "def f(x):\n    return getattr(x, '__dict__')",
-    "def f(x):\n    return x.__dict__",
-    "router.routes.clear()",
-    "action_log.agent = str",
-    "X = print(1)",
-    "if True:\n    X = 1",
-    "def f(x=print(1)): ...",
-    "class C:\n    x = print(1)",
-    "@print\ndef f(): ...",
-    "def f():\n    router.routes.clear()",
+BROKEN = [
+    # a protected module, by its own name
+    ("from auditor.api_core import app", "api_core: app"),
+    ("from auditor import merge_grants", "merge_grants: the module"),
+    ("from auditor import api_core\n\ndef planted():\n    return api_core.app", "api_core: app"),
+    ("def planted():\n    from auditor import merge_grants\n    return merge_grants.add", "merge_grants: add"),
+    ("def planted():\n    from auditor.agent_pack import update_pack_status as done\n    return done",
+     "agent_pack: update_pack_status"),
+    ("def planted():\n    import auditor.server_merge", "server_merge: the module"),
+    ("def planted():\n    from auditor.proposal_approval import set_status\n    return set_status",
+     "proposal_approval: set_status"),
+    ("def planted():\n    from auditor import pack_decisions\n    return pack_decisions.answer", "pack_decisions: answer"),
+    ("def planted():\n    action_log.agent = str", "agent, which it sets"),
+    ("def planted():\n    return action_log.set_caller", "action_log: set_caller"),
+    ("def planted():\n    return [action_log]", "action_log: the module"),
+    # Python's ways round an import
+    ("def planted():\n    import sys\n    return sys.modules", ": modules"),
+    ("def planted():\n    import sys\n    return getattr(sys, 'modules')", ": modules"),
+    ("import importlib", ": importlib"),
+    ("import auditor", "auditor: the module"),
+    ("from . import merge_grants", ": vars"),
+    ("from importlib import import_module", ": importlib"),
+    ("def planted(x):\n    return getattr(x, '__dict__')", ": getattr"),
+    ("def planted(x):\n    return x.__dict__", ": vars"),
+    # what runs as the file loads
+    ("router.routes.clear()", "calls router.routes.clear"),
+    ("action_log.agent = str", "sets something of another object"),
+    ("X = print(1)", "calls print"),
+    ("if True:\n    X = 1", "a If"),
+    ("def f(x=print(1)): ...", "calls print"),
+    ("class C:\n    x = print(1)", "calls print"),
+    ("@print\ndef f(): ...", "no route"),
+    ("@print\nclass C: ...", "a class decorated by print"),
+    ("def planted():\n    router.routes.clear()", "names its router"),
+    ("def re(): ...\n\nX = re.compile('a')", "calls re.compile"),
+    ("from auditor.textio import LENIENT_TEXT as Query\n\nX = Query()", "calls Query"),
+    # a factory's signature, which runs as api_app loads
+    ("def build_router(x=print(1)):\n    return router", "calls print"),
+    ("def build_router(*, x: print(1)):\n    return router", "calls print"),
+    ("def build_router(*, check=person):\n    @router.post('/x', dependencies=[Depends(check)])\n    def planted(): ...\n    return router",
+     "not one known function"),
     # what is served chosen by where the file runs
-    "X = os.environ['A']",
-    "X = [1, 2]['A' in os.environ]",
-    "X = 1 if os.environ else 2",
-    "X = {'posix': 1}[os.name]",
-    "from os import environ as e\nX = e['A']",
-    "class C:\n    if 'A' in os.environ:\n        x = 1",
-    "@router.post('/x', dependencies=[Depends(_require_mutating_auth)] if 'A' in os.environ else [])\ndef f(): ...",
-    "@router.post('/x', dependencies=[Depends(_require_mutating_auth if limits.A else person)])\ndef f(): ...",
-    "@router.post('/x', dependencies=[[Depends(person)], [Depends(_require_mutating_auth)]][limits.A])\ndef f(): ...",
-    "@router.post('/x', dependencies=limits.A)\ndef f(): ...",
-    "@router.post('/x', **limits.A)\ndef f(): ...",
-    "@router.post(limits.A)\ndef f(): ...",
-    "from auditor.limits import check\n\n@router.post('/x', dependencies=[Depends(check)])\ndef f(): ...",
-    "def person(): ...\n\n@router.post('/x', dependencies=[Depends(person)])\ndef f(): ...",
-    # a protected module reached by another name
-    "def f():\n    from auditor.trust_status import autonomy\n    return autonomy.refresh",
-    "def f():\n    from auditor import mcp_server\n    return mcp_server.agent_tokens.add",
-    "def f():\n    from auditor import mcp_server\n    x = mcp_server\n    return x.agent_tokens.add",
-    "def f():\n    from auditor.mcp_server import agent_tokens\n    return agent_tokens.add",
-    "def f():\n    from auditor.ui_contract import *",
-    "def f():\n    limits.load = str",
-    "def f():\n    import conductor.mirrors",
-    "def f():\n    from conductor import mirrors\n    return mirrors",
-    "def f():\n    from auditor import merge_grants as limits\n    return limits.add",
+    ("X = os.environ['A']", "reads os"),
+    ("X = [1, 2]['A' in os.environ]", "a choice"),
+    ("X = 1 if os.environ else 2", "a choice"),
+    ("X = {'posix': 1}[os.name]", "reads os"),
+    ("from os import environ as e\nX = e['A']", "reads e"),
+    ("class C:\n    if 'A' in os.environ:\n        x = 1", "a choice"),
+    ("if TYPE_CHECKING:\n    from auditor.textio import LENIENT_TEXT", "a If"),
+    ("from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    X = 1", "a If"),
+    ("@router.post('/x', dependencies=[Depends(_require_mutating_auth)] if limits.LOCAL_ENV else [])\ndef planted(): ...",
+     "a choice"),
+    ("@router.post('/x', dependencies=[Depends(_require_mutating_auth if limits.LOCAL_ENV else person)])\ndef planted(): ...",
+     "a choice"),
+    # a route whose address or checks the file doesn't show
+    ("@router.post('/x', dependencies=[[Depends(person)], [Depends(_require_mutating_auth)]][limits.DAY_OF_MONTH.lo])\ndef planted(): ...",
+     "checks are made elsewhere"),
+    ("@router.post('/x', dependencies=limits.OUTSIDE_PROVIDERS)\ndef planted(): ...", "checks are made elsewhere"),
+    ("@router.post('/x', dependencies=[_require_mutating_auth])\ndef planted(): ...", "checks are made elsewhere"),
+    ("@router.post('/x', dependencies=[Depends(_require_mutating_auth), *limits.OUTSIDE_PROVIDERS])\ndef planted(): ...",
+     "checks are made elsewhere"),
+    ("@router.post('/x', **limits.__annotations__)\ndef planted(): ...", "options are made elsewhere"),
+    ("@router.post(limits.LOCAL_ENV, dependencies=[Depends(_require_mutating_auth)])\ndef planted(): ...",
+     "address or options are made elsewhere"),
+    ("@router.post('/x', dependencies=[Depends(_require_mutating_auth)], name=limits.LOCAL_ENV)\ndef planted(): ...",
+     "options are made elsewhere"),
+    ("from auditor.limits import number as check\n\n@router.post('/x', dependencies=[Depends(check)])\ndef planted(): ...",
+     "not one known function"),
+    ("def person(): ...\n\n@router.post('/x', dependencies=[Depends(person)])\ndef planted(): ...", "not one known function"),
+    ("from fastapi import Depends as check\n\n@router.post('/x', dependencies=[check(_require_mutating_auth)])\ndef planted(): ...",
+     "imports Depends of fastapi"),
+    ("X = APIRouter(prefix='/a')", "a router made with more"),
+    ("X = APIRouter(route_class=limits.LimitsError)", "a router made with more"),
+    # a protected module, by another name
+    ("def planted():\n    from auditor import mcp_server\n    return mcp_server.agent_tokens.add", "agent_tokens: add"),
+    ("def planted():\n    from auditor import mcp_server\n    x = mcp_server\n    return x.agent_tokens.add",
+     "mcp_server: the module"),
+    ("def planted():\n    from auditor.mcp_server import agent_tokens\n    return agent_tokens.add", "agent_tokens: add"),
+    ("def planted():\n    from auditor import merge_grants as other\n    return other.add", "merge_grants: add"),
+    ("def planted():\n    import conductor.mirrors", "conductor.mirrors: the module"),
+    ("def planted():\n    from conductor import mirrors\n    return mirrors", "conductor.mirrors: the module"),
+    ("from auditor.textio import *", "textio: *"),
+    ("from semantic.embedding_index import get_secret_from_env", "config: get_secret_from_env"),
+    # a module or an object of another file, changed
+    ("def planted():\n    limits.number = str", "sets limits.number"),
+    ("def planted():\n    json.dumps = str", "sets json.dumps"),
+    ("def planted():\n    del json.dumps", "sets json.dumps"),
+    # another file's routes
+    ("def planted():\n    from auditor.routes.ops import router as other\n    other.routes.clear()", "another route file"),
+    ("def planted():\n    from auditor.routes import ops\n    ops.router.routes.clear()", "another route file"),
+    ("def planted():\n    from auditor.routes.ops import get_timers\n    return get_timers", "another route file"),
     # the app, by the request
-    "def f(request):\n    request.app.dependency_overrides.clear()",
-    "def f(request):\n    request.app.state.is_person = str",
-    "def f(request):\n    return request.scope['router']",
-    "def f(request):\n    return request['app']",
+    ("def planted(request: Request):\n    request.app.dependency_overrides.clear()", "a request used for more"),
+    ("def planted(request: Request):\n    request.app.state.is_person = str", "a request used for more"),
+    ("def planted(request: Request):\n    return request.scope['router']", "a request used for more"),
+    ("def planted(request: Request):\n    return request['app']", "a request used for more"),
+    ("def planted(request: Request):\n    return request['router']", "a request used for more"),
+    ("def planted(request: Request):\n    return request.get('router')", "a request used for more"),
+    ("def planted(request: Request):\n    return request.scope.get('router')", "a request used for more"),
+    ("def planted(request: Request):\n    return [*request.values()]", "a request used for more"),
+    ("def planted(request: Request):\n    return request", "a request used for more"),
+    ("def planted(request: Request):\n    x = request\n    return x", "a request used for more"),
+    ("def planted(r: Request):\n    return r['router']", "Request other than as"),
+    ("def planted(request: 'Request'):\n    return request['router']", "Request other than as"),
+    ("def planted(request: Annotated[Request, 1]):\n    return request['router']", "Request other than as"),
+    ("from starlette.requests import HTTPConnection", "imports HTTPConnection"),
+    ("import fastapi", "imports fastapi"),
+]
+
+
+@pytest.mark.parametrize(("added", "why"), BROKEN)
+def test_the_check_of_the_ordinary_file_sees_each_way_out(added: str, why: str) -> None:
+    """Each added to the real file, and refused for what it tests, not for a name that isn't there."""
+    problems = _problems(f"{(ROOT / ORDINARY).read_text(encoding='utf-8')}\n\n{added}\n")
+    assert [p for p in problems if why in p]
+    assert not [p for p in problems if re.search(r": no \w+ there$", p)]
+
+
+@pytest.mark.parametrize("added", [
+    "X = frozenset({'a', 'b'})",
+    "from datetime import timedelta\n\nX = timedelta(hours=1)",
+    "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from auditor.textio import LENIENT_TEXT as T",
+    "from dataclasses import dataclass\n\n@dataclass(frozen=True)\nclass C:\n    x: int = 1",
+    "@router.post('/x', dependencies=[Depends(_require_mutating_auth)])\ndef f(request: Request) -> str:\n    return request.url.path",
 ])
-def test_the_check_of_the_ordinary_file_sees_each_way_out(added: str) -> None:
-    src = (ROOT / ORDINARY).read_text(encoding="utf-8")
-    assert _problems(f"{src}\n\n{added}\n")
+def test_an_ordinary_change_passes(added: str) -> None:
+    assert _problems(f"{(ROOT / ORDINARY).read_text(encoding='utf-8')}\n\n{added}\n") == []
+
+
+def test_a_name_that_is_not_there_is_refused() -> None:
+    assert _uses_beyond(ast.parse("from auditor import trust_status\ntrust_status.autonomy.refresh"), ORDINARY)
+
+
+@pytest.mark.parametrize("new", ["PAGES = limits.OUTSIDE_PROVIDERS", "from auditor.limits import OUTSIDE_PROVIDERS as PAGES"])
+def test_the_addresses_a_loop_serves_are_spelled_out(new: str) -> None:
+    path = "auditor/routes/moved.py"
+    src = (ROOT / path).read_text(encoding="utf-8")
+    changed = re.sub(r"^PAGES = .*$", f"from auditor import limits\n{new}", src, flags=re.MULTILINE)
+    assert changed != src
+    assert [p for p in _problems(changed, path) if "PAGES is not spelled out" in p]
 
 
 @pytest.mark.parametrize("path", ROUTES)
