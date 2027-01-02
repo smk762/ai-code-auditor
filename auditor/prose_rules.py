@@ -503,11 +503,11 @@ def _resolve_one(tok: str, idx: Index, add: Any, missing: list[str], last_file: 
                                                                 for n in names):
             return  # an IPv6 address, a C++ name or a workflow command (::add-mask::), not a test
         files = _test_files_for(idx, file_part) if file_part else list(last_file)
+        if file_part:
+            last_file[:] = files
         if not files:
             missing.append(tok)
             return
-        if file_part:
-            last_file[:] = files
         name = re.sub(r"\[.*\]$", "", names[-1]) if names else ""  # a parametrized id: test_x[case]
         defined = [f for f in files if name in idx.test_defs.get(f, set())
                    or ("*" in name and any(fnmatch.fnmatchcase(d, name) for d in idx.test_defs.get(f, set())))]

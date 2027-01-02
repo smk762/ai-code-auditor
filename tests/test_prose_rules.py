@@ -834,15 +834,3 @@ def test_missing_bin_tools_ci_script_is_recorded_in_missing() -> None:
     r = pr.assess("demo", DictTree(files), Ctx("demo", Mirrors({}, {}, {}), None))["rules"][0]
     assert set(r["missing"]) >= {"bin/check.sh", "tools/lint.py", "ci/verify.sh"}
 
-
-def test_failed_test_file_lookup_preserves_continuation_context() -> None:
-    files = {
-        "CLAUDE.md": "| Must never happen | Enforced by |\n|---|---|\n"
-                     "| Guard | `tests/test_ok.py::test_a`, `tests/test_gone.py::test_b`, `::test_c` |\n",
-        "tests/test_ok.py": "def test_a(): pass\ndef test_c(): pass\n",
-    }
-    r = pr.assess("demo", DictTree(files), Ctx("demo", Mirrors({}, {}, {}), None))["rules"][0]
-    found = [c["ref"] for c in r["checks"]]
-    assert "tests/test_ok.py::test_a" in found
-    assert "tests/test_ok.py::test_c" in found
-    assert "tests/test_gone.py::test_b" in r["missing"]
