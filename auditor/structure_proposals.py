@@ -129,7 +129,7 @@ def handoff(base_url: str, cycle: dict[str, Any], agent: str) -> dict[str, Any]:
         "", "```sh",
         f"{agent_tokens.suite_token_command(var)} && curl -sS -X POST \"{base}/audit/cycles/{cid}/proposal\" "
         f"-H 'Content-Type: application/json' {AUTH_HEADER} -H \"{agent_tokens.AGENT_HEADER}: {agent}\" "
-        "--data @<your file>",
+        "--data '@<your file>'",
         "```", "",
         "A 422 says what to correct: fix it and post again. If it says the proposal was written for other imports, the "
         f"cycle changed: fetch this again (curl -s \"{url}&format=text\") and check your answer. A 404 means the cycle "
