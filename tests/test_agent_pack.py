@@ -676,6 +676,8 @@ def test_a_passing_validate_patch_leaves_a_pack_a_person_closed_closed(tmp_path:
     shut.narrative["finding_type"] = "contract"
     write_pack(shut, out)
     rebuild_index(out)
+    from auditor.agent_pack import update_pack_status
+
     update_pack_status(out, "pack-shut", "wontfix", "Meant to be so.", person="token")
     before = load_pack(out, "pack-shut")
     body = TestClient(app).post("/audit/validate_patch", json={"repo": "argus-cortex", "patch": PATCH, "pack_id": "pack-shut"}).json()
