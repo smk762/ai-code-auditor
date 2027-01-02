@@ -21,8 +21,6 @@ class Github(Forge):
     refuse_ready = refuse_draft = False
 
     def _by(self, node_id: str) -> dict[str, Any]:
-        if not node_id:
-            raise ValueError("empty node_id")
         return next(p for p in self.prs.values() if p["node_id"] == node_id)
 
     def mark_draft(self, node_id: str) -> None:
@@ -102,16 +100,6 @@ def test_a_draft_that_waited_on_evidence_alone_is_made_ready_once_proven(tmp_pat
     assert pr["draft"]
     _end(tmp_path, run)
     assert pr["labels"] == [] and not pr["draft"]
-
-
-def test_a_draft_without_node_id_is_unmarked_and_state_popped_when_proven(tmp_path: Path, gh: Github) -> None:
-    pr = gh.add(1, labels=sorted(STALE), draft=True, body="Draft: evidence\n")
-    pr.pop("node_id", None)
-    run = _begin(tmp_path)
-    _validated(tmp_path, pr["diff"])
-    _end(tmp_path, run)
-    assert pr["labels"] == []
-
 
 
 def test_a_push_nobody_labelled_yet_is_seen(tmp_path: Path, gh: Github) -> None:
@@ -238,6 +226,22 @@ def test_a_failed_write_keeps_the_label_and_the_next_pass_finishes(tmp_path: Pat
     gh.refuse_ready = False
     _pass(tmp_path, gh)
     assert ON not in pr["labels"] and not pr["draft"]
+
+
+def test_a_pr_read_without_its_node_id_stays_marked_until_it_can_be_made_ready(
+        tmp_path: Path, gh: Github, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    real = gh.mark_ready
+    monkeypatch.setattr(gh, "mark_ready", lambda node_id: (asked.append(node_id), real(node_id)))
+    pr = gh.add(1, labels=sorted(STALE))  # ready before the run, so it is to be given back ready
+    run = _begin(tmp_path)
+    node_id = pr.pop("node_id")
+    _validated(tmp_path, pr["diff"])
+    _end(tmp_path, run)
+    assert asked == [] and ON in pr["labels"] and pr["draft"]  # GitHub is never asked about a PR with no name
+    pr["node_id"] = node_id
+    _pass(tmp_path, gh)
+    assert asked == [node_id] and ON not in pr["labels"] and not pr["draft"]
 
 
 def test_a_merged_pr_only_loses_the_label(tmp_path: Path, gh: Github) -> None:
