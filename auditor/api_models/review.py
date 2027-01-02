@@ -528,6 +528,7 @@ class LandingSubmissionView(Shape):
     left_reason: str
     left_at: str = ""
     conflicts: int = 0
+    pr: int = 0
     superseded_by: str
     superseded_at: str = ""
     stages: SubmissionStages

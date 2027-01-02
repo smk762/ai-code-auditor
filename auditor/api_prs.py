@@ -34,7 +34,7 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     attempt and changes nothing. Information only: decide, the merge route and grants do not read it. The server
     then labels the PR from the facts (``auditor/pr_labeller.py``, #1456), each call: ``labels`` says what it did.
     ``pr_audit`` says whether the pre-merge audit trial (``auditor/pr_audit.py``, #617) is reading it, and what to do next."""
-    from auditor import opened_prs
+    from auditor import landing_submissions, opened_prs
 
     agent = action_log.agent()
     if not agent:
@@ -66,6 +66,10 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     except ValueError as exc:
         action_log.refuse("bad_record")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        landing_submissions.moved_to_pr(repo, found.packs, body.pr, output_dir=_output_dir())
+    except (OSError, ValueError):  # the PR is recorded; its agent is only reminded of the fix once more
+        logger.warning("couldn't note PR %s#%s on its landing submissions", repo, body.pr, exc_info=True)
     labels = _label_registered(repo, body.pr, found.reads)
     card = _card_registered(repo, body.pr)
     action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"],

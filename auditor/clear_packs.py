@@ -286,6 +286,17 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
     return res
 
 
+def unlanded(output_dir: str | Path, repo: str, agent: str, base_url: str) -> dict[str, Any] | None:
+    """*agent*'s fixes in *repo* that left the landing queue, which come before a new pack (``ids``, ``prompt``), or None."""
+    from auditor import landing_submissions
+
+    try:
+        return landing_submissions.unlanded_first(repo, agent, base_url, output_dir=output_dir)
+    except (OSError, ValueError):  # a damaged store must not keep every agent from its next pack
+        logger.warning("clear-packs: couldn't read the landing submissions", exc_info=True)
+        return None
+
+
 # ── the loop's text ──────────────────────────────────────────────────────────
 
 def instructions(base_url: str, *, repo: str = "", severity: str = "all", count: Any = "") -> dict[str, Any]:
@@ -334,7 +345,8 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "out). It answers the most severe open pack the nightly loop would pick, "
         "with its brief, and how many are left per severity (`remaining`). It claims nothing. It never hands out a "
         "pack a fixed comparison sample is waiting to work. An answer with `none` means stop, unless it has "
-        "`clear_first`: then the repo has too many open PRs. Clear one as its text says, and ask again.",
+        "`clear_first`: then the repo has too many open PRs. Clear one as its text says, and ask again. "
+        "If it has `unlanded`, fixes of yours never reached dev: do what its `prompt` says first, also with `none`.",
         *[f"{i}. {step}" for i, step in enumerate(steps, start=2)],
         f"{len(steps) + 2}. Then the next pack, from step 1. A pack you gave feedback on and released is not "
         f"offered to you again for {HOLD_DAYS} days: the server knows it from your token (`held_back` counts them), so it "

@@ -288,7 +288,8 @@ async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical
     (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list).
     needs_decision counts the packs agents refused, never offered here: triage_list(repo, kind="decide") has them, to go
     through with the user. none says why there is nothing to take; with clear_first, too many open PRs wait for an agent
-    there, and its prompt says which to clear before you ask again. It claims nothing: claim it with pack_set_status, and
+    there, and its prompt says which to clear before you ask again. With unlanded, fixes of yours left the landing queue: do what its
+    prompt says first. It claims nothing: claim it with pack_set_status, and
     on a 409 for a held pack ask again with the pack in skip."""
     return (await _call(ctx, "GET", "/audit/work/next", params={
         "repo": repo, "severity": severity, "skip": ",".join(skip or [])})).json()

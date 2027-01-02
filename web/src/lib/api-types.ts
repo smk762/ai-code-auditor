@@ -6508,6 +6508,11 @@ export interface components {
             packs: string[];
             /** Paths */
             paths: string[];
+            /**
+             * Pr
+             * @default 0
+             */
+            pr: number;
             /** Repo */
             repo: string;
             stages: components["schemas"]["SubmissionStages"];
