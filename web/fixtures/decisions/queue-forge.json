@@ -1,0 +1,59 @@
+{
+  "repo": "forge",
+  "total": 3,
+  "rows": [
+    {
+      "id": "pack-forge-0060",
+      "repo": "forge",
+      "title": "Two exports started together write the same file",
+      "severity": "HIGH",
+      "since": "2026-01-09T10:15:00+00:00",
+      "days": 18,
+      "reported": [
+        "needs_human",
+        "too_big"
+      ]
+    },
+    {
+      "id": "pack-forge-0061",
+      "repo": "forge",
+      "title": "A cancelled upload keeps its row",
+      "severity": "MEDIUM",
+      "since": "2026-01-12T10:15:00+00:00",
+      "days": 15,
+      "reported": [
+        "false_positive"
+      ]
+    },
+    {
+      "id": "pack-forge-0050",
+      "repo": "forge",
+      "title": "Manifest rows accept any text as a hash",
+      "severity": "LOW",
+      "since": "2026-01-18T10:15:00+00:00",
+      "days": 9,
+      "reported": [
+        "needs_human"
+      ]
+    }
+  ],
+  "by_severity": {
+    "HIGH": 1,
+    "MEDIUM": 1,
+    "LOW": 1
+  },
+  "long_wait_days": 14,
+  "long_wait": 2,
+  "repos": [
+    {
+      "repo": "forge",
+      "waiting": 3
+    },
+    {
+      "repo": "harbour",
+      "waiting": 1
+    }
+  ],
+  "held": [],
+  "answered": []
+}

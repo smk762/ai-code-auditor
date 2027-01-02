@@ -117,7 +117,7 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
    Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
    HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{{"pack_id":"<id>","mode":"review"}}`),
-   or read `GET {base}/audit/packs/<id>` / `.../brief` and implement it yourself.
+   or read `GET {base}/audit/packs/<id>/brief` and implement it yourself.
 4. **Close:** `POST {base}/audit/validate_patch` `{{"repo":"{repo}","patch":"<diff>","pack_id":"<id>"}}`
    — a pass resolves the pack only with evidence: for a bug or security pack, include a test that
    **fails on `dev` and passes with your fix** (validate_patch runs it on both trees); add
@@ -147,8 +147,9 @@ For `blocked_on_repo`, add `"blocked_on":"<URL>"` of the PR or issue it waits fo
 `POST {base}/audit/packs/<id>/move` `{{"owner_repo":"<repo>","path":"<path:line there, if known>","reason":"<why the fix lives there>"}}`.
 It becomes a pack there and this one closes as its duplicate, so set no status yourself.
 **A person's choice?** (a breaking change, a version bump, a design question) Ask your user: the options, what each
-gains, costs and breaks, and your recommendation; then act on their answer. If agents had refused the pack, first send
-the answer as `"category":"decided"`, which puts it back. With nobody to ask, send `needs_human` with the question and options: no agent is offered the pack until a person decides.
+gains, costs and breaks, and your recommendation; then act on their answer. If agents had refused the pack, your user
+records the answer themselves, at {base}/ui/decisions?item=<id> (no agent's token may); work it once its brief ends with
+their `decided` report. With nobody to ask, send `needs_human` with the question and options: no agent is offered the pack until a person decides.
 `GET {base}/audit/work/triage?repo={repo}&kind=decide&format=text` lists the packs waiting for that.
 **Copied code?** If the flagged code copies a pattern from elsewhere in the repo, fixed or not, send the same call with
 `"category":"root_example"` and `"copied_from":"<path>:<line>"` of the original, so the root gets fixed, not each copy.

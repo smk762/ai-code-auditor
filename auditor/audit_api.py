@@ -113,6 +113,8 @@ POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/move      Hand a pack to the scanned repo that owns its fix: a pack there, this one its duplicate (auth)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
+GET  /audit/decisions.json            The packs agents refused, which wait for a person's decision (?repo=)
+GET|POST|DELETE /audit/packs/{pack_id}/decision  One of them; a person's answer, or taking it back (no agent token)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
 GET  /audit/prs/opened.json           PRs an agent registered opening, newest first (info only; no merge trust)
@@ -192,7 +194,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, governance_surfaces, limits, mcp_server, providers, validate_slots
+from auditor import action_log, governance_surfaces, limits, mcp_server, providers, untrusted, validate_slots
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
@@ -222,6 +224,7 @@ from auditor.risk import Tier
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG, person
 from auditor.routes import agents as agents_routes
+from auditor.routes import decisions as decisions_routes
 from auditor.routes import findings as findings_routes
 from auditor.routes import labelling as labelling_routes
 from auditor.routes import moved as moved_routes
@@ -553,8 +556,11 @@ PERSON_ROUTES = frozenset({
     ("POST", "/audit/chancellor/defer"),
     ("POST", "/audit/chancellor/reject"),
     ("POST", "/audit/landing/hold"),
+    ("POST", "/audit/packs/{pack_id}/decision"),
+    ("DELETE", "/audit/packs/{pack_id}/decision"),
 })
 app.router.routes.extend(governance_surfaces.build_router(person_auth=_require_person_auth).routes)
+app.router.routes.extend(decisions_routes.build_router(person_auth=_require_person_auth).routes)
 
 
 def _path_repo(request: Request) -> str:
@@ -4253,7 +4259,7 @@ def list_agent_packs(
         "layers": idx_meta.get("layers", {}),
         "kind_counts": idx_meta.get("kind_counts", {}),
         "status_counts": idx_meta.get("status_counts", {}),
-        "packs": packs,
+        "packs": untrusted.pack(packs),
         # Always serve current discovery (older INDEX.json files point specialist at kind=architecture).
         # index_file stays relative to the output root (PACK_DISCOVERY's), never the server's path
         "discovery": dict(PACK_DISCOVERY),
@@ -5157,7 +5163,8 @@ def get_agent_pack_bundle(
         bundle["hints"].append(f"{bundle['refused']} pack(s) agents already refused are left out. Those that wait for a "
                                "person's decision: GET /audit/work/triage?kind=decide&format=text (MCP triage_list), to go "
                                "through with your user.")
-    return JSONResponse(bundle)
+    # an agent's first call: the packs beside the briefs quote the same repo text the briefs wrap
+    return JSONResponse(untrusted.bundle(bundle))
 
 
 # The statuses that take a pack for one agent. The shared AI_AUDIT_API_TOKEN may never set them; an agent's own token,
@@ -5286,7 +5293,8 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         raise HTTPException(status_code=409, detail={
             "error": f"pack {pack_id} is already {exc.current}; pick another pack: packs_bundle lists only "
                      "packs a claim can take",
-            "status": exc.current, "status_note": exc.note, "status_updated_at": exc.at,
+            # the holder wrote the note
+            "status": exc.current, "status_note": untrusted.block(exc.note) if exc.note else "", "status_updated_at": exc.at,
         }) from exc
     if updated is None:
         action_log.refuse("pack_not_found")
@@ -5362,8 +5370,9 @@ def post_pack_move(pack_id: str, request: _PackMoveRequest, background_tasks: Ba
 @app.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
 def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONResponse:
     """Record why an agent couldn't fix a pack (#242). Never changes the pack's status or any gate."""
-    from auditor import agent_tokens, pack_feedback
+    from auditor import pack_feedback, work
     from auditor.agent_pack import pack_file_path
+    from conductor.publish import agent_api_base
 
     action_log.note(category=request.category)
     if not pack_file_path(_output_dir(), pack_id).exists():
@@ -5372,11 +5381,12 @@ def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONRespo
         raise HTTPException(status_code=422, detail="blocked_on_repo needs blocked_on (the PR or issue it waits for) or "
                                                     "owner_repo. If the fix lives in a repo scanned here, move the pack "
                                                     f"there instead: POST /audit/packs/{pack_id}/move")
-    if request.category == pack_feedback.DECIDED and agent_tokens.launched(action_log.token_sha()):
-        action_log.refuse("decided_unattended")
-        raise HTTPException(status_code=403, detail="decided is a person's answer, and this token is an unattended "
-                                                    "session's: nobody was asked. Send needs_human with the question, "
-                                                    "the options and what each costs")
+    if request.category == pack_feedback.DECIDED:  # whoever asks: the person's own route checks the pack's state too
+        action_log.refuse("decided_by_feedback")
+        raise HTTPException(status_code=403, detail="decided is a person's answer, and only they record it: point the "
+                                                    f"user at {work.decision_page(agent_api_base(), pack_id)}. With "
+                                                    "nobody to ask, send needs_human with the question, the options "
+                                                    "and what each costs")
     try:
         entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
                                      message=request.message, agent=action_log.agent() or request.agent,
@@ -5392,7 +5402,7 @@ def get_pack_feedback_json(limit: int = Query(default=100, ge=1, le=1000)) -> JS
     """Agent feedback across packs (#242): counts by category and pack, latest entries first."""
     from auditor import pack_feedback
 
-    return JSONResponse(pack_feedback.summary(_output_dir(), limit=limit))
+    return JSONResponse(pack_feedback.for_agents(pack_feedback.summary(_output_dir(), limit=limit)))
 
 
 @app.get("/audit/feedback/patterns")
@@ -5400,7 +5410,7 @@ def get_pack_feedback_patterns() -> JSONResponse:
     """What agents' feedback says again and again: scanner rules they keep calling wrong, and what stops them."""
     from auditor import pack_feedback
 
-    return JSONResponse(pack_feedback.patterns(_output_dir()))
+    return JSONResponse(pack_feedback.for_agents(pack_feedback.patterns(_output_dir())))
 
 
 @app.get("/audit/packs/{pack_id}")

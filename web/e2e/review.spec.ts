@@ -7,10 +7,11 @@ test.describe("Overview", () => {
   test("leads with what needs attention, and each line goes to its page", async ({ page }) => {
     await page.goto("/");
     const links = page.locator(".attention a");
-    await expect(links).toHaveCount(6);
+    await expect(links).toHaveCount(7);
     await expect(links.first()).toContainText("3 pull requests or issues are P0: other work waits on them");
     await expect(page.getByRole("link", { name: "2 pull requests are blocked" })).toHaveAttribute("href", "/ui/prs?state=blocked");
-    await expect(page.getByRole("link", { name: /critical or high/ })).toHaveAttribute("href", "/ui/work?severity=CRITICAL%2CHIGH&show=todo");
+    await expect(page.getByRole("link", { name: /^4 refused packs wait for your decision/ })).toHaveAttribute("href", "/ui/decisions");
+    await expect(page.getByRole("link", { name: "3 open packs are critical or high" })).toHaveAttribute("href", "/ui/work?severity=CRITICAL%2CHIGH&show=todo");
     await expect(page.getByRole("group", { name: "Headline numbers" })).toContainText("83% of $50.00 cap");
     await expect(page.getByRole("img", { name: /^Critical 1, High 2/ })).toBeVisible();
   });

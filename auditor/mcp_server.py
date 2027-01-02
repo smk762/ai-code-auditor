@@ -40,7 +40,7 @@ from starlette.routing import Route
 
 from auditor import agent_tokens, clear_packs, governance_surfaces, trailers, untrusted
 from auditor.validate_client import request_timeout_s
-from auditor.pack_feedback import Category as FeedbackCategory
+from auditor.pack_feedback import AgentCategory as FeedbackCategory
 
 logger = logging.getLogger(__name__)
 
@@ -205,8 +205,11 @@ async def packs_bundle(ctx: Context, repo: str, token_budget: int = 2500, q: str
     # had its agent read those from the top and never reach the briefs
     packs = got.pop("specialists")
     # paths and titles are the scanned repos' text: they go in one untrusted block, as in triage_list
-    titles = "\n".join(f"{p['bundle_rank']}. {' '.join(str(p['location'].get('file_path') or '').split())} | "
-                       f"{' '.join(str(p['narrative'].get('title') or '').split())}" for p in packs)
+    def said(text: Any) -> str:
+        return " ".join(untrusted.unwrap(str(text or "")).split())
+
+    titles = "\n".join(f"{p['bundle_rank']}. {said(p['location'].get('file_path'))} | {said(p['narrative'].get('title'))}"
+                       for p in packs)
     return {
         "briefs_markdown": got.pop("briefs_markdown"),
         **got,
@@ -255,15 +258,17 @@ async def triage_list(ctx: Context, repo: str = "", kind: Literal["", "urgent", 
     """The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL
     or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make),
     decide (a pack agents refused, which nothing offers again until the user decides: put the options and what each
-    costs to them, as its hand-off says).
+    costs to them, as its hand-off says; they answer on the page its decide_url names).
     Any task with a why, urgent ones included, needs a person and a harness-change record: agree it with the user
     first. reported has the categories a decide task's pack was refused with. Each task has its pack ids; about describes the tasks by number, with the latest
     refusal of a decide task. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
     got = (await _call(ctx, "GET", "/audit/work/triage", params={"repo": repo, "kind": kind, "limit": limit})).json()
-    # paths and titles are the scanned repos' text, and a refusal quotes it: they leave the tasks and go in one
-    # untrusted block
-    about = "\n".join(f"{n}. {' '.join(t.pop('path').split())} | {' '.join(t.pop('title').split())}"
-                      + (f" | {asked}" if (asked := t.pop("asked")) else "")
+    # paths and titles are the scanned repos' text, and a refusal quotes it: each comes in its own untrusted block, and
+    # they leave the tasks for a single one
+    def said(task: dict[str, Any], key: str) -> str:
+        return " ".join(untrusted.unwrap(task.pop(key)).split())
+
+    about = "\n".join(f"{n}. {said(t, 'path')} | {said(t, 'title')}" + (f" | {asked}" if (asked := said(t, "asked")) else "")
                       for n, t in enumerate(got["tasks"], start=1))
     for n, t in enumerate(got["tasks"], start=1):
         t["task"] = n
@@ -512,9 +517,9 @@ async def pack_feedback(ctx: Context, pack_id: str,
     out until that closes, or for two weeks; when the fix lives in another scanned repo, call pack_move instead), it needs more than one PR (too_big), dev already has the
     fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear.
     needs_human: what to do is a person's choice and you have nobody to ask; put the question, the options and what
-    each costs in message. The pack is then offered to no agent until the user decides. decided: the user's answer to
-    a refused pack, only after they gave it, with the option chosen and why. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
-    brief. It never changes the pack's status, so release your claim separately.
+    each costs in message. The pack is then offered to no agent until the user decides, on the decision page
+    (/ui/decisions?item= and its id): only they record that answer, so give them the link. message (10-2000 chars) says
+    what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately.
     Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category
     root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/feedback",

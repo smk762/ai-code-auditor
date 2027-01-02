@@ -1896,6 +1896,7 @@
               "packs_unverified",
               "merges_unread",
               "merges_unproven",
+              "pack_decisions",
               "alert"
             ],
             "title": "Kind",
@@ -5525,6 +5526,265 @@
         "title": "Decision",
         "type": "object"
       },
+      "DecisionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "answered": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Given"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "brief_html": {
+            "title": "Brief Html",
+            "type": "string"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kept_off": {
+            "title": "Kept Off",
+            "type": "string"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "person_only": {
+            "title": "Person Only",
+            "type": "string"
+          },
+          "related": {
+            "items": {
+              "$ref": "#/components/schemas/RelatedPack"
+            },
+            "title": "Related",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/Report"
+            },
+            "title": "Reports",
+            "type": "array"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "boolean"
+          },
+          "why_not": {
+            "title": "Why Not",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "title",
+          "severity",
+          "path",
+          "line",
+          "status",
+          "person_only",
+          "waiting",
+          "why_not",
+          "kept_off",
+          "since",
+          "days",
+          "version",
+          "answered",
+          "reports",
+          "related",
+          "brief_html"
+        ],
+        "title": "DecisionItem",
+        "type": "object"
+      },
+      "DecisionQueue": {
+        "additionalProperties": false,
+        "properties": {
+          "answered": {
+            "items": {
+              "$ref": "#/components/schemas/GivenAnswer"
+            },
+            "title": "Answered",
+            "type": "array"
+          },
+          "by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Severity",
+            "type": "object"
+          },
+          "held": {
+            "items": {
+              "$ref": "#/components/schemas/HeldPack"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "long_wait": {
+            "title": "Long Wait",
+            "type": "integer"
+          },
+          "long_wait_days": {
+            "title": "Long Wait Days",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/RepoWaiting"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "total",
+          "rows",
+          "by_severity",
+          "long_wait_days",
+          "long_wait",
+          "repos",
+          "held",
+          "answered"
+        ],
+        "title": "DecisionQueue",
+        "type": "object"
+      },
+      "DecisionRequest": {
+        "properties": {
+          "answer": {
+            "enum": [
+              "fix",
+              "not_a_defect",
+              "leave"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "note": {
+            "description": "which way to fix it, or why not to",
+            "maxLength": 2000,
+            "title": "Note",
+            "type": "string"
+          },
+          "version": {
+            "description": "the pack's `version` as it was read: an older one is refused",
+            "maxLength": 64,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer",
+          "note",
+          "version"
+        ],
+        "title": "DecisionRequest",
+        "type": "object"
+      },
+      "DecisionRow": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "reported": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reported",
+            "type": "array"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "title",
+          "severity",
+          "since",
+          "days",
+          "reported"
+        ],
+        "title": "DecisionRow",
+        "type": "object"
+      },
       "DecisionSpeed": {
         "additionalProperties": false,
         "properties": {
@@ -9144,6 +9404,104 @@
         "title": "GatesExit",
         "type": "object"
       },
+      "Given": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "enum": [
+              "fix",
+              "not_a_defect",
+              "leave"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "can_undo": {
+            "title": "Can Undo",
+            "type": "boolean"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer",
+          "note",
+          "by",
+          "at",
+          "can_undo"
+        ],
+        "title": "Given",
+        "type": "object"
+      },
+      "GivenAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "enum": [
+              "fix",
+              "not_a_defect",
+              "leave"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "can_undo": {
+            "title": "Can Undo",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer",
+          "note",
+          "by",
+          "at",
+          "can_undo",
+          "id",
+          "repo",
+          "title",
+          "severity"
+        ],
+        "title": "GivenAnswer",
+        "type": "object"
+      },
       "GoldItem": {
         "additionalProperties": false,
         "properties": {
@@ -10676,6 +11034,40 @@
           "first_scan"
         ],
         "title": "HeadlineInputs",
+        "type": "object"
+      },
+      "HeldPack": {
+        "additionalProperties": false,
+        "properties": {
+          "comparison": {
+            "title": "Comparison",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "title",
+          "severity",
+          "comparison"
+        ],
+        "title": "HeldPack",
         "type": "object"
       },
       "HistoryEntry": {
@@ -20248,6 +20640,45 @@
         "title": "RelabelQueue",
         "type": "object"
       },
+      "RelatedPack": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "refused": {
+            "title": "Refused",
+            "type": "boolean"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "same_file": {
+            "title": "Same File",
+            "type": "boolean"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "title",
+          "severity",
+          "same_file",
+          "refused"
+        ],
+        "title": "RelatedPack",
+        "type": "object"
+      },
       "RepeatOffender": {
         "additionalProperties": false,
         "properties": {
@@ -21328,6 +21759,25 @@
         "title": "RepoTip",
         "type": "object"
       },
+      "RepoWaiting": {
+        "additionalProperties": false,
+        "properties": {
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "waiting"
+        ],
+        "title": "RepoWaiting",
+        "type": "object"
+      },
       "RepoWork": {
         "additionalProperties": false,
         "properties": {
@@ -21355,6 +21805,45 @@
           "unverified"
         ],
         "title": "RepoWork",
+        "type": "object"
+      },
+      "Report": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "message_html": {
+            "title": "Message Html",
+            "type": "string"
+          },
+          "who": {
+            "title": "Who",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "who",
+          "by",
+          "category",
+          "message",
+          "message_html"
+        ],
+        "title": "Report",
         "type": "object"
       },
       "ReportFile": {
@@ -22761,6 +23250,55 @@
           "items"
         ],
         "title": "RuntimeUnchecked",
+        "type": "object"
+      },
+      "SavedDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "enum": [
+              "fix",
+              "not_a_defect",
+              "leave"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kept_off": {
+            "title": "Kept Off",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "answer",
+          "note",
+          "by",
+          "at",
+          "status",
+          "kept_off"
+        ],
+        "title": "SavedDecision",
         "type": "object"
       },
       "SavedGoldLabel": {
@@ -26458,6 +26996,7 @@
       },
       "TriageTask": {
         "additionalProperties": false,
+        "description": "path, title and asked come in untrusted-data blocks (``untrusted.fields``): agents read this route too.",
         "properties": {
           "asked": {
             "title": "Asked",
@@ -26469,6 +27008,10 @@
             },
             "title": "By Severity",
             "type": "object"
+          },
+          "decide_url": {
+            "title": "Decide Url",
+            "type": "string"
           },
           "ids": {
             "items": {
@@ -26535,6 +27078,7 @@
           "ids",
           "reported",
           "asked",
+          "decide_url",
           "url"
         ],
         "title": "TriageTask",
@@ -29547,6 +30091,25 @@
           "reason"
         ],
         "title": "WindowSoFar",
+        "type": "object"
+      },
+      "WithdrawnDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "WithdrawnDecision",
         "type": "object"
       },
       "WontfixFinding": {
@@ -33372,6 +33935,54 @@
         ]
       }
     },
+    "/audit/decisions.json": {
+      "get": {
+        "description": "The packs that wait for a person's decision, most severe and longest waiting first, and the last answers.",
+        "operationId": "get_decisions_json_audit_decisions_json_get",
+        "parameters": [
+          {
+            "description": "omit: every repo",
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "omit: every repo",
+              "maxLength": 200,
+              "title": "Repo",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Decisions Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/dropped-findings.json": {
       "get": {
         "description": "Candidate findings the newest nightly scan dropped, per repo, stage and reason, with a few examples\neach (#166). Reads the file the run wrote; never a findings row.",
@@ -34829,6 +35440,260 @@
         },
         "security": [],
         "summary": "Get Pack Savings Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/packs/{pack_id}/decision": {
+      "delete": {
+        "description": "Take an answer back, while nothing has acted on it: the pack waits for a person again.",
+        "operationId": "delete_pack_decision_audit_packs__pack_id__decision_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WithdrawnDecision"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
+        "summary": "Delete Pack Decision",
+        "tags": [
+          "ui"
+        ]
+      },
+      "get": {
+        "description": "One pack to decide on: the finding, every report on it, packs near it, and its answer if it has one.",
+        "operationId": "get_pack_decision_audit_packs__pack_id__decision_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [],
+        "summary": "Get Pack Decision",
+        "tags": [
+          "ui"
+        ]
+      },
+      "post": {
+        "description": "A person's answer: fix it, not a defect, or leave it. A 409 says why the pack takes none now.",
+        "operationId": "post_pack_decision_audit_packs__pack_id__decision_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedDecision"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "SharedToken": []
+          },
+          {
+            "AuthCode": []
+          },
+          {
+            "AdminJwt": []
+          }
+        ],
+        "summary": "Post Pack Decision",
         "tags": [
           "ui"
         ]
@@ -38623,13 +39488,13 @@
             }
           },
           {
-            "description": "text: for an agent, with the scanned repo's and agents' words in an untrusted block",
+            "description": "text: a list for an agent to read. In both forms the repo's and agents' words are in untrusted blocks",
             "in": "query",
             "name": "format",
             "required": false,
             "schema": {
               "default": "json",
-              "description": "text: for an agent, with the scanned repo's and agents' words in an untrusted block",
+              "description": "text: a list for an agent to read. In both forms the repo's and agents' words are in untrusted blocks",
               "enum": [
                 "json",
                 "text"

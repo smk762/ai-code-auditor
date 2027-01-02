@@ -36,6 +36,8 @@ export const packsUrl = (query: Record<string, string>) => `/ui/work?${new URLSe
 /** The open packs a count stands for. */
 export const openPacksUrl = (query: Record<string, string>) => packsUrl({ ...query, show: "todo" });
 export const packUrl = (id: string) => `/ui/packs/${encodeURIComponent(id)}`;
+/** A pack on the page where a person decides what to do with it. */
+export const decisionUrl = (id: string) => `/ui/decisions?item=${encodeURIComponent(id)}`;
 export const findingUrl = (id: number | string) => `/ui/findings/${encodeURIComponent(id)}`;
 /** The findings list's `pack_status` for every finding but the wontfix ones: what the trend counts. */
 export const NOT_WONTFIX = "in_progress,claimed,unverified,open,resolved,obsolete,none";

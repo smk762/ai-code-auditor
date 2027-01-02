@@ -341,7 +341,7 @@ def test_a_decision_ends_the_hold_on_the_agent_that_refused(tmp_path, mirrored, 
     pack_feedback.record(tmp_path, "pack-crit", category="needs_human", agent=agent, message="drop the route, or keep it?")
     got = clear_packs.next_pack(tmp_path, REPO, agent=agent)
     assert got["pack"]["id"] == "pack-high-a" and got["needs_decision"] == 1 and got["held_back"] == {}
-    pack_feedback.record(tmp_path, "pack-crit", category="decided", agent=agent, message="the user: keep the route")
+    pack_feedback.record(tmp_path, "pack-crit", category="decided", message="the user: keep the route", by="token")
     assert clear_packs.next_pack(tmp_path, REPO, agent=agent)["pack"]["id"] == "pack-crit"
     pack_feedback.record(tmp_path, "pack-crit", category="unclear", agent=agent, message="keep it where? two places fit")
     assert clear_packs.next_pack(tmp_path, REPO, agent=agent)["held_back"] == {clear_packs.GAVE_UP: 1}
