@@ -374,3 +374,12 @@ def test_the_overview_says_how_many_wait(out: Path) -> None:
     got = ui_overview.overview_data(out)
     assert not [a for a in got["attention"] if a["kind"] == "pack_decisions"]
     assert any("decision" in json.dumps(e) for e in got["errors"])
+
+
+def test_the_chancellors_feed_reads_the_same_queue(out: Path) -> None:
+    from auditor.chancellor import build_digest
+
+    refuse(out, "med", days=20)
+    refuse(out, "high")
+    digest = build_digest(out, feed="pack_decisions")
+    assert [c.item_id for c in digest.cards] == ["pack:high", "pack:med"] and digest.feed_counts["pack_decisions"] == 2

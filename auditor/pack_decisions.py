@@ -103,7 +103,7 @@ def _waits(e: dict[str, Any], stops: list[dict[str, Any]], now: datetime) -> dic
     since = str(stops[0].get("at") or "")
     return {**_facts(e), "path": work.repo_path(e), "since": since, "days": _age_days(since, now),
             "reported": sorted({str(s.get("category")) for s in stops}),
-            "asked": str(stops[-1].get("message") or ""), "reports": len(stops)}
+            "asked": str(stops[-1].get("message") or ""), "reports": len(stops), "last": str(stops[-1].get("at") or "")}
 
 
 def waiting(output_dir: str | Path, repo: str = "", *, now: datetime | None = None) -> list[dict[str, Any]]:
