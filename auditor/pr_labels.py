@@ -106,7 +106,7 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(AGENT_CANT_FIX, _PINK, "An agent looked and says it can't fix this; its comment on the PR says why", "human"),
     Label(AGENT_UNAVAILABLE, _PINK, "No agent that may work this PR can run unattended", "human"),
     Label(HUMAN_ONLY, _RED, "A person is handling this PR; agents must not push, fix or review it", "human"),
-    Label(HOLD_LIFTED, "0E8A16", "A person lifted the hold; server will not re-add needs-human or touches-*",
+    Label(HOLD_LIFTED, "0E8A16", "A person lifted the hold: needs-human and touches-* stay off, and the server marks a draft ready",
           "override"),
     Label(APPROVED_TO_LAND, "0E8A16", "A person approved this commit: the landing queue tests it on dev and merges it",
           "override"),
@@ -308,7 +308,8 @@ def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
     """``(add, remove)`` to bring labels *current* to verdict *v*. Changes nothing when the PR couldn't be read.
     Respects ``hold-lifted`` and ``approved-to-land`` by not re-adding ``needs-human`` or ``touches-*``: a person answered. Removes only evidence labels, and
     only when the evidence was read whole; the old ``awaiting-evidence`` goes once its replacement is on (on a draft,
-    once proven). Whether a proven draft is marked ready is ``may_ready``'s call, not this one's."""
+    once proven). Whether a proven draft is marked ready is ``may_ready``'s call, and ``pr_labeller.after_lifting``'s once
+    a person lifted its hold, not this one's."""
     if not v.readable:
         return [], []
     have = {c.lower() for c in current}

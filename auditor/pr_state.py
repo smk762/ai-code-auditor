@@ -93,9 +93,10 @@ def _key(pr: Mapping[str, Any], out: Path, runs: Mapping[str, list[str]], *, age
 
 
 def _refresh(pr: Mapping[str, Any], out: Path, hub: Any, *, agent_pr: bool, dry_run: bool) -> dict[str, Any]:
-    """Labels, then the card, whose rows read them. ``{added, removed, ready, card, problem}``."""
+    """Labels, then the card, whose rows read them. ``{added, removed, ready, handed_back, card, problem}``."""
     repo, number = str(pr["repo"]), int(pr["number"])
-    row: dict[str, Any] = {"added": [], "removed": [], "ready": False, "card": False, "problem": ""}
+    row: dict[str, Any] = {"added": [], "removed": [], "ready": False, "handed_back": False, "card": False,
+                           "problem": ""}
     if pr["url"] in leases(out):
         return {**row, "problem": "a session is working it"}
     if agent_pr and pr_labels.enabled():
@@ -110,7 +111,7 @@ def _refresh(pr: Mapping[str, Any], out: Path, hub: Any, *, agent_pr: bool, dry_
             return {**row, "problem": "a session or a validation is working it"}
         got = pr_labeller.label_pr(repo, number, out, hub=hub, current=labels, fetch=lambda _repo, _number: now,
                                    dry_run=dry_run)
-        row.update(added=got["added"], removed=got["removed"], ready=got["ready"])
+        row.update(added=got["added"], removed=got["removed"], ready=got["ready"], handed_back=got["handed_back"])
         if not got["readable"]:
             row["problem"] = got["problem"] or "the PR couldn't be read"
     if repo in pr_card.enabled_repos():
@@ -201,14 +202,14 @@ def _run(out: Path, hub: Any, owner: str, repos: set[str], dry_run: bool, *,
             continue
         if row.get("error") or row.get("problem"):
             keep[url]["tries"] += 1
-        elif not (row["added"] or row["removed"] or row["ready"] or row["card"]):
+        elif not (row["added"] or row["removed"] or row["ready"] or row["handed_back"] or row["card"]):
             keep[url] = {"key": key, "seen": key, "tries": 0}
         _save(out, keep)  # each time: a pass the unit's time limit stops still counts what it did
     if not dry_run:
         _save(out, keep)
     return {"at": datetime.now(UTC).isoformat(timespec="seconds"), "dry_run": dry_run, "looked_at": looked_at,
             "prs": rows, "waiting": max(0, len(due) - MAX_REFRESHES),
-            "changed": sum(1 for r in rows if r.get("added") or r.get("removed") or r.get("ready") or r.get("card")),
+            "changed": sum(1 for r in rows if any(r.get(k) for k in ("added", "removed", "ready", "handed_back", "card"))),
             "errors": sum(1 for r in rows if r.get("error"))}
 
 
@@ -222,7 +223,8 @@ def render(rep: Mapping[str, Any]) -> str:
             lines.append(f"  left     {r['url']}  {r.get('error') or r['problem']}"[:300])
             continue
         did = [*(f"+{n}" for n in r["added"]), *(f"-{n}" for n in r["removed"]),
-               *(["ready"] if r["ready"] else []), *(["card"] if r["card"] else [])]
+               *(["ready"] if r["ready"] else []),
+               *(["back to the bots"] if r["handed_back"] else []), *(["card"] if r["card"] else [])]
         if did:
             lines.append(f"  {'would do' if rep['dry_run'] else 'changed '} {r['url']}  {' '.join(did)}")
     more = f", {rep['waiting']} left for the next pass" if rep["waiting"] else ""

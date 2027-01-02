@@ -127,6 +127,18 @@ def _not_an_agent_session(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_open_pr_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No claim or page in a test counts a repo's real open PRs on GitHub (``auditor/pr_sort.py``): a test of that gives
+    its own ``read_github``."""
+    from auditor import pr_sort
+
+    def offline(slug: str) -> dict:
+        raise OSError("tests don't read GitHub")
+
+    monkeypatch.setattr(pr_sort, "read_github", offline)
+
+
+@pytest.fixture(autouse=True)
 def _no_agent_box(monkeypatch: pytest.MonkeyPatch) -> None:
     """A pack-loop session runs on the host whatever ``config/agent_box.yaml`` says, and whatever the shell's
     ``AI_AUDIT_AGENT_BOX`` is: a session must never start a container. A test about the box sets it itself."""

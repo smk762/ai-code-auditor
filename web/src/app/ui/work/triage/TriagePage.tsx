@@ -65,7 +65,7 @@ function ByRepo({ repos }: { repos: Triage["repos"] }) {
   );
 }
 
-const taskColumns = (busy: boolean, handOff: (ids: string[], repo: string) => unknown): Column<Task>[] => [
+const taskColumns = (busy: boolean, handOff: (ids: string[], repo: string, named: boolean) => unknown): Column<Task>[] => [
   { key: "severity", label: "Severity", info: "The severity of the task's most severe pack.", first: "desc", sort: (t) => severityLevel(t.severity), render: (t) => (t.severity ? <Severity value={t.severity} /> : "—") },
   { key: "task", label: "Task", className: "title", value: (t) => [t.packs === 1 ? t.title : t.path, t.repo, t.why].filter(Boolean).join(" · "), render: (t) => (
     <><TaskName task={t} />
@@ -81,7 +81,7 @@ const taskColumns = (busy: boolean, handOff: (ids: string[], repo: string) => un
   { key: "pick", label: "Pick up", className: "nowrap", sort: false, value: () => null, render: (t) => (
     <button type="button" className="secondary" disabled={busy}
       aria-label={`Hand over ${t.packs === 1 ? t.ids[0] : t.path}`}
-      onClick={() => { void handOff(t.ids, t.repo); window.scrollTo(0, 0); }}>
+      onClick={() => { void handOff(t.ids, t.repo, t.kind === "decide"); window.scrollTo(0, 0); }}>
       {t.packs > t.ids.length ? `Hand over the first ${int(t.ids.length)}` : "Hand over"}</button>
   ) },
 ];

@@ -123,6 +123,7 @@ NOT_A_DECIDER = {
     "auditor/pack_feedback.py": "keeps what agents and people said of a pack, never its status or a gate",
     "auditor/pack_move.py": "puts a pack on another repo's list and closes this one as its duplicate, never resolved",
     "auditor/pr_audit.py": "the pre-merge audit trial; decide, the merge route and merge trust do not read it",
+    "auditor/pr_cap.py": "refuses a new pack while a repo has too many open PRs; merges, tags and resolves nothing",
     "auditor/pr_lease.py": "which session works a PR now",
     "auditor/reconsider.py": "an agent's request that a person looks at a closed pack again; changes no status",
     "auditor/repro_reach.py": "where a repro's input comes from, recorded and read by nothing that decides",

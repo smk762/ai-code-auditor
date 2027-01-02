@@ -245,6 +245,33 @@ test.describe("Repos", () => {
 });
 
 test.describe("Pull requests", () => {
+  test("those that need only the owner's word come first, with the steps, and what the others miss", async ({ page, api }) => {
+    await page.goto("/ui/prs");
+    const ready = page.locator("section.card").filter({ has: page.getByRole("heading", { name: /^Ready for you to approve/ }) });
+    await expect(ready.getByRole("heading").first()).toHaveText("Ready for you to approve (2)");
+    const first = ready.locator("tbody tr").first();
+    await expect(first.getByRole("link", { name: "lantern#210" })).toHaveAttribute("href", "https://github.com/acme/lantern/pull/210");
+    await expect(first).toContainText("touches-security");
+    await expect(first.getByRole("listitem")).toHaveText(["Read the change.", "On GitHub, press Ready for review.", /^Take needs-human off, and add hold-lifted/, "Last, add approved-to-land."]);
+    await expect(ready.locator("tbody tr").nth(1)).toContainText("cursor:grok-demo: corrected, 3 findings, 2 fixed");
+    await expect(ready.locator("tbody tr").nth(1)).toContainText("a file with a code owner");
+    await expect(ready).toContainText("The 3 other held ones still miss:");
+    await expect(ready.getByText("2 the pre-merge review of its newest commit (1 nothing else)")).toBeVisible();
+    await expect(ready).toContainText("Approved while needs-human was still on?");
+    await expect(ready.getByRole("button", { name: /approve|hold|label/i })).toHaveCount(0); // it reads, the owner acts on GitHub
+    await page.getByRole("combobox", { name: "Repo" }).selectOption("forge");
+    await expect(page.getByRole("heading", { name: "Ready for you to approve (1)" })).toBeVisible();
+    await expect(ready).not.toContainText("still miss");
+    expect(api.sent).toEqual([]);
+  });
+
+  test("a repo GitHub wouldn't show is named on the approval list", async ({ page, api }) => {
+    api.answer("/audit/prs/approvals.json", { json: { ...fixture<object>("review/approvals.json"), ready: [], held: [], unheld: [], missing: [], unread: [{ repo: "harbour", why: "GitHub couldn't be read" }] } });
+    await page.goto("/ui/prs");
+    await expect(page.getByText("Not read: harbour (GitHub couldn't be read)")).toBeVisible();
+    await expect(page.getByText("None right now.")).toBeVisible();
+  });
+
   test("the state buttons count and filter, within the chosen repo", async ({ page }) => {
     await page.goto("/ui/prs");
     await expect(rows(page)).toHaveCount(8);

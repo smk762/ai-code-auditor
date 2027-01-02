@@ -138,6 +138,8 @@ def test_a_refused_pack_is_a_decide_task_and_in_no_other(out: Path) -> None:
         ("decide", ["g1"], ["needs_human"], "a new major version, or leave it as it is?")]
     assert [t["ids"] for t in got if t["kind"] == "person"] == [["cg"], ["g2"]]
     assert "urgent" not in {t["kind"] for t in got}
+    # a person's choice names the pack, so no open PR comes before it (auditor/pr_cap.py); no other kind says so
+    assert all(("&named=1" in t["url"]) == (t["kind"] == "decide") for t in got)
     assert {t["kind"] for t in triage.listing(out, "r", kind="decide", base_url=BASE)["tasks"]} == {"decide"}
     pack_feedback.record(out, "h1", category="decided", message="the user: fix it all the same", by="token")
     assert shape(out, kind="urgent") == [("urgent", "app/big.py", 1)]
@@ -177,7 +179,7 @@ def test_the_text_list_keeps_the_repos_and_agents_words_in_one_block_and_agents_
     block, _, after = rest.partition("\n```")
     assert "PLANTED" in block and "app/big.py" in block and after.strip() == ""
     assert "PLANTED" not in head and "app/big.py" not in head and untrusted.NOTE in head
-    assert "h1" in head and "refused as needs_human" in head and "/audit/work/handoff?repo=r&ids=h1&format=text" in head
+    assert "h1" in head and "refused as needs_human" in head and "/audit/work/handoff?repo=r&ids=h1&named=1&format=text" in head
     for text in (clear_packs.instructions(BASE, repo="r")["prompt"], pack_awareness.render_flow("argus-mint"),
                  (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")):
         uses = re.findall(r"/audit/work/triage\?[^\s\"`]*", text)

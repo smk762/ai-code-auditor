@@ -37,6 +37,8 @@ CALLS: dict[str, tuple[str, bool]] = {
     "/audit/work/next": ("/audit/work/next?repo=demo", True),
     "/audit/work/clear-packs": ("/audit/work/clear-packs?repo=demo", False),
     "/audit/work/unblock": ("/audit/work/unblock", False),
+    # a PR's title, the one free text it reads, is left out: test_pr_cap::test_a_new_pack_is_refused_at_the_limit_with_what_to_clear
+    "/audit/work/clear-first": ("/audit/work/clear-first?repo=demo", False),
     "/audit/packs/bundle": ("/audit/packs/bundle?repo=demo", True),
     "/audit/packs": ("/audit/packs?repo=demo", True),
     "/audit/packs/{pack_id}/brief": (f"/audit/packs/{PID}/brief", True),

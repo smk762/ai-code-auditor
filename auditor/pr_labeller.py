@@ -2,7 +2,8 @@
 
 The vocabulary, what each label means, how a pack's evidence reads and the REST calls are in
 :mod:`auditor.pr_labels`, which the loops import. This module reads what that needs from autonomy and merge trust:
-:func:`sensitive` (the ``touches-*`` labels), :func:`wanted` (one PR's verdict), :func:`label_pr` and :func:`sweep`.
+:func:`sensitive` (the ``touches-*`` labels), :func:`wanted` (one PR's verdict), :func:`label_pr`, :func:`after_lifting`
+(a PR whose hold a person lifted is marked ready and given back to the bots) and :func:`sweep`.
 It is kept apart so the loops that hand PRs over (``pack_loop``, ``awaiting_evidence``) import no merge-trust code.
 """
 from __future__ import annotations
@@ -16,7 +17,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from auditor import protected_paths
+from auditor import landing_entries, loop_handoff, pr_labels, protected_paths, stale_grants
 from auditor.pr_labels import (
     NEEDS_HUMAN,
     TOUCHES_AUTH,
@@ -158,12 +159,12 @@ def wanted(repo: str, number: int, output_dir: str | Path, *,
 
 def label_pr(repo: str, number: int, output_dir: str | Path, *, hub: Any = None, current: Iterable[str] | None = None,
              fetch: Callable[[str, int], dict[str, Any]] | None = None, dry_run: bool = False) -> dict[str, Any]:
-    """Work out PR *number*'s labels and put them on. ``{added, removed, ready, readable, want, problem}``; raises on a forge error."""
+    """Work out PR *number*'s labels and put them on. ``{added, removed, ready, handed_back, readable, want, problem}``; raises on a forge error."""
     from auditor.merge_trust import github_slug
 
     slug = github_slug(repo)
     if not slug:
-        return {"added": [], "removed": [], "ready": False, "readable": False, "want": {},
+        return {"added": [], "removed": [], "ready": False, "handed_back": False, "readable": False, "want": {},
                 "problem": f"{repo} has no GitHub mirror"}
     if hub is None:
         from auditor.awaiting_evidence import GitHubHub
@@ -186,11 +187,107 @@ def label_pr(repo: str, number: int, output_dir: str | Path, *, hub: Any = None,
                 hub.comment(slug, int(number), READY_COMMENT)
             except (OSError, ValueError) as exc:  # it is ready either way; the comment only says why
                 logger.warning("pr labels: ready comment on %s#%s failed: %s", slug, number, exc)
-    return {"added": add, "removed": remove, "ready": ready, "readable": v.readable, **v.as_dict()}
+    back = False
+    if v.readable and pr_labels.HOLD_LIFTED in {n.lower() for n in current} and (
+            (v.draft and not ready) or loop_handoff.handed_over(output_dir, f"https://github.com/{slug}/pull/{int(number)}")):
+        lifted, back = after_lifting(slug, number, v, output_dir, hub, dry_run=dry_run, going=remove)
+        ready = ready or lifted
+    return {"added": add, "removed": remove, "ready": ready, "handed_back": back, "readable": v.readable, **v.as_dict()}
 
 
 READY_COMMENT = ("Marked ready for review: this draft waited on evidence alone (its `Draft:` line), and validate_patch "
                  "has proven its packs on this exact diff. Merging still follows `/audit/autonomy/decide`.")
+
+
+# ── a hold a person lifted ───────────────────────────────────────────────────
+
+_LIFT_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    id url state isDraft isCrossRepository baseRefName body
+    labels(first: 100) { nodes { name } }
+    timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT]) {
+      nodes { __typename
+        ... on LabeledEvent { createdAt actor { __typename login } label { name } }
+        ... on UnlabeledEvent { createdAt label { name } }
+        ... on ConvertToDraftEvent { createdAt }
+        ... on ReadyForReviewEvent { createdAt } } }
+  } }
+}"""
+# What a person takes off when lifting a hold, or a run that is on the PR now. Left on, it keeps everything as it is.
+_HELD = pr_labels.HUMAN_REASONS | pr_labels.UNDER_WAY | {pr_labels.NEEDS_HUMAN}
+LIFTED_COMMENT = "{did}: {by} lifted this PR's hold (`hold-lifted`). {then} This approves and merges nothing."
+_READY = ("Marked ready for review", "No hold, wait or missing evidence is left, so the bots take its red CI, conflict or "
+          "missing review. Turn it back into a draft to keep it one: the server does this once per lifting.")
+_BACK = ("Back with the bots", "The pack loop had handed it to a person. It gets one fresh set of tries, and comes back to a "
+         "person if they run out.")
+
+
+def _spent(events: Sequence[Mapping[str, Any]], lifting: Mapping[str, Any]) -> bool:
+    """Whether the PR was made ready or a draft after *lifting*, whoever did it, so this lifting is used up. What a
+    session or a validation does under its ``*-in-progress`` label is its own affair (``pr_progress``,
+    ``validation_progress`` put the label on before the draft and take it off after the ready) and doesn't count."""
+    marks: set[str] = set()
+    after = False
+    for e in sorted(events, key=lambda e: landing_entries.when(e["createdAt"])):
+        name = str((e.get("label") or {}).get("name") or "").lower()
+        if e is lifting:
+            after = True
+        elif e["__typename"] == "LabeledEvent":
+            marks |= {name} & pr_labels.UNDER_WAY
+        elif e["__typename"] == "UnlabeledEvent":
+            marks.discard(name)
+        elif after and not marks:
+            return True
+    return False
+
+
+def after_lifting(slug: str, number: int, v: Verdict, output_dir: str | Path, hub: Any, *, dry_run: bool = False,
+                  going: Iterable[str] = ()) -> tuple[bool, bool]:
+    """Act on a hold a person lifted, with one comment: ``(marked ready, given back to the bots)``, or what a dry run
+    would do. Only for an agent's PR, as every caller of :func:`label_pr` sees to. Everything about the PR is read again
+    here, in one read. Both need ``hold-lifted`` on, its newest event by an approver of the landing queue
+    (``landing_entries.put_on``), nothing of :data:`_HELD`, an open PR into ``dev`` from no fork, and no session's lease.
+
+    * **Given back**, a draft or not: the pack loop's own hand-off to a person ends (``loop_handoff.hand_back``: one older
+      than this lifting, with one fresh set of tries).
+    * **Marked ready**: a draft with no wait and no missing evidence on it (bar the evidence labels *going*, which a dry
+      run leaves on), whose ``Draft:`` line gives ``evidence`` or ``sensitive`` and nothing else, explained or not
+      (``stale_grants.draft_blocks``), proven where evidence is asked for, and whose lifting hasn't been used
+      (:func:`_spent`). ``pr_labels.may_ready`` is the rule for a draft no person spoke for.
+
+    Raises on a forge error."""
+    from auditor.pr_lease import leases
+
+    owner, name = slug.split("/", 1)
+    got = hub._graphql(_LIFT_QUERY, {"owner": owner, "name": name, "number": int(number)})
+    pr = (got.get("repository") or {}).get("pullRequest") or {}
+    have = {str(x["name"]).lower() for x in (pr.get("labels") or {}).get("nodes") or [] if x}
+    if (pr.get("state") != "OPEN" or pr.get("isCrossRepository") is not False or pr.get("baseRefName") != "dev"
+            or pr_labels.HOLD_LIFTED not in have or have & _HELD):
+        return False, False
+    events = [e for e in pr["timelineItems"]["nodes"] if e]
+    lifting, by_approver = landing_entries.put_on((e for e in events if e["__typename"] == "LabeledEvent"),
+                                                  pr_labels.HOLD_LIFTED, landing_entries.load_config())
+    if lifting is None or not by_approver or pr["url"] in leases(output_dir):
+        return False, False
+    body = str(pr.get("body") or "")
+    proven = v.evidence_known and pr_labels.NEEDS_EVIDENCE not in v.want
+    ready = (pr.get("isDraft") is True and not (have - set(going)) & landing_entries.BLOCKING
+             and not stale_grants.draft_blocks(body, have) and pr_labels.NEEDS_EVIDENCE not in v.want
+             and (proven or pr_labels.DRAFT_EVIDENCE not in stale_grants.stated(body)) and not _spent(events, lifting))
+    back = loop_handoff.hand_back(output_dir, pr["url"], landing_entries.when(lifting["createdAt"]), dry_run=dry_run)
+    if dry_run or not (ready or back):
+        return ready, back
+    if ready:
+        hub.mark_ready(str(pr["id"]))
+    said = [x for x, did in ((_READY, ready), (_BACK, back)) if did]
+    try:
+        hub.comment(slug, int(number), LIFTED_COMMENT.format(
+            did=said[0][0], by=lifting["actor"]["login"], then=" ".join(then for _, then in said)))
+    except (OSError, ValueError) as exc:  # it is done either way; the comment only says why
+        logger.warning("pr labels: lifted-hold comment on %s#%s failed: %s", slug, number, exc)
+    return ready, back
 
 
 # ── every open agent PR, nightly ─────────────────────────────────────────────
@@ -274,7 +371,7 @@ def sweep(output_dir: str | Path, *, hub: Any = None, owner: str = "smk762", rep
             logger.warning("pr labels: %s failed: %s", url, exc, exc_info=True)
             rows.append({"url": url, "error": str(exc)[:300]})
     return {"dry_run": dry_run, "prs": rows,
-            "changed": sum(1 for r in rows if r.get("added") or r.get("removed") or r.get("ready")),
+            "changed": sum(1 for r in rows if r.get("added") or r.get("removed") or r.get("ready") or r.get("handed_back")),
             "errors": sum(1 for r in rows if r.get("error"))}
 
 
