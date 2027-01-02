@@ -72,6 +72,11 @@ credentials taken out. `bash scripts/sync_repo_mirrors.sh` does it by hand.
 A sync fetches every branch and tag (a tag moved upstream moves too); a failed fetch is a failed sync. A mirror
 with a unique local commit is never reset.
 
+`config/secret_scan_only.yaml` lists repos the night scans for committed secrets with gitleaks and nothing else: no
+model reads them, and they get no packs. List a private repo in the same form in
+`~/.config/ai-code-auditor/secret_scan_only.yaml` on the host instead. Their clones are under the output directory, in
+`secret-scan/clones`. A hit is a decision on the night page, and a repo that couldn't be scanned is a scanner error.
+
 ## Docker
 
 ```bash

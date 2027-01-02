@@ -16,7 +16,7 @@ from auditor.agent_pack import (
 )
 from auditor import trailers
 from auditor.config import load_ecosystem_config
-from conductor import rotation
+from conductor import rotation, secret_sweep
 from conductor.code_review import review_draft_pr
 from conductor.draft_pr import (
     PR_TITLE_CHARS,
@@ -95,6 +95,8 @@ class SessionState:
     # Repos this session didn't reach (task cap); the rotation puts them first next time.
     repos_deferred: list[str] = field(default_factory=list)
     repos: list[str] = field(default_factory=list)
+    # Repos scanned for committed secrets and nothing else (conductor/secret_sweep.py)
+    secret_scan_only: list[str] = field(default_factory=list)
     confirmed: int = 0
     dismissed: int = 0
     ended_reason: str = "completed"
@@ -237,6 +239,14 @@ def run_rest_session(
         state.repos.append(repo.name)
         pending_tasks.extend(tasks)
         planned[repo.name] = heads.get(repo.name, "")
+
+    if not dry_run:
+        # Repos scanned for committed secrets only: no model, no tasks, so outside the rotation and its cap.
+        swept = secret_sweep.sweep(out, dispositions)
+        state.secret_scan_only = swept.scanned
+        state.scanner_counts["gitleaks"] = state.scanner_counts.get("gitleaks", 0) + swept.hits
+        state.scanner_errors.extend(swept.errors)
+        state.decisions.extend(swept.decisions)
 
     pending_tasks = pending_tasks[: rest.max_tasks_per_session]
     handoff_dir = out / "conductor" / run_id
@@ -414,6 +424,7 @@ def run_rest_session(
             "unverified_held": state.unverified_held,
             "scanner_errors": list(state.scanner_errors),
             "repos_deferred": list(state.repos_deferred),
+            "secret_scan_only": list(state.secret_scan_only),
         },
         next_rest_window=next_window_start_label(rest),
         scanner_errors=list(state.scanner_errors),

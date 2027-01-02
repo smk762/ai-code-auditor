@@ -79,6 +79,7 @@ def _night(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: list[str], *,
     monkeypatch.setattr(cs, "load_rest_windows", lambda: cfg)
     monkeypatch.setattr(cs, "should_freeze_launches", lambda _r: False)
     monkeypatch.setattr(cs, "sync_mirrors", list)
+    monkeypatch.setattr(cs.secret_sweep, "sweep", lambda _out, _disp: cs.secret_sweep.SweepResult())  # it clones
     monkeypatch.setattr(cs, "load_dispositions", dict)
     monkeypatch.setattr(cs, "fetch_repo_awareness", lambda _p, repo_slug="": RepoAwareness(repo="x"))
     scanned: list[str] = []

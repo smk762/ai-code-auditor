@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Repos scanned for committed secrets only:** the night runs gitleaks over the repos in `config/secret_scan_only.yaml` and,
+  for private ones, `~/.config/ai-code-auditor/secret_scan_only.yaml` on the host. No model reads them and they get no packs.
+  A hit is a decision on the night page that names the place, never the value.
 - **Triage shows dates:** each task on `/ui/work/triage` says when it was last reported and when it expires, and the list
   can be ordered by either (`sort=expires` or `oldest` on `GET /audit/work/triage` and MCP `triage_list`). Only diff-audit
   and invariants packs expire, and not while they wait for your decision.

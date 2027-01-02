@@ -56,13 +56,19 @@ def fingerprint(category: str, file: str, symbol: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:FINGERPRINT_HEX]
 
 
-def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult:
+def run_scanners(repo_path: str | Path, output_dir: str | Path,
+                 tools: tuple[str, ...] | None = None) -> ScannerResult:
+    """Run *tools* (default: all of :data:`SCANNER_TOOLS`) over *repo_path*. Only they are counted or can fail it."""
+    tools = SCANNER_TOOLS if tools is None else tools
+    if not tools or set(tools) - set(SCANNER_TOOLS):
+        raise ValueError(f"unknown scanners: {tools}")
     repo_path = Path(repo_path)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     script = Path(__file__).resolve().parents[1] / "scripts" / "security" / "run-scanners.sh"
     env = os.environ.copy()
     env["SECURITY_OUT"] = str(output_dir.resolve())
+    env["SECURITY_TOOLS"] = " ".join(tools)
     errors: list[str] = []
     run_rc: int | None = None
     # Outputs of an earlier run must not stand in for this one, whether it fails or the
@@ -91,7 +97,7 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
         if errors:
             tail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:] if log_path.exists() else ""
             logger.error("%s on %s: %s", errors[-1], repo_path, tail)
-        for tool in SCANNER_TOOLS:
+        for tool in tools:
             if not (output_dir / f"{tool}.sarif").exists():
                 errors.append(f"{tool}.sarif missing")
         if not (output_dir / "exit-codes.txt").exists():
@@ -100,14 +106,14 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
         logger.warning("run-scanners.sh missing; writing empty SARIF")
         # A scan that never ran must not read as a clean one.
         errors.append("run-scanners.sh missing")
-        for name in SCANNER_TOOLS:
+        for name in tools:
             safe_join(output_dir, f"{name}.sarif", label="sarif").write_text(
                 '{"version":"2.1.0","runs":[]}\n', encoding="utf-8"
             )
 
     findings: list[Finding] = []
     counts: dict[str, int] = {}
-    for tool in SCANNER_TOOLS:
+    for tool in tools:
         path = output_dir / f"{tool}.sarif"
         skip = checksum_hits(repo_path) if tool == "gitleaks" else None
         tool_findings = sarif_to_findings(path, source=tool, repo=repo_path.name, skip=skip)
@@ -131,7 +137,7 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
                     pass
     # 127 is the script's mark for a scanner that isn't on PATH (and osv-scanner's own
     # "general error"): either way that tool didn't scan, so the run is incomplete.
-    for tool in SCANNER_TOOLS:
+    for tool in tools:
         if exit_codes.get(tool) == 127:
             errors.append(f"{tool} not installed or failed (exit 127)")
         elif exit_codes.get(tool, 0) not in SCANNED_CODES.get(tool, (0, 1)):

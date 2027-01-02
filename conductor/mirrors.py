@@ -272,6 +272,31 @@ def _clone_url_error(url: str) -> str:
     return "only https:// and ssh remotes may be cloned"
 
 
+def fetch_bare_clone(url: str, clone: Path) -> str:
+    """Bring the bare *clone* of *url* up to date, cloning it the first time. Why it failed, or "" when it didn't.
+
+    For a repo that is only scanned for secrets (``conductor/secret_sweep.py``): not a mirror, and never under
+    ``~/mirrors``. The reason names the cause only; git's output goes to the log."""
+    if bad := _clone_url_error(url):
+        return f"refusing to clone: {bad}"
+    if (clone / "HEAD").exists():
+        args = ["-C", str(clone), *_CLONE_PROTOCOLS, "fetch", "--quiet", "--prune", "--force", url, "+refs/*:refs/*"]
+    else:
+        clone.parent.mkdir(parents=True, exist_ok=True)
+        args = [*_CLONE_PROTOCOLS, "clone", "--quiet", "--mirror", "--", url, str(clone)]
+    try:
+        r = subprocess.run(["git", *args], capture_output=True, encoding="utf-8", errors="replace",
+                           timeout=NETWORK_TIMEOUT_S,
+                           env={**os.environ, **_NO_PROMPT_ENV})
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("fetch of %s failed: %s", clone.name, exc)
+        return f"fetch failed ({fetch_failure_cause(exc=exc)})"
+    if r.returncode != 0:
+        logger.warning("fetch of %s failed: %s", clone.name, (r.stderr or "").strip()[:300])
+        return f"fetch failed ({fetch_failure_cause(r.stderr or '')})"
+    return ""
+
+
 def mirrors_config_path(path: str | Path | None = None) -> Path:
     """The mirror set's file: *path*, else ``config/repo_mirrors.yaml`` or the active profile's
     (``auditor.profile.config_path``)."""
