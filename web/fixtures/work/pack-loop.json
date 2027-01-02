@@ -74,6 +74,12 @@
         "why": "harbour has 16 open PRs agents can finish (limit 15): they come first",
         "packs": 4
       }
+    ],
+    "cap_unknown": [
+      {
+        "repo": "forge",
+        "why": "how many PRs agents could finish in forge isn't known (GitHub couldn't be read (TimeoutError)), so no pack is held back"
+      }
     ]
   },
   "days": [

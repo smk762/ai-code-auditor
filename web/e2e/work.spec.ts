@@ -684,7 +684,22 @@ test("a repo with too many open PRs says which to clear first, unless the packs 
   await expect.poll(asked).toEqual([null, "true"]);
 });
 
+test("the tick that hands packs over anyway stays with its repo on Back", async ({ page, api }) => {
+  // both repos over the limit, so the box shows in each
+  api.answer("/audit/work/clear-first", { json: fixture("work/clear-first-harbour.json") });
+  const box = page.getByLabel(/Hand over packs anyway/);
+  await page.goto("/ui/work?repo=forge");
+  await expect(box).not.toBeChecked();
+  await page.evaluate(() => window.history.pushState(null, "", "/ui/work?repo=harbour")); // as a link would
+  await expect(page.getByLabel("Clear-first instruction")).toBeVisible();
+  await box.check();
+  await page.goBack();
+  await expect(page).toHaveURL(/repo=forge/);
+  await expect(box).not.toBeChecked();
+});
+
 test("the last run says which repos' packs waited for open PRs", async ({ page }) => {
   await page.goto("/ui/work/pack-loop");
   await expect(page.getByText("4 packs in harbour waited for open pull requests")).toBeVisible();
+  await expect(page.getByText("The open pull requests in forge weren't counted")).toBeVisible();
 });

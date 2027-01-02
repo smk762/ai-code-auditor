@@ -2598,7 +2598,7 @@ def get_agent_pack_bundle(
     out = _output_dir()
     if not index_path(out).exists():
         rebuild_index(out, public_base_url=public_base_url())
-    gate = pr_cap.check(out, repo.strip(), _asker(x_api_token))
+    gate, capped = pr_cap.for_bundle(out, repo.strip(), _asker(x_api_token))
     try:
         bundle = build_pack_bundle(
             out,
@@ -2610,13 +2610,11 @@ def get_agent_pack_bundle(
             public_base_url=public_base_url(),
             refused=lambda pack_id: pack_feedback.refused(out, pack_id) is not None,
             reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
-            capped=pr_cap.holds_back(out) if gate.over else None,
+            capped=capped,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    bundle["clear_first"] = {**gate.public(), "prompt": pr_cap.clear_first(gate, agent_api_base())} if gate.over else None
-    if gate.over:
-        bundle["briefs_markdown"] = f"{bundle['clear_first']['prompt']}\n\n{bundle['briefs_markdown']}"
+    bundle = pr_cap.lead_bundle(gate, bundle, agent_api_base())
     if bundle["refused"]:
         bundle["hints"].append(f"{bundle['refused']} pack(s) agents already refused are left out. Those that wait for a "
                                "person's decision: GET /audit/work/triage?kind=decide&format=text (MCP triage_list), to go "

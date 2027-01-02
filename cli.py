@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 from dataclasses import asdict
 import os
@@ -1859,7 +1860,7 @@ def _work_packs(args, out: str) -> str:
                             parallel=_limits.count("pack_loop.night_sessions") if args.nightly or assign else 1,
                             per_provider=(_limits.count("pack_loop.night_sessions_per_provider") if args.nightly else
                                           _limits.count("pack_loop.night_sessions") if assign else 1),
-                            stopping=stopping, pr_cap=lambda repo: pr_cap.for_loop(out, repo))
+                            stopping=stopping, pr_cap=functools.partial(pr_cap.for_loop, out))
     print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json else pack_loop.render(rep, assign=assign))
     if not args.dry_run and (rep.outcomes or rep.ci):  # the API serves these files: show tonight's sessions
         from auditor.usage_store import refresh_quietly
@@ -4349,11 +4350,17 @@ def main() -> None:
                 args.link_duplicates and args.apply):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
         if args.bundle:
-            from auditor import clear_packs, pack_feedback, untrusted
+            from auditor import agent_tokens, clear_packs, pack_feedback, pr_cap, untrusted
             from auditor.agent_pack import BUNDLE_STATUSES, build_pack_bundle
+            from conductor.publish import agent_api_base
 
             if not args.repo:
                 raise SystemExit("--bundle requires --repo NAME (exact repo name)")
+            try:
+                grant = agent_tokens.resolve(os.getenv(agent_tokens.ENV_VAR, ""))
+            except agent_tokens.TokenRefused:  # as the route's: it changes only what the answer offers
+                grant = None
+            gate, capped = pr_cap.for_bundle(out, args.repo.strip(), grant.agent if grant else "")
             bundle = build_pack_bundle(
                 out,
                 repo=args.repo,
@@ -4364,7 +4371,9 @@ def main() -> None:
                 public_base_url=public_base_url(),
                 refused=lambda pid: pack_feedback.refused(out, pid) is not None,
                 reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
+                capped=capped,
             )
+            bundle = pr_cap.lead_bundle(gate, bundle, agent_api_base())
             if args.json:
                 print(json.dumps(untrusted.bundle(bundle), indent=2))
             else:

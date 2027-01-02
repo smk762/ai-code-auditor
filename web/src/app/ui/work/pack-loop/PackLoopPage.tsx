@@ -123,10 +123,13 @@ function LastRun({ run, panel }: { run: Run; panel: ListPanel }) {
               <DataTable tableClass="rows" label="Sessions" columns={outcomeColumns(panel)} rows={run.outcomes} keyOf={(o) => o.id ?? undefined} row={(o) => (o.id ? rowProps(panel, o.id) : undefined)} order={panel.order} />
             </>
           )}
-          {(!!run.preflight.length || !!run.ci.length || !!run.held_back.length) && (
+          {(!!run.preflight.length || !!run.ci.length || !!run.held_back.length || !!run.cap_unknown.length) && (
             <ul className="more">
               {run.held_back.map((h) => (
                 <li key={h.repo}>{plural(h.packs, "pack")} in {h.repo} waited for open pull requests<InfoTip term="open_pr_cap" label="About packs that waited" />: {h.why}</li>
+              ))}
+              {run.cap_unknown.map((u) => (
+                <li key={`uncounted ${u.repo}`}>The open pull requests in {u.repo} weren&apos;t counted<InfoTip term="open_pr_cap" label="About open pull requests that weren't counted" />: {u.why}</li>
               ))}
               {!!run.preflight.length && (
                 <li>{plural(run.preflight.length, "pack")} skipped at pre-flight, at no cost<InfoTip term="preflight" /> ·{" "}

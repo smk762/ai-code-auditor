@@ -6913,6 +6913,8 @@ export interface components {
         };
         /** LoopRun */
         LoopRun: {
+            /** Cap Unknown */
+            cap_unknown: components["schemas"]["LoopUncounted"][];
             /** Ci */
             ci: components["schemas"]["LoopCi"][];
             /** Eligible */
@@ -6949,6 +6951,13 @@ export interface components {
             sessions: number;
             /** Spent */
             spent: number;
+        };
+        /** LoopUncounted */
+        LoopUncounted: {
+            /** Repo */
+            repo: string;
+            /** Why */
+            why: string;
         };
         /** MachineUsage */
         MachineUsage: {

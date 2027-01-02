@@ -116,7 +116,9 @@ export function QueuePage() {
   const perRepo = [...selected.values()].reduce((m, r) => m.set(r, (m.get(r) ?? 0) + 1), new Map<string, number>());
 
   const { state: hand, handOff, close: closeHand } = useHandoff();
-  const [named, setNamed] = useState(false); // these packs go first, whatever open PRs the repo has
+  // These packs go first, whatever open PRs the repo has. Said of one repo, as the ticks are, however the address changes.
+  const [namedIn, setNamedIn] = useState("");
+  const named = !!repo && namedIn === repo;
   const panel = useListPanel("work", shown && drawn.map((r) => r.id), packUrl);
   const closePanel = () => { panel.close(); if (Object.keys(moved).length) void refresh(); };
   const filter = (patch: Partial<typeof FILTERS>) => {
@@ -128,7 +130,7 @@ export function QueuePage() {
   const pickRepo = (r: string) => {
     closeHand();
     setTicks({ repo: r, ids: new Map() }); // a repo picked starts afresh
-    setNamed(false);
+    setNamedIn("");
     filter({ repo: r, kind: "", cls: "" });
   };
   const toggle = (group: string) => {
@@ -201,7 +203,7 @@ export function QueuePage() {
           <Pick label="Order" value={sort} onChange={(v) => filter({ sort: v })} options={none(Object.keys(SORTS))} names={SORTS} all={null} />
         </div>
 
-        {repo && <ClearFirst key={repo} repo={repo} named={named} onNamed={(on) => { closeHand(); setNamed(on); }} />}
+        {repo && <ClearFirst key={repo} repo={repo} named={named} onNamed={(on) => { closeHand(); setNamedIn(on ? repo : ""); }} />}
         {shown && (
           <div className="actions" role="group" aria-label="Hand over">
             <button type="button" className="primary" disabled={!handed || hand.busy}

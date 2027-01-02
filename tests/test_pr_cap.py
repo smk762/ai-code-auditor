@@ -3,17 +3,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, api_app, limits, opened_prs, pack_feedback, pack_loop, pr_cap, pr_lease, pre_escalation, review_findings
+from auditor import action_log, agent_tokens, api_app, limits, opened_prs, pack_feedback, pack_loop, pr_cap, pr_lease, pr_scanner, pre_escalation, review_findings, suspension
 from auditor.agent_pack import rebuild_index, update_pack_status, write_pack
-from tests.open_pr_board import GROK, HAIKU, NOW, OPUS, Board, check, install, review
+from tests.open_pr_board import GROK, HAIKU, MODEL, NOW, OPUS, Board, check, install, review
 from tests.test_agent_pack import _mk_pack
 
 SONNET = "claude-code:claude-sonnet-5.6"
 LIMIT = 3
+MEANS = {"per_pack_usd": 5.0, "budget_left": lambda *_provider: 50.0}  # what a night has to spend on a PR's session
 
 
 @pytest.fixture
@@ -150,7 +152,7 @@ def test_a_count_nobody_can_make_holds_nobody_back(full: Board, api: Api, broken
     r = api.claim(OPUS, "pack-medium")
     assert r.status_code == 200 and "isn't known" in r.json()["cap_note"]
     assert action_log.read(full.out)[-1]["detail"]["pr_cap"] == "unknown"
-    assert not pr_cap.for_loop(full.out, "demo").capped
+    assert not pr_cap.for_loop(full.out, "demo", **MEANS).capped
     assert api.get("/audit/work/clear-first", OPUS, repo="demo")["count"] is None
 
 
@@ -214,6 +216,21 @@ def test_a_green_pr_holds_only_the_agent_the_route_merges_it_for(board: Board, a
         board.routed[number] = {"would_merge": True, "agent": HAIKU, "codes": [], "reasons": []}
     assert api.claim(HAIKU, "pack-medium").status_code == 409
     assert api.claim(OPUS, "pack-medium").status_code == 200
+
+
+def test_green_prs_behind_a_red_dev_hold_nobody_back(board: Board, api: Api) -> None:
+    """The route merges nothing while dev is red, so asking it would clear none of them."""
+    for number in (1, 2, 3):
+        board.add(number, author=HAIKU)
+        board.routed[number] = {"would_merge": True, "agent": HAIKU, "codes": [], "reasons": []}
+    board.dev_red = True
+    assert api.claim(HAIKU, "pack-medium").status_code == 200
+    assert not pr_cap.for_loop(board.out, "demo", **MEANS).capped
+    board.dev_red = False
+    (board.out / "pr_sort" / "demo.json").unlink()
+    got = api.claim(HAIKU, "pack-low")
+    assert got.status_code == 409 and pr_cap.for_loop(board.out, "demo", **MEANS).capped
+    assert "only waits, for dev to be green" in got.json()["detail"]["error"], "a label would hold a good PR"
 
 
 def test_a_pr_it_gave_up_on_or_took_leaves_the_count(full: Board, api: Api) -> None:
@@ -303,7 +320,7 @@ def _night(tmp_path: Path, monkeypatch, packs: dict[str, str], **kw) -> pack_loo
 def test_the_loop_skips_new_packs_below_high_says_so_and_still_runs_its_ci_pass(tmp_path, monkeypatch) -> None:
     asked, passes = [], []
 
-    def cap(repo: str) -> pr_cap.Gate:
+    def cap(repo: str, **_kw) -> pr_cap.Gate:
         asked.append(repo)
         return pr_cap.Gate(repo, True, "over", 16, 15, why="16 open PRs agents can finish")
 
@@ -322,7 +339,7 @@ def test_the_loop_skips_new_packs_below_high_says_so_and_still_runs_its_ci_pass(
 
 
 def test_packs_a_person_gave_the_loop_by_id_run_all_the_same(tmp_path, monkeypatch) -> None:
-    def cap(repo: str) -> pr_cap.Gate:
+    def cap(repo: str, **_kw) -> pr_cap.Gate:
         raise AssertionError("not asked")
 
     rep = _night(tmp_path, monkeypatch, {"m": "MEDIUM"}, pr_cap=cap, ids=["m"])
@@ -332,11 +349,11 @@ def test_packs_a_person_gave_the_loop_by_id_run_all_the_same(tmp_path, monkeypat
 def test_the_loop_waits_only_for_prs_it_can_work_itself(board: Board) -> None:
     for number in (1, 2, 3):
         board.red(number, author="antigravity:gemini-4-carbon")
-    gate = pr_cap.for_loop(board.out, "demo")
+    gate = pr_cap.for_loop(board.out, "demo", **MEANS)
     assert not gate.capped and gate.code == "none_workable" and "none the loop can run" in gate.why
     board.red(4)
     (board.out / "pr_sort" / "demo.json").unlink()
-    assert pr_cap.for_loop(board.out, "demo").capped
+    assert pr_cap.for_loop(board.out, "demo", **MEANS).capped
 
 
 def test_the_loop_waits_for_no_pr_its_ci_pass_doesnt_follow(board: Board) -> None:
@@ -344,8 +361,79 @@ def test_the_loop_waits_for_no_pr_its_ci_pass_doesnt_follow(board: Board) -> Non
     for number in (1, 2, 3):
         board.red(number, tracked=False)
         opened_prs.register(board.out, agent=OPUS, repo="demo", pr=number, head=f"{number:040x}", pack_backed=False)
-    gate = pr_cap.for_loop(board.out, "demo")
+    gate = pr_cap.for_loop(board.out, "demo", **MEANS)
     assert gate.count == LIMIT and not gate.capped and gate.code == "none_workable"
+
+
+@pytest.mark.parametrize("stop", ["suspended", "its class suspended", "out of credit", "month cap", "no key"])
+def test_the_loop_waits_for_no_pr_it_cant_start_a_session_on(board: Board, stop: str, monkeypatch) -> None:
+    """What stops the CI pass from working a PR, it asks here by the same function (``pack_loop.session_for``)."""
+    grok = pack_loop.session_agent("xai/grok-4.7")
+    monkeypatch.setitem(MODEL, grok, "xai/grok-4.7")
+    monkeypatch.setenv("XAI_API_KEY", "k")
+    month = {"left": 50.0}
+    monkeypatch.setattr("auditor.spend_ledger.get_ledger", lambda: SimpleNamespace(remaining=lambda *_a: month["left"]))
+    for number in (1, 2, 3):
+        board.red(number, author=grok)
+    assert pr_cap.for_loop(board.out, "demo", **MEANS).capped
+    means = MEANS
+    if stop == "suspended":
+        suspension.suspend(reason="this agent's sessions need a look", agent=grok, output_dir=board.out)
+    elif stop == "its class suspended":
+        monkeypatch.setattr(pack_loop, "finding_classes", lambda out: {f"pack-{n}": "injection" for n in (1, 2, 3)})
+        suspension.suspend(reason="this class's guard is under review", finding_class="injection", output_dir=board.out)
+    elif stop == "out of credit":
+        means = {**MEANS, "budget_left": lambda *provider: 0.0 if provider == ("xai",) else 50.0}
+    elif stop == "month cap":
+        month["left"] = 0.0
+    else:
+        monkeypatch.delenv("XAI_API_KEY")
+    gate = pr_cap.for_loop(board.out, "demo", **means)
+    assert gate.count == LIMIT and not gate.capped and gate.code == "none_workable"
+
+
+@pytest.mark.parametrize("stop", ["interactive", "credits another", "suspended", "bot off"])
+def test_the_loop_waits_for_no_merge_the_merge_bot_wont_ask_for(board: Board, stop: str, monkeypatch) -> None:
+    author = GROK if stop == "interactive" else HAIKU
+    for number in (1, 2, 3):
+        board.add(number, author=author)
+        board.routed[number] = {"would_merge": True, "agent": OPUS if stop == "credits another" else author, "codes": [],
+                                "reasons": []}
+    if stop == "suspended":
+        suspension.suspend(reason="this agent's merges need a look", agent=HAIKU, output_dir=board.out)
+    elif stop == "bot off":
+        monkeypatch.setattr(pr_scanner, "bot", lambda name: pr_scanner.Bot(name, "green", enabled=False))
+    gate = pr_cap.for_loop(board.out, "demo", **MEANS)
+    assert gate.count == LIMIT and not gate.capped and gate.code == "none_workable"
+
+
+def test_a_night_that_couldnt_count_says_so_in_its_report(tmp_path, monkeypatch) -> None:
+    def cap(repo: str, **_kw) -> pr_cap.Gate:
+        return pr_cap.Gate(repo, code="unknown", why="GitHub couldn't be read (OSError)")
+
+    rep = _night(tmp_path, monkeypatch, {"m": "MEDIUM", "l": "LOW"}, pr_cap=cap)
+    assert len(rep.outcomes) == 2 and not rep.held_back
+    [repo] = rep.cap_unknown
+    assert f"Open PRs not counted in {repo}: GitHub couldn't be read" in pack_loop.render(rep)
+    assert pack_loop.status(tmp_path / "night")["last"]["cap_unknown"] == [{"repo": repo, "why": "GitHub couldn't be read (OSError)"}]
+
+
+def test_the_bundle_command_holds_back_what_the_route_does(full: Board, api: Api, monkeypatch, capsys) -> None:
+    import cli
+
+    def bundle(*more: str) -> str:
+        monkeypatch.setattr("sys.argv", ["ai-audit", "packs", "--bundle", "--repo", "demo", *more])
+        cli.main()
+        return capsys.readouterr().out
+
+    for agent in ("", OPUS, SONNET):
+        monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", api.headers(agent).get("X-API-Token", ""))
+        got, want = json.loads(bundle("--json")), api.get("/audit/packs/bundle", agent, repo="demo")
+        for key in ("held_back", "clear_first"):
+            assert got[key] == want[key], (agent, key)
+        assert [p["work_item_id"] for p in got["specialists"]] == [p["work_item_id"] for p in want["specialists"]]
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", api.headers(OPUS)["X-API-Token"])
+    assert bundle().startswith("Clear open PRs first")
 
 
 def test_an_agent_named_in_the_cap_is_read_from_its_token_alone(full: Board, api: Api) -> None:

@@ -16,6 +16,8 @@ holds only PRs somebody may work, but most are their author's alone, so an agent
 otherwise wait for others. Its claim goes through, and the answer says so. A review of a PR the same agent opened is
 listed but doesn't refuse it: a session may not review its own work, and the server can't tell two sessions of one
 agent apart. Nor does one it reviewed already and found fault with: what is left there is its author's. A PR an agent gives up on (``needs-human``) or takes (a lease) leaves the count.
+Green PRs leave it while ``dev`` is red, when the merge route refuses them all. A night loop waits only while it can run
+a session on one of the PRs, or the merge bot would ask for one (:func:`for_loop`).
 
 **The flag is a record, not a barrier.** The server can't tell who picked a pack. ``take_past_cap``, and the hand-off's
 ``named=1`` that tells an agent to send it, let any agent past; what they give is a line in the action log
@@ -29,10 +31,11 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from auditor import agent_pack, agent_tokens, limits, pr_lease, pr_sort, review_records, unblock
+from auditor import agent_pack, agent_tokens, limits, pr_sort, review_records, unblock
 
 logger = logging.getLogger(__name__)
 
@@ -154,23 +157,21 @@ def check(output_dir: str | Path, repo: str, agent: str, *, severity: str = "", 
         return _unknown(repo, exc)
 
 
-def for_loop(output_dir: str | Path, repo: str) -> Gate:
+def for_loop(output_dir: str | Path, repo: str, *, per_pack_usd: float, budget_left: Callable[..., float]) -> Gate:
     """:func:`check` for an unattended run, which works each PR as its author: it skips *repo*'s new packs only when
-    its own CI pass can run a session on one of the PRs counted, or ask the merge route for it. That pass follows the PRs
-    in the loop's own record (its own and those adopted), not every one registered. Never raises."""
-    from auditor import pack_loop
-
+    something of this host's can clear one of the PRs counted. Each is asked as its worker asks it: the CI pass
+    (``pack_loop.session_for``), which has *budget_left* and *per_pack_usd* a session, and the merge bot
+    (``merge_bot.asks_for``). Both follow the PRs in the loop's own record (its own and those adopted), not every one
+    registered. Never raises."""
+    out = Path(output_dir)
     try:
-        gate, work, _ = _gate(Path(output_dir), repo)
+        gate, work, _ = _gate(out, repo)
         listed = [_listed("", r) for r in work]
         if not gate.capped:
             return _allow(gate, "under", gate.why, listed)
-        followed = pack_loop._load_prs(Path(output_dir)).keys() & {r["url"] for r in work}
-        known = unblock.tracked(output_dir)
-        if not any(r["url"] in followed and (r["need"] == pr_sort.MERGE or pr_lease.unattended_model(known.get(r["url"]) or {})[0])
-                   for r in work):
+        if not _loop_can_clear(out, repo, work, per_pack_usd=per_pack_usd, budget_left=budget_left):
             return _allow(gate, "none_workable", f"{repo} has {gate.count} open PRs agents can finish (limit {gate.limit}), "
-                          "but none the loop can run a session on", listed)
+                          "but none the loop can run a session on, or ask the merge of, now", listed)
         return Gate(repo, True, "over", gate.count, gate.limit, listed,
                     f"{repo} has {gate.count} open PRs agents can finish (limit {gate.limit}): they come first")
     except pr_sort.Unreadable as exc:
@@ -178,6 +179,27 @@ def for_loop(output_dir: str | Path, repo: str) -> Gate:
     except Exception as exc:  # the same: an unreadable count stops no run
         logger.exception("pr_cap: the count for %s failed", repo)
         return _unknown(repo, exc)
+
+
+def _loop_can_clear(out: Path, repo: str, work: Sequence[Mapping[str, Any]], *, per_pack_usd: float,
+                    budget_left: Callable[..., float]) -> bool:
+    from auditor import merge_bot, pack_loop, pr_scanner, suspension
+
+    followed, classes = pack_loop._load_prs(out), pack_loop.finding_classes(out)
+    bot_off = merge_bot.halted(out, pr_scanner.bot(merge_bot.NAME), datetime.now(UTC))
+
+    def can_clear(row: Mapping[str, Any]) -> bool:
+        if (p := followed.get(row["url"])) is None:
+            return False
+        if row["need"] != pr_sort.MERGE:
+            return not pack_loop.session_for(out, p, row["need"], classes=classes, per_pack_usd=per_pack_usd,
+                                             budget_left=budget_left).why
+        author = pack_loop.pr_author(p)  # the row names the agent the route credits
+        return (not bot_off and merge_bot.asks_for(author, row["url"], followed)
+                and merge_bot.credited(author, {"agent": row["author"]})
+                and not suspension.covering(repo, "", author, output_dir=out))
+
+    return any(can_clear(r) for r in work)
 
 
 # ── what an agent is told ────────────────────────────────────────────────────
@@ -212,6 +234,20 @@ def for_claim(output_dir: str | Path, pack_id: str, pack: Mapping[str, Any], age
                  named=named, fixes_dev=fixes_dev)
 
 
+def for_bundle(output_dir: str | Path, repo: str, agent: str) -> tuple[Gate, Callable[[Mapping[str, Any]], bool] | None]:
+    """:func:`check` for a bundle (the route's and ``ai-audit packs --bundle``), and what it leaves out, if anything."""
+    gate = check(output_dir, repo, agent)
+    return gate, holds_back(output_dir) if gate.over else None
+
+
+def lead_bundle(gate: Gate, bundle: dict[str, Any], base_url: str) -> dict[str, Any]:
+    """*bundle* with ``clear_first``, and its briefs opening with the PRs to clear, when the repo is over."""
+    if not gate.over:
+        return {**bundle, "clear_first": None}
+    text = clear_first(gate, base_url)
+    return {**bundle, "clear_first": {**gate.public(), "prompt": text}, "briefs_markdown": f"{text}\n\n{bundle['briefs_markdown']}"}
+
+
 def lead_hand_off(output_dir: str | Path, answer: dict[str, Any], severities: Mapping[str, str], agent: str,
                   base_url: str) -> dict[str, Any]:
     """A work hand-off's *answer* (``work.handoff`` or ``handoff_many``) with the PRs to clear put before its steps, for
@@ -244,8 +280,9 @@ def clear_first(gate: Gate, base_url: str) -> str:
     lines += [
         f"Take one with MCP unblock_list, then unblock_claim; without MCP, GET {base}/audit/work/unblock with your token, "
         f"then POST {base}/audit/work/unblock/{gate.repo}/<number>/claim. Its `steps` say what to do. A green one is on no "
-        "such list: ask the merge route for it. One you can't move gets needs-human with the reason, as the steps say, "
-        "and no longer counts. If none of them is yours to take, claim the pack: the server sees that and lets it through.",
+        "such list: ask the merge route for it. One that only waits, for dev to be green, for CI or for another PR, needs "
+        "no label from you: leave it and go on. One whose own fault you can't fix gets needs-human with the reason, as "
+        "the steps say, and no longer counts. If none of them is yours to take, claim the pack: the server sees that and lets it through.",
         "Not held back: a HIGH or CRITICAL pack. Nor a pack a person named to you (claim it with \"take_past_cap\": true) "
         "or the fix for a red dev (\"fixes_dev\": true); both are recorded.",
     ]

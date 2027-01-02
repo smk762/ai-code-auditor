@@ -94,7 +94,8 @@ def _repos(out: Path) -> list[str]:
 
 
 def build(output_dir: str | Path, *, repos: Iterable[str] | None = None, now: datetime | None = None) -> dict[str, Any]:
-    """The whole list. A repo GitHub can't be read for is in ``unread`` with why, never silently missing."""
+    """The whole list. A repo GitHub can't be read for, or whose PRs can't be worked out, is in
+    ``unread`` with why, never silently missing."""
     out = Path(output_dir)
     now = now or datetime.now(UTC)
     ready: list[dict[str, Any]] = []
@@ -104,22 +105,26 @@ def build(output_dir: str | Path, *, repos: Iterable[str] | None = None, now: da
     groups: Counter[str] = Counter()
     names = _repos(out) if repos is None else list(repos)
 
-    def read(repo: str) -> dict[str, Any] | pr_sort.Unreadable:
+    def read(repo: str) -> list[dict[str, Any]] | str:
+        """The repo's PRs, sorted, a ``ready`` one with its row as ``listed``; or why there are none to show."""
         try:
-            return pr_sort.snapshot(out, repo, max_age_s=MAX_AGE_S)
+            got = pr_sort.rows(out, repo, pr_sort.snapshot(out, repo, max_age_s=MAX_AGE_S), now=now)
+            queue, records = by_label(repo), review_records.listing(out, repo=repo, limit=1000)["records"]
+            return [{**r, "listed": _row(r, records, queue=queue)} if r["group"] == "ready" else r for r in got]
         except pr_sort.Unreadable as exc:
-            return exc
+            return str(exc)
+        except Exception as exc:  # one repo's odd record must not take the others' list away
+            logger.exception("approval list: the PRs of %s couldn't be worked out", repo)
+            return f"its PRs couldn't be worked out ({type(exc).__name__})"
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        snaps = dict(zip(names, pool.map(read, names), strict=True))
-    for repo, snap in snaps.items():
-        if isinstance(snap, pr_sort.Unreadable):
-            unread.append({"repo": repo, "why": str(snap)})
+        lists = dict(zip(names, pool.map(read, names), strict=True))
+    for repo, got in lists.items():
+        if isinstance(got, str):
+            unread.append({"repo": repo, "why": got})
             continue
-        got = pr_sort.rows(out, repo, snap, now=now)
         groups.update(r["group"] for r in got)
-        queue, records = by_label(repo), review_records.listing(out, repo=repo, limit=1000)["records"]
-        ready += [_row(r, records, queue=queue) for r in pr_sort.group(got, "ready")]
+        ready += [r["listed"] for r in pr_sort.group(got, "ready")]
         for r in pr_sort.group(got, "person"):
             kept = {k: r[k] for k in ("repo", "number", "title", "url", "days", "author", "ci", "missing", "why")}
             (held if set(r["labels"]) & pr_sort.HELD else unheld).append(kept)

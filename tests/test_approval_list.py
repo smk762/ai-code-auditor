@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import api_app, approval_list, landing_entries, pre_merge_review, review_carry, review_findings
+from auditor import api_app, approval_list, landing_entries, pr_sort, pre_merge_review, review_carry, review_findings
 from tests.open_pr_board import GROK, NOW, OPUS, Board, check, install, review
 
 HELD = ("needs-human", "touches-auth")
@@ -96,6 +96,26 @@ def test_a_repo_github_wont_show_is_named_not_left_out(board: Board) -> None:
     board.down = True
     got = _build(board)
     assert got["ready"] == [] and [u["repo"] for u in got["unread"]] == ["demo"]
+
+
+@pytest.mark.parametrize("breaks", ["the read", "the sort", "the reviews"])
+def test_a_repo_that_cant_be_worked_out_leaves_the_others_on_the_list(board: Board, breaks: str, monkeypatch) -> None:
+    board.add(1, labels=HELD)
+    where, name = {"the read": (pr_sort, "snapshot"), "the sort": (pr_sort, "rows"),
+                   "the reviews": (approval_list.review_records, "listing")}[breaks]
+    real = getattr(where, name)
+
+    def one_fails(*args, **kw):
+        if "other" in (*args, kw.get("repo")):
+            raise ValueError("an odd record")
+        return real(*args, **kw)
+
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "owner/demo")
+    monkeypatch.setattr(where, name, one_fails)
+    got = approval_list.build(board.out, repos=["demo", "other"], now=NOW)
+    assert [(r["repo"], r["number"]) for r in got["ready"]] == [("demo", 1)]
+    assert got["unread"] == [{"repo": "other", "why": "its PRs couldn't be worked out (ValueError)"}]
+    assert sum(got["groups"].values()) == 1, "nothing of a repo that failed is counted"
 
 
 def test_only_a_repo_in_the_landing_queue_is_approved_by_label() -> None:

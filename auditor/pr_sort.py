@@ -479,7 +479,7 @@ def _someone(item: Mapping[str, Any]) -> bool:
 
 
 def _sort(f: Mapping[str, Any], p: Mapping[str, Any] | None, *, out: Path, leased: bool, queued: bool, stale: bool,
-          route: Mapping[str, Any] | None) -> dict[str, Any]:
+          dev_red: bool, route: Mapping[str, Any] | None) -> dict[str, Any]:
     have = set(f["labels"])
 
     def to(group: str, why: str, **more: Any) -> dict[str, Any]:
@@ -516,6 +516,8 @@ def _sort(f: Mapping[str, Any], p: Mapping[str, Any] | None, *, out: Path, lease
             return to("person", "whether the merge route would merge it isn't known yet")
         if not route["would_merge"]:
             return to("person", "the merge route leaves it to a person: " + "; ".join(route["reasons"]), refused=True)
+        if dev_red:  # the route's answer ahead of time leaves this out (server_merge.NOT_PREVIEWED)
+            return to("moving", "waits for dev: the merge route merges nothing while it is red")
         return to("agent", "", need=MERGE, author=route["agent"])
     if state == "draft":
         return to("person", "a draft: what its description waits for isn't done")
@@ -540,6 +542,7 @@ def rows(output_dir: str | Path, repo: str, snap: Mapping[str, Any], *, now: dat
         got.append({**f, "repo": repo, "days": int(age // 86400) if 0 <= age < float("inf") else 0,
                     **_sort(f, p, out=out, leased=(p["url"] if p else f["url"]) in held,
                             queued=bool(entry) and entry.get("head") == f["head"], stale=f["url"] in stale,
+                            dev_red=bool(snap.get("dev_red")),
                             route=(snap.get("route") or {}).get(f["head"]))})
     return sorted(got, key=lambda r: (r["created_at"], r["number"]))
 

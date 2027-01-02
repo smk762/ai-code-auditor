@@ -227,6 +227,11 @@ class LoopHeldBack(Shape):
     packs: int
 
 
+class LoopUncounted(Shape):
+    repo: str
+    why: str
+
+
 class LoopRun(Shape):
     started_at: str | None
     stopped: str
@@ -236,6 +241,7 @@ class LoopRun(Shape):
     outcomes: list[LoopOutcome]
     ci: list[LoopCi]
     held_back: list[LoopHeldBack]
+    cap_unknown: list[LoopUncounted]
 
 
 class LoopTally(Shape):

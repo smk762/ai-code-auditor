@@ -37,7 +37,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -387,7 +387,7 @@ def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry
     if not isinstance(route, dict) or route.get("would_merge") is not True:
         rep.left[url] = _why(route if isinstance(route, dict) else {})
         return False
-    if not author or parse_agent(str(route.get("agent") or "")) != author:
+    if not credited(author, route):
         rep.left[url] = f"the server credits {route.get('agent') or 'no agent'} with it, not its author {author}"
         return False
     if dry_run:
@@ -423,6 +423,27 @@ def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry
             m.group(1), {str(k): str(v) for k, v in (got.get("red_on_dev") or {}).items()}):
         rep.left[url] += "; the failed run on dev was started again, once"
     return got.get("outcome") != "refused"  # "error": the route doesn't know whether it merged
+
+
+def halted(out: Path, who: pr_scanner.Bot, now: datetime) -> str:
+    """Why this bot asks for no merge at all now, or ``""``."""
+    if not who.enabled:
+        return f"{who.name} is off (runtime.enabled in config/agents.yaml)"
+    if sus := suspension.covering(output_dir=out):
+        return f"autonomy suspended ({sus['id']}): {sus['reason']}"
+    st = standing_agents.state(standing_agents.get(who.agent_id), out, now=now)
+    return f"standing agent {who.agent_id} is {st.status}: {st.why}" if st.status in ("stopped", "ended", "expired", "waiting") else ""
+
+
+def asks_for(author: str, url: str, followed: Collection[str]) -> bool:
+    """Whether the merge of the PR *author* opened is this bot's to ask for: one the loop follows, by an agent this
+    host launches. An interactive agent asks for its own."""
+    return url in followed and parse_agent(author).partition(":")[0] in HOSTED
+
+
+def credited(author: str, route: Mapping[str, Any]) -> bool:
+    """Whether the server credits the PR to its *author*, the only agent this bot may ask as."""
+    return bool(who := parse_agent(author)) and parse_agent(str(route.get("agent") or "")) == who
 
 
 def run(output_dir: str | Path, who: pr_scanner.Bot, *, ask: Api, dry_run: bool = False,
@@ -465,15 +486,8 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
     began = time.monotonic()
     before = _before(out)
     rep.asked = dict(before.get("asked") or {})  # kept through a pass that stops early
-    if not who.enabled:
-        rep.stopped = f"{who.name} is off (runtime.enabled in config/agents.yaml)"
-        return ""
-    if halted := suspension.covering(output_dir=out):
-        rep.stopped = f"autonomy suspended ({halted['id']}): {halted['reason']}"
-        return ""
-    st = standing_agents.state(standing_agents.get(who.agent_id), out, now=now)
-    if st.status in ("stopped", "ended", "expired", "waiting"):
-        rep.stopped = f"standing agent {who.agent_id} is {st.status}: {st.why}"
+    if why := halted(out, who, now):
+        rep.stopped = why
         return ""
     if not dry_run:
         rep.requested_by = pr_scanner.take_request(out, who.name)
@@ -506,7 +520,7 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
         if item.get("lease"):
             rep.leased.append(url)
             continue
-        if url not in followed or parse_agent(str(item["author"])).partition(":")[0] not in HOSTED:
+        if not asks_for(str(item["author"]), url, followed):
             rep.left[url] = f"{item['author']} opened it interactively, and asks for its merge itself"
             continue
         if repo in repo_halted:

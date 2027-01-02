@@ -13678,6 +13678,13 @@
       "LoopRun": {
         "additionalProperties": false,
         "properties": {
+          "cap_unknown": {
+            "items": {
+              "$ref": "#/components/schemas/LoopUncounted"
+            },
+            "title": "Cap Unknown",
+            "type": "array"
+          },
           "ci": {
             "items": {
               "$ref": "#/components/schemas/LoopCi"
@@ -13738,7 +13745,8 @@
           "preflight",
           "outcomes",
           "ci",
-          "held_back"
+          "held_back",
+          "cap_unknown"
         ],
         "title": "LoopRun",
         "type": "object"
@@ -13808,6 +13816,25 @@
           "prs"
         ],
         "title": "LoopTally",
+        "type": "object"
+      },
+      "LoopUncounted": {
+        "additionalProperties": false,
+        "properties": {
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "why"
+        ],
+        "title": "LoopUncounted",
         "type": "object"
       },
       "MachineUsage": {
