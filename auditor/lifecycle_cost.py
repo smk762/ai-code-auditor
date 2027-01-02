@@ -110,7 +110,7 @@ def load_sample_comparisons(config_path: str | Path | None = None) -> frozenset[
     return found
 
 
-def infer_pool(row: Mapping[str, Any], *, sample_comparisons: Collection[str] = ()) -> str:
+def infer_pool(row: Mapping[str, Any], *, sample_comparisons: Collection[str] | None = None) -> str:
     """Infer one of :data:`POOLS` for a pack-loop row.
 
     Prefers an explicit ``row["deal"]["pool"]`` when valid; otherwise falls back to historical
@@ -124,7 +124,8 @@ def infer_pool(row: Mapping[str, Any], *, sample_comparisons: Collection[str] = 
             return explicit
     comp = str(row.get("comparison") or "").strip()
     if comp:
-        samples = sample_comparisons if sample_comparisons else load_sample_comparisons()
+        # None means "not given": the repo's config. An empty collection given means no fixed-sample comparisons.
+        samples = load_sample_comparisons() if sample_comparisons is None else sample_comparisons
         if comp in samples:
             return "trial"
     return "regular_share"
@@ -431,7 +432,7 @@ def join_lifecycle_records(
     ci_runs: Iterable[Mapping[str, Any]],
     *,
     index: Mapping[str, Mapping[str, Any]] | None = None,
-    sample_comparisons: Collection[str] = (),
+    sample_comparisons: Collection[str] | None = None,
     since: str = "",
     until: str = "",
 ) -> list[WorkLifecycleRecord]:
