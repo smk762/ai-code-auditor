@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, structure, untrusted
+from auditor import agent_tokens, model_scope, structure, untrusted
 from auditor import structure_packs as sp
 from auditor.agent_pack import list_packs, load_pack
 from auditor.audit_api import app
@@ -153,6 +153,7 @@ def test_the_read_endpoints_say_where_each_proposal_stands(out: Path, monkeypatc
 
 
 def test_the_hand_off_asks_one_listed_agent_and_writes_nothing(out: Path, monkeypatch) -> None:
+    monkeypatch.setattr(model_scope, "refusal", lambda *a, **kw: None)  # a repo that opted in
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.delenv("AI_AUDIT_PUBLIC_BASE_URL", raising=False)
     client, url = TestClient(app), f"/audit/cycles/{CID}/handoff"
@@ -170,6 +171,17 @@ def test_the_hand_off_asks_one_listed_agent_and_writes_nothing(out: Path, monkey
     assert client.get(url).status_code == 422
     assert client.get("/audit/cycles/cyc-nope/handoff", params={"agent": offered[0]["id"]}).status_code == 404
     assert not Path(proposals_path()).exists() and _row(out)["decision"] is None
+
+
+def test_a_repo_that_has_not_opted_in_is_offered_to_no_outside_model(out: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
+    client = TestClient(app)  # "mono" is in no config, so it never opted in
+    offered = [a["id"] for a in client.get(f"/audit/cycles/{CID}/proposal").json()["agents"]]
+    assert offered and all(aid.startswith("claude-code:") for aid in offered)
+    for _, aid, _ in agent_tokens.LISTED_MODELS:
+        got = client.get(f"/audit/cycles/{CID}/handoff", params={"agent": aid})
+        assert got.status_code == (200 if aid in offered else 422), aid
+        assert aid in offered or ("not opted in" in got.text and "app/a.py" not in got.text)
 
 
 def test_the_hand_off_keeps_the_repos_text_in_untrusted_blocks(out: Path) -> None:

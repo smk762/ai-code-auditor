@@ -339,7 +339,7 @@ def one(output_dir: str | Path, cid: str) -> dict[str, Any] | None:
     return {"id": cid, "repo": row["repo"], "members": row["members"], "reported": row["reported"],
             "edges": row["edges"], "cuts": row["cuts"], "edges_key": edges_key(row["edges"]),
             "decision": row["decision"], "was": row["was"], "pack": _pack_ref(output_dir, cid) if row["decision"] else None,
-            "proposal_state": proposal_state(p), "proposal": p, "note_min": NOTE_MIN, "agents": agents()}
+            "proposal_state": proposal_state(p), "proposal": p, "note_min": NOTE_MIN, "agents": agents(row["repo"])}
 
 
 def _pack_ref(output_dir: str | Path, cid: str) -> dict[str, str] | None:

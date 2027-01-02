@@ -20,7 +20,7 @@ import os
 from typing import Any
 from urllib.parse import quote
 
-from auditor import agent_tokens, untrusted
+from auditor import agent_tokens, model_scope, untrusted
 from auditor.structure import breaks_every_circle
 
 NOTE_MAX = 2000
@@ -75,19 +75,24 @@ def view(p: dict[str, Any] | None, edges: list[dict[str, Any]]) -> dict[str, Any
             "offered": not stale and p.get("verdict") == "fix" and p.get("confidence") == "high"}
 
 
-def agents() -> list[dict[str, str]]:
-    """The agents a person may ask for a proposal: the listed models, the only ones that hold a work token."""
-    return [{"id": aid, "name": name} for name, aid, _ in agent_tokens.LISTED_MODELS]
+def agents(repo: str) -> list[dict[str, str]]:
+    """The agents a person may ask for a proposal on *repo*: the listed models, the only ones that hold a work token,
+    less the outside ones when *repo* hasn't opted in to them (``model_scope``)."""
+    return [{"id": aid, "name": name} for name, aid, _ in agent_tokens.LISTED_MODELS
+            if not model_scope.refusal(repo, agent_tokens.model_of(aid))]
 
 
 def handoff(base_url: str, cycle: dict[str, Any], agent: str) -> dict[str, Any]:
     """The instruction for *agent* to propose a fix for *cycle* (``structure_packs.one``): the line the page copies, and
-    the text it fetches. ValueError for an agent that isn't listed, or a cycle the latest scan doesn't report."""
+    the text it fetches. ValueError for an agent that isn't listed or may not see the repo, or a cycle the latest scan
+    doesn't report."""
     from auditor.work import AUTH_HEADER
 
     listed = {aid: (name, var) for name, aid, var in agent_tokens.LISTED_MODELS}
     if agent not in listed:
         raise ValueError(f"agent must be one of {sorted(listed)}")
+    if why := model_scope.refusal(cycle["repo"], agent_tokens.model_of(agent)):
+        raise ValueError(why)
     if not cycle["reported"]:
         raise ValueError("the latest structure scan doesn't report this cycle, so there is nothing to propose a fix for")
     name, var = listed[agent]

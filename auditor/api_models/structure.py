@@ -244,7 +244,7 @@ class CycleDetail(Shape):
     proposal_state: ProposalState
     proposal: CycleProposal | None
     note_min: int
-    agents: list[ProposalAgent]  # who may be asked for a proposal
+    agents: list[ProposalAgent]  # who may be asked for a proposal on this repo
 
 
 class CycleHandoff(Shape):
