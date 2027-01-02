@@ -492,10 +492,14 @@ def test_a_unit_with_a_second_key_after_a_prompt_change_counts_once(nights: Nigh
 
 def test_a_unit_whose_taker_was_out_too_waits_and_is_not_handed_over(nights: Nights) -> None:
     keys = nights.deal(OPUS6, 6, first=GROK, reason="offline")
-    with sqlite3.connect(nights.path) as db:  # what the batch review leaves: the taker's row has no night
+    db = sqlite3.connect(nights.path)
+    try:  # what the batch review leaves: the taker's row has no night; the model that was out keeps its own row
         db.execute("DELETE FROM reviews")
         db.executemany("DELETE FROM deal_nights WHERE key = ?", [(k,) for k in keys])
-        db.execute("UPDATE deal_nights SET state = 'deferred'")
+        db.executemany("UPDATE deal_nights SET state = 'deferred' WHERE key = ?", [(f"{k}-first",) for k in keys])
+        db.commit()
+    finally:
+        db.close()
     rep = nights.report()
     g = _arm(rep, GROK)
     assert (g["units"]["dealt"], g["units"]["not_reviewed"], g["delegated"]["handed_over"]) == (6, {"deferred": 6}, 0)
