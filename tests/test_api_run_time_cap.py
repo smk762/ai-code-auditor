@@ -212,3 +212,13 @@ def test_a_bad_cap_starts_no_run(api: Api, value: str) -> None:
 
 def test_the_default_is_eight_hours() -> None:
     assert limits.SPEC["scan.api_run_max_hours"][1] == 8.0
+
+
+def test_a_failed_runs_output_keeps_its_end_without_host_folders(api: Api) -> None:
+    api.pipeline("import sys\nsys.exit('File \"/srv/somewhere/private/step.py\", line 3\\nValueError: bad row at '\n"
+                 "         'https://u:pw@db.internal/x')\n")
+    run = api.finished(api.start())
+    said = run["errors"][0]
+    assert run["status"] == "failed" and said.startswith("Pipeline exit 1: ")
+    assert 'File "step.py", line 3' in said and "ValueError: bad row" in said
+    assert "/srv/" not in said and "db.internal" not in said and "pw" not in said

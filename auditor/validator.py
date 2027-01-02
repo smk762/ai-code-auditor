@@ -37,6 +37,7 @@ from argus_cortex.fs import PathRefused, safe_join
 from auditor.change_kinds import is_test_file
 from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
+from auditor.public_errors import public_error
 from auditor.repo_resolver import resolve_repo_path
 from auditor.safe_paths import tree_file
 from auditor.install_cause import public_cause, without_passed_retries
@@ -74,7 +75,8 @@ def validate_repo(
     repo_path = path_override if path_override is not None else resolve_repo_path(repo)
 
     if not repo_path.exists():
-        return _skipped(f"path not found: {repo_path}")
+        logger.warning("validate: %s: no checkout at %s", repo.name, repo_path)
+        return _skipped("the repo's configured path does not exist on this host; check it in config/ecosystem.yaml")
 
     if not _is_writable(repo_path):
         return _skipped("read-only mount — cannot run test suite in-place")
@@ -247,7 +249,7 @@ def _exec(
             passed=False,
             tool=tool,
             duration_ms=0,
-            errors=[str(exc)],
+            errors=[f"{tool} could not be run: {public_error(exc)}"],
             raw_output="",
         )
 
@@ -1752,8 +1754,8 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
         return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=int((time.monotonic() - t0) * 1000),
                                        errors=[f"tests timed out after {timeout_s}s"], raw_output="", timed_out=True)
     except OSError as exc:  # the env's interpreter is gone or broken: an env problem, not the patch's
-        return "env_gap", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[str(exc)],
-                                           raw_output=f"ImportError: cannot run tests: {exc}")
+        return "env_gap", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[public_error(exc)],
+                                           raw_output=f"ImportError: cannot run tests: {public_error(exc)}")
     if why := netns.setup_failed(proc.returncode, proc.stderr):
         reason = f"network isolation failed, so the tests didn't run: {why}"
         return "no_network", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[],

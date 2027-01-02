@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
 from auditor.api_models.work import ClearFirst, ClearPacks, PackLoop, Triage, Unblock, WorkHistory, WorkPack, WorkQueue
+from auditor.public_errors import public_error
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -139,7 +140,7 @@ def get_work_triage(
     try:
         got = triage.listing(out_dir, repo.strip(), kind=kind, base_url=agent_api_base(), limit=limit, offset=offset)
     except comparisons.ComparisonsError as exc:  # which packs a sample holds is unknown: list none, and say why
-        raise HTTPException(status_code=503, detail=f"config/comparisons.yaml can't be read: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"config/comparisons.yaml can't be read: {public_error(exc)}") from exc
     return PlainTextResponse(triage.as_text(got)) if format == "text" else JSONResponse(triage.as_json(got))
 
 

@@ -12,6 +12,7 @@ from auditor import action_log
 from auditor.api_core import _output_dir, _require_person_auth
 from auditor.api_models import answers
 from auditor.api_models.labelling import SavedHarmLabel
+from auditor.public_errors import public_error
 from auditor.routes import UI_TAG
 
 router = APIRouter()
@@ -38,4 +39,4 @@ def post_harm_label(body: _HarmLabel) -> JSONResponse:
     except ValueError as exc:  # LabelError, or a fix that isn't the PR's
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:
-        raise HTTPException(status_code=503, detail=f"can't write the harm labels: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"can't write the harm labels: {public_error(exc)}") from exc

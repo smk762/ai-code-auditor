@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 
 from auditor.api_models import answers
 from auditor.api_models.wiki import WikiHome, WikiPageView, WikiRefresh, WikiSearch
+from auditor.public_errors import public_error
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -30,7 +31,7 @@ def get_wiki_search_json(q: str = Query(..., min_length=1, max_length=2000), rep
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=public_error(exc)) from exc
 
 
 @router.get("/audit/wiki/{repo}/refresh.json", responses=answers(WikiRefresh))

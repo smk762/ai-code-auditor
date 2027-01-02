@@ -17,6 +17,7 @@ from auditor.api_core import _PERSON_ONLY, _attribution, _output_dir, _person_by
 from auditor.api_models import answers
 from auditor.api_models.packs import StatusSaved
 from auditor.pack_feedback import Category as FeedbackCategory
+from auditor.public_errors import public_error
 from auditor.routes import UI_TAG
 
 logger = logging.getLogger(__name__)
@@ -172,7 +173,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         action_log.refuse("proposal_not_approved")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:
-        raise HTTPException(status_code=503, detail=f"can't save the status: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"can't save the status: {public_error(exc)}") from exc
     except DirectResolveRefused as exc:
         action_log.refuse("direct_resolve_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc

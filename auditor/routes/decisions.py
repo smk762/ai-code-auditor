@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from auditor import action_log, pack_decisions
 from auditor.api_models import answers
 from auditor.api_models.decisions import DecisionItem, DecisionQueue, SavedDecision, WithdrawnDecision
+from auditor.public_errors import public_error
 from auditor.routes import UI_TAG, output_dir
 
 
@@ -31,7 +32,7 @@ def _told(call: Callable[[], Any]) -> Any:
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except pack_decisions.Unreadable as exc:
-        raise HTTPException(status_code=503, detail=f"What waits for a decision is unknown: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"What waits for a decision is unknown: {public_error(exc)}") from exc
 
 
 def build_router(*, person_auth: Callable[..., Any]) -> APIRouter:

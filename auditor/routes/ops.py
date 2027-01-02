@@ -19,6 +19,7 @@ from auditor.api_models.ops import (
     StandingHandoff,
     Timers,
 )
+from auditor.public_errors import public_error
 from auditor.routes import UI_TAG, output_dir, person
 
 logger = logging.getLogger(__name__)
@@ -91,7 +92,7 @@ def get_standing_agents(out_dir: str = Depends(output_dir)) -> JSONResponse:
     try:
         return JSONResponse({"agents": standing_agents.overview(out_dir)})
     except ValueError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail=public_error(exc)) from exc
 
 
 @router.get("/audit/standing-agents/{agent_id}/handoff", responses=answers(StandingHandoff))
@@ -113,7 +114,7 @@ def get_standing_agent_handoff(
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail=public_error(exc)) from exc
     if format == "text":
         return PlainTextResponse(res["prompt"])
     return JSONResponse(res)

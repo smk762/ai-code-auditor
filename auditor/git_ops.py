@@ -31,6 +31,7 @@ from typing import Callable
 
 from auditor.diff_parser import split_lines
 from auditor.fsutil import host_path
+from auditor.install_cause import without_host_dirs
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +42,12 @@ _PUSH_TIMEOUT = 90  # seconds — network push; leave headroom for slow links
 # ── Exceptions ────────────────────────────────────────────────────────────────
 
 class GitError(RuntimeError):
-    """Base class for all git operation failures."""
+    """Base class for all git operation failures. The message is for the log: it can quote git's stderr. ``public`` is
+    what an API reply says instead; an error whose message does quote stderr must pass its own."""
+
+    def __init__(self, message: str, *, public: str = "") -> None:
+        super().__init__(message)
+        self.public = public or without_host_dirs(redact_secrets(message))
 
 class ScanSourceError(GitError):
     """A write into a checkout the scans read (a mirror, or a repo's configured scan path)."""
@@ -85,7 +91,7 @@ def refuse_scan_source(repo_path: Path) -> None:
     resolved = Path(repo_path).expanduser().resolve()
     if any(resolved == src or resolved.is_relative_to(src) for src in scan_source_paths()):
         raise ScanSourceError(
-            f"{repo_path} is a scan source (mirror or configured repo path); never branch, commit or "
+            f"{resolved.name} is a scan source (mirror or configured repo path); never branch, commit or "
             "push there. Work in a throwaway clone (conductor.draft_pr.scratch_clone).")
 
 
@@ -123,6 +129,32 @@ _AUTH_HEADER_RE = re.compile(r"(?i)\b(authorization:\s*)(?:\S+\s+)?\S+")
 _SECRET_CONFIG_RE = re.compile(r"(?i)^([^=]*(?:extraheader|password|token|secret)[^=]*=).*$")
 
 
+# Why git failed, from its stderr, in words a reply may carry (the stderr itself names host paths and remotes).
+_FAILURE_CAUSES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.IGNORECASE), why) for p, why in (
+    (r"unable to create '[^'\n]*\.lock'[^\n]*file exists",
+     "a git lock file is left in the checkout: once no git runs there, remove it"),
+    (r"unknown revision|bad revision", "the ref is not in this checkout: fetch it first"),
+    (r"cannot change to ", "the checkout is missing on this host"),
+    (r"not a git repository", "the checkout is not a git repository"),
+    (r"detected dubious ownership", "the checkout belongs to another user"),
+    (r"would be overwritten by", "local changes would be overwritten: commit or stash them first"),
+    (r"identity unknown|tell me who you are|empty ident", "git has no author identity to commit with"),
+    (r"\[remote rejected\]|protected branch", "the remote's rules refused the push"),
+    (r"non-fast-forward|fetch first|\[rejected\]", "the remote branch has commits this one lacks: merge them first"),
+    (r"authentication failed|could not read (?:username|password)|permission denied \(publickey|"
+     r"returned error: 40[13]", "the remote refused the credentials"),
+    (r"repository not found|does not appear to be a git repository|returned error: 404",
+     "the remote has no such repo, or the credentials can't see it"),
+    (r"could not resolve host|connection (?:refused|reset|timed out)|failed to connect|network is unreachable",
+     "the remote could not be reached"),
+))
+
+
+def failure_cause(stderr: str) -> str:
+    """Why git failed, in fixed words that may leave the host."""
+    return next((why for rx, why in _FAILURE_CAUSES if rx.search(stderr)), "see the log for git's output")
+
+
 def redact_secrets(text: str) -> str:
     """Drop URL userinfo (``https://user:token@host`` → ``https://***@host``) and auth header values."""
     text = _URL_USERINFO_RE.sub(r"\1***@", text or "")
@@ -136,6 +168,17 @@ def _redact_args(args: list[str]) -> str:
         m = _SECRET_CONFIG_RE.match(a)
         out.append(m.group(1) + "***" if m else redact_secrets(a))
     return " ".join(out)
+
+
+def _subcommand(args: list[str]) -> str:
+    """The git command in *args*, past the options before it (``-c key=value``, ``--literal-pathspecs``)."""
+    rest = iter(args)
+    for a in rest:
+        if a in ("-c", "-C"):
+            next(rest, None)
+        elif not a.startswith("-"):
+            return a
+    return "command"
 
 
 def _git(
@@ -165,13 +208,16 @@ def _git(
             env=run_env,
         )
     except subprocess.TimeoutExpired:
-        raise GitError(f"git {args[0]!r} timed out after {timeout}s in {cwd}")
+        raise GitError(f"git {_subcommand(args)} timed out after {timeout}s in {cwd}",
+                       public=f"git {_subcommand(args)} timed out after {timeout}s")
     except OSError as exc:
-        raise GitError(f"git not found or not executable: {exc}") from exc
+        raise GitError(f"git could not be run in {cwd}: {exc}",
+                       public="git could not be run: it is not installed, or the checkout is missing") from exc
     if check and result.returncode != 0:
         stderr = redact_secrets(result.stderr.strip())[:800]
         raise GitError(
-            f"git {_redact_args(args)!r} failed (rc={result.returncode}): {stderr}"
+            f"git {_redact_args(args)!r} failed (rc={result.returncode}): {stderr}",
+            public=f"git {_subcommand(args)} failed (exit {result.returncode}): {failure_cause(result.stderr)}",
         )
     return result
 
@@ -334,12 +380,12 @@ def create_repair_branch(
         GitConflictError: If the repo is mid-merge/rebase/cherry-pick.
     """
     if not is_git_repo(repo_path):
-        raise GitError(f"Not a git repository: {repo_path}")
+        raise GitError(f"Not a git repository: {repo_path.name}")
     refuse_scan_source(repo_path)
 
     if is_in_conflict_state(repo_path):
         raise GitConflictError(
-            f"{repo_path} is in a conflicted state "
+            f"{repo_path.name} is in a conflicted state "
             "(merge / rebase / cherry-pick in progress). "
             "Resolve conflicts before creating a repair branch."
         )
@@ -359,7 +405,8 @@ def create_repair_branch(
             _git(["checkout", base_branch, "--"], repo_path)
         except GitError as exc:
             raise GitError(
-                f"Cannot check out base branch {base_branch!r}: {exc}"
+                f"Cannot check out base branch {base_branch!r}: {exc}",
+                public=f"Cannot check out base branch {base_branch!r}: {exc.public}",
             ) from exc
         effective_base = base_branch
     else:
@@ -679,7 +726,7 @@ def _stage_and_commit(
             os.replace(index_backup[1], index_backup[0])
         else:
             _git(lit + ["reset", "-q", "--", *staged_files], repo_path, check=False)
-        raise GitError(f"commit failed: {exc}") from exc
+        raise GitError(f"commit failed: {exc}", public=f"commit failed: {exc.public}") from exc
 
     sha = _git(["rev-parse", "HEAD"], repo_path).stdout.strip()
     log.info(
@@ -778,7 +825,7 @@ def push_repair_branch(
     if _is_local_path_remote(raw_url):
         log.info("push: remote %r is a local path — skipping (%s)", remote, remote_url)
         return PushResult(
-            pushed=False, remote=remote, branch=target_branch, remote_url=remote_url,
+            pushed=False, remote=remote, branch=target_branch, remote_url="",  # it is a path on this host
             skipped_reason="remote is a local filesystem path — push skipped",
         )
 
@@ -792,11 +839,10 @@ def push_repair_branch(
         log.info("pushed %r → %r (%s)", target_branch, remote, remote_url)
         return PushResult(pushed=True, remote=remote, branch=target_branch, remote_url=remote_url)
     except GitError as exc:
-        reason = redact_secrets(str(exc))[:400]
-        log.warning("push failed for %r: %s", target_branch, reason)
+        log.warning("push failed for %r: %s", target_branch, redact_secrets(str(exc)))
         return PushResult(
             pushed=False, remote=remote, branch=target_branch,
-            remote_url=remote_url, skipped_reason=reason,
+            remote_url=remote_url, skipped_reason=exc.public,
         )
 
 

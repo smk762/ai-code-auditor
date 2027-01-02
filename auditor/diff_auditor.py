@@ -16,6 +16,7 @@ from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit, DiffAuditResult, FileDiff, Finding, ImpactResult
 from auditor.diff_parser import changed_files as diff_changed_files, hunk_new_range, parse_diff
 from auditor.ecosystem_briefing import build_repo_briefing
+from auditor.git_ops import GitError, failure_cause, redact_secrets
 from auditor.impact_analyzer import analyze_impact
 from auditor.llm_client import LLMClient
 from auditor.repo_paths import excluded
@@ -59,8 +60,9 @@ def get_diff_from_branch(repo_path: Path, compare_branch: str) -> str:
             f"(stuck SSHFS, broken smudge filter, or hanging credential helper?)"
         ) from exc
     if result.returncode != 0:
-        raise RuntimeError(
-            f"git diff {compare_branch!r}...HEAD failed: {result.stderr.strip()[:400]}"
+        raise GitError(
+            f"git diff {compare_branch!r}...HEAD failed: {redact_secrets(result.stderr.strip())[:400]}",
+            public=f"git diff {compare_branch!r}...HEAD failed: {failure_cause(result.stderr)}",
         )
     return result.stdout
 
