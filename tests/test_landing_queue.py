@@ -746,6 +746,9 @@ def test_the_summary_answers_the_trials_bar(world) -> None:
     assert landing_queue.status(world.out)["repos"]["demo"]["queue"] == []
     assert (got["landed_prs"], got["median_minutes"], got["batches"]["batch_landed"], got["not_as_tested"]) == (2, 4.5, 1, [])
     assert landing_queue.summary(landing_queue.read_log(world.out), now=T0 + timedelta(days=30))["landed_prs"] == 0
+    # the trial's window is one week (#2660): a landing a week and a day old is no longer counted
+    assert landing_queue.summary(landing_queue.read_log(world.out), now=T0 + timedelta(days=6))["landed_prs"] == 2
+    assert landing_queue.summary(landing_queue.read_log(world.out), now=T0 + timedelta(days=8))["landed_prs"] == 0
 
 
 def test_only_the_hosts_jobs_and_people_may_start_a_pass_and_anyone_may_read_it(world, monkeypatch) -> None:
