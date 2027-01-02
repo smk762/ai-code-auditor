@@ -297,8 +297,12 @@ def _both_or_neither(out: Path, pack_id: str, status: str, note: str, say: Calla
     written the pack goes back to what it was and the error is raised; :class:`HalfSaved` when it can't, or when it changed
     again meanwhile and that change stays."""
     before = agent_pack.load_pack(out, pack_id)
-    changed = agent_pack.update_pack_status(out, pack_id, status, note, expect=expect, public_base_url=public_base_url,
-                                            duplicate_of=duplicate_of)
+    try:  # a failed write here takes its own part back
+        changed = agent_pack.update_pack_status(out, pack_id, status, note, expect=expect, public_base_url=public_base_url,
+                                                duplicate_of=duplicate_of)
+    except agent_pack.PartWritten as exc:
+        logger.error("%s", exc)
+        raise HalfSaved(str(exc)) from exc
     if before is None or changed is None:
         raise LookupError(f"Pack {pack_id!r} not found.")
     try:
@@ -352,7 +356,17 @@ def answer(output_dir: str | Path, pack_id: str, *, answer: str, note: str, by: 
         entry = say() if answer == "fix" else _both_or_neither(
             out, pack_id, "wontfix", note, say, expect=work.HANDED_OVER, public_base_url=public_base_url)
     return {"id": pack_id, "answer": answer, "note": entry["message"], "by": entry["by"], "at": entry["at"],
-            "status": was if answer == "fix" else "wontfix", "kept_off": kept_off(out, pack_id) if answer == "fix" else ""}
+            "status": was if answer == "fix" else "wontfix",
+            "kept_off": _kept_off_if_known(out, pack_id) if answer == "fix" else ""}
+
+
+def _kept_off_if_known(out: Path, pack_id: str) -> str:
+    """:func:`kept_off` once the answer is stored: failing to work it out must not read as the answer failing."""
+    try:
+        return kept_off(out, pack_id)
+    except (OSError, ValueError) as exc:
+        logger.warning("the answer on %s is saved, but whether agents are offered it is unknown: %s", pack_id, exc)
+        return ""
 
 
 def undo(output_dir: str | Path, pack_id: str, *, by: str, public_base_url: str = "") -> dict[str, Any]:

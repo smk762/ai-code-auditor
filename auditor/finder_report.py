@@ -225,14 +225,14 @@ def _ts(v: Any) -> float | None:
     return (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
 
 
-def outcome(pack: dict[str, Any], duplicate_of: str = "", left: bool = False) -> str:
-    """*left*: a person closed it as real, but not worth fixing."""
+def outcome(pack: dict[str, Any], duplicate_of: str = "", real: bool = False) -> str:
+    """*real*: a person said the finding is real, so closing it does not make it wrong."""
     status = str(pack.get("status") or "open")
     if status == "resolved":
         ev = (pack.get("verification") or {}).get("evidence") or {}
         return "confirmed" if ev.get("kind") == "repro" and not ev.get("waiver") else "fixed"
     if status == "wontfix":
-        return "no_verdict" if duplicate_of or left else "wrong"
+        return "no_verdict" if duplicate_of or real else "wrong"
     return "no_verdict" if status == "obsolete" else "undecided"
 
 
@@ -256,7 +256,7 @@ def read_packs(output_dir: str | Path, units: dict[str, Unit]) -> list[Pack]:
         if key not in units:
             continue
         said = pack_feedback.for_pack(out, str(e["id"]))
-        got = outcome(doc, str(e.get("duplicate_of") or ""), pack_feedback.left_as_is(said))
+        got = outcome(doc, str(e.get("duplicate_of") or ""), pack_feedback.said_real(said))
         # a finding reported again adds an entry without a status, which decides nothing
         last: dict[str, Any] = next((h for h in reversed(doc.get("status_history") or []) if h.get("status")), {})
         packs.append(Pack(

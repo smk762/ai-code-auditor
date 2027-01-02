@@ -1180,6 +1180,10 @@ class PackStatusConflict(Exception):
         self.pack_id, self.current, self.note, self.at = pack_id, current, note, holder_at
 
 
+class PartWritten(OSError):
+    """A status change failed part-way and what it had written could not be taken back: the pack is not as it was."""
+
+
 # A claim succeeds only from these: claiming a claimed or in-progress pack would let two agents
 # fix the same thing, each believing it owns it.
 CLAIMABLE_STATUSES: frozenset[PackStatus] = frozenset({"open", "unverified", "obsolete", "wontfix", "resolved"})
@@ -1429,6 +1433,9 @@ def update_pack_status(
     MCP server and the CLI go through, so the evidence bar holds whichever way a caller comes in.
 
     *duplicate_of* sets the pack's link to its keeper (``""`` drops it), for taking back a close whose note named one.
+
+    The pack file, INDEX.json and the bulk-close log change together: when a write fails, those before it are taken back
+    and the error is raised, or :class:`PartWritten` when they can't be.
     """
     if status not in PACK_STATUSES:
         raise ValueError(f"invalid pack status {status!r}; expected one of {PACK_STATUSES}")
@@ -1501,11 +1508,49 @@ def update_pack_status(
                 pack.repair.update(repair_updates)
             if verification_updates:
                 pack.verification.update(verification_updates)
-            write_pack(pack, output_dir, preserve_status=False)
-            _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
-            if bulk_log is not None:
-                atomic_write_text(packs_dir(output_dir) / _WONTFIX_NOTES, "\n".join(bulk_log) + "\n")
+            indexed = False
+            try:
+                write_pack(pack, output_dir, preserve_status=False)
+                _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
+                indexed = True
+                if bulk_log is not None:
+                    atomic_write_text(packs_dir(output_dir) / _WONTFIX_NOTES, "\n".join(bulk_log) + "\n")
+            except BaseException as failed:
+                _take_back_part(output_dir, before=data, pack=pack, indexed=indexed, failed=failed,
+                                public_base_url=public_base_url)
+                raise
     return pack.to_dict()
+
+
+def _take_back_part(output_dir: str | Path, *, before: dict[str, Any], pack: AgentCodingPack, indexed: bool,
+                    failed: BaseException, public_base_url: str) -> None:
+    """Undo what a failed :func:`update_pack_status` wrote of *pack*: the file is *before* again, and INDEX.json when it had
+    the change (*indexed*). The log is written last, so it never has it. :class:`PartWritten` when that fails, or when the
+    file is neither: somebody's later change, which stays."""
+    pid = pack.work_item_id
+
+    def state(p: AgentCodingPack) -> tuple[Any, ...]:
+        return p.status, p.status_updated_at, p.status_history
+
+    def stored() -> tuple[Any, ...]:
+        return state(AgentCodingPack.from_dict(load_pack(output_dir, pid) or {}, fallback_id=pid))
+
+    old = AgentCodingPack.from_dict(before, fallback_id=pid)
+    try:
+        why = "" if stored() in (state(old), state(pack)) else "it changed again meanwhile"
+        if not why:
+            try:
+                write_pack(old, output_dir, preserve_status=False)
+            except OSError:
+                if stored() != state(old):  # else the file is right: it never changed, or only the .md copy failed
+                    raise
+            if indexed:
+                _upsert_index_entry(output_dir, old, public_base_url=public_base_url)
+    except (OSError, ValueError) as exc:
+        why = f"{type(exc).__name__}: {exc}"
+    if why:
+        raise PartWritten(f"{pid} was set to {pack.status}, but not all of it could be saved ({type(failed).__name__}) and "
+                          f"it could not be put back: {why}") from failed
 
 
 def _link(pack: AgentCodingPack, keeper: str) -> None:

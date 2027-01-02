@@ -359,6 +359,94 @@ def test_a_pack_that_can_not_be_put_back_is_named_with_the_state_it_was_left_in(
     assert got.status_code == 503 and "med was set to wontfix" in got.json()["detail"]
 
 
+def _full_disk(m, file: str) -> None:
+    """Every write of *file* fails: INDEX.json alone over a size limit, say, or the bulk-close log."""
+    from auditor import agent_pack
+    write = agent_pack.atomic_write_text
+
+    def full(path, *a, **k):
+        if Path(path).name == file:
+            raise OSError(28, "No space left on device")
+        write(path, *a, **k)
+    m.setattr(agent_pack, "atomic_write_text", full)
+
+
+@pytest.mark.parametrize("note", [NOTE, "Duplicate of pack-keeper, which has the fix."])
+@pytest.mark.parametrize("file", ["med.yaml", "med.md", "INDEX.json", ".wontfix_notes.jsonl"])
+def test_a_close_that_is_only_part_written_is_taken_back(out: Path, api: TestClient, monkeypatch, file: str, note: str) -> None:
+    write_pack(_mk_pack("pack-keeper", repo=REPO, kind="nightly", severity="LOW"), out)
+    rebuild_index(out)
+    update_pack_status(out, "med", "wontfix", "An earlier close of this pack.")  # its line in the log must stay
+    update_pack_status(out, "med", "open")
+    refuse(out, "med")
+    before = _state(out)
+    with monkeypatch.context() as m:
+        _full_disk(m, file)
+        got = post(api, "med", "leave", note)
+    assert got.status_code == 503 and "can't write the answer" in got.json()["detail"]
+    assert _state(out) == before
+    assert post(api, "med", "leave", note).status_code == 200 and status(out, "med") == "wontfix"
+    assert undo(api, "med").status_code == 200
+
+
+@pytest.mark.parametrize("answer", ["leave", "not_a_defect"])
+@pytest.mark.parametrize("file", ["med.yaml", "med.md", "INDEX.json"])  # taking a close back writes no notes line
+def test_a_take_back_that_is_only_part_written_leaves_the_answer(out: Path, api: TestClient, monkeypatch, file: str,
+                                                                 answer: str) -> None:
+    refuse(out, "med")
+    post(api, "med", answer)
+    before = _state(out)
+    with monkeypatch.context() as m:
+        _full_disk(m, file)
+        assert undo(api, "med").status_code == 503
+    assert _state(out) == before
+    rebuild_index(out)
+    assert status(out, "med") == "wontfix"
+    assert undo(api, "med").status_code == 200 and status(out, "med") == "open"
+
+
+@pytest.mark.parametrize("then, why", [("claimed", "changed again meanwhile"), ("", "No space left")])
+def test_a_part_written_close_that_can_not_be_taken_back_is_named(out: Path, api: TestClient, monkeypatch, then: str,
+                                                                  why: str) -> None:
+    from auditor import agent_pack
+    real = agent_pack.upsert_index_entries
+    refuse(out, "med")
+
+    def index(*_a, **_k):
+        monkeypatch.setattr(agent_pack, "upsert_index_entries", real)
+        if then:
+            update_pack_status(out, "med", then, "someone else")
+        else:
+            _full_disk(monkeypatch, "med.yaml")
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(agent_pack, "upsert_index_entries", index)
+    got = post(api, "med", "leave")
+    assert got.status_code == 503 and "med was set to wontfix" in got.json()["detail"] and why in got.json()["detail"]
+    assert log(out, "med") == ["needs_human"] and load_pack(out, "med")["status"] == (then or "wontfix")
+
+
+def test_an_answer_is_saved_whatever_the_check_after_it_does(out: Path, api: TestClient, monkeypatch) -> None:
+    refuse(out, "med")
+
+    def broken(*_a, **_k):
+        raise OSError(5, "I/O error")
+    v = pack_decisions.item(out, "med")["version"]
+    monkeypatch.setattr(pack_decisions, "kept_off", broken)
+    got = post(api, "med", "fix", version=v)
+    assert got.status_code == 200 and got.json()["kept_off"] == "" and log(out, "med") == ["needs_human", "decided"]
+
+
+def test_a_pack_with_no_file_and_no_mirror_on_disk_still_opens(out: Path, api: TestClient, tmp_path: Path, monkeypatch) -> None:
+    pack = _mk_pack("nofile", repo=REPO, kind="nightly", severity="HIGH")
+    pack.location = {}
+    write_pack(pack, out)
+    rebuild_index(out)
+    refuse(out, "nofile")
+    monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {REPO: tmp_path / "gone"})
+    got = api.get("/audit/packs/nofile/decision")
+    assert got.status_code == 200 and "no Python or TS/JS project" in got.json()["kept_off"]
+
+
 # ── who may answer ───────────────────────────────────────────────────────────
 
 def _token(scope: str) -> str:

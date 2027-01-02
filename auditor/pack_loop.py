@@ -1577,6 +1577,8 @@ def _validatable(checkout: Path, repo: str, file_path: str) -> bool:
             if d == checkout or checkout not in d.parents:
                 return False
             d = d.parent
+    if not checkout.is_dir():
+        return False
     return any((c / m).exists() for c in (checkout, *(x for x in checkout.iterdir() if x.is_dir()))
                for m in PROJECT_MARKERS)
 
