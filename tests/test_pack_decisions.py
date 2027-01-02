@@ -341,6 +341,37 @@ def test_an_answer_that_can_not_be_taken_back_still_stands(out: Path, api: TestC
     assert _state(out) == before and undo(api, "med").status_code == 200
 
 
+@pytest.mark.parametrize("left", [0.5, 1, 2], ids=["half the row", "all but its newline", "the whole row"])
+@pytest.mark.parametrize("answer", ["fix", "leave", "undo"])
+def test_a_log_line_that_is_only_part_written_is_no_answer_and_spoils_none(out: Path, api: TestClient, monkeypatch,
+                                                                           answer: str, left: float) -> None:
+    """A disk that fills up, or fails to sync, part-way: nothing was saved, and the retry is."""
+    from auditor import pack_feedback
+
+    def torn(path, line: str, *_a) -> None:
+        row = line.encode()
+        with Path(path).open("ab") as fh:
+            fh.write(row[:len(row) // 2] if left < 1 else row + b"\n" * (left == 2))
+        raise OSError(28, "No space left on device")
+
+    refuse(out, "med")
+    if answer == "undo":
+        post(api, "med", "leave")
+    act = (lambda: undo(api, "med")) if answer == "undo" else (lambda: post(api, "med", answer))
+    before, said = _state(out), pack_feedback.for_pack(out, "med")
+    with monkeypatch.context() as m:
+        m.setattr(pack_feedback, "append_line", torn)
+        assert act().status_code == 503
+    assert _state(out) == before and pack_feedback.for_pack(out, "med") == said
+    assert act().status_code == 200
+    now = pack_feedback.for_pack(out, "med")
+    if answer == "undo":
+        assert now == said[:-1]
+    else:
+        assert now[:-1] == said and now[-1]["answer"] and now[-1]["message"] == NOTE
+    assert status(out, "med") == ("wontfix" if answer == "leave" else "open")
+
+
 def test_putting_a_pack_back_overwrites_no_later_change(out: Path, api: TestClient, monkeypatch) -> None:
     refuse(out, "med")
     _no_log(monkeypatch, "record", lambda: update_pack_status(out, "med", "claimed", "someone else", person="token"))

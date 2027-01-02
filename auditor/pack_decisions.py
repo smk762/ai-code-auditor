@@ -53,6 +53,7 @@ from auditor import (
     person_close,
     person_packs,
     reconsider,
+    task_routing,
     work,
 )
 
@@ -448,7 +449,7 @@ def _kept_off_if_known(out: Path, pack_id: str) -> str:
     """:func:`kept_off` once the answer is stored: failing to work it out must not read as the answer failing."""
     try:
         return kept_off(out, pack_id)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, task_routing.RoutingStateError) as exc:
         logger.warning("the answer on %s is saved, but whether agents are offered it is unknown: %s", pack_id, exc)
         return ""
 
