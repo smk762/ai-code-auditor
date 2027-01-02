@@ -51,6 +51,20 @@ def test_a_pr_that_is_not_open_against_dev_is_refused(meta: dict, messages: list
         opened_prs.judge(meta, messages)
 
 
+@pytest.mark.parametrize("body", [
+    "Why.\n\nPack: pack-demo-s1\n\nGenerated with a tool",
+    "## Audit packs\n\n| Pack | Class |\n|---|---|\n| `pack-demo-s1` `A title` | silent_failure |\n\nGenerated with a tool",
+])
+def test_a_pack_pr_names_the_packs_its_body_does(body: str) -> None:
+    """The co-author line in a paragraph of its own hides the commit's ``Pack:`` trailer, so the body has to do."""
+    meta = {"state": "open", "base": {"ref": "dev"}, "head": {"sha": "e" * 40}, "body": body}
+    commit = "fix: a.py\n\nPack: pack-demo-s1\nEvidence: repro\n\nCo-Authored-By: A <a@example.com>"
+    found = opened_prs.judge(meta, [commit])
+    assert found.pack_backed and found.packs == ("pack-demo-s1",)
+    plain = opened_prs.judge({**meta, "body": "It mentions pack-demo-s1."}, [commit])
+    assert not plain.pack_backed and plain.packs == ()
+
+
 def test_a_missing_pr_and_a_forge_error_are_different(monkeypatch) -> None:
     import http.client
     import io
