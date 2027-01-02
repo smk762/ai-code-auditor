@@ -425,17 +425,23 @@ def test_scan_sync_other_providers(provider: str, monkeypatch: pytest.MonkeyPatc
     import auditor.llm_client as lc
 
     sent: list[dict[str, Any]] = []
+    urls: list[str] = []
+    endpoint = "http://127.0.0.1:9/v1/chat/completions"
+    # each provider answers in its own wire shape: an OpenAI-compatible server returns choices, not Ollama's "response"
+    chat = {"choices": [{"message": {"content": "[]"}, "finish_reason": "stop"}]}
+    ollama = {"response": "[]"}
 
     def post(url: str, json: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
         sent.append(json)
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"response": "[]"})
+        urls.append(url)
+        body = chat if provider == "openai-compatible" else ollama
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: body)
 
     monkeypatch.setattr(lc.requests, "post", post)
-    c = LLMClient(provider_config=ModelProviderConfig(provider=provider, model="m",
-                                                      endpoint="http://127.0.0.1:9/v1/chat/completions"))
+    c = LLMClient(provider_config=ModelProviderConfig(provider=provider, model="m", endpoint=endpoint))
     c._local_ollama = False  # no GPU lease in a test
-    c.analyze_code(_unit(), "/m/demo")
-    assert len(sent) == 1 and _leaks(sent) == []
+    assert c.analyze_code(_unit(), "/m/demo") == []  # the answer parses to no findings, through the provider's shape
+    assert len(sent) == 1 and _leaks(sent) == [] and urls == [endpoint]  # sent once, to the configured endpoint
 
 
 def test_scan_audit_lane_batch() -> None:
