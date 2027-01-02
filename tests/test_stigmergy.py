@@ -346,7 +346,7 @@ def test_bundle_brief_and_handoff_include_environment_and_never_write_files(
     loop_h = work.handoff(out, "demo", ["pack-env-1"], base_url="https://audit.example", loop=True)
     assert "Environment (server-derived):" in page_h["prompt"]
     assert "#17 (https://github.com/smk762/demo/pull/17, symbol_caller)" in page_h["prompt"]
-    claim = '{"status":"claimed","take_reserved":true}'
+    claim = '{"status":"claimed","take_reserved":true,"take_past_cap":true}'
     loop_prompt = loop_h["prompt"]
     if hasattr(work, "LOOP_CHOICE") and hasattr(work, "USER_CHOICE"):
         loop_prompt = loop_prompt.replace(work.LOOP_CHOICE, work.USER_CHOICE)
@@ -355,12 +355,13 @@ def test_bundle_brief_and_handoff_include_environment_and_never_write_files(
         .replace(trailers.LOOP_PR_STEP, trailers.PR_STEP)
         .replace(claim, '{"status":"claimed"}')
         .replace(
-            " take_reserved is for the pack you were given: claim any other pack without it, and leave one that gets a 409.",
+            " Both flags are for the pack you were given: claim any other pack without them, and leave one that gets a 409.",
             "",
         )
         == page_h["prompt"]
         .replace(work.SEVERAL_PACKS, "")
         .replace(", or it is reserved for a comparison", "")
+        .replace(" One that lists open PRs to clear means the repo has too many: clear one of those first, then claim again.", "")
         .replace(work.WRITE_HEADERS, work.AUTH_HEADER)
         .replace(work.NAMED, "")
     )

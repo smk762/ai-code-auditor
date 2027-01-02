@@ -5,6 +5,7 @@ On the protected list (``auditor/protected_paths.py``). ``auditor/api_app.py`` p
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -41,6 +42,11 @@ class _PackStatusRequest(BaseModel):
     # An agent takes a pack a comparison's fixed sample waits for, which is refused (409) without this: the loop dealt it
     # the pack, or a person named it. Recorded in the action log.
     take_reserved: bool = False
+    # An agent takes a pack though its repo has too many open PRs agents can finish (auditor/pr_cap.py), which is
+    # refused (409) without one of these: a person named the pack or the loop dealt it; or the pack fixes a red dev,
+    # which the server checks. Recorded in the action log.
+    take_past_cap: bool = False
+    fixes_dev: bool = False
     # "resolved" only: a person's reason for resolving without validate_patch (>= 20 chars), recorded and counted.
     override_reason: str = Field(default="", max_length=1000)
 
@@ -70,13 +76,30 @@ def record_class_guard(pack_id: str, request: _ClassGuardRequest) -> JSONRespons
     return JSONResponse({"id": pack_id, "repo": request.repo, "guard": rec})
 
 
+def _past_the_pr_cap(pack_id: str, pack: dict[str, Any], agent: str, request: _PackStatusRequest, *, held: bool) -> str:
+    """Refuse (409) a new pack in a repo with too many open PRs *agent* can finish (``auditor/pr_cap.py``), with those to
+    clear first. Otherwise why it went through though the repo is over, or uncounted; "" when nothing needs saying."""
+    from auditor import pr_cap
+    from conductor.publish import agent_api_base
+
+    gate = pr_cap.for_claim(_output_dir(), pack_id, pack, agent, held=held, named=request.take_past_cap,
+                            fixes_dev=request.fixes_dev)
+    if gate.code not in ("under", "severity", "held_already"):
+        action_log.note(pr_cap=gate.code, **({} if gate.count is None else {"agent_prs": gate.count}))
+    if gate.capped:
+        action_log.refuse("open_pr_cap")
+        raise HTTPException(status_code=409, detail={"error": pr_cap.clear_first(gate, agent_api_base()),
+                                                     "clear_first": gate.public()})
+    return gate.why if gate.code in ("none_workable", "unknown") else ""
+
+
 @router.post("/audit/packs/{pack_id}/status", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
           responses=answers(StatusSaved))
 def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
                           background_tasks: BackgroundTasks) -> JSONResponse:
     """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json). One a person closed moves only
     for a person's own credential."""
-    from auditor import clear_packs
+    from auditor import clear_packs, person_close
     from auditor.agent_pack import (
         CLAIMABLE_STATUSES,
         BulkWontfixRefused,
@@ -109,10 +132,12 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
 
         action_log.refuse("shared_token_claim")
         raise HTTPException(status_code=403, detail=f"{SHARED_TOKEN_CLAIM_REFUSED} {ISSUE_OWN}")
+    cap_note = ""
     if request.status in HOLDING_STATUSES and (agent := action_log.agent()):
         # in_progress on a pack somebody holds already is its holder's next step, not a taking
-        free = request.status == "claimed" or str((load_pack(_output_dir(), pack_id) or {}).get("status")
-                                                  or "open") in CLAIMABLE_STATUSES
+        pack = load_pack(_output_dir(), pack_id) or {}
+        taken = str(pack.get("status") or "open") not in CLAIMABLE_STATUSES
+        free = request.status == "claimed" or not taken
         held_for = clear_packs.reserved(_output_dir(), [pack_id]).get(pack_id) if free else None
         if held_for and held_for[1] != agent:
             action_log.note(reserved=held_for[0])
@@ -122,6 +147,8 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
                     "error": f"pack {pack_id} is {clear_packs.reserved_why(*held_for)}; pick another pack. Only if a "
                              "person named this pack to you, send \"take_reserved\": true",
                     "reserved_for": held_for[1], "comparison": held_for[0]})
+        if pack and not person_close.record(pack):  # one a person closed is refused below as theirs, cap or no cap
+            cap_note = _past_the_pr_cap(pack_id, pack, agent, request, held=taken)
     expect = request.expect_status
     if request.status == "claimed" and not request.force:
         # A caller's expect_status may narrow the claimable set, never widen it: otherwise naming the
@@ -176,6 +203,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         "status_updated_at": updated["status_updated_at"],
         "draft_pr_url": (updated.get("repair") or {}).get("draft_pr_url"),
         "attribution": _attribution(),  # a claim is the first call: tell an agent on the shared token now (#503)
+        "cap_note": cap_note,
     })
 
 

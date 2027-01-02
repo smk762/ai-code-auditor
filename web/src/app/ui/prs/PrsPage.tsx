@@ -11,6 +11,7 @@ import { prsUrl, safeUrl } from "@/lib/links";
 import { define } from "@/lib/glossary";
 import { useUrlState } from "@/lib/location";
 import { neutral, series, status } from "@/lib/palette";
+import { Approvals } from "./Approvals";
 import { Blocks } from "./Blocks";
 import { Chip, days, P0, PrDetail, Refs, Why } from "./PrDetail";
 import { held, inState, ofRepo, planRows, type Report, STATES } from "./prs";
@@ -181,6 +182,7 @@ export function PrsPage() {
           {!!d.issues_unread?.length && <p className="muted">Issues not read in {d.issues_unread.join(", ")}: the GitHub token needs read access to issues there. Their pull requests are listed, but an issue there that holds up other work is not.</p>}
           <p className="spoken">{d.spoken || "No open pull requests."}</p>
           <Grid>
+            <Approvals repo={f.repo} />
             <Linchpins d={d} repo={f.repo} open={open} />
             <Card>
               <div className="state-bar"><StackBar parts={STATE_PARTS} counts={Object.fromEntries(STATE_PARTS.map((s) => [s.key, mine.filter((p) => p.state === s.key).length]))} /></div>

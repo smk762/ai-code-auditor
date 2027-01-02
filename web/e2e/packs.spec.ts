@@ -17,7 +17,7 @@ test("the page saves a status, and an override only with a reason", async ({ pag
   await page.getByLabel("Note").fill("  Fixed by hand in the last release.  ");
   await save.click();
   await expect(page.getByText("Saved: resolved")).toBeVisible();
-  expect(api.sent).toEqual([{ status: "resolved", note: "", force: false, take_reserved: false, override_reason: "Fixed by hand in the last release." }]);
+  expect(api.sent).toEqual([{ status: "resolved", note: "", force: false, take_reserved: false, take_past_cap: false, fixes_dev: false, override_reason: "Fixed by hand in the last release." }]);
 });
 
 test("one save at a time", async ({ page, api }) => {

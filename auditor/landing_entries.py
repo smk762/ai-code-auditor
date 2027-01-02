@@ -11,7 +11,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -76,6 +76,18 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
 
 def when(value: Any) -> datetime:
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def put_on(events: Iterable[Mapping[str, Any]], label: str, cfg: Config) -> tuple[Mapping[str, Any] | None, bool]:
+    """The newest of GitHub's labelling *events* that put *label* on, None when none shows, and whether that is a
+    person's word: by a login in ``approvers`` that GitHub calls a user. Shared by what a person says with a label:
+    ``approved-to-land`` here, ``hold-lifted`` in ``pr_labeller``."""
+    mine = sorted((e for e in events if str((e.get("label") or {}).get("name") or "").lower() == label),
+                  key=lambda e: when(e["createdAt"]))
+    if not mine:
+        return None, False
+    actor = mine[-1].get("actor") or {}
+    return mine[-1], actor.get("__typename") == "User" and str(actor.get("login") or "").lower() in cfg.approvers
 
 
 def out_dir(output_dir: str | Path | None) -> Path:

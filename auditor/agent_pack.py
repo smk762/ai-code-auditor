@@ -1928,6 +1928,7 @@ def build_pack_bundle(
     public_base_url: str = "",
     refused: Callable[[str], bool] = lambda _pack_id: False,
     reserved: Callable[[list[str]], dict[str, str]] | None = None,
+    capped: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
     """One-call mission bundle for a consuming agent working in *repo*.
 
@@ -1939,6 +1940,9 @@ def build_pack_bundle(
 
     *reserved* answers which of some pack ids are kept for one agent, and why (``clear_packs.reserved_reasons``): they
     are left out and named under ``reserved``. The caller passes it, because this module may not reach what it reads.
+
+    *capped* says of an index entry whether the cap on open PRs holds it back (``auditor/pr_cap.py``): those are left out
+    and counted under ``held_back``.
 
     Raises ``ValueError`` when *repo* is not a plain repo name (letters, digits, ``.``, ``_``, ``-``; no ``..``).
     """
@@ -1957,8 +1961,10 @@ def build_pack_bundle(
     )
     offered = [(rank, entry) for rank, entry in ranked if not refused(str(entry.get("id") or ""))]
     left_out = len(ranked) - len(offered)
-    held = reserved([str(e.get("id") or "") for _, e in offered]) if reserved else {}
-    ranked = consolidation_first([(r, e) for r, e in offered if str(e.get("id") or "") not in held])
+    open_to = [(r, e) for r, e in offered if not (capped and capped(e))]
+    held_back = len(offered) - len(open_to)
+    held = reserved([str(e.get("id") or "") for _, e in open_to]) if reserved else {}
+    ranked = consolidation_first([(r, e) for r, e in open_to if str(e.get("id") or "") not in held])
     candidates = len(ranked)
     ranked = ranked[: max(0, limit_specialists)]
 
@@ -2064,6 +2070,7 @@ def build_pack_bundle(
         "dropped_ids": dropped,
         # left out: another session's work on one would lose it to its comparison
         "reserved": dict(sorted(held.items())),
+        "held_back": held_back,
         "discovery": discovery,
         "hints": [
             "Read briefs_markdown first; GET /audit/packs/{id}/brief has any pack's whole brief.",

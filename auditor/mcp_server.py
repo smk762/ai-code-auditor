@@ -68,7 +68,7 @@ with evidence: for a bug or security pack, a test in the patch that fails on dev
 If a pack is wrong or you are blocked, call pack_feedback before moving on, then release the claim
 (pack_set_status(id, "open")). Search the wiki and packs with search before crawling code.
 To work packs one after another, packs_next(repo, severity) gives the next one to claim, and the clear_packs prompt
-is the whole loop with its stop conditions.
+is the whole loop. On clear_first, clear an open PR (unblock_list).
 
 """ + trailers.PR_STEP + "\n\n" + trailers.TAG_RULE + "\n\n" + untrusted.NOTE + """
 
@@ -149,7 +149,7 @@ def _explain(resp: httpx.Response) -> str:
     if code == 409:  # a held pack's 409 already says where to look next
         # Only a 409 whose own text names packs_bundle gets that advice: any other conflict (a wiki refresh already
         # running, a refusal with no next step in it) must not send the agent to a tool the answer never offered.
-        return detail if "packs_bundle" in detail else f"{detail}. Retry once; if it conflicts again, tell the user."
+        return detail if "packs_bundle" in detail or "unblock_list" in detail else f"{detail}. Retry once; if it conflicts again, tell the user."
     return f"{code}: {detail}"
 
 
@@ -198,7 +198,8 @@ async def packs_bundle(ctx: Context, repo: str, token_budget: int = 2500, q: str
     capped at about token_budget tokens. specialists lists those packs by bundle_rank, in_brief false for one that
     didn't fit; titles has each one's path and title by that number. world_model is ids: pack_brief on one gives its
     whole text, which the briefs may cut. q boosts packs matching a keyword. Pick one specialist, read its pack_brief
-    if it isn't in the briefs, and claim it with pack_set_status before you start."""
+    if it isn't in the briefs, and claim it with pack_set_status before you start. With clear_first, the repo has too
+    many open PRs agents can finish: only HIGH and CRITICAL packs are listed, and the briefs open with the PRs to clear."""
     got = (await _call(ctx, "GET", "/audit/packs/bundle", params={
         "repo": repo, "token_budget": token_budget, "q": q, "limit_specialists": limit_specialists})).json()
     # the route sends every pack whole, 70 kB and more ahead of the briefs: a client that saves a long answer to a file
@@ -244,12 +245,14 @@ async def packs_list(ctx: Context, repo: str = "", status: str = "", kind: str =
 
 
 @_tool("read")
-async def work_handoff(ctx: Context, ids: str, repo: str = "") -> dict[str, Any]:
+async def work_handoff(ctx: Context, ids: str, repo: str = "", named: bool = False) -> dict[str, Any]:
     """Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are
     handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from
     other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs
-    handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap)."""
-    return (await _call(ctx, "GET", "/audit/work/handoff", params={"repo": repo, "ids": ids})).json()
+    handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap). In a repo with too many open PRs the
+    prompt opens with those to clear first; named says a person picked these packs, which come before them. Say so only
+    when one did: it stops nobody, but the claim is in the action log as named."""
+    return (await _call(ctx, "GET", "/audit/work/handoff", params={"repo": repo, "ids": ids, **({"named": True} if named else {})})).json()
 
 
 @_tool("read")
@@ -282,8 +285,9 @@ async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical
     would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back
     (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list).
     needs_decision counts the packs agents refused, never offered here: triage_list(repo, kind="decide") has them, to go
-    through with the user. none says why there is nothing to take. It claims nothing: claim it with pack_set_status, and
-    on a 409 ask again with the pack in skip."""
+    through with the user. none says why there is nothing to take; with clear_first, too many open PRs wait for an agent
+    there, and its prompt says which to clear before you ask again. It claims nothing: claim it with pack_set_status, and
+    on a 409 for a held pack ask again with the pack in skip."""
     return (await _call(ctx, "GET", "/audit/work/next", params={
         "repo": repo, "severity": severity, "skip": ",".join(skip or [])})).json()
 
@@ -297,16 +301,20 @@ async def pack_brief(ctx: Context, pack_id: str) -> str:
 
 @_tool("write")
 async def pack_set_status(ctx: Context, pack_id: str, status: Literal["claimed", "in_progress", "open", "wontfix"],
-                          note: str = "", force: bool = False, take_reserved: bool = False) -> dict[str, Any]:
+                          note: str = "", force: bool = False, take_reserved: bool = False,
+                          take_past_cap: bool = False, fixes_dev: bool = False) -> dict[str, Any]:
     """Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it
     as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another.
     force takes a claim over; use it only for your own earlier claim. A claim also fails on a pack reserved for a
-    comparison between models; take_reserved takes it, only when a person named that pack to you. A pack a person closed
-    is refused whatever you send: ask with pack_feedback (reconsider). A pack resolves only through
+    comparison between models; take_reserved takes it, only when a person named that pack to you. And it fails while
+    the repo has too many open PRs agents can finish: the answer lists those to clear first (unblock_list). HIGH and
+    CRITICAL packs pass; take_past_cap is for a pack a person named, fixes_dev for the fix of a red dev. A pack a person
+    closed is refused whatever you send: ask with pack_feedback (reconsider). A pack resolves only through
     validate_patch, never here."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/status",
                         body={"status": status, "note": note, "force": force,
-                              **({"take_reserved": True} if take_reserved else {})})).json()
+                              **{k: True for k, on in (("take_reserved", take_reserved), ("take_past_cap", take_past_cap),
+                                                       ("fixes_dev", fixes_dev)) if on}})).json()
 
 
 @_tool("write")

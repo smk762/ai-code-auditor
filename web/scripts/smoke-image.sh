@@ -23,9 +23,9 @@ want 200 / 'Content-Security-Policy'
 want 200 /ui/runs 'Content-Security-Policy'
 want 200 /ui/runs/any-run-id 'Content-Security-Policy'
 want 404 /_next/static/gone.js
-if curl -sI "$base/_next/static/gone.js" | grep -qi '^cache-control:.*immutable'; then echo "FAIL a missing script must not be cached"; exit 1; fi
+if grep -qi '^cache-control:.*immutable' <<<"$(curl -sI "$base/_next/static/gone.js")"; then echo "FAIL a missing script must not be cached"; exit 1; fi
 script=$(curl -s "$base/ui/runs" | grep -o '/_next/static/[^"]*\.js' | head -1)
-curl -sI "$base$script" | grep -qi '^cache-control:.*immutable' || { echo "FAIL a hashed script must be cached: $script"; exit 1; }
+grep -qi '^cache-control:.*immutable' <<<"$(curl -sI "$base$script")" || { echo "FAIL a hashed script must be cached: $script"; exit 1; }
 want 502 /audit/health   # the API is down; the pages above were not
 
 docker run -d --name "$net-api" --network "$net" --network-alias audit-api --entrypoint sh "$image" -c '
@@ -38,11 +38,11 @@ want 200 /mcp 'api /mcp'
 want 200 /openapi.json 'api /openapi.json'
 want 404 /ui/not-in-the-app 'No such page'   # the app's own 404, not the API's
 want 302 '/audit/prs?repo=x'
-curl -sI "$base/ui/runs/?status=failed" | grep -qi '^location: /ui/runs?status=failed' || { echo "FAIL a slash at the end must lead to the page"; exit 1; }
-curl -sI "$base/audit/prs?repo=x" | grep -qi '^location: /ui/prs?repo=x' || { echo "FAIL an old address must keep its query"; exit 1; }
+grep -qi '^location: /ui/runs?status=failed' <<<"$(curl -sI "$base/ui/runs/?status=failed")" || { echo "FAIL a slash at the end must lead to the page"; exit 1; }
+grep -qi '^location: /ui/prs?repo=x' <<<"$(curl -sI "$base/audit/prs?repo=x")" || { echo "FAIL an old address must keep its query"; exit 1; }
 [ "$(curl -s -X POST "$base/audit/agents/tokens" | cut -d' ' -f1,2)" = "api /audit/agents/tokens" ] || { echo "FAIL issuing a token must reach the API"; exit 1; }
 want 200 /audit/usage.json 'api /audit/usage.json'   # only the page moved, not its data
 want 200 "/audit/work/handoff?ids=$(printf '0123456789%%2C%.0s' $(seq 1500))" 'api /audit/work/handoff'   # a long hand-off
-curl -sI "$base/ui/runs" | grep -qi "^cache-control: no-cache" || { echo "FAIL pages must be revalidated"; exit 1; }
+grep -qi "^cache-control: no-cache" <<<"$(curl -sI "$base/ui/runs")" || { echo "FAIL pages must be revalidated"; exit 1; }
 rm -f /tmp/smoke-body-$$
 echo "image ok"

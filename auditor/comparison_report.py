@@ -83,6 +83,7 @@ SKIP_TEXT = {
     "model_undecided": "the model's sessions kept ending without a decision",
     "raised": "a session of the model's stopped on an error of ours",
     "plan_limited": "the Claude plan refused sessions that night",
+    "open_pr_cap": "the repo had too many open PRs agents could finish, and those came first",
     "suspended": "an autonomy suspension covered the arm's repo, class or agent",
     "not_reached": "the run stopped (limit, deadline, budgets) before reaching it",
 }

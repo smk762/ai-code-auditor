@@ -83,6 +83,27 @@ def test_a_held_claim_says_to_pick_another_pack(mcp) -> None:
     assert err and "already claimed" in text and "pick another pack" in text.lower()
 
 
+def test_a_claim_refused_for_open_prs_says_which_to_clear_and_not_to_retry(mcp, tmp_path: Path, monkeypatch) -> None:
+    from auditor import pr_cap
+
+    prs = [{"number": 7, "url": "", "days": 9, "need": "red", "what": "red CI: fix it", "author": "a:b", "yours": True}]
+    monkeypatch.setattr(pr_cap, "check", lambda out, repo, agent, **kw: pr_cap.Gate(repo, not kw["named"], "over", 16, 15, prs))
+    write_pack(_mk_pack("pack-low", severity="LOW"), tmp_path)
+    rebuild_index(tmp_path)
+    token = agent_tokens.add("claude-code:claude-opus-5.6", "work")
+    err, text = _call(mcp, "pack_set_status", token, pack_id="pack-low", status="claimed")
+    assert err and "#7 (9 days old" in text and "unblock_list" in text and "Retry once" not in text
+    assert not _call(mcp, "pack_set_status", token, pack_id="pack-low", status="claimed", take_past_cap=True)[0]
+
+
+def test_a_hand_off_says_a_person_picked_its_packs_only_when_told(mcp, tmp_path: Path) -> None:
+    write_pack(_mk_pack("pack-low", severity="LOW"), tmp_path)
+    rebuild_index(tmp_path)
+    for more, said in (({}, False), ({"named": True}, True)):
+        err, text = _call(mcp, "work_handoff", ids="pack-low", **more)
+        assert not err and ("take_past_cap" in json.loads(text)["prompt"]) is said
+
+
 def test_a_pack_cannot_be_resolved_except_through_validate_patch(mcp, tmp_path: Path) -> None:
     err, _ = _call(mcp, "pack_set_status", pack_id="pack-one", status="resolved")
     assert err

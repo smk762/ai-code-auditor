@@ -1,0 +1,41 @@
+{
+  "repo": "harbour",
+  "capped": false,
+  "over": true,
+  "code": "person",
+  "count": 16,
+  "limit": 15,
+  "why": "",
+  "prs": [
+    {
+      "number": 301,
+      "url": "https://github.com/acme/harbour/pull/301",
+      "days": 9,
+      "need": "red",
+      "what": "red CI: fix it",
+      "author": "claude-code:sonnet-demo",
+      "yours": false
+    },
+    {
+      "number": 305,
+      "url": "https://github.com/acme/harbour/pull/305",
+      "days": 7,
+      "need": "review",
+      "what": "waits for its pre-merge review: review it",
+      "author": "cursor:grok-demo",
+      "yours": false
+    },
+    {
+      "number": 309,
+      "url": "https://github.com/acme/harbour/pull/309",
+      "days": 2,
+      "need": "merge",
+      "what": "green: ask the merge route for it (merge_pr, or POST /audit/autonomy/merge)",
+      "author": "claude-code:sonnet-demo",
+      "yours": false
+    }
+  ],
+  "more": 13,
+  "prompt": "Clear open PRs first: harbour has 16 open PRs agents can finish (limit 15).",
+  "instruction": "Fetch your instructions from the ai-code-auditor and follow them: curl -s -H \"X-API-Token: $AI_AUDIT_AGENT_TOKEN\" \"https://audit.example/audit/work/clear-first?repo=harbour&format=text\""
+}

@@ -10,7 +10,8 @@ those four kinds of task, each pack in at most one:
 * ``decide``: one pack agents refused (``clear_packs.to_decide``), whatever its severity. No selection offers it
   again until a person decides, so it is in no other task. ``reported`` has the categories it was refused with and
   ``asked`` the latest report; its hand-off has the agent put the options and their costs to the user, who answers at
-  ``decide_url`` (``/ui/decisions``).
+  ``decide_url`` (``/ui/decisions``). The user's choice names the pack, so the hand-off passes the cap on open PRs
+  (``auditor/pr_cap.py``).
 
 Left out: a pack blocked on another repo, as the hand-off leaves it out, until its block ends, and one a fixed comparison sample is waiting
 for (working it would cost that comparison a result).
@@ -50,7 +51,7 @@ def _task(kind: str, repo: str, entries: list[dict[str, Any]], base_url: str, wh
             # where a person answers a refused pack; "" for the other kinds
             "decide_url": work.decision_page(base_url, ids[0]) if kind == "decide" else "",
             "url": f"{base_url.rstrip('/')}/audit/work/handoff?repo={quote(repo, safe='')}"
-                   f"&ids={quote(','.join(ids), safe=',')}&format=text"}
+                   f"&ids={quote(','.join(ids), safe=',')}{'&named=1' if kind == 'decide' else ''}&format=text"}
 
 
 def _rank(t: dict[str, Any], entries: list[dict[str, Any]]) -> tuple[Any, ...]:

@@ -333,17 +333,22 @@ LOOP_COASSIGN_GROUPING = (
 )
 
 
-def pack_steps(base: str, repo: str, *, loop: bool = False, multi: bool = False) -> list[str]:
+def pack_steps(base: str, repo: str, *, loop: bool = False, multi: bool = False, named: bool = False) -> list[str]:
     """The steps from claiming one pack to its PR, unnumbered: the one copy every hand-off numbers into its list (the
     work hand-off after reading the brief, ``clear_packs`` after asking for the next pack). *loop* (the pack loop, one
-    pack a session) ends at the open PR and leaves out :data:`SEVERAL_PACKS`."""
+    pack a session) ends at the open PR and leaves out :data:`SEVERAL_PACKS`. *named*: a person picked these packs, so
+    their claim passes the cap on open PRs (``auditor/pr_cap.py``), as the loop's does."""
     auth = AUTH_HEADER if loop else WRITE_HEADERS
     return [
         f"Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
-        + ("-d '{\"status\":\"claimed\",\"take_reserved\":true}'. A 409 means another agent holds it: skip that pack. "
-           "take_reserved is for the pack you were given: claim any other pack without it, and leave one that gets a 409."
-           if loop else "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it, or it is reserved for a "
-                        "comparison: skip that pack."),
+        + ("-d '{\"status\":\"claimed\",\"take_reserved\":true,\"take_past_cap\":true}'. A 409 means another agent holds it: "
+           "skip that pack. Both flags are for the pack you were given: claim any other pack without them, and leave one "
+           "that gets a 409."
+           if loop else "-d '{\"status\":\"claimed\"" + (',"take_past_cap":true' if named else "") + "}'. A 409 means another "
+                        "agent holds it, or it is reserved for a comparison: skip that pack."
+                        + (" take_past_cap is for the packs a person named, these: claim any other without it." if named else
+                           " One that lists open PRs to clear means the repo has too many: clear one of those first, then "
+                           "claim again.")),
         "Check it against the current code. If it is wrong or blocked, say why with "
         f"POST {base}/audit/packs/<id>/feedback with JSON {{\"category\": \"<{'|'.join(pack_feedback.STOP_CATEGORIES)}>\", "
         "\"message\": \"<what you saw and tried, 10+ characters>\", \"agent\": \"<tool>:<model>\"} (blocked_on_repo when the "
@@ -373,7 +378,7 @@ Reserved = Callable[[list[str]], dict[str, str]]  # of some pack ids, those kept
 
 
 def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str, loop: bool = False,
-            reserved: Reserved | None = None) -> dict[str, Any]:
+            reserved: Reserved | None = None, named: bool = False) -> dict[str, Any]:
     """The agent instructions for working the packs *ids* in *repo*: the text the work page copies, and what
     an agent or an autonomous loop reads from ``GET /audit/work/handoff`` without the page.
 
@@ -382,12 +387,13 @@ def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str,
 
     *loop* is the unattended pack loop's variant (:mod:`auditor.pack_loop`): its last step stops at the open PR
     (:data:`trailers.LOOP_PR_STEP`), because the loop's CI pass, not the session, follows CI. Everything else
-    is the same text, but for the claim, which may take a pack reserved for a comparison.
+    is the same text, but for the claim, which may take a pack reserved for a comparison. *named*: a person picked these
+    packs, so their claim says so (:func:`pack_steps`).
 
     *reserved* (``clear_packs.reserved_reasons``) answers which ids are kept for one agent, and why; those are skipped,
     except for the loop. The caller passes it: this module may not reach what it reads."""
     return _handoff(_index_entries(Path(output_dir)), repo, ids, base_url=base_url, output_dir=output_dir, loop=loop,
-                    reserved=reserved)
+                    reserved=reserved, named=named)
 
 
 def _wanted(ids: list[str]) -> tuple[list[str], list[dict[str, str]]]:
@@ -399,7 +405,7 @@ def _wanted(ids: list[str]) -> tuple[list[str], list[dict[str, str]]]:
 
 def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_url: str,
              output_dir: str | Path | None = None, loop: bool = False,
-             reserved: Reserved | None = None) -> dict[str, Any]:
+             reserved: Reserved | None = None, named: bool = False) -> dict[str, Any]:
     wanted, skipped = _wanted(ids)
     by_id = {e.get("id"): e for e in entries}
     # the loop deals a sample's packs itself (pack_loop.route), so its own hand-off keeps them
@@ -451,7 +457,7 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         "",
         "For each pack:",
         f"1. Read the brief: curl -s {base}/audit/packs/<id>/brief",
-        *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop, multi=n > 1), start=2)],
+        *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop, multi=n > 1, named=named), start=2)],
     ]
     if n > 1 and not loop:
         lines += ["", *GROUPING]
@@ -497,7 +503,7 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
     if not packs:
         lines = [f"Nothing to hand over in {repo}: none of the selected packs is open or unverified."]
     # quoted: the URL goes inside a double-quoted curl the agent runs
-    query = f"repo={quote(repo, safe='')}&ids={quote(','.join(str(e.get('id')) for e in packs), safe=',')}"
+    query = f"repo={quote(repo, safe='')}&ids={quote(','.join(str(e.get('id')) for e in packs), safe=',')}{'&named=1' if named else ''}"
     return {"repo": repo, "ids": [e.get("id") for e in packs], "skipped": skipped, "prompt": "\n".join(lines),
             "url": f"{base}/audit/work/handoff?{query}",
             # what the page copies: one line pointing at this route, so the text an agent works from comes
@@ -507,7 +513,7 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
 
 
 def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str,
-                 reserved: Reserved | None = None) -> dict[str, Any]:
+                 reserved: Reserved | None = None, named: bool = False) -> dict[str, Any]:
     """:func:`handoff` for ids from any number of repos (the findings page's batch can span several): one hand-off
     per repo, and one instruction that fetches each in turn. ``parts`` holds the per-repo hand-offs."""
     entries = _index_entries(Path(output_dir))
@@ -520,7 +526,8 @@ def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str,
             groups.setdefault(repo, []).append(pid)
         else:
             unknown.append({"id": pid, "why": "no such pack"})
-    parts = [_handoff(entries, repo, group, base_url=base_url, output_dir=output_dir, reserved=reserved) for repo, group in sorted(groups.items())]
+    parts = [_handoff(entries, repo, group, base_url=base_url, output_dir=output_dir, reserved=reserved, named=named)
+             for repo, group in sorted(groups.items())]
     live = [p for p in parts if p["ids"]]
     if len(live) == 1:
         instruction = live[0]["instruction"]

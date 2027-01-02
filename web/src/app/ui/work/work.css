@@ -50,3 +50,5 @@
 .work-page .filters.show .n { margin-left: 5px; }
 .work-page .blocked-note { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); overflow-wrap: anywhere; }
 .work-page .blocked-note p { margin: 4px 0; }
+.work-page .clear-first { margin-bottom: 12px; padding: 8px 12px; border-left: 3px solid var(--warn); background: var(--surface-2); font-size: 13px; }
+.work-page .clear-first p { margin: 0 0 6px; }
