@@ -15683,6 +15683,13 @@ export interface operations {
                     "application/json": components["schemas"]["RegenerateStarted"];
                 };
             };
+            /** @description Another refresh is running, or wiki.refresh_paused is set. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {

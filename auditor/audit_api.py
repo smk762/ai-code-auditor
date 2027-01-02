@@ -1376,7 +1376,8 @@ app.state.wiki_regenerating = lambda: _output_dir() in _wiki_regen_claimed
 
 
 @app.post("/audit/wiki/{repo}/regenerate", status_code=202, dependencies=[Depends(_require_mutating_auth)],
-          tags=[UI_TAG], response_model=RegenerateStarted)
+          tags=[UI_TAG], response_model=RegenerateStarted,
+          responses={409: {"description": "Another refresh is running, or wiki.refresh_paused is set."}})
 def post_wiki_regenerate(repo: str, force: bool = False) -> JSONResponse:
     """Rebuild a repo's stale wiki pages now (or every page with force=1), then export + publish.
 
