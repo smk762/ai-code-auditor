@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -31,6 +32,10 @@ logger = logging.getLogger(__name__)
 
 MANIFEST_NAMES = frozenset({".dh-shared.json"})
 VENDOR_DIRS = frozenset({"vendor", "third_party"})
+# The source's own list, vendored beside the files it names (no ``dest``: they are in its directory).
+SOURCE_MANIFEST = "manifest.json"
+# One whole line of a manifest: a file's name and its sha256, nothing else on the line.
+_CHECKSUM_LINE = re.compile(r'\s*"([^"\\]+)"\s*:\s*"([0-9a-f]{64})"\s*,?\s*')
 
 Reader = Callable[[str], "bytes | None"]
 
@@ -73,6 +78,30 @@ def load(manifests: Iterable[str], read: Reader) -> Vendoring:
             if isinstance(sha, str):
                 v.pinned[str(base / name)] = (sha.lower(), m)
     return v
+
+
+def is_file_checksum(rel: str, line: int, read: Reader) -> bool:
+    """Line *line* of the manifest *rel* is the sha256 of the file it names, proved by hashing that file.
+
+    A secret scanner reads ``"dh-tokens.css": "<sha256>"`` as a key named "token". The hash of a file the same commit
+    holds can't be a secret; anything short of that proof (another file, a value that doesn't match, a named file that
+    isn't there or can't be read) is False, so the hit stands."""
+    path = PurePosixPath(rel)
+    if path.name not in MANIFEST_NAMES | {SOURCE_MANIFEST}:
+        return False
+    raw = read(rel)
+    if raw is None:
+        return False
+    try:
+        # split on \n alone, as a scanner counts lines: splitlines() also breaks on \f, \x85 and others
+        m = _CHECKSUM_LINE.fullmatch(raw.decode("utf-8").split("\n")[line - 1]) if line > 0 else None
+        base = path.parent
+        if path.name in MANIFEST_NAMES:
+            base /= str(json.loads(raw)["dest"])
+    except (ValueError, TypeError, KeyError, IndexError):
+        return False
+    data = read(str(base / m[1])) if m else None
+    return data is not None and hashlib.sha256(data).hexdigest() == m[2]
 
 
 def manifests_in(paths: Iterable[str]) -> list[str]:
