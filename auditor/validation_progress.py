@@ -80,9 +80,22 @@ def _state(out: Path) -> Iterator[dict[str, dict[str, Any]]]:
 
 def _validating(out: Path, repo: str, packs: Iterable[str]) -> bool:
     """Whether a live run on *repo* names one of *packs*."""
-    now, want = datetime.now(UTC).isoformat(), set(packs)
-    return any(r.get("repo") == repo and str(r.get("until") or "") > now and want & set(r.get("packs") or [])
-               for r in _read(out)["runs"].values())
+    now, want = datetime.now(UTC), set(packs)
+    for r in _read(out)["runs"].values():
+        if r.get("repo") != repo or not (want & set(r.get("packs") or [])):
+            continue
+        raw = r.get("until")
+        if not isinstance(raw, str) or not raw:
+            continue
+        try:
+            until = datetime.fromisoformat(raw)
+        except ValueError:
+            continue
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=UTC)
+        if until > now:
+            return True
+    return False
 
 
 def begin(output_dir: str | Path, *, repo: str, packs: Sequence[str]) -> str:
@@ -118,8 +131,14 @@ def end(output_dir: str | Path, run: str) -> None:
             done.result(END_WAIT_S)
     except TimeoutError:  # the thread goes on with it
         logger.info("validation label: GitHub is slow; the answer goes out before the PR is unmarked")
-    except Exception:  # the run then counts until RUN_S, and the pass unmarks its PR
+    except Exception:
         logger.warning("validation label: the end of a run wasn't noted", exc_info=True)
+        try:
+            with _state(out) as state:
+                state["runs"].pop(run, None)
+            _later(lambda: _unmark_known(out))
+        except Exception:
+            logger.warning("validation label: the ended run couldn't be removed", exc_info=True)
 
 
 def forget_runs(output_dir: str | Path) -> None:
@@ -178,10 +197,11 @@ def sweep(output_dir: str | Path, prs: Iterable[Mapping[str, Any]], *, hub: Any)
             continue
         packs = list(p.get("packs") or pack_ids(dict(p)))
         rec = known.get(str(p["url"])) or {}
-        on = bool(rec) or pr_labels.VALIDATING in {str(n).lower() for n in p.get("labels") or []}
+        labelled = pr_labels.VALIDATING in {str(n).lower() for n in p.get("labels") or []}
+        on = bool(rec) or labelled
         running = _validating(out, str(p.get("repo")), packs)
         if running and on:
-            todo = _draft if rec.get("ready") and not rec.get("drafted") else None
+            todo = _draft if labelled and rec.get("ready") and not rec.get("drafted") else None
         elif running:
             todo = _mark if enabled() and pr_labeller.is_agent_pr(
                 p, pr_labeller.tracked_urls(out, str(p["slug"]).split("/")[0])) else None

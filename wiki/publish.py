@@ -212,7 +212,8 @@ def _publish_staged(bundle: Path, *, repo: str, checkout: str | Path | None, pus
                                "refusing to publish to the wrong repo (pass another checkout or remove this one)")
         _git(co, "fetch", "-q", "origin")
     # the full ref: a bare name matches any ref ending in it (refs/heads/x/main), which checkout then can't find
-    has_remote_branch = bool(_git(co, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}", check=False))
+    # ls-remote exits 0 with no output when the branch is absent, so a failure raises instead of reading as absent
+    has_remote_branch = bool(_git(co, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}"))
     _git(co, "checkout", "-q", "-B", BRANCH, *([f"origin/{BRANCH}"] if has_remote_branch else []))
     if has_remote_branch:
         _git(co, "reset", "-q", "--hard", f"origin/{BRANCH}")

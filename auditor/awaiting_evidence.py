@@ -51,6 +51,8 @@ comes off with the evidence labels once the PR is proven; ``needs-human`` is a p
 waited on evidence alone (``pr_labels.may_ready``: its ``Draft:`` line says ``evidence`` and nothing else, or it has no
 line and the old ``awaiting-evidence`` label); any other draft stays one, with its evidence labels cleared.
 ``awaiting_evidence.json`` keeps each PR's outcome and its count.
+
+The sweeper's other duty, the agent PRs nothing has moved for days, is :mod:`auditor.stale_prs`.
 Nothing here writes a pack, a mirror, or anything that gates packs or decides autonomy.
 """
 from __future__ import annotations
@@ -720,19 +722,22 @@ def enabled() -> bool:
     return os.getenv("AI_AUDIT_AWAITING_EVIDENCE", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = None,
-                began: float | None = None) -> dict[str, Any]:
+def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = None, began: float | None = None,
+                stale: Callable[[str | Path], dict[str, Any]] | None = None) -> dict[str, Any]:
     """Pipeline tail: at most ``nightly.awaiting_evidence_prs`` PRs a night, none started after
     ``nightly.awaiting_evidence_minutes`` (config/limits.yaml; each validation can take up to three test runs of
     ``validate.test_timeout_s``), nor :data:`NIGHT_LAST_START_S` after *began*, when the night's run started
     (``time.monotonic()``). Never raises. Recorded as a run of the
     ``evidence-sweeper`` standing agent, failed when no search answered, or every validation it set
-    out on errored or timed out."""
+    out on errored or timed out. *stale* is the sweeper's other duty (``stale_prs.run_quietly``), run first: a PR it
+    closes needs no validation, and one it merges dev into is validated as it is now. The same run records it."""
     out = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
     if not enabled():
         off = "AI_AUDIT_AWAITING_EVIDENCE=0"
         standing_agents.record_quietly(AGENT_ID, out, note=f"switched off: {off}")
         return {"skipped": off}
+    late = began is not None and time.monotonic() >= began + NIGHT_LAST_START_S
+    others = stale(out) if stale is not None and not late else {}
     try:
         r = run(out, limit=limits.count("nightly.awaiting_evidence_prs"),
                 minutes=limits.count("nightly.awaiting_evidence_minutes"), held=held,
@@ -748,6 +753,12 @@ def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = Non
         logger.warning("awaiting-evidence pass failed: %s", exc, exc_info=True)
         got = {"error": str(exc)[:300]}
         said, failed = "", type(exc).__name__
+    if others:
+        got["stale_prs"] = others
+        broke = [k for k in ("skipped", "error") if k in others]  # its text may name a path: it stays in the log
+        said += "; stale PRs: " + (broke[0] if broke else ", ".join(f"{k} {n}" for k, n in others.items()))
+        if broke:
+            failed = f"{failed}; stale PRs {broke[0]}".removeprefix("; ")
     standing_agents.record_quietly(AGENT_ID, out, failed=failed, note=said)
     return got
 
@@ -870,7 +881,7 @@ class GitHubHub:
                         "repo": repo_name,
                         "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
                         "labels": [x["name"] for x in ((n.get("labels") or {}).get("nodes") or []) if x],
-                        "messages": msgs, "waiting_since": _waiting_since(n),
+                        "messages": msgs, "waiting_since": _waiting_since(n), "created": n.get("createdAt") or "",
                     })
                 info = search.get("pageInfo") or {}
                 if not info.get("hasNextPage"):

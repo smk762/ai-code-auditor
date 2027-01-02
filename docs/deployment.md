@@ -308,7 +308,12 @@ why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
      write), and a person merges it.
   2. Generate a private key, and keep it as a file under your home, mode 0600, e.g.
      `~/.config/ai-code-auditor/merge-app.pem`. Never under `/etc`, `/opt` or `/usr`: a confined validate_patch run
-     can read those, and the route refuses a key there (`key_exposed`).
+     can read those, and the route refuses a key there (`key_exposed`). Any process running as your Unix user can still
+     read a `0600` file under your home, so the merge guarantee depends on running interactive agent sessions as a
+     separate Unix user ([A separate user for interactive agents](#a-separate-user-for-interactive-agents)) and
+     unattended sessions in the agent box (`config/agent_box.yaml`), never as the account holding this key. The fix
+     loop (`auditor/fix_loop.py`: Grok, Gemini) is the exception: it runs on the host as that account, and what keeps
+     the key from its model is that it gets file tools confined to its worktree and no shell.
   3. Install the App on the suite repos only ("Only select repositories").
   4. In this checkout's `.env` (not the suite file, which compose doesn't interpolate), with `AI_AUDIT_MERGE_TOKEN`
      unset:
@@ -325,7 +330,9 @@ why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
      (`<app-slug>[bot]`) and `OK`, or each repo's reason, and never the token.
 - **Machine account with a fine-grained token**: a separate GitHub user, added as a collaborator on each suite repo,
   with a fine-grained personal access token limited to those repos and the permissions above, as
-  `AI_AUDIT_MERGE_TOKEN`. Rotate it before it expires, as with the agent tokens.
+  `AI_AUDIT_MERGE_TOKEN`. Rotate it before it expires, as with the agent tokens. It sits in this checkout's `.env`, which
+  any process running as your Unix user can read, so the same separation of agent sessions as for the App's key
+  (step 2 above) applies.
 
 **2. A rule on `dev` that only that identity and the owner can merge into it.** In each suite repo, a branch ruleset
 (Settings → Rules → Rulesets) targeting `dev`:
