@@ -12,8 +12,10 @@ that only makes a PR stale later. At most ``nightly.stale_prs`` PRs are acted on
 
 **What** (:func:`plan`), the first that fits:
 
-1. *Already done*: merging it would change nothing on ``dev``, or every pack it names was fixed there by another commit
-   since the PR was begun (:class:`DevLog`). It is closed, naming the commit. Where only some packs were, it is told which.
+1. *Already done*: GitHub's own test merge of its head with ``dev`` leaves ``dev`` as it is. That alone closes a PR, and
+   not one a person wants: reopened, approved, held by a person, or not shown to be an agent's (:func:`_kept_for`). Where
+   ``dev`` has commits for its packs since the PR was begun (:class:`DevLog`), it is told once which, and stays open: a
+   pack's commit says nothing of what else the PR holds, and a pack is ``resolved`` before its fix is merged.
 2. *Two PRs for one pack*: where both name just that pack, each is told of the other. Nobody picks here.
 3. *Behind and it merges*: GitHub merges ``dev`` into the branch (``update-branch``), pinned to the head that was read.
    Never a PR whose review marker names its head: a new head would void it. :mod:`auditor.dev_blocked` asks the same of
@@ -66,11 +68,11 @@ SERVER_SAID = re.compile(
     r"\A\s*(?:<!-- stale-pr: |\**(?:needs-human|sweeper-unblock-failed|blocked-by-dev|waiting-for-pr)\**\s*[:(]"
     r"|validate_patch passed on this PR's diff|Marked ready for review: this draft waited on evidence"
     r"|This PR left the landing queue|\*\*(?:Pre-escalation tier-up|Senior pre-escalation diagnosis)\*\*)")
-# The commit a merge of dev makes may be dated a little before or after the record of it.
+# The merge of dev made here may be dated a little after the record of it. Only then: after a listing any push is progress.
 _SAME_TIME = timedelta(hours=1)
 _ONE_REQUEST = timedelta(seconds=2)  # two labels put on by one request
 PARKED = frozenset({pr_labels.BLOCKED_BY_DEV, pr_labels.WAITING_FOR_PR})
-_TOLD = ("partial", "duplicate", "stuck")
+_TOLD = ("landed", "partial", "duplicate", "stuck")
 _ACTS = ("closed", *_TOLD, "updated", "listed")  # what counts towards the night's cap
 _BOT_FOR = {"conflict": "conflict bot", "red": "red-CI bot", "test_missing": "red-CI bot", "review": "review bot"}
 
@@ -263,13 +265,21 @@ class DevLog:
 
     def _reverted(self, pack: str, sha: str, via: str, merge: str) -> bool:
         """Whether a later commit may have taken the fix out again: one that says "revert" and names the fix, its
-        merge, its PR or its pack. Also when the newest commits can't be read."""
+        merge, its PR, its pack, or the title of either. GitHub's own revert names no more than the PR's title, and its
+        number in the branch (``revert-<n>-…``). Also when the newest commits can't be read."""
         newer = self._newer_messages()
         if newer is None:
             return True
         later = self._git("log", f"{sha}..{self.tip}", "--regexp-ignore-case", "--grep=revert", "--format=%B%x1e")
-        pr = m.group(1) if (m := re.match(r"Merge pull request (#\d+) ", merge)) else ""
-        named = re.compile("|".join([sha[:7], via[:7], re.escape(pack[-10:]), *([pr + r"\b"] if pr else [])]))
+        first, *rest = merge.strip().splitlines() or [""]
+        names = [sha[:7], via[:7], re.escape(pack[-10:])]
+        # the number of a merged PR, or of a squashed one
+        if m := re.match(r"Merge pull request #(\d+) ", first) or re.search(r"\(#(\d+)\)$", first):
+            names += [rf"#{m.group(1)}\b", rf"\brevert-{m.group(1)}-"]
+        titles = [self._git("show", "-s", "--format=%s", sha).strip(), next((x.strip() for x in rest if x.strip()), "")]
+        # the start is enough: GitHub cuts a long title short, and a squash adds the number to it
+        names += [re.escape(t) for x in titles if (t := re.sub(r"\s*\(#\d+\)$", "", x)[:40].strip())]
+        named = re.compile("|".join(names))
         return any(re.search(r"\brevert(?:s|ed)?\b", m, re.IGNORECASE) and named.search(m)
                    for m in [*later.split("\x1e"), *newer])
 
@@ -364,6 +374,7 @@ class Night:
     queued: dict[str, dict[str, Any]]
     same_pack: dict[str, list[dict[str, Any]]]
     log_of: Callable[[str, str], DevLog | None]
+    followed: set[str]  # the PRs a loop opened or an agent registered
 
     @property
     def span(self) -> timedelta:
@@ -375,28 +386,36 @@ def _told(a: Activity, rec: Mapping[str, Any]) -> set[str]:
     return {m.group(1) for c in a.comments if (m := _MARK_RE.match(c["body"]))} | {str(k) for k in rec.get("told") or []}
 
 
-def _done(pr: Mapping[str, Any], a: Activity, night: Night, packs: list[str]) -> tuple[str, str, str]:
-    """``(closed | partial | "", why, key)``: whether the PR's work is on ``dev`` already."""
+def _kept_for(url: str, a: Activity, labels: set[str], night: Night) -> str:
+    """Why a PR that would change nothing is left for a person to close, or ""."""
+    if a.reopened:
+        return "it was reopened"
+    if any(r["state"] == "APPROVED" for r in a.reviews):
+        return "a review approved it"
+    if held := held_by(labels, a.labelled):
+        return held
+    return "" if url in night.followed else "no agent registered it, so a person may have opened it"
+
+
+def _landed(pr: Mapping[str, Any], a: Activity, night: Night, packs: list[str]) -> tuple[str, str, str]:
+    """``(landed | partial | "", what to say, key)``: whether other commits fixed the PR's packs on ``dev`` since."""
     from auditor.pr_labels import PackEvidence
 
-    if a.reopened:  # a person wanted it open
-        return "", "", ""
-    if a.adds_nothing:
-        return "closed", f"merging this PR would change nothing: `dev` ({a.base_tip[:12]}) already has all of it.", "closed"
     if not packs or not a.all_commits or a.begun is None:
         return "", "", ""
     log = night.log_of(str(pr["repo"]), str(pr["slug"]))
     if log is None:
         return "", "", ""
-    fixed = {p: sha for p in packs if (sha := log.fixed_by(p, after=a.begun, own=a.commits))
-             # open again since, so what landed didn't settle it
-             and PackEvidence.load(night.out, p).status not in ("open", "claimed")}
+    # only a resolved pack: a class pack is worked off bit by bit, by many PRs, and one that can't be read says nothing
+    fixed = {p: sha for p in packs if PackEvidence.load(night.out, p).status == "resolved"
+             and (sha := log.fixed_by(p, after=a.begun, own=a.commits))}
     if not fixed:
         return "", "", ""
     by = ", ".join(f"`{p}` by {sha[:12]}" for p, sha in fixed.items())
     if len(fixed) == len(packs):
-        what = "the pack this PR fixes is" if len(packs) == 1 else "every pack this PR fixes is"
-        return "closed", f"{what} already fixed on `dev`: {by}.", "closed"
+        what = "the pack this PR names was" if len(packs) == 1 else "every pack this PR names was"
+        return "landed", (f"{what} fixed on `dev` since: {by}. This PR stays open, as it may hold more than that: keep what "
+                          "`dev` lacks, or close it."), "landed"
     left = ", ".join(f"`{p}`" for p in packs if p not in fixed)
     return "partial", (f"some of this PR's packs are already fixed on `dev`: {by}. Not there yet: {left}. Merge `dev` in and "
                        "keep only what is missing."), "partial " + " ".join(sorted(fixed))
@@ -426,8 +445,22 @@ def plan(pr: Mapping[str, Any], v: Mapping[str, Any], a: Activity, night: Night)
     told = _told(a, rec)
     packs = named_packs(pr)
 
-    o.result, o.detail, key = _done(pr, a, night, packs)
-    if o.result == "closed" or (o.result and key not in told):
+    mergeable = str(v.get("mergeable") or "").upper()
+    if a.adds_nothing:
+        o.detail = f"merging this PR would change nothing: `dev` ({a.base_tip[:12]}) already has all of it"
+        if not (keep := _kept_for(url, a, labels, night)):
+            o.result = "closed"
+            return o, "closed"
+        o.needs = "a person to close it, or to say what it is for"
+        o.detail += f". It stays open because {keep}: it needs {o.needs}"
+        o.result = "kept" if told & {"landed", "closed"} else "landed"
+        return o, "" if o.result == "kept" else "landed"
+    if mergeable not in ("MERGEABLE", "CONFLICTING"):  # nor is it known, then, whether it would change anything
+        o.result, o.detail = "kept", "GitHub hasn't said whether it merges: looked at again the next night"
+        return o, ""
+
+    o.result, o.detail, key = landed = _landed(pr, a, night, packs)
+    if o.result and key not in told:
         return o, key
     o.result = o.detail = ""
 
@@ -445,18 +478,16 @@ def plan(pr: Mapping[str, Any], v: Mapping[str, Any], a: Activity, night: Night)
         return o, ""
 
     acted = _at(rec.get("acted_at"))
-    if acted and last_progress(a) > acted + _SAME_TIME:
+    if acted and last_progress(a) > acted + (_SAME_TIME if rec.get("merged_dev") else timedelta()):
         acted = None  # it moved since: a new wait begins
     over = acted is not None and night.now - acted >= night.span
     ready = {**v, "isDraft": False}
     state = unblock.state_of(ready) if not pr_labels.handed_off(labels) else unblock.state_of(
         {**ready, "labels": [x for x in v.get("labels") or [] if str((x or {}).get("name")).lower() in pr_labels.TOUCHES]})
     refused = _crew_refuses(url, v, a, labels, night)
+    if landed[0] == "landed":  # a session could be paid to redo it
+        refused = refused or "other commits on `dev` name all its packs"
     marked = reviewed(a)
-    mergeable = str(v.get("mergeable") or "").upper()
-    if mergeable not in ("MERGEABLE", "CONFLICTING"):
-        o.result, o.detail = "kept", "GitHub hasn't said whether it merges: looked at again the next night"
-        return o, ""
 
     if not over and mergeable == "MERGEABLE" and not marked and not v.get("isCrossRepository") \
             and (behind := night.hub.behind(slug, a.head)):
@@ -556,10 +587,11 @@ def carry_out(o: Outcome, key: str, pr: Mapping[str, Any], a: Activity, night: N
         night.saved.pop(o.url, None)
         return
     if o.result in ("updated", "listed") and o.block:
-        stale_grants.grant(night.out, o.url, now=night.now, until=night.now + night.span)
+        stale_grants.grant(night.out, o.url, now=night.now, until=night.now + night.span,
+                           held=pr_labels.NEEDS_HUMAN in {str(x).lower() for x in pr.get("labels") or []})
     rec = {**rec, "told": sorted(told), "result": o.result}
     if o.result in ("updated", "listed", "waits"):
-        rec |= {"acted_at": night.now.isoformat(timespec="seconds"), "block": o.block}
+        rec |= {"acted_at": night.now.isoformat(timespec="seconds"), "block": o.block, "merged_dev": o.result == "updated"}
     night.saved[o.url] = rec
 
 
@@ -647,7 +679,8 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, owner: str = "smk762"
             same_pack.setdefault(packs[0], []).append(p)
     open_now = {str(p["url"]) for p in prs}
     saved = {u: r for u, r in _load(out).items() if outcomes or u in open_now}  # a cut-off search forgets nothing
-    night = Night(out, hub, now, days, dry_run, saved, unblock.tracked(out), queued, same_pack, log_of or _logs(hub))
+    night = Night(out, hub, now, days, dry_run, saved, unblock.tracked(out), queued, same_pack, log_of or _logs(hub),
+                  followed)
     stale = acted = 0
     for p in sorted(prs, key=lambda p: (str(p.get("created") or ""), int(p["number"]))):
         try:
@@ -701,6 +734,9 @@ def _one(pr: Mapping[str, Any], night: Night, *, room: bool) -> Outcome | None:
             carry_out(o, key, pr, a, night)
         except (_Moved, pr_lease.Held) as exc:
             o.result, o.detail = "kept", str(exc)[:300]
+    if o.result == "closed":  # the next one for its pack is no duplicate of it
+        for p, rows in night.same_pack.items():
+            night.same_pack[p] = [r for r in rows if r["url"] != url]
     return o
 
 
@@ -719,8 +755,8 @@ def _report(night: Night, outcomes: list[Outcome], stale: int, looked_at: int) -
 
 
 def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
-    """The evidence sweeper's call, each night. Never raises. ``{stale, <result>: n}``, ``skipped`` or ``error``; with
-    ``nightly.stale_prs`` at 0 it is off."""
+    """The evidence sweeper's call, each night. Never raises. ``{stale, <result>: n}``, or ``skipped`` or ``error`` when the
+    pass itself failed: PRs that did are counted as ``failed_prs``. With ``nightly.stale_prs`` at 0 it is off."""
     from auditor import profile
 
     try:
@@ -729,7 +765,9 @@ def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
         if not limits.count("nightly.stale_prs"):
             return {"off": "nightly.stale_prs is 0"}
         rep = run(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
-        return {"skipped": rep["skipped"]} if rep.get("skipped") else {"stale": rep["stale"], **rep["counts"]}
+        if rep.get("skipped"):
+            return {"skipped": rep["skipped"]}
+        return {"stale": rep["stale"], **{"failed_prs" if k == "error" else k: n for k, n in rep["counts"].items()}}
     except Exception as exc:  # pipeline step: the error is in the result
         logger.warning("stale PRs: the pass failed: %s", exc, exc_info=True)
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
