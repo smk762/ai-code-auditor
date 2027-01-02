@@ -64,7 +64,8 @@ def test_a_second_claim_gets_409_unless_forced(tmp_path: Path, monkeypatch) -> N
     assert first.status_code == 200
     second = client.post("/audit/packs/pack-a/status", json={"status": "claimed", "note": "agent B"})
     assert second.status_code == 409
-    assert second.json()["detail"]["status"] == "claimed" and second.json()["detail"]["status_note"] == "agent A"
+    assert second.json()["detail"]["status"] == "claimed" and "agent A" in second.json()["detail"]["status_note"]
+    assert second.json()["detail"]["status_note"].startswith("```untrusted-repo-data")  # the holder wrote it
     assert load_pack(tmp_path, "pack-a")["status_note"] == "agent A"  # B wrote nothing
     forced = client.post("/audit/packs/pack-a/status", json={"status": "claimed", "note": "B", "force": True})
     assert forced.status_code == 200

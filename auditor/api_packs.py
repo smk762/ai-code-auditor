@@ -1,4 +1,4 @@
-"""Who may take, close, guard or move a pack, or record a person's answer on it, whatever the request's token is allowed to call.
+"""Who may take, close, guard, move or report on a pack, whatever the request's token is allowed to call.
 
 On the protected list (``auditor/protected_paths.py``). ``auditor/api_app.py`` puts these routes on the app.
 """
@@ -10,9 +10,9 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from auditor import action_log
+from auditor import action_log, untrusted
 from auditor.agent_pack import PackStatus
-from auditor.api_core import _PERSON_ONLY, _attribution, _output_dir, _refuse_if_suspended, _require_mutating_auth
+from auditor.api_core import _PERSON_ONLY, _attribution, _output_dir, _person_by, _refuse_if_suspended, _require_mutating_auth
 from auditor.api_models import answers
 from auditor.api_models.packs import StatusSaved
 from auditor.pack_feedback import Category as FeedbackCategory
@@ -74,7 +74,8 @@ def record_class_guard(pack_id: str, request: _ClassGuardRequest) -> JSONRespons
           responses=answers(StatusSaved))
 def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
                           background_tasks: BackgroundTasks) -> JSONResponse:
-    """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json)."""
+    """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json). One a person closed moves only
+    for a person's own credential."""
     from auditor import clear_packs
     from auditor.agent_pack import (
         CLAIMABLE_STATUSES,
@@ -82,10 +83,11 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         DirectResolveRefused,
         DuplicateKeeperRefused,
         PackStatusConflict,
+        PersonClosed,
         load_pack,
         refresh_pack_rag,
-        update_pack_status,
     )
+    from auditor.proposal_approval import NotApproved, set_status
     from conductor.publish import public_base_url
 
     action_log.note(to=request.status, force=bool(request.force), override=bool(request.override_reason))
@@ -126,7 +128,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         # current holder's status ("claimed") would take the pack over, the same as force.
         expect = CLAIMABLE_STATUSES if expect is None else CLAIMABLE_STATUSES.intersection(expect)
     try:
-        updated = update_pack_status(
+        updated = set_status(
             _output_dir(),
             pack_id,
             request.status,
@@ -134,7 +136,16 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
             public_base_url=public_base_url(),
             expect=expect,
             override_reason=request.override_reason,
+            person=_person_by(),
         )
+    except PersonClosed as exc:
+        action_log.refuse("person_closed")
+        raise HTTPException(status_code=403, detail=str(exc), headers=_PERSON_ONLY) from exc
+    except NotApproved as exc:
+        action_log.refuse("proposal_not_approved")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't save the status: {exc}") from exc
     except DirectResolveRefused as exc:
         action_log.refuse("direct_resolve_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -149,7 +160,8 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         raise HTTPException(status_code=409, detail={
             "error": f"pack {pack_id} is already {exc.current}; pick another pack: packs_bundle lists only "
                      "packs a claim can take",
-            "status": exc.current, "status_note": exc.note, "status_updated_at": exc.at,
+            # the holder wrote the note
+            "status": exc.current, "status_note": untrusted.block(exc.note) if exc.note else "", "status_updated_at": exc.at,
         }) from exc
     if updated is None:
         action_log.refuse("pack_not_found")
@@ -220,13 +232,20 @@ class _PackFeedbackRequest(BaseModel):
     owner_repo: str = Field(default="", max_length=140,
                             description="with blocked_on_repo: the repo the fix waits on, when there is no PR or issue "
                                         "to name. For a repo scanned here, move the pack instead")
+    evidence: str = Field(default="", max_length=500,
+                          description="with reconsider: what the person didn't have when they closed the pack: a commit, a "
+                                      "PR or issue, path:line")
+    evidence_at: str = Field(default="", max_length=40,
+                             description="with reconsider: when that came about (ISO date or time). Needed once they have "
+                                         "said to keep it closed: it must be newer than that")
 
 
 @router.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
 def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONResponse:
     """Record why an agent couldn't fix a pack (#242). Never changes the pack's status or any gate."""
-    from auditor import agent_tokens, pack_feedback
+    from auditor import pack_feedback, work
     from auditor.agent_pack import pack_file_path
+    from conductor.publish import agent_api_base
 
     action_log.note(category=request.category)
     if not pack_file_path(_output_dir(), pack_id).exists():
@@ -235,16 +254,28 @@ def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONRespo
         raise HTTPException(status_code=422, detail="blocked_on_repo needs blocked_on (the PR or issue it waits for) or "
                                                     "owner_repo. If the fix lives in a repo scanned here, move the pack "
                                                     f"there instead: POST /audit/packs/{pack_id}/move")
-    if request.category == pack_feedback.DECIDED and agent_tokens.launched(action_log.token_sha()):
-        action_log.refuse("decided_unattended")
-        raise HTTPException(status_code=403, detail="decided is a person's answer, and this token is an unattended "
-                                                    "session's: nobody was asked. Send needs_human with the question, "
-                                                    "the options and what each costs")
+    if request.category == pack_feedback.DECIDED:  # whoever asks: the person's own route checks the pack's state too
+        action_log.refuse("decided_by_feedback")
+        raise HTTPException(status_code=403, detail="decided is a person's answer, and only they record it: point the "
+                                                    f"user at {work.decision_page(agent_api_base(), pack_id)}. With "
+                                                    "nobody to ask, send needs_human with the question, the options "
+                                                    "and what each costs")
+    if request.category == pack_feedback.RECONSIDER:
+        from auditor import reconsider
+
+        try:
+            entry = reconsider.ask(_output_dir(), pack_id, message=request.message, evidence=request.evidence,
+                                   evidence_at=request.evidence_at, agent=action_log.agent() or request.agent)
+        except ValueError as exc:
+            action_log.refuse("reconsider_refused")
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse({**entry, "waits_for": work.decision_page(agent_api_base(), pack_id)})
     try:
         entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
                                      message=request.message, agent=action_log.agent() or request.agent,
                                      copied_from=request.copied_from, blocked_on=request.blocked_on,
-                                     owner_repo=request.owner_repo)
+                                     owner_repo=request.owner_repo, evidence=request.evidence,
+                                     evidence_at=request.evidence_at)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse({**entry, "count": len(pack_feedback.for_pack(_output_dir(), pack_id))})

@@ -50,6 +50,7 @@ POST /audit/cycles/{id}/decision      Approve (with a note on what to move) or d
 DELETE /audit/cycles/{id}/decision    Withdraw that decision (auth)
 POST /audit/cycles/{id}/proposal      Store an agent's proposed fix for a cycle; decides nothing (auth)
 GET  /audit/cycles/{id}/proposal      One cycle's imports, edges_key, decision and stored proposal
+GET  /audit/cycles/{id}/handoff       The instruction asking an agent to propose a fix (?agent=[&format=text])
 GET  /audit/cycles.json               Cycles and where each one's agent proposal stands (?repo=, ?proposal=)
 GET  /audit/runs.json                 All pipelines' runs + facets (pipeline, status filters)
 GET  /audit/runs/{run_id}/summary.json  Run summary with findings delta vs the previous run
@@ -118,6 +119,8 @@ POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/move      Hand a pack to the scanned repo that owns its fix: a pack there, this one its duplicate (auth)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
+GET  /audit/decisions.json            The packs agents refused, which wait for a person's decision (?repo=)
+GET|POST|DELETE /audit/packs/{pack_id}/decision  One of them; a person's answer, or taking it back (no agent token)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
 GET  /audit/prs/opened.json           PRs an agent registered opening, newest first (info only; no merge trust)
@@ -185,7 +188,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, limits, providers
+from auditor import action_log, limits, providers, untrusted
 from auditor.api_models import answers
 from auditor.api_models.handoff import HandoffMany, HandoffPart
 from auditor.api_models.labelling import (
@@ -198,6 +201,7 @@ from auditor.api_models.wiki import AskAnswer, AskRefused, RegenerateStarted, Re
 from auditor.api_core import (
     _NO_STORE,
     _output_dir,
+    _person_by,
     _require_mutating_auth,
     _require_person_auth,
     slow_requests,
@@ -914,7 +918,8 @@ def wiki_regenerating() -> bool:
 
 
 @router.post("/audit/wiki/{repo}/regenerate", status_code=202, dependencies=[Depends(_require_mutating_auth)],
-          tags=[UI_TAG], response_model=RegenerateStarted)
+          tags=[UI_TAG], response_model=RegenerateStarted,
+          responses={409: {"description": "Another refresh is running, or wiki.refresh_paused is set."}})
 def post_wiki_regenerate(repo: str, force: bool = False) -> JSONResponse:
     """Rebuild a repo's stale wiki pages now (or every page with force=1), then export + publish.
 
@@ -1172,7 +1177,7 @@ def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) ->
     return _decision_call(lambda: decide(
         _output_dir(), candidate_id, request.status, target_repo=request.target_repo.strip(),
         target_module=request.target_module.strip(), units=request.units, note=request.note,
-        repo_paths=_repo_paths(), public_base_url=public_base_url()), candidate_id, "extraction", decisions_path())
+        repo_paths=_repo_paths(), public_base_url=public_base_url(), person=_person_by()), candidate_id, "extraction", decisions_path())
 
 
 @router.delete("/audit/extraction/{candidate_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
@@ -1182,7 +1187,7 @@ def delete_extraction_decision(candidate_id: str) -> JSONResponse:
     from auditor.extraction import decisions_path, withdraw
     from conductor.publish import public_base_url
 
-    return _decision_call(lambda: withdraw(_output_dir(), candidate_id, public_base_url=public_base_url()),
+    return _decision_call(lambda: withdraw(_output_dir(), candidate_id, public_base_url=public_base_url(), person=_person_by()),
                           candidate_id, "extraction", decisions_path())
 
 
@@ -1199,7 +1204,7 @@ def post_cycle_decision(cycle_id: str, request: _CycleDecision) -> JSONResponse:
     from conductor.publish import public_base_url
 
     return _decision_call(lambda: decide(_output_dir(), cycle_id, request.status, note=request.note,
-                                         public_base_url=public_base_url()), cycle_id, "cycle", decisions_path())
+                                         public_base_url=public_base_url(), person=_person_by()), cycle_id, "cycle", decisions_path())
 
 
 @router.delete("/audit/cycles/{cycle_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
@@ -1209,7 +1214,7 @@ def delete_cycle_decision(cycle_id: str) -> JSONResponse:
     from auditor.structure_packs import decisions_path, withdraw
     from conductor.publish import public_base_url
 
-    return _decision_call(lambda: withdraw(_output_dir(), cycle_id, public_base_url=public_base_url()),
+    return _decision_call(lambda: withdraw(_output_dir(), cycle_id, public_base_url=public_base_url(), person=_person_by()),
                           cycle_id, "cycle", decisions_path())
 
 
@@ -2327,7 +2332,7 @@ def list_agent_packs(
         "layers": idx_meta.get("layers", {}),
         "kind_counts": idx_meta.get("kind_counts", {}),
         "status_counts": idx_meta.get("status_counts", {}),
-        "packs": packs,
+        "packs": untrusted.pack(packs),
         # Always serve current discovery (older INDEX.json files point specialist at kind=architecture).
         # index_file stays relative to the output root (PACK_DISCOVERY's), never the server's path
         "discovery": dict(PACK_DISCOVERY),
@@ -2583,7 +2588,8 @@ def get_agent_pack_bundle(
         bundle["hints"].append(f"{bundle['refused']} pack(s) agents already refused are left out. Those that wait for a "
                                "person's decision: GET /audit/work/triage?kind=decide&format=text (MCP triage_list), to go "
                                "through with your user.")
-    return JSONResponse(bundle)
+    # an agent's first call: the packs beside the briefs quote the same repo text the briefs wrap
+    return JSONResponse(untrusted.bundle(bundle))
 
 
 @router.get("/audit/feedback.json")
@@ -2591,7 +2597,7 @@ def get_pack_feedback_json(limit: int = Query(default=100, ge=1, le=1000)) -> JS
     """Agent feedback across packs (#242): counts by category and pack, latest entries first."""
     from auditor import pack_feedback
 
-    return JSONResponse(pack_feedback.summary(_output_dir(), limit=limit))
+    return JSONResponse(pack_feedback.for_agents(pack_feedback.summary(_output_dir(), limit=limit)))
 
 
 @router.get("/audit/feedback/patterns")
@@ -2599,7 +2605,7 @@ def get_pack_feedback_patterns() -> JSONResponse:
     """What agents' feedback says again and again: scanner rules they keep calling wrong, and what stops them."""
     from auditor import pack_feedback
 
-    return JSONResponse(pack_feedback.patterns(_output_dir()))
+    return JSONResponse(pack_feedback.for_agents(pack_feedback.patterns(_output_dir())))
 
 
 @router.get("/audit/packs/{pack_id}")

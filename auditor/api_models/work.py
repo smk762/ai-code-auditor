@@ -106,6 +106,7 @@ class TriageRepo(Shape):
 
 
 class TriageTask(Shape):
+    """path, title and asked come in untrusted-data blocks (``untrusted.fields``): agents read this route too."""
     kind: TaskKind
     repo: str
     path: str
@@ -117,6 +118,7 @@ class TriageTask(Shape):
     ids: list[str]
     reported: list[str]  # a decide task: the feedback categories agents refused its pack with
     asked: str  # a decide task: the latest refusal's message ("" for the others)
+    decide_url: str  # a decide task: the page a person answers it on ("" for the others)
     url: str
 
 

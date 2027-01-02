@@ -87,8 +87,8 @@ SCOPE_PERMITS = {
             "merge its own PR (merged only where decide or a person's grant allows). Never force, an override "
             "reason, a reland review or a merge grant.",
     "admin": "Every route but a person's: decisions, overrides and the token list; never a grant, a harm label, "
-             "issuing, revoking or rotating a token, a credit reading, a timeout circuit clear or an extraction "
-             "decision.",
+             "issuing, revoking or rotating a token, a credit reading, a timeout circuit clear, an extraction "
+             "decision or the answer to a refused pack.",
 }
 SHA_SHOWN = 12  # hex characters of a token's sha256 that lists, logs and the action log show
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -375,13 +375,6 @@ def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
             raise TokenRefused(f"agent token for {row.get('agent')} has no valid scope")
         return Grant(agent=str(row.get("agent") or ""), scope=scope, sha=h[:SHA_SHOWN])
     return None
-
-
-def launched(sha: str) -> bool:
-    """Whether the token with this sha256 prefix (:attr:`Grant.sha`) was minted for the unattended sessions this host
-    launches (:func:`session_token`). One a person rotated isn't: they hold the replacement."""
-    return bool(sha) and any(str(r.get("sha256") or "").startswith(sha) and r.get("note") == SESSION_NOTE
-                             and not r.get("rotated_from") for r in _load())
 
 
 def allows(grant: Grant, method: str, route: str) -> bool:

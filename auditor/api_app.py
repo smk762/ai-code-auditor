@@ -27,6 +27,7 @@ from auditor import (
 )
 from auditor.api_core import _require_person_auth, app
 from auditor.routes import agents as agents_routes
+from auditor.routes import decisions as decisions_routes
 from auditor.routes import findings as findings_routes
 from auditor.routes import labelling as labelling_routes
 from auditor.routes import moved as moved_routes
@@ -73,5 +74,6 @@ for _router in (*UI_ROUTERS, moved_routes.router):
     app.router.routes.extend(_router.routes)
 mcp_server.mount(app)  # the agent pack loop as MCP tools at /mcp (#239), calling the routes below
 app.router.routes.extend(governance_surfaces.build_router(person_auth=_require_person_auth).routes)
+app.router.routes.extend(decisions_routes.build_router(person_auth=_require_person_auth).routes)
 app.router.routes.extend(_in_order())
 app.state.wiki_regenerating = audit_api.wiki_regenerating  # for auditor/routes/wiki.py

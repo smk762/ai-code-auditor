@@ -38,6 +38,7 @@ import yaml
 
 from auditor import limits, yamlio
 from auditor.fsutil import atomic_write_text
+from auditor.pack_gc import EXPIRES_FROM
 from auditor.repo_paths import mirror_paths, rel_path
 from auditor.validate_client import Poster, api_poster, request_timeout_s  # moved out to break an import cycle (#546)
 
@@ -45,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 REPORT_NAME = "revalidate.json"
 FINDING_KINDS_EXCLUDED = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
-    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe"})
+    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe", "verification"})
 _TEST_HINTS = ("test", "tests/", "__tests__", ".spec.", ".test.")
 
 
@@ -57,6 +58,7 @@ class Candidate:
     status: str
     evidence: str  # kind recorded on the pack ("waiver", "none", "")
     since: str = ""  # when work on it started (first status change): a fix merges after this
+    released: bool = False  # the nightly release of dead claims found its fix merged (release_stuck): checked first
 
 
 @dataclass
@@ -113,7 +115,9 @@ def candidates(output_dir: str | Path, *, repo: str = "", ids: list[str] | None 
         history = d.get("status_history")
         hist = [str(h.get("at") or "") for h in (history if isinstance(history, list) else [])
                 if isinstance(h, dict) and h.get("at")]
-        out.append(Candidate(pack_id, name, _rel(name, path), status, kind, min(hist, default="")))
+        last = history[-1] if isinstance(history, list) and history and isinstance(history[-1], dict) else {}
+        out.append(Candidate(pack_id, name, _rel(name, path), status, kind, min(hist, default=""),
+                             released=status == "unverified" and bool(last.get(EXPIRES_FROM))))
     return out
 
 
@@ -397,6 +401,8 @@ def batch(output_dir: str | Path, *, repo: str = "", limit: int = 0, retry_days:
         cutoff = (datetime.now(UTC) - timedelta(days=retry_days)).isoformat()
         keep = [c for c in cands if attempts.get(c.pack_id, "") < cutoff]
         skipped, cands = len(cands) - len(keep), keep
+    # the list is in file order and longer than the limit: what a dead claim held back has waited, and has a PR
+    cands.sort(key=lambda c: not c.released)
     if limit:
         cands = cands[:limit]
     return cands, skipped

@@ -261,6 +261,13 @@ def _refuse_other_agent(declared: str | None) -> None:
 _PERSON_ONLY = {"X-Person-Only": "1"}
 
 
+def _person_by() -> str:
+    """Who this request is, when it carries a person's own credential (as :func:`_require_person_auth` takes), else "".
+    An API left open for local dev names no person."""
+    who = action_log.caller()
+    return who if who in ("token", "auth_code", "jwt") and not action_log.agent() else ""
+
+
 def _agent_grant(x_api_token: str | None) -> Grant | None:
     """The grant of the agent token given, None when it is no agent's; 401 for one that may not act."""
     from auditor import agent_tokens
@@ -336,6 +343,8 @@ PERSON_ROUTES = frozenset({
     ("POST", "/audit/chancellor/defer"),
     ("POST", "/audit/chancellor/reject"),
     ("POST", "/audit/landing/hold"),
+    ("POST", "/audit/packs/{pack_id}/decision"),
+    ("DELETE", "/audit/packs/{pack_id}/decision"),
 })
 
 

@@ -593,7 +593,7 @@ def test_a_pack_an_agent_said_is_blocked_on_another_repo_is_not_handed_out_again
     res = work._handoff(entries, "demo", ["pack-a", "pack-b"], base_url="http://api", output_dir=tmp_path)
     assert res["ids"] == ["pack-b"]
     why = next(s["why"] for s in res["skipped"] if s["id"] == "pack-a")
-    assert why.startswith("blocked on another repo") and "ai-code-auditor" in why
+    assert why.startswith("blocked on another repo") and "architecture_rules" not in why  # its words stay in the brief
     # a later word from an agent that it isn't blocked any more puts it back
     pack_feedback.record(tmp_path, "pack-a", category="unclear", message="the auditor fix landed; recheck it")
     assert work._handoff(entries, "demo", ["pack-a"], base_url="http://api", output_dir=tmp_path)["ids"] == ["pack-a"]

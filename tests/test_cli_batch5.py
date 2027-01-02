@@ -162,6 +162,8 @@ PERSON_ONLY_ARGV = {
     "agent-token revoke": ["agent-token", "revoke", "--agent", "claude-code:claude-opus-5.5"],
     "agent-token rotate": ["agent-token", "rotate", "--sha", "abcdef12"],
     "harm-label add": ["harm-label", "add", "https://github.com/o/r/pull/1@abc", "harmful"],
+    "decide answer": ["decide", "answer", "pack-a", "fix", "--version", "0123456789abcdef", "--note", "a note of ten characters"],
+    "decide undo": ["decide", "undo", "pack-a"],
     "autonomy resume": ["autonomy", "resume", "--id", "sus-1", "--reason", "a reason of twenty characters"],
     "validate-circuit --clear": ["validate-circuit", "--clear", "r"],
     "credit set": ["credit", "set", "xai", "42.5"],
@@ -173,7 +175,7 @@ PERSON_ONLY_ARGV = {
 }
 # The rest of each person-only command group: reads, `autonomy suspend` (stopping is the safe direction), and a
 # Chancellor snooze, which an agent may also set over MCP (`chancellor_defer`).
-OPEN_ACTIONS = {"merge-grant": {"list"}, "tag-grant": {"list"}, "agent-token": {"list"}, "harm-label": {"list"},
+OPEN_ACTIONS = {"merge-grant": {"list"}, "tag-grant": {"list"}, "agent-token": {"list"}, "harm-label": {"list"}, "decide": {"list"},
                 "autonomy": {"suspend", "suspensions"}, "credit": {"show"}, "chancellor": {"digest", "defer", "undefer"}}
 # What an open action can't be typed without.
 OPEN_ARGS = {("chancellor", "defer"): ["eval:ep-1"], ("chancellor", "undefer"): ["eval:ep-1"]}
@@ -182,6 +184,7 @@ PERSON_ONLY_WRITES = {("merge_grants", "add"): "merge-grant", ("merge_grants", "
                       ("tag_grants", "add"): "tag-grant", ("tag_grants", "revoke"): "tag-grant",
                       ("agent_tokens", "add"): "agent-token", ("agent_tokens", "revoke_matching"): "agent-token",
                       ("agent_tokens", "rotate"): "agent-token", ("harm_labels", "add"): "harm-label",
+                      ("pack_decisions", "answer"): "decide", ("pack_decisions", "undo"): "decide",
                       ("suspension", "resume"): "autonomy", ("validate_circuit", "clear"): "validate-circuit",
                       ("provider_credit", "record"): "credit", ("extraction", "decide"): "approve-extraction"}
 # Person-only actions whose effect is a call this list can't name as a write (a waiver, a spend past a pause):
@@ -390,7 +393,7 @@ def test_every_cli_call_to_a_person_only_write_is_behind_the_gate() -> None:
     handlers = {"_run_merge_grant": "merge-grant", "_run_tag_grant": "tag-grant", "_run_agent_token": "agent-token",
                 "_run_harm_label": "harm-label", "_run_autonomy_switch": "autonomy",
                 "_run_validate_circuit": "validate-circuit", "_credit": "credit",
-                "_run_approve_extraction": "approve-extraction"}
+                "_run_approve_extraction": "approve-extraction", "_run_decide": "decide"}
     found = set()
     for owner, _fn, key in _person_only_write_owners(tree, handlers):
         if key in PERSON_ONLY_WRITES:

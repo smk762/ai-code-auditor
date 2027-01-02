@@ -9,7 +9,8 @@ those four kinds of task, each pack in at most one:
 * ``person``: a file (or a pack with none) whose change needs a person (``person_packs.person_only``), so no night clears it;
 * ``decide``: one pack agents refused (``clear_packs.to_decide``), whatever its severity. No selection offers it
   again until a person decides, so it is in no other task. ``reported`` has the categories it was refused with and
-  ``asked`` the latest report; its hand-off has the agent put the options and their costs to the user.
+  ``asked`` the latest report; its hand-off has the agent put the options and their costs to the user, who answers at
+  ``decide_url`` (``/ui/decisions``).
 
 Left out: a pack blocked on another repo, as the hand-off leaves it out, until its block ends, and one a fixed comparison sample is waiting
 for (working it would cost that comparison a result).
@@ -46,6 +47,8 @@ def _task(kind: str, repo: str, entries: list[dict[str, Any]], base_url: str, wh
             "by_severity": {s: sev[s] for s in _SEVERITIES if sev[s]}, "packs": len(packs), "ids": ids,
             "reported": sorted({str(f.get("category")) for f in refusals or ()}),
             "asked": " ".join(str(refusals[-1].get("message") or "").split())[:MAX_ASKED] if refusals else "",
+            # where a person answers a refused pack; "" for the other kinds
+            "decide_url": work.decision_page(base_url, ids[0]) if kind == "decide" else "",
             "url": f"{base_url.rstrip('/')}/audit/work/handoff?repo={quote(repo, safe='')}"
                    f"&ids={quote(','.join(ids), safe=',')}&format=text"}
 
@@ -112,6 +115,12 @@ def listing(output_dir: str | Path, repo: str = "", *, kind: str = "", base_url:
             "repos": [{"repo": r, **{k: c[k] for k in KINDS}} for r, c in sorted(per_repo.items())]}
 
 
+def as_json(got: dict[str, Any]) -> dict[str, Any]:
+    """A :func:`listing` as the route answers it: an agent may read it, so what the scanned repo or an agent wrote is in
+    untrusted-data blocks. The page takes the text out again (``unfence`` in web/src/lib/untrusted.ts)."""
+    return {**got, "tasks": [untrusted.fields(t, "path", "title", "asked") for t in got["tasks"]]}
+
+
 def as_text(got: dict[str, Any]) -> str:
     """A :func:`listing` for an agent to read (``format=text``): what the scanned repo or an agent wrote (paths, titles,
     a refusal's message) only in one untrusted-data block, numbered like the tasks."""
@@ -122,7 +131,8 @@ def as_text(got: dict[str, Any]) -> str:
         lines += [f"{n}. {t['kind']} | {t['repo']} | {t['severity'] or 'n/a'} | {t['packs']} pack(s): {', '.join(t['ids'])}"
                   + (f" | refused as {', '.join(t['reported'])}" if t["reported"] else "")
                   + (f" | needs a person: {t['why']}" if t["why"] else ""),
-                  f"   curl -s \"{t['url']}\""]
+                  f"   curl -s \"{t['url']}\"",
+                  *([f"   the user answers at {t['decide_url']}"] if t["decide_url"] else [])]
     if tasks_:
         lines += ["", "What each is about, by number: path | title | why agents refused it.", untrusted.NOTE, "",
                   untrusted.block("\n".join(f"{n}. " + " | ".join(" ".join(str(t[k]).split()) for k in ("path", "title", "asked"))

@@ -74,7 +74,7 @@ OWN_AUTH = {
 # Served by something other than a FastAPI route.
 PLAIN = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/mcp"}
 
-# All that audit_api.py uses of a protected module, and of the one that writes packs. None of it grants, merges, tags,
+# All that audit_api.py uses of a protected module, and of the ones that write packs (PACK_WRITERS). None of it grants, merges, tags,
 # labels, resolves, or sets who the caller is.
 USES = {
     "action_log": {"agent", "caller", "note", "refuse"},
@@ -82,7 +82,7 @@ USES = {
                    "PACK_DISCOVERY", "build_pack_bundle", "emit_packs_from_findings", "index_path", "list_packs",
                    "load_pack", "pack_file_path", "rebuild_index"},
     "agent_tokens": {"TokenRefused", "resolve"},
-    "api_core": {"_NO_STORE", "_output_dir", "_require_mutating_auth", "_require_person_auth", "slow_requests"},
+    "api_core": {"_NO_STORE", "_output_dir", "_person_by", "_require_mutating_auth", "_require_person_auth", "slow_requests"},
     "api_evidence": {"_validation_slot", "test_timeout_s"},
     "config": {"load_ecosystem_config"},
     "pr_intel": {"refresh"},
@@ -93,6 +93,8 @@ USES = {
     "trust_eval": {"REPORT_NAME"},
     "trust_metrics": {"LostInputs", "load_history", "load_report", "refresh"},
 }
+# Not on the protected list, but each sets a pack's status, or a person's answer to one.
+PACK_WRITERS = {"auditor.agent_pack", "auditor.pack_decisions", "auditor.proposal_approval"}
 # The calls audit_api.py makes while it loads: each makes a value of its own, or declares a route or a model.
 LOADS_WITH = {
     "APIRouter", "Depends", "Field", "Header", "Path", "Path(__file__).resolve", "Query", "answers", "list",
@@ -312,7 +314,7 @@ def _calls_at_load(tree: ast.Module) -> Iterator[ast.Call]:
 
 def _watched(module: str) -> bool:
     path = module.replace(".", "/")
-    return module == "auditor.agent_pack" or any(
+    return module in PACK_WRITERS or any(
         autonomy.policy_reason([f]) for f in (f"{path}.py", f"{path}/__init__.py") if (ROOT / f).is_file())
 
 
@@ -355,6 +357,8 @@ def test_the_ordinary_file_only_declares_routes() -> None:
     "def f():\n    from auditor import merge_grants\n    return merge_grants.add",
     "def f():\n    from auditor.agent_pack import update_pack_status as done\n    return done",
     "def f():\n    import auditor.server_merge",
+    "def f():\n    from auditor.proposal_approval import set_status\n    return set_status",
+    "def f():\n    from auditor import pack_decisions\n    return pack_decisions.answer",
     "def f():\n    action_log.agent = str",
     "def f():\n    return action_log.set_caller",
     "def f():\n    return [action_log]",

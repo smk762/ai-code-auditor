@@ -59,6 +59,7 @@ function target(kind: Data["attention"][number]["kind"], d: Data): string {
     case "prs_p0": return prsUrl();
     case "prs_blocked": return prsUrl({ state: "blocked" });
     case "decisions": return menu("Night", "/ui/night");
+    case "pack_decisions": return menu("Decisions", "/ui/decisions");
     case "packs_high": return openPacksUrl({ severity: "CRITICAL,HIGH" });
     case "packs_unverified": return "/ui/work?show=unverified";
     case "merges_unproven":

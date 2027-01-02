@@ -53,17 +53,19 @@ PRESET_DAYS: dict[str, int | None] = {
     "14d": 14,
     "until-change": None,
 }
-CANONICAL_ITEM_PREFIXES: tuple[str, ...] = ("pr:", "adr:", "harness:", "approval:", "eval:")
+CANONICAL_ITEM_PREFIXES: tuple[str, ...] = ("pr:", "adr:", "harness:", "approval:", "eval:", "pack:")
 _EVERY_CARD = 100_000
 # The feed each of CANONICAL_ITEM_PREFIXES comes from, in the same order.
 _PREFIX_FEEDS: tuple[str, ...] = (
-    "needs_human_prs", "proposed_adrs", "unapplied_harness_commands", "pending_approvals", "eval_proposals")
+    "needs_human_prs", "proposed_adrs", "unapplied_harness_commands", "pending_approvals", "eval_proposals",
+    "pack_decisions")
 CHANCELLOR_FEEDS: tuple[str, ...] = (
     "needs_human_prs",
     "unapplied_harness_commands",
     "proposed_adrs",
     "pending_approvals",
     "eval_proposals",
+    "pack_decisions",
 )
 ADR_SKIP_FILES = frozenset({"0000-template.md", "readme.md"})
 
@@ -2284,8 +2286,8 @@ def register_mcp_tools(
         limit: int = 25,
     ) -> dict[str, Any]:
         """Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied
-        harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. `unread_feeds`
-        names each feed that couldn't be read and why: those are unknown, not empty. Read-only; never spends paid
+        harness commands, proposed ADRs, pending approvals, strict-Weismann eval proposals, and the packs agents
+        refused (at most 5 have a card: feed_counts has them all, not_listed the rest). `unread_feeds` names each feed that couldn't be read and why: those are unknown, not empty. Read-only; never spends paid
         LLM tokens."""
         return (
             await _call(
@@ -2306,7 +2308,7 @@ def register_mcp_tools(
         fingerprint: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with
-        pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for
+        pr:, adr:, harness:, approval:, eval:, or pack:). Pass fingerprint to snapshot material state for
         until-change and smart auto-wake; omitted fingerprints snapshot the live card when present.
         until-change without a snapshot is refused.
         Person-authenticated write."""
@@ -2399,7 +2401,7 @@ def register_cli_parsers(sub: argparse._SubParsersAction[Any]) -> None:
     ch_dig.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print digest as JSON")
 
     ch_def = ch_sub.add_parser("defer", help="Snooze a Chancellor card ('Decide later') for a preset duration")
-    ch_def.add_argument("item_id", help="Canonical Chancellor item ID (pr:, adr:, harness:, approval:, or eval:)")
+    ch_def.add_argument("item_id", help="Canonical Chancellor item ID (pr:, adr:, harness:, approval:, eval:, or pack:)")
     ch_def.add_argument(
         "--for",
         dest="for_duration",
@@ -2477,6 +2479,11 @@ def _print_chancellor_digest(digest: Mapping[str, Any]) -> None:
     for card in cards:
         tag = " [DEFERRED]" if card.get("deferred") else ""
         print(f"  - ({card.get('feed')}) {card.get('item_id')}: {card.get('title')}{tag}")
+    if more := (digest.get("not_listed") or {}).get("pack_decisions"):
+        from auditor.work import decision_page
+        from conductor.publish import public_base_url
+
+        print(f"  + {more} more pack(s) wait for your decision: {decision_page(public_base_url())}")
     for feed in digest.get("unread_feeds") or []:
         missed = ", ".join(feed.get("missed") or [])
         print(f"  ! {feed.get('feed')} {'read only in part' if feed.get('partial') else 'UNREAD'}: "

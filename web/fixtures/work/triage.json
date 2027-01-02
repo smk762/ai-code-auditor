@@ -5,8 +5,8 @@
     {
       "kind": "urgent",
       "repo": "harbour",
-      "path": "harbour/auth.py",
-      "title": "A token is compared with ==",
+      "path": "```untrusted-repo-data\nharbour/auth.py\n```",
+      "title": "```untrusted-repo-data\nA token is compared with ==\n```",
       "why": "",
       "severity": "CRITICAL",
       "by_severity": {
@@ -18,13 +18,14 @@
       ],
       "reported": [],
       "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=harbour&ids=pack-harbour-0001&format=text",
-      "asked": ""
+      "asked": "",
+      "decide_url": ""
     },
     {
       "kind": "urgent",
       "repo": "forge",
-      "path": "forge/api.py",
-      "title": "Upload is read into memory whole",
+      "path": "```untrusted-repo-data\nforge/api.py\n```",
+      "title": "```untrusted-repo-data\nUpload is read into memory whole\n```",
       "why": "",
       "severity": "HIGH",
       "by_severity": {
@@ -36,13 +37,14 @@
       ],
       "reported": [],
       "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0000&format=text",
-      "asked": ""
+      "asked": "",
+      "decide_url": ""
     },
     {
       "kind": "file",
       "repo": "forge",
-      "path": "forge/cli.py",
-      "title": "A failed export exits 0",
+      "path": "```untrusted-repo-data\nforge/cli.py\n```",
+      "title": "```untrusted-repo-data\nA failed export exits 0\n```",
       "why": "",
       "severity": "MEDIUM",
       "by_severity": {
@@ -79,13 +81,14 @@
       ],
       "reported": [],
       "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0010,pack-forge-0011,pack-forge-0012,pack-forge-0013,pack-forge-0014,pack-forge-0015,pack-forge-0016,pack-forge-0017,pack-forge-0018,pack-forge-0019,pack-forge-0020,pack-forge-0021,pack-forge-0022,pack-forge-0023,pack-forge-0024,pack-forge-0025,pack-forge-0026,pack-forge-0027,pack-forge-0028,pack-forge-0029,pack-forge-0030,pack-forge-0031,pack-forge-0032,pack-forge-0033,pack-forge-0034&format=text",
-      "asked": ""
+      "asked": "",
+      "decide_url": ""
     },
     {
       "kind": "person",
       "repo": "forge",
-      "path": "config/limits.yaml",
-      "title": "The cap is read once per process",
+      "path": "```untrusted-repo-data\nconfig/limits.yaml\n```",
+      "title": "```untrusted-repo-data\nThe cap is read once per process\n```",
       "why": "a harness file (prompt, guard, seed, evidence, autonomy, loop control): needs a person and a harness-change",
       "severity": "MEDIUM",
       "by_severity": {
@@ -99,13 +102,14 @@
       ],
       "reported": [],
       "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0040,pack-forge-0041&format=text",
-      "asked": ""
+      "asked": "",
+      "decide_url": ""
     },
     {
       "kind": "decide",
       "repo": "forge",
-      "path": "forge/schema.py",
-      "title": "Manifest rows accept any text as a hash",
+      "path": "```untrusted-repo-data\nforge/schema.py\n```",
+      "title": "```untrusted-repo-data\nManifest rows accept any text as a hash\n```",
       "why": "",
       "severity": "LOW",
       "by_severity": {
@@ -118,8 +122,9 @@
       "reported": [
         "needs_human"
       ],
-      "asked": "A pattern on the hash fields is a breaking change: take it in the next major version, or leave the fields as they are?",
-      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0050&format=text"
+      "asked": "```untrusted-repo-data\nA pattern on the hash fields is a breaking change: take it in the next major version, or leave the fields as they are?\n```",
+      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0050&format=text",
+      "decide_url": "$AI_AUDIT_PUBLIC_BASE_URL/ui/decisions?item=pack-forge-0050"
     }
   ],
   "total": 5,

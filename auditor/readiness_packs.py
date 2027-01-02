@@ -38,7 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from auditor import limits
+from auditor import limits, person_close
 from auditor.repo_readiness import CHECKS, FAIL, MERGE_SIGNAL_CHECKS, PASS, load_report
 
 logger = logging.getLogger(__name__)
@@ -164,6 +164,9 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
     ``refresh``, ``obsolete`` and ``waiting`` (failed checks the caps left for a later night)."""
     repos = (report or {}).get("repos") or {}
     status = {pid: str(d.get("status") or "open") for pid, d in existing.items()}
+
+    def reopened_since(pid: str) -> bool:  # by a person, after this report: only a later one may close it again
+        return person_close.reopened_after(existing[pid].get("status_history"), (report or {}).get("generated_at"))
     wanted: dict[str, tuple[str, dict[str, Any], str]] = {}  # pid → (repo, check, dev_sha), for every check read
     unread: set[str] = set()
     resolve, refresh, candidates, held_now = [], [], [], []
@@ -177,11 +180,11 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
             pid = pack_id(repo, str(c["id"]))
             wanted[pid] = (repo, c, sha)
             st = status.get(pid)
-            if c.get("status") == PASS and st in ACTIVE:
+            if c.get("status") == PASS and st in ACTIVE and not reopened_since(pid):
                 resolve.append(pid)
             elif c.get("status") == FAIL:
-                if st in ACTIVE:
-                    refresh.append(pid)
+                if st in ACTIVE or (st == "obsolete" and person_close.record(existing[pid])):
+                    refresh.append(pid)  # one a person closed as obsolete stays so, and a changed verdict asks them
                 elif st is None or st in REOPEN:
                     if str(c["id"]) in held:
                         held_now.append(pid)
@@ -191,7 +194,7 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
     # known before the caps, so a pack this sync retires does not keep a max_active or max_per_repo slot.
     read = set(repos) - unread
     obsolete = {pid for pid, st in status.items() if st in ACTIVE and pid not in wanted
-                and str(((existing[pid].get("repo") or {}).get("name")) or "") in read}
+                and str(((existing[pid].get("repo") or {}).get("name")) or "") in read and not reopened_since(pid)}
     active_by_repo: dict[str, int] = {}
     for pid, st in status.items():
         if st in ACTIVE and pid not in resolve and pid not in obsolete:
@@ -237,6 +240,7 @@ def sync_packs(output_dir: str | Path | None = None, *, dry_run: bool = False, p
         pack_lock,
         rebuild_index,
         refresh_pack_rag,
+        reopen_found_back,
         write_pack,
     )
 
@@ -281,8 +285,7 @@ def sync_packs(output_dir: str | Path | None = None, *, dry_run: bool = False, p
             pack = build_pack(repo, c, sha, public_base_url=public_base_url, run_id=run_id)
             if pid in existing:  # resolved or obsolete, failing again
                 write_pack(pack, out)
-                pack.apply_status("open", f"readiness check {c['id']} fails on dev again ({sha[:12]})")
-                write_pack(pack, out, preserve_status=False)
+                reopen_found_back(pack, out, f"readiness check {c['id']} fails on dev again ({sha[:12]})")
             else:
                 write_pack(pack, out, preserve_status=False)
             refresh_pack_rag(out, pack.to_dict())

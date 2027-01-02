@@ -64,7 +64,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `chancellor_digest(include_deferred, limit)`
 
-**Read-only.** Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. `unread_feeds` names each feed that couldn't be read and why: those are unknown, not empty. Read-only; never spends paid LLM tokens.
+**Read-only.** Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied harness commands, proposed ADRs, pending approvals, strict-Weismann eval proposals, and the packs agents refused (at most 5 have a card: feed_counts has them all, not_listed the rest). `unread_feeds` names each feed that couldn't be read and why: those are unknown, not empty. Read-only; never spends paid LLM tokens.
 
 ### `cleanup_status()`
 
@@ -116,7 +116,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `triage_list(repo, kind, limit)`
 
-**Read-only.** The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make), decide (a pack agents refused, which nothing offers again until the user decides: put the options and what each costs to them, as its hand-off says). Any task with a why, urgent ones included, needs a person and a harness-change record: agree it with the user first. reported has the categories a decide task's pack was refused with. Each task has its pack ids; about describes the tasks by number, with the latest refusal of a decide task. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing.
+**Read-only.** The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make), decide (a pack agents refused, which nothing offers again until the user decides: put the options and what each costs to them, as its hand-off says; they answer on the page its decide_url names). Any task with a why, urgent ones included, needs a person and a harness-change record: agree it with the user first. reported has the categories a decide task's pack was refused with. Each task has its pack ids; about describes the tasks by number, with the latest refusal of a decide task. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing.
 
 ### `unblock_list()`
 
@@ -128,7 +128,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `chancellor_defer(item_id, duration, note, clear, fingerprint)`
 
-**Changes state (needs the token).** Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for until-change and smart auto-wake; omitted fingerprints snapshot the live card when present. until-change without a snapshot is refused. Person-authenticated write.
+**Changes state (needs the token).** Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with pr:, adr:, harness:, approval:, eval:, or pack:). Pass fingerprint to snapshot material state for until-change and smart auto-wake; omitted fingerprints snapshot the live card when present. until-change without a snapshot is refused. Person-authenticated write.
 
 ### `cleanup_run(bot)`
 
@@ -138,9 +138,9 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Changes state (needs the token).** Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open, not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, outcome queued (the landing queue tests it on dev and merges it: you're done, don't push to it or ask again), or every reason it refused; attribution says which agent your connection's token is. A refusal is the answer: don't work around it.
 
-### `pack_feedback(pack_id, category, message, agent, copied_from, blocked_on, owner_repo)`
+### `pack_feedback(pack_id, category, message, agent, copied_from, blocked_on, owner_repo, evidence, evidence_at)`
 
-**Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), the fix waits on something elsewhere (blocked_on_repo: with blocked_on the URL of the PR or issue it waits for, or owner_repo when there is none; hand-offs leave the pack out until that closes, or for two weeks; when the fix lives in another scanned repo, call pack_move instead), it needs more than one PR (too_big), dev already has the fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. needs_human: what to do is a person's choice and you have nobody to ask; put the question, the options and what each costs in message. The pack is then offered to no agent until the user decides. decided: the user's answer to a refused pack, only after they gave it, with the option chosen and why. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately. Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy.
+**Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), the fix waits on something elsewhere (blocked_on_repo: with blocked_on the URL of the PR or issue it waits for, or owner_repo when there is none; hand-offs leave the pack out until that closes, or for two weeks; when the fix lives in another scanned repo, call pack_move instead), it needs more than one PR (too_big), dev already has the fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. needs_human: what to do is a person's choice and you have nobody to ask; put the question, the options and what each costs in message. The pack is then offered to no agent until the user decides, on the decision page (/ui/decisions?item= and its id): only they record that answer, so give them the link. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately. Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy. A pack a person closed is only theirs to reopen: category reconsider asks them, with message saying why and evidence they didn't have (a commit, a PR or issue, path:line). Once they have kept it closed, only newer evidence asks again: evidence_at says when it came about.
 
 ### `pack_move(pack_id, owner_repo, reason, path)`
 
@@ -148,7 +148,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `pack_set_status(pack_id, status, note, force, take_reserved)`
 
-**Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A claim also fails on a pack reserved for a comparison between models; take_reserved takes it, only when a person named that pack to you. A pack resolves only through validate_patch, never here.
+**Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A claim also fails on a pack reserved for a comparison between models; take_reserved takes it, only when a person named that pack to you. A pack a person closed is refused whatever you send: ask with pack_feedback (reconsider). A pack resolves only through validate_patch, never here.
 
 ### `pr_audit_answer(repo, pr, answers)`
 
