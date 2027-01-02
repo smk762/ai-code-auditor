@@ -19,6 +19,7 @@ from auditor import (
     pack_gc,
     pack_loop,
     pack_move,
+    release_stuck,
     repo_paths,
     repo_visibility,
     suspension,
@@ -38,6 +39,7 @@ from auditor.agent_pack import (
     write_pack,
 )
 from tests.test_agent_pack import _client, _mk_pack
+from tests.test_release_stuck import SLUGS, Hub
 
 MSG = "The cited file is a pinned copy of the owner's docs."
 WHY = "the file is a pinned copy of mint's docs, so mint's server has to change"
@@ -603,19 +605,9 @@ def _claim(out: Path, pid: str, days: float) -> None:
     assert (load_pack(out, pid) or {})["status_updated_at"] == old
 
 
-class _Api:
-    """The status route's compare-and-set, on the local packs."""
-
-    def __init__(self, out: Path) -> None:
-        self.out, self.released = out, []
-
-    def release(self, pid: str, current: str, note: str) -> None:
-        update_pack_status(self.out, pid, "open", note, expect={current})
-        self.released.append(pid)
-
-
 @pytest.mark.parametrize("said", [["needs_human"], ["already_fixed", "already_fixed"]])
 def test_a_refused_packs_stale_claim_is_released_and_it_reaches_the_person(suite, monkeypatch, said: list[str]) -> None:
+    """By the nightly step alone: it keeps what an open PR names or what records progress, and the loop can't tell."""
     out, mirrors = suite
     monkeypatch.setattr(comparisons, "load", lambda *a, **k: [])
     for i, category in enumerate(said):
@@ -625,31 +617,23 @@ def test_a_refused_packs_stale_claim_is_released_and_it_reaches_the_person(suite
     _claim(out, "pack-two", 0.1)  # somebody is on it
     count = lambda: clear_packs.next_pack(out, "argus-assay", mirrors=mirrors)["needs_decision"]
     assert _to_decide(out) == [] and count() == 0
-    api = _Api(out)
-    pack_loop.run(out, api=api, binary="claude", limit=0, budget_usd=0, per_pack_usd=1, recover_map={},
+
+    by_loop: list[str] = []
+
+    class Api:
+        def release(self, pid: str, *_a: object) -> None:
+            by_loop.append(pid)
+
+    pack_loop.run(out, api=Api(), binary="claude", limit=0, budget_usd=0, per_pack_usd=1, recover_map={},
                   ci=lambda *a, **k: [], sync=lambda repo: "")
-    assert api.released == ["pack-one"] and _status(out, "pack-two") == "claimed"
+    assert by_loop == []
+
+    hub = Hub()
+    hub.add(7, message="fix\n\nPack: pack-one")  # its fix is in review: nothing to ask a person yet
+    assert release_stuck.run(out, hub=hub, slugs=SLUGS)["released"] == [] and count() == 0
+    release_stuck.run(out, hub=Hub(), slugs=SLUGS)
+    assert _status(out, "pack-one") == "open" and _status(out, "pack-two") == "claimed"
     assert _to_decide(out) == [(["pack-one"], sorted(set(said)))] and count() == 1
-
-
-def test_only_a_claim_still_stale_when_it_is_released_is(suite) -> None:
-    """Claimed again after the index was written, held by a PR, or refused by nobody: not this release's."""
-    out, _ = suite
-    pack_feedback.record(out, "pack-one", category="needs_human", message="drop the old route, or keep both?")
-    for pid in ("pack-one", "pack-two"):
-        _claim(out, pid, 30)
-    index = json.loads(index_path(out).read_text(encoding="utf-8"))
-    old = index_path(out).read_text(encoding="utf-8")
-    _claim(out, "pack-one", 0)
-    index_path(out).write_text(old, encoding="utf-8")
-    assert pack_loop.release_refused(out, _Api(out)) == []
-    _claim(out, "pack-one", 30)
-    for e in index["packs"]:
-        e["draft_pr_url"] = "https://github.com/smk762/argus-assay/pull/3"
-    index_path(out).write_text(json.dumps(index), encoding="utf-8")
-    assert pack_loop.release_refused(out, _Api(out)) == []
-    rebuild_index(out)
-    assert pack_loop.release_refused(out, _Api(out)) == ["pack-one"]  # pack-two: selection releases it with its session
 
 
 def _scan(out: Path, run: str, title: str = "Drafts are readable without a token at all") -> str:
