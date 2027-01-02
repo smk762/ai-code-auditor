@@ -20,6 +20,7 @@ import secrets
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,7 +42,7 @@ from auditor.fixer_eval import (
     sample,
 )
 from auditor.spend_ledger import model_rates
-from auditor.textio import LENIENT_TEXT, read_text_lenient
+from auditor.textio import LENIENT_TEXT, decode_lenient
 
 SRC = Path(sys.path[0])
 IMAGE, NET, PROXY = "fixer-eval:pinned", "fixer-eval", "fixer-proxy"
@@ -69,7 +70,7 @@ def load_tasks(path: Path) -> list[Task]:
 def pilot_per_run(ledger_db: Path, pilot: Path) -> list[float]:
     """The pilot's measured USD per fixer run (read-only on the ledger)."""
     runs = {r["run"] for r in stats.load(pilot)}
-    con = sqlite3.connect(f"file:{ledger_db}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{ledger_db.resolve().as_uri()}?mode=ro", uri=True)
     try:
         rows = con.execute("SELECT COALESCE(note,''), cost_usd FROM spend WHERE lane = 'fixer_eval'").fetchall()
     finally:
@@ -80,7 +81,7 @@ def pilot_per_run(ledger_db: Path, pilot: Path) -> list[float]:
 def scale(model: str) -> float:
     """*model*'s list price against the pilot model's; input and output must scale alike for this to hold."""
     (pi, po), (mi, mo) = model_rates(PILOT_MODEL), model_rates(model)
-    if abs(mi / pi - mo / po) > 1e-9:
+    if not pi or not po or abs(mi / pi - mo / po) > 1e-9:
         raise SystemExit(f"{model}: input and output prices don't scale alike, so the pilot can't price it")
     return mo / po
 
@@ -125,10 +126,23 @@ def proxy_key(path: Path | None = None) -> str:
                 pass
         finally:
             temporary_path.unlink(missing_ok=True)
-    key = read_text_lenient(path).strip()
+    key = _read_key_file(path).strip()
     if not key:
         raise ValueError(f"empty proxy key in {path}")
     return key
+
+
+def _read_key_file(path: Path) -> str:
+    """The key file's text, refused unless it is a regular file that only its owner can read. The mode is
+    checked on the open descriptor (O_NOFOLLOW: a planted symlink is not followed), so a key that a manual
+    copy, a restore or a backup tool left at 0644 is never used."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077:
+            raise ValueError(f"{path} must be a regular file only its owner can read (chmod 600), "
+                             f"not mode {stat.S_IMODE(st.st_mode):o}")
+        return decode_lenient(f.read())
 
 
 _DOCKER_TIMEOUT_S = 120
@@ -296,7 +310,9 @@ def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict
     # child of the same uid can read it from /proc/<pid>/mem or reach its stdout through /proc/<pid>/fd: the
     # container drops CAP_SYS_PTRACE, and the host's ptrace_scope may be 0.
     tag = f"@@{secrets.token_hex(16)}:"
-    code = ("import ctypes;assert ctypes.CDLL(None,use_errno=True).prctl(4,0,0,0,0)==0,'PR_SET_DUMPABLE';"
+    # not an assert: -O (PYTHONOPTIMIZE) would drop it, and the guard would silently not run
+    code = ("import ctypes\n"
+            "if ctypes.CDLL(None,use_errno=True).prctl(4,0,0,0,0)!=0: raise SystemExit('PR_SET_DUMPABLE')\n"
             "import sys,json;sys.path.insert(0,'/src');from pathlib import Path;from auditor.fixer_eval import *;"
             "d=json.loads(sys.stdin.read());t=Task(**d['task']);w=Path('/tmp/w');w.mkdir();"
             "r=judge(t,Path('/cand'),Path('/mirror'),w,Path('/out/venvs'));print(d['tag']+json.dumps(r),flush=True)")

@@ -128,7 +128,7 @@ classes:
       - '\btrusted without\b'
       - '\b(unverified|untrusted)\b.*\bheader\b'
       - '\b(endpoints?|routes?|admin\w*)\b.*\b(is|are) open when\b'
-      - '\bcan be revealed\b'
+# Removed '\bcan be revealed\b' from fail_open to prevent misrouting info-disclosure findings (#001b052bc1)
       - '\bgate only rejects\b'
       - '\bbinds? to all interfaces\b'
       - '\b(listens|published) on (all interfaces|LAN)\b'
@@ -142,7 +142,8 @@ classes:
     cwe: 209
     guard: semgrep
     title:
-      - '\b(raw|internal|upstream)\b.*\b(exception|error)\b.*\b(text|body|detail)\b'
+      - '\b(raw|internal|upstream|debug)\b.*\b(exception|error|token|secret|key|credential)\b.*\b(text|body|detail|dump|revealed)\b'
+      - '\bcan be revealed\b'
       - '\b(exception|error) (text|body|detail)\b.*\b(returned|reflected|echoe?s?d?|client|caller)\b'
       - '\bechoes raw exception\b'
       - '\bleaks? (absolute )?(file ?system )?paths?\b'

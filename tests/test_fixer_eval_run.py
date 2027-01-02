@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -239,6 +240,7 @@ def test_image_id_raises_when_docker_inspect_fails(monkeypatch: pytest.MonkeyPat
 def test_proxy_key_rejects_an_empty_key_file(tmp_path: Path) -> None:
     path = tmp_path / "proxy.key"
     path.write_text("\n")
+    path.chmod(0o600)
     with pytest.raises(ValueError, match="empty proxy key"):
         fr.proxy_key(path)
 
@@ -256,8 +258,71 @@ def test_proxy_key_loses_a_concurrent_create_without_crashing(tmp_path: Path, mo
 
     def concurrent_link(source, destination):
         path.write_text("winner")
+        path.chmod(0o600)  # the winner creates its key 0600, as proxy_key does
         raise FileExistsError(destination)
 
     monkeypatch.setattr(fr.os, "link", concurrent_link)
     assert fr.proxy_key(path) == "winner"
     monkeypatch.setattr(fr.os, "link", real_link)
+
+
+def test_proxy_key_refuses_a_key_other_users_can_read(tmp_path: Path) -> None:
+    path = tmp_path / "proxy.key"
+    path.write_text("secret", encoding="utf-8")
+    path.chmod(0o644)
+    with pytest.raises(ValueError, match="only its owner can read"):
+        fr.proxy_key(path)
+    path.chmod(0o600)
+    assert fr.proxy_key(path) == "secret"
+
+
+def test_proxy_key_does_not_follow_a_symlink_to_a_key(tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere.key"
+    target.write_text("secret", encoding="utf-8")
+    target.chmod(0o600)
+    path = tmp_path / "proxy.key"
+    path.symlink_to(target)
+    with pytest.raises(OSError):
+        fr.proxy_key(path)
+
+
+def test_judge_bootstrap_makes_itself_non_dumpable_under_python_O(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # PYTHONOPTIMIZE drops asserts: the bootstrap's guard must run anyway, before the verdict tag is read
+    calls: list[list[str]] = []
+    real_run = subprocess.run  # fr.subprocess is the subprocess module itself: keep the probe below on the real one
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(fr, "venv_copy", lambda args, task, dest: tmp_path)
+    monkeypatch.setattr(fr, "remove_tree", lambda path: None)
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    task = fr.Task(pack_id="p", repo="repo", base_sha="0" * 40, path="x.py", severity="LOW", tests=[])
+    args = argparse.Namespace(tasks=tmp_path / "tasks", mirrors=tmp_path / "mirrors")
+    fr.judge_in_container(task, tmp_path / "cand" / "tree", args)
+    code = calls[0][-1]  # the bootstrap is the python -c argument
+    prelude = code[: code.index("import sys")]
+    probe = prelude + "\nprint(ctypes.CDLL(None, use_errno=True).prctl(3, 0, 0, 0, 0))\n"  # PR_GET_DUMPABLE
+    out = real_run([sys.executable, "-O", "-c", probe], capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "0"
+
+
+def test_pilot_per_run_reads_a_ledger_whose_path_has_uri_characters(tmp_path: Path,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    # ? # and % in the path are URI syntax unless the path is percent-encoded first
+    ledger = tmp_path / "led?ger#1%41.db"
+    con = sqlite3.connect(ledger)
+    con.execute("CREATE TABLE spend (lane TEXT, note TEXT, cost_usd REAL)")
+    con.execute("INSERT INTO spend VALUES ('fixer_eval', 'run-1', 0.25)")
+    con.commit()
+    con.close()
+    monkeypatch.setattr(fr.stats, "load", lambda path: [{"run": "run-1"}])
+    assert fr.pilot_per_run(ledger, tmp_path / "pilot.jsonl") == [0.25]
+    assert not (tmp_path / "led").exists()  # the read-only open did not reach for a different file
+
+
+def test_scale_refuses_a_pilot_with_a_zero_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fr, "model_rates", lambda model: (0.0, 0.0) if model == fr.PILOT_MODEL else (1.0, 2.0))
+    with pytest.raises(SystemExit, match="don't scale alike"):
+        fr.scale("claude-sonnet-5-6")

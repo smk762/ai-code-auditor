@@ -1,0 +1,19 @@
+.decisions .reports { list-style: none; margin: 0 0 12px; padding: 0; }
+.decisions .reports > li { border-left: 3px solid var(--border); padding: 0 0 0 12px; margin: 0 0 14px; }
+.decisions .reports > li > p strong { display: inline-block; }
+.decisions .reports > li > p { margin: 0 0 4px; font-size: 13px; }
+.decisions .reports strong:first-child::first-letter { text-transform: uppercase; }
+.decisions .prose { font-size: 13px; overflow-wrap: anywhere; }
+.decisions .prose > :first-child { margin-top: 0; }
+/* Code wraps instead of scrolling sideways: the left and right keys belong to the queue. */
+.decisions .prose pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.decisions .prose h2 { font-size: 14px; }
+.decisions .answer .note { margin-top: 12px; }
+.decisions .answer .note textarea { margin-top: 6px; }
+.decisions .card.fold p { font-size: 13px; margin: 0 0 8px; }
+.decisions .answer .note p { margin: 4px 0 8px; font-size: 12px; }
+.decisions .answer .warn { color: var(--warn); }
+.decisions .closed { font-size: 13px; overflow-wrap: anywhere; }
+.decisions .closed p { margin: 0 0 8px; }
+.decisions .err p { margin: 0 0 6px; }
+.decisions .evidence .said { font-size: 13px; margin: 0 0 8px; overflow-wrap: anywhere; }

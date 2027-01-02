@@ -362,12 +362,14 @@ def test_the_api_docstring_lists_the_route() -> None:
 
 def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
     root = Path(vt.__file__).resolve().parent
-    allowed = {root / "verification_targets.py", root / "audit_api.py"}
+    allowed = {root / "verification_targets.py", root / "verification_packs.py", root / "audit_api.py"}
     for f in [*root.rglob("*.py"), *(root.parent / "conductor").rglob("*.py"), *(root.parent / "pipelines").rglob("*.py")]:
         if f in allowed:
             continue
         src = f.read_text(encoding="utf-8")
-        assert not re.search(r"verification_targets", src), f"{f} reads the verification-targets report"
+        assert not re.search(r"verification_targets|verification_packs", src), (
+            f"{f} reads the verification-targets report or pack emitter"
+        )
     api = (root / "audit_api.py").read_text(encoding="utf-8")
     readers = []
     for fn in ast.walk(ast.parse(api)):
@@ -720,6 +722,40 @@ def test_a_switch_beside_a_write_or_a_returned_state_is_still_a_target(case: str
     assert [(t["symbol"], t["kind"]) for t in r["targets"]] == [(symbol, vt.STATE_MACHINE)]
 
 
+@pytest.mark.parametrize("header", [
+    "def advance(status: Status, paid: bool) -> Status:  # the next one",
+    "def advance(\n    status:\n        Status,\n    paid: bool,\n) -> Status:",  # a colon ends a line in the parameters
+    "async def advance(\n    status: Status,\n    limits: Annotated[slice, x[1:\n        2]],\n) -> Status:",
+    "def advance[T: (int, str)](status: Status, paid: T) -> Status:",
+    "def advance(status: Status, paid: bool) -> tuple[\n    Status,\n    bool,\n]:",
+])
+def test_a_python_return_type_is_read_from_the_whole_signature(header: str) -> None:
+    # the body names no state it returns, so only the declared return type says the state moves
+    body = "\n    match status:\n        case 1:\n            return after(status)\n    return status\n"
+    assert _score("core/flow.py", header + body, "advance") >= vt.MIN_SCORE
+    # the same signature returning something else only reads the state
+    before, _, _ = header.rpartition("->")
+    assert _score("core/flow.py", before + "-> str:" + body, "advance") < vt.MIN_SCORE
+
+
+BRACED_TYPE_PARAMS = {
+    "go": ("fsm/next.go", "package fsm\n\nfunc next[T interface{ Close() error }](ev T) (State, error) {\n"
+                          "\tswitch state {\n\tcase Stopped:\n\t\treturn after(ev)\n\t}\n\treturn state, nil\n}\n"),
+    "typescript": ("src/next.ts", "export function next<T extends { at: number }>(ev: T): JobState {\n"
+                                  "  switch (job.state) {\n    case \"new\":\n      return after(ev);\n  }\n"
+                                  "  return job.state;\n}\n"),
+}
+
+
+@pytest.mark.parametrize("lang", sorted(BRACED_TYPE_PARAMS))
+def test_a_brace_in_the_type_parameters_leaves_the_return_type_readable(lang: str) -> None:
+    path, src = BRACED_TYPE_PARAMS[lang]
+    assert _score(path, src, "next") >= vt.MIN_SCORE
+    # the same signature returning something else only reads the state
+    reads = src.replace("(State, error)", "(string, error)").replace("): JobState", "): string")
+    assert _score(path, reads, "next") < vt.MIN_SCORE
+
+
 def test_a_cpp_method_under_nested_scopes_is_read_and_its_scopes_are_no_return_type() -> None:
     body = " {\n  switch (state) {\n    case Idle:\n      %s\n    default: break;\n  }\n%s}\n"
     moves = "void app::net::Conn::fire(int ev)" + body % ("state = Open;\n      break;", "")
@@ -728,6 +764,16 @@ def test_a_cpp_method_under_nested_scopes_is_read_and_its_scopes_are_no_return_t
     reads = "const char* app::JobState::Label::text(State state)" + body % ('return "idle";', '  return "?";\n')
     assert "switch_on_state" in _signals("core/label.cpp", reads, "app::JobState::Label.text")
     assert _score("core/label.cpp", reads, "app::JobState::Label.text") < vt.MIN_SCORE
+
+
+@pytest.mark.parametrize("tail", ["const -> ConnState", "const noexcept(noexcept(peer->up())) -> ConnState",
+                                  "->\n    std::optional<ConnState>"])
+def test_a_cpp_trailing_return_type_is_the_return_type(tail: str) -> None:
+    src = (f"auto Conn::next(int ev) {tail} {{\n  switch (state) {{\n    case Idle: return opened(ev);\n"
+           "    default: return state;\n  }\n}\n")
+    assert _score("core/next.cpp", src, "Conn.next") >= vt.MIN_SCORE
+    reads = src.replace("ConnState", "const char*")
+    assert _score("core/next.cpp", reads, "Conn.next") < vt.MIN_SCORE
 
 
 def test_a_switch_that_reads_a_transition_table_is_still_a_target() -> None:

@@ -53,10 +53,15 @@ def _same_remote(actual: str, wanted: str) -> bool:
 
 
 def _refuse_escaped_entries(bundle: Path) -> None:
-    """Refuse a symlink, or a file whose resolved path is outside the bundle, before anything is copied."""
+    """Refuse a symlink, git metadata (a ``.git`` at any depth), or a file whose resolved path is outside the
+    bundle, before anything is copied."""
     root = bundle.resolve()
     for f in sorted(bundle.rglob("*")):
         rel = f.relative_to(bundle)
+        # copied into the checkout it would land in the repository's own metadata, which the bundle hash and
+        # the commit both leave out
+        if any(part.casefold() == ".git" for part in rel.parts):
+            raise RuntimeError(f"bundle entry {rel} is git metadata; refusing to publish it")
         if f.is_symlink():
             raise RuntimeError(f"bundle entry {rel} is a symlink; refusing to publish it")
         if f.is_file() and not f.resolve().is_relative_to(root):
@@ -207,7 +212,8 @@ def _publish_staged(bundle: Path, *, repo: str, checkout: str | Path | None, pus
                                "refusing to publish to the wrong repo (pass another checkout or remove this one)")
         _git(co, "fetch", "-q", "origin")
     # the full ref: a bare name matches any ref ending in it (refs/heads/x/main), which checkout then can't find
-    has_remote_branch = bool(_git(co, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}", check=False))
+    # ls-remote exits 0 with no output when the branch is absent, so a failure raises instead of reading as absent
+    has_remote_branch = bool(_git(co, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}"))
     _git(co, "checkout", "-q", "-B", BRANCH, *([f"origin/{BRANCH}"] if has_remote_branch else []))
     if has_remote_branch:
         _git(co, "reset", "-q", "--hard", f"origin/{BRANCH}")

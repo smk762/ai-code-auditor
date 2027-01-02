@@ -405,6 +405,18 @@ def test_workers_that_collect_different_tests_fall_back_to_one_process(tmp_path:
     assert res.passed and res.tests["passed"] == 1 and seen == [("patched", [], True), ("patched", [], False)]
 
 
+def test_a_skip_reason_naming_an_import_error_does_not_stop_the_one_process_rerun(tmp_path: Path, monkeypatch) -> None:
+    """The skip summary is in the split run's output: read as a missing module, it left the run at the workers'
+    disagreement, with no test run."""
+    test = ("import os, pytest\n\n@pytest.mark.parametrize('w', [os.environ.get('PYTEST_XDIST_WORKER', 'main')])\n"
+            "def test_w(w): assert {}\n")
+    skips = "import pytest\npytest.skip('optional backend: ImportError', allow_module_level=True)\n"
+    res, seen = _judge(tmp_path, monkeypatch, ["-n", "2"], {"test_a.py": test.format(1), "test_s.py": skips},
+                       {"test_a.py": test.format(1), "test_s.py": skips})
+    assert res.passed and res.tests["passed"] == 1, res.raw_output
+    assert seen == [("patched", [], True), ("patched", [], False)]
+
+
 def test_workers_that_disagree_where_a_module_is_missing_are_an_env_gap(tmp_path: Path, monkeypatch) -> None:
     """In one process that file stops the run, and the project gets lint only. Run on past it, the patch passed."""
     files = {"test_a.py": "import a_module_the_env_lacks\n",

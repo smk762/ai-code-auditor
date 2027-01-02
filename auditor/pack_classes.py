@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 CACHE = "pack_classes.json"
 CONSENSUS_BY = "consensus:cls-"  # ``by`` of a class the models gave, then the prompt version
 NON_FINDING_KINDS = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
-    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe"})
+    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe", "verification"})
 
 
 def enabled() -> bool:

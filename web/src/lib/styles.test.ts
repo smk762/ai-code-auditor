@@ -12,6 +12,7 @@ const ROOTS: Record<string, readonly string[]> = {
   agents: ["agents-page", "agents-"],
   architecture: ["arch-", "cycle-"],
   cost: ["cost"],
+  decisions: ["decisions"],
   findings: ["findings", "sevrepo"],
   labelling: ["labelling", "queues", "queue-key", "class-review"],
   live: ["live-page"],

@@ -409,6 +409,8 @@ def handoff(output_dir: str | Path, base_url: str, repo: str, pr: int) -> dict[s
 
 
 def _prompt(base_url: str, repo: str, pr: int, status: str, st: State, findings: Sequence[Mapping[str, Any]]) -> str:
+    from auditor.work import WRITE_HEADERS
+
     name = f"{repo}#{pr}"
     if status in ("small", CONTROL):
         return f"PR {name} has no pre-merge audit. There is nothing to do."
@@ -445,7 +447,7 @@ def _prompt(base_url: str, repo: str, pr: int, status: str, st: State, findings:
         out += [f"{f['id']} ({f['severity']})", untrusted.block(body), ""]
     out += ["Answer them all in one call, with your own agent token:", "",
             f"curl -s -X POST {base_url.rstrip('/')}/audit/prs/audit/answers -H 'Content-Type: application/json' "
-            "-H \"X-API-Token: $AI_AUDIT_AGENT_TOKEN\" "
+            f"{WRITE_HEADERS} "
             f"-d '{{\"repo\":\"{repo}\",\"pr\":{pr},\"answers\":[{{\"id\":\"{left[0]['id']}\",\"answer\":\"dismissed\","
             "\"reason\":\"<why>\"}]}'"]
     return "\n".join(out)

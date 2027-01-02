@@ -6,10 +6,11 @@ import os
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import requests
 
-from auditor import model_scope
+from auditor import http_credential, model_scope
 from auditor.config import EmbedderProviderConfig, get_secret_from_env, load_embedder_provider_config
 from auditor.contracts import CodeUnit
 from auditor.retry import with_retries
@@ -53,6 +54,16 @@ def _hash_embedding(text: str, dim: int = DIM) -> list[float]:
     vec = [(raw[i % len(raw)] / 255.0) for i in range(dim)]
     norm = sum(v * v for v in vec) ** 0.5 or 1.0
     return [v / norm for v in vec]
+
+
+def _vector(body: Any) -> list[float]:
+    """The first embedding in an endpoint's answer, or an empty list when the answer holds none that can be read."""
+    try:
+        got = body["data"][0]["embedding"]
+        # a list only: iterating an object or a string would read its keys or characters as a vector
+        return [float(v) for v in got] if isinstance(got, list) else []
+    except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+        return []
 
 
 class StaleIndexError(RuntimeError):
@@ -256,20 +267,17 @@ class EmbeddingIndex:
         return [v / norm for v in vec]
 
     def _remote_openai_embedding(self, text: str) -> list[float]:
-        """One embedding request. HTTP and network errors are raised, so the caller can retry them."""
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+        """One embedding request; empty when the answer holds no vector. HTTP and network errors are raised, so the
+        caller can retry them, and so is ``CredentialRefused``: the key never crosses the network in the clear."""
+        headers = http_credential.with_bearer(self.provider_config.endpoint, self.api_key,
+                                              {"Content-Type": "application/json"}, what="the embedder API key")
         payload = {"model": self.provider_config.model, "input": text}
         resp = requests.post(self.provider_config.endpoint, headers=headers, json=payload, timeout=60)
         resp.raise_for_status()
-        body = resp.json()
-        data = body.get("data", []) if isinstance(body, dict) else []
-        if data and isinstance(data[0], dict):
-            emb = data[0].get("embedding", [])
-            if emb and isinstance(emb, list):
-                return [float(v) for v in emb]
-        return []
+        try:
+            return _vector(resp.json())
+        except ValueError:  # not JSON
+            return []
 
     def health_check(self) -> tuple[bool, str]:
         provider = self.provider_config.provider.lower()
@@ -281,6 +289,8 @@ class EmbeddingIndex:
             sample = self._remote_openai_embedding("health-check")
         except requests.RequestException:
             sample = []
+        except http_credential.CredentialRefused as exc:  # its words name the host and how to list it
+            return False, str(exc)
         if sample and len(sample) < self.dim:
             return False, f"embedder returns {len(sample)} dims, index configured for {self.dim}"
         if sample:

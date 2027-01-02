@@ -45,6 +45,7 @@ POST /audit/cycles/{id}/decision      Approve (with a note on what to move) or d
 DELETE /audit/cycles/{id}/decision    Withdraw that decision (auth)
 POST /audit/cycles/{id}/proposal      Store an agent's proposed fix for a cycle; decides nothing (auth)
 GET  /audit/cycles/{id}/proposal      One cycle's imports, edges_key, decision and stored proposal
+GET  /audit/cycles/{id}/handoff       The instruction asking an agent to propose a fix (?agent=[&format=text])
 GET  /audit/cycles.json               Cycles and where each one's agent proposal stands (?repo=, ?proposal=)
 GET  /audit/runs.json                 All pipelines' runs + facets (pipeline, status filters)
 GET  /audit/runs/{run_id}/summary.json  Run summary with findings delta vs the previous run
@@ -111,7 +112,10 @@ GET  /audit/packs/{pack_id}/similar   Earlier findings near it by meaning (pgvec
 GET  /audit/area-recurrence.json      Active packs in a file where a close finding was resolved before, plus the gate
 POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|wontfix|obsolete; resolved only via validate_patch or a person's override_reason)
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
+POST /audit/packs/{pack_id}/move      Hand a pack to the scanned repo that owns its fix: a pack there, this one its duplicate (auth)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
+GET  /audit/decisions.json            The packs agents refused, which wait for a person's decision (?repo=)
+GET|POST|DELETE /audit/packs/{pack_id}/decision  One of them; a person's answer, or taking it back (no agent token)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
 GET  /audit/prs/opened.json           PRs an agent registered opening, newest first (info only; no merge trust)
@@ -173,7 +177,7 @@ from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated, Any, Literal, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 from dataclasses import asdict
@@ -191,7 +195,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, governance_surfaces, limits, mcp_server
+from auditor import action_log, governance_surfaces, limits, mcp_server, providers, untrusted, validate_slots
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
@@ -199,20 +203,29 @@ from auditor.api_models.handoff import HandoffMany, HandoffPart
 from auditor.api_models.labelling import (
     SavedGoldLabel, SavedHarmLabel, SavedIntroducedLabel, SavedPackLabel, SavedPairLabel, SavedRelabel)
 from auditor.api_models.packs import StatusSaved
-from auditor.api_models.review import PrReport
+from auditor.api_models.review import (
+    LandingHoldAnswer,
+    LandingSubmissionsReport,
+    LandingSubmissionView,
+    PrReport,
+)
 from auditor.api_models.search import SearchAnswer
 from auditor.api_models.spend import Account
-from auditor.api_models.structure import CycleDecided, DecisionWithdrawn, ExtractionDecided
+from auditor.api_models.structure import CycleDecided, DecisionStatus, DecisionWithdrawn, ExtractionDecided
 from auditor.api_models.trust import GrantRevoked, MergeGrant, MergeGrants, TagGrant, TagGrants
 from auditor.api_models.wiki import AskAnswer, AskRefused, RegenerateStarted, ReportedBug
-from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
+from auditor.agent_pack import (
+    BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY, PackStatus)
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.locks import release_lock
+from auditor.merge_grants import MAX_DAYS
 from auditor.proc import release, stop
+from auditor.risk import Tier
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG, person
 from auditor.routes import agents as agents_routes
+from auditor.routes import decisions as decisions_routes
 from auditor.routes import findings as findings_routes
 from auditor.routes import labelling as labelling_routes
 from auditor.routes import moved as moved_routes
@@ -230,6 +243,9 @@ from auditor.routes import work as work_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.textio import LENIENT_TEXT
 
+if TYPE_CHECKING:
+    from auditor.agent_tokens import Grant
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -243,8 +259,12 @@ UI_ROUTERS = (runs_routes.router, labelling_routes.router, trust_routes.router, 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Queue again the pre-merge audits the last stop cut (#1871). Best effort: the API starts whatever the log holds."""
-    from auditor import pr_audit
+    from auditor import pr_audit, validation_progress
 
+    try:
+        validation_progress.forget_runs(_output_dir())
+    except Exception:
+        logger.warning("the validations the last stop cut still count as running", exc_info=True)
     try:
         if again := pr_audit.resume(_output_dir()):
             logger.info("pre-merge audits queued again after a restart: %s", ", ".join(f"{r}#{n}" for r, n in again))
@@ -429,12 +449,55 @@ def _require_mutating_auth(
     """The write routes' dependency: ``_check_mutating_auth`` for this request's method and route."""
     _check_mutating_auth(authorization, x_auth_code, x_api_token,
                          method=request.method, route=_route_template(request), repo=_path_repo(request))
+    _refuse_other_agent(request.headers.get("X-Audit-Agent"))  # agent_tokens.AGENT_HEADER
+
+
+def _refuse_other_agent(declared: str | None) -> None:
+    """403 when an agent's write says it is one agent (``X-Audit-Agent``) and its token is another's: a settings file
+    or MCP header serves every model a person runs, so work was credited to whichever model's token it held. Read
+    from the token, never from the header, which only ever refuses. Nothing sent, or a person's or the host jobs'
+    token: no check."""
+    from auditor import agent_tokens, trailers
+
+    who = action_log.agent()
+    if not who or declared is None:
+        return
+    said = trailers.parse_agent(declared)
+    if said and said == trailers.parse_agent(who):
+        return
+    action_log.refuse("agent_mismatch")
+    if ":" not in said:  # the hand-off's placeholder, a bare model name or a blank: the token may well be the right one
+        raise HTTPException(status_code=403, detail=(
+            f"{agent_tokens.AGENT_HEADER} doesn't name an agent (<tool>:<model>): nothing was changed. This token is "
+            f"{who}'s. If that is the model you are running as, send that id in {agent_tokens.AGENT_HEADER}; if not, send "
+            f"your own model's token and id. {agent_tokens.SAME_COMMAND}"))
+    raise HTTPException(status_code=403, detail=(
+        f"{agent_tokens.AGENT_HEADER} says {said}, but this token is {who}'s: nothing was changed. Send the token of the "
+        f"model you are running as. {agent_tokens.SAME_COMMAND}"))
 
 
 # On a refusal of an agent's token that a person's gets past (a person's route, a scope, a suspension): the web app
 # forgets that token and asks for a person's (web/src/lib/api.ts). A 401 would read as a bad token, and this one is
 # good, only not a person's.
 _PERSON_ONLY = {"X-Person-Only": "1"}
+
+
+def _person_by() -> str:
+    """Who this request is, when it carries a person's own credential (as :func:`_require_person_auth` takes), else "".
+    An API left open for local dev names no person."""
+    who = action_log.caller()
+    return who if who in ("token", "auth_code", "jwt") and not action_log.agent() else ""
+
+
+def _agent_grant(x_api_token: str | None) -> Grant | None:
+    """The grant of the agent token given, None when it is no agent's; 401 for one that may not act."""
+    from auditor import agent_tokens
+
+    try:
+        return agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        action_log.refuse("token_refused")
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
 
 
 def _require_person_auth(
@@ -445,13 +508,7 @@ def _require_person_auth(
     """A person only: the shared token, an auth code or an admin JWT. Every agent token is refused, an admin one
     included. For a person's own decisions (``PERSON_ROUTES``): a harm label (#546), agent token management, a
     timeout circuit clear, a credit reading and an extraction decision. Builds on ``_require_mutating_auth``."""
-    from auditor import agent_tokens
-
-    try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused as exc:
-        action_log.refuse("token_refused")
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    grant = _agent_grant(x_api_token)
     if grant is not None or action_log.agent():
         action_log.refuse("agent_not_person")
         who = grant.agent if grant is not None else action_log.agent()
@@ -506,8 +563,12 @@ PERSON_ROUTES = frozenset({
     ("POST", "/audit/autonomy/tag-grants/{grant_id}/revoke"),
     ("POST", "/audit/chancellor/defer"),
     ("POST", "/audit/chancellor/reject"),
+    ("POST", "/audit/landing/hold"),
+    ("POST", "/audit/packs/{pack_id}/decision"),
+    ("DELETE", "/audit/packs/{pack_id}/decision"),
 })
 app.router.routes.extend(governance_surfaces.build_router(person_auth=_require_person_auth).routes)
+app.router.routes.extend(decisions_routes.build_router(person_auth=_require_person_auth).routes)
 
 
 def _path_repo(request: Request) -> str:
@@ -976,7 +1037,7 @@ def start_run() -> JSONResponse:
                 _active_run_id = None
         raise
 
-    return JSONResponse({"run_id": run_id})
+    return JSONResponse({"run_id": run_id}, status_code=202)
 
 
 @app.get("/audit/runs")
@@ -1077,7 +1138,8 @@ def cancel_run(run_id: str) -> JSONResponse:
         raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
     if row["status"] == "cancelled":
         out = _db_get_run(run_id)
-        assert out is not None
+        if out is None:
+            raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
         return JSONResponse(out)
     if row["status"] not in ("pending", "running"):
         raise HTTPException(
@@ -1095,7 +1157,8 @@ def cancel_run(run_id: str) -> JSONResponse:
         proc.terminate()
 
     out = _db_get_run(run_id)
-    assert out is not None
+    if out is None:
+        raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
     return JSONResponse(out)
 
 
@@ -1188,13 +1251,25 @@ def get_report(run_id: str) -> str:
     on_disk = [p for p in (out / n for n in names) if p.is_file()]
     if not on_disk:
         raise HTTPException(status_code=404, detail="No markdown reports found.")
-    md_files = [p for p in on_disk if oldest <= p.stat().st_mtime <= newest]
-    if not md_files:
-        raise gone
-
     sections: list[str] = []
-    for f in md_files:
-        sections.append(f"<!-- {f.name} -->\n\n{f.read_text(encoding='utf-8')}")
+    for f in on_disk:
+        try:
+            before = f.stat()
+            if not (oldest <= before.st_mtime <= newest):
+                continue
+            text = f.read_text(encoding="utf-8", errors="replace")
+            after = f.stat()
+        except FileNotFoundError:
+            continue
+        if (
+            before.st_mtime_ns != after.st_mtime_ns
+            or before.st_size != after.st_size
+            or not (oldest <= after.st_mtime <= newest)
+        ):
+            continue
+        sections.append(f"<!-- {f.name} -->\n\n{text}")
+    if not sections:
+        raise gone
 
     return "\n\n---\n\n".join(sections)
 
@@ -1315,7 +1390,8 @@ app.state.wiki_regenerating = lambda: _output_dir() in _wiki_regen_claimed
 
 
 @app.post("/audit/wiki/{repo}/regenerate", status_code=202, dependencies=[Depends(_require_mutating_auth)],
-          tags=[UI_TAG], response_model=RegenerateStarted)
+          tags=[UI_TAG], response_model=RegenerateStarted,
+          responses={409: {"description": "Another refresh is running, or wiki.refresh_paused is set."}})
 def post_wiki_regenerate(repo: str, force: bool = False) -> JSONResponse:
     """Rebuild a repo's stale wiki pages now (or every page with force=1), then export + publish.
 
@@ -1525,8 +1601,8 @@ def post_wiki_report(repo: str, request: _ReportRequest) -> JSONResponse:
 
 
 class _ExtractionDecision(BaseModel):
-    status: str  # approved | dismissed
-    target_repo: str = "argus-cortex"
+    status: DecisionStatus
+    target_repo: str = Field(default="", description="where the shared code goes; required to approve")
     target_module: str = ""
     units: list[str] | None = None  # repo:path:symbol keys; None = the suggested copies
     note: str = ""
@@ -1573,7 +1649,7 @@ def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) ->
     return _decision_call(lambda: decide(
         _output_dir(), candidate_id, request.status, target_repo=request.target_repo.strip(),
         target_module=request.target_module.strip(), units=request.units, note=request.note,
-        repo_paths=_repo_paths(), public_base_url=public_base_url()), candidate_id, "extraction", decisions_path())
+        repo_paths=_repo_paths(), public_base_url=public_base_url(), person=_person_by()), candidate_id, "extraction", decisions_path())
 
 
 @app.delete("/audit/extraction/{candidate_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
@@ -1583,12 +1659,12 @@ def delete_extraction_decision(candidate_id: str) -> JSONResponse:
     from auditor.extraction import decisions_path, withdraw
     from conductor.publish import public_base_url
 
-    return _decision_call(lambda: withdraw(_output_dir(), candidate_id, public_base_url=public_base_url()),
+    return _decision_call(lambda: withdraw(_output_dir(), candidate_id, public_base_url=public_base_url(), person=_person_by()),
                           candidate_id, "extraction", decisions_path())
 
 
 class _CycleDecision(BaseModel):
-    status: str  # approved | dismissed
+    status: DecisionStatus
     note: str = ""  # what to move; required to approve
 
 
@@ -1600,7 +1676,7 @@ def post_cycle_decision(cycle_id: str, request: _CycleDecision) -> JSONResponse:
     from conductor.publish import public_base_url
 
     return _decision_call(lambda: decide(_output_dir(), cycle_id, request.status, note=request.note,
-                                         public_base_url=public_base_url()), cycle_id, "cycle", decisions_path())
+                                         public_base_url=public_base_url(), person=_person_by()), cycle_id, "cycle", decisions_path())
 
 
 @app.delete("/audit/cycles/{cycle_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
@@ -1610,7 +1686,7 @@ def delete_cycle_decision(cycle_id: str) -> JSONResponse:
     from auditor.structure_packs import decisions_path, withdraw
     from conductor.publish import public_base_url
 
-    return _decision_call(lambda: withdraw(_output_dir(), cycle_id, public_base_url=public_base_url()),
+    return _decision_call(lambda: withdraw(_output_dir(), cycle_id, public_base_url=public_base_url(), person=_person_by()),
                           cycle_id, "cycle", decisions_path())
 
 
@@ -1764,13 +1840,7 @@ def _require_admin_auth(
     """The token list: a person (the shared token, an auth code, an admin JWT) or an ``admin`` agent token (issuing,
     revoking and rotating are a person's only: ``_require_person_auth``). A ``work`` or ``read`` token gets 403, no credentials 401. Builds on ``_require_mutating_auth``
     (which already refuses a non-admin agent token here: no token route is a work route) and checks the scope again."""
-    from auditor import agent_tokens
-
-    try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused as exc:
-        action_log.refuse("token_refused")
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    grant = _agent_grant(x_api_token)
     if grant is not None and grant.scope != "admin":
         action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}; "
@@ -1797,7 +1867,8 @@ class _TokenIssue(BaseModel):
 
 
 class _TokenRevoke(BaseModel):
-    sha_prefix: str = Field(default="", max_length=64)
+    sha_prefix: str = Field(default="", max_length=64, pattern=r"^(.{8,})?$",
+                            description="8 characters or more of a token's sha256; empty: not a filter")
     agent: str = Field(default="", max_length=100)
     label: str = Field(default="", max_length=64)
 
@@ -1859,7 +1930,7 @@ def post_agent_token_revoke(body: _TokenRevoke) -> JSONResponse:
 
     try:
         shas = agent_tokens.revoke_matching(agent=body.agent.strip(), sha_prefix=body.sha_prefix,
-                                            label=body.label.strip(), by="api")
+                                            label=body.label, by="api")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:
@@ -1889,7 +1960,8 @@ def post_agent_token_rotate(sha_prefix: str, body: _TokenRotate | None = None) -
 
 
 class _CreditReading(BaseModel):
-    provider: str = Field(min_length=1, max_length=40)
+    provider: str = Field(min_length=1, max_length=40, description="a provider's account id; any other is refused (422)",
+                          json_schema_extra={"enum": list(providers.BY_ID)})
     usd: float = Field(ge=0, allow_inf_nan=False)
     note: str = Field(default="", max_length=200)
 
@@ -2066,7 +2138,7 @@ def get_action_summary_json(group_by: str = "action_type,model,tier", agent: str
     """The action record grouped (default by action type, model and tier): count, success share, total and mean
     backed USD, tokens. Same as ``/audit/actions/records.json?group_by=``."""
     return get_action_records_json(agent=agent, model=model, tier=tier, action_type=action_type, repo=repo,
-                                   since=since, until=until, group_by=group_by or "action_type")
+                                   since=since, until=until, group_by=group_by or "action_type,model,tier")
 
 
 @app.post("/audit/actions/refresh", dependencies=[Depends(_require_mutating_auth)])
@@ -2270,34 +2342,20 @@ class _ValidateRequest(BaseModel):
 # validate_patch runs a project's tests twice (patched and base) plus the repro, for minutes. Past
 # a few at once they starve each other and the thread pool every other route shares, and agents
 # that time out and retry stack duplicates behind them. Over the cap the API answers 429 with
-# Retry-After instead of queueing (a queued request still holds a thread).
+# Retry-After instead of queueing (a queued request still holds a thread). Which one starts: auditor/validate_slots.py.
 # The wait grows with the refusals of the last minute and is jittered, so many waiting agents spread out
 # instead of all coming back every 30 s (2026-12-03 to 12-09: 655 of 3,335 requests were refusals).
 VALIDATE_RETRY_AFTER_S = 30      # the least a refusal asks for
 VALIDATE_RETRY_AFTER_MAX_S = 240
 _REFUSALS_PER_STEP = 4           # refusals a minute for each further 30 s
 _validate_refusals: deque[float] = deque(maxlen=500)
-_validate_slots_lock = threading.Lock()
-_validate_slots: threading.BoundedSemaphore | None = None
-
-
-def validate_max_concurrent() -> int:
-    """validate_patch runs taken at once (``validate.max_concurrent`` in config/limits.yaml)."""
-    return limits.count("validate.max_concurrent")
-
-
-def _slots() -> threading.BoundedSemaphore:
-    global _validate_slots
-    with _validate_slots_lock:
-        if _validate_slots is None:
-            _validate_slots = threading.BoundedSemaphore(validate_max_concurrent())
-        return _validate_slots
+_validate_refusals_lock = threading.Lock()
 
 
 def _retry_after_s(now: float) -> int:
     """Seconds a refused validation should wait: VALIDATE_RETRY_AFTER_S when the validator was quiet, more the more
     refusals the last minute saw, plus up to a third so clients refused together don't return together."""
-    with _validate_slots_lock:
+    with _validate_refusals_lock:
         while _validate_refusals and now - _validate_refusals[0] > 60:
             _validate_refusals.popleft()
         steps = len(_validate_refusals) // _REFUSALS_PER_STEP
@@ -2306,21 +2364,31 @@ def _retry_after_s(now: float) -> int:
     return wait + random.randint(0, wait // 3)  # spacing retries, not a secret
 
 
-def _validation_slot():
-    slots = _slots()
-    if not slots.acquire(blocking=False):
+async def _validated_repo(http: Request) -> str:
+    """The repo a validation's body names, or "" when the body can't say (the route then answers 422)."""
+    try:
+        body = await http.json()
+    except ValueError:
+        return ""
+    repo = body.get("repo") if isinstance(body, dict) else None
+    return repo if isinstance(repo, str) else ""
+
+
+def _validation_slot(repo: str = Depends(_validated_repo)):
+    slots = validate_slots.SLOTS
+    if not slots.take(repo):
         action_log.refuse("validate_busy")
         wait = _retry_after_s(time.monotonic())
         raise HTTPException(
             status_code=429,
-            detail=(f"{validate_max_concurrent()} validations are already running. Retry in "
+            detail=(f"{slots.running()} validations are already running. Retry in "
                     f"{wait}s (the Retry-After header), not sooner; the patch was not applied."),
             headers={"Retry-After": str(wait)},
         )
     try:
         yield
     finally:
-        slots.release()
+        slots.give(repo)
 
 
 @app.post("/audit/validate", dependencies=[Depends(_require_mutating_auth), Depends(_validation_slot)])
@@ -2527,12 +2595,25 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
         )
 
     if not diff_text.strip():
+        from conductor.publish import public_base_url
+
+        now = datetime.now(timezone.utc)
+        diff_run_id = f"diff-{request.repo}-{now.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
         return JSONResponse({
             "repo": request.repo,
+            "run_id": diff_run_id,
+            "audited": True,
+            "status": "audited",
+            "unreviewed_files": [],
             "files_changed": 0,
             "files_affected": 0,
+            "directly_changed": [],
+            "transitively_affected": [],
             "units_analyzed": 0,
             "findings": [],
+            "agent_packs": [],
+            "packs_url": f"{public_base_url()}/audit/packs?repo={request.repo}",
+            "generated_at": now.isoformat(),
             "message": "Diff is empty — nothing to audit.",
         })
 
@@ -2561,6 +2642,7 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     # whether the review was blind can't be told without the mirror: that is not a clean review either (#289)
     blind = "the mirror couldn't be read after the review, so its coverage couldn't be checked"
     waiting: list[str] = []
+    packs_error = ""
     if repo_path is not None:
         try:
             blind = blind_reason(result, repo_path, waiting=in_flight)
@@ -2578,6 +2660,7 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
             )
         except Exception:
             logger.exception("failed to emit agent packs for diff-audit %r", request.repo)
+            packs_error = "the review ran, but its packs couldn't all be written; see the audit-api log"
 
     return JSONResponse({
         "repo": result.repo,
@@ -2597,6 +2680,7 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
         "units_analyzed": len(result.units_analyzed),
         "findings": [asdict(f) for f in result.findings],
         "agent_packs": [p.work_item_id for p in packs],
+        **({"packs_error": packs_error} if packs_error and not blind else {}),
         "packs_url": f"{public_base_url()}/audit/packs?repo={request.repo}",
         "generated_at": result.generated_at,
     })
@@ -2693,7 +2777,7 @@ class _ValidatePatchRequest(BaseModel):
     patch: str
     # seconds per test run; unset or above it, validate.test_timeout_s (config/limits.yaml, 1200). A timeout leaves a
     # PR labelled awaiting-evidence (house rules §2), and repeated ones on a commit open the timeout circuit
-    timeout_s: int | None = None
+    timeout_s: int | None = Field(default=None, ge=1)
     pack_id: str | None = None  # when set and validation passes with evidence, the pack is marked resolved
     # more packs one patch fixes: the suite runs once and each pack is judged on its own evidence
     pack_ids: list[str] = Field(default_factory=list, max_length=MAX_PACKS_PER_VALIDATION)
@@ -2716,6 +2800,13 @@ class _ValidatePatchRequest(BaseModel):
                 if isinstance(data.get(key), bare) and len(ids) == 1:
                     data = {**data, key: {next(iter(ids)): data[key]}}
         return data
+
+    @model_validator(mode="after")
+    def _check_pack_cap(self) -> "_ValidatePatchRequest":
+        total = len(_request_pack_ids(self))
+        if total > MAX_PACKS_PER_VALIDATION:
+            raise ValueError(f"at most {MAX_PACKS_PER_VALIDATION} distinct packs per validation (got {total})")
+        return self
 
     # classify changes as equivalent / behaviour change / "trust me" (None: AI_AUDIT_VALIDATE_SEMANTIC)
     semantic_check: bool | None = None
@@ -2801,7 +2892,7 @@ def _resolve_pack_after_validation(
     passing validate_patch, recording the evidence on the pack. Never raises."""
     from datetime import datetime, timezone
 
-    from auditor.agent_pack import ValidatedPass, refresh_pack_rag, update_pack_status
+    from auditor.agent_pack import PersonClosed, ValidatedPass, refresh_pack_rag, update_pack_status
     from conductor.publish import public_base_url
 
     out = _output_dir()
@@ -2820,6 +2911,8 @@ def _resolve_pack_after_validation(
             expect=expect,
             via_validate_patch=ValidatedPass(repo=repo, tool=tool, pack_id=pack_id),
         )
+    except PersonClosed as exc:  # the run stands and is kept as an attempt; only the person's reopening makes it count
+        return {"id": pack_id, "updated": False, "refused": "person_closed", "reason": str(exc)}
     except Exception as exc:  # closure is best-effort; the validation result stands
         logger.warning("could not set pack %s to %s: %s", pack_id, status, exc, exc_info=True)
         return {"id": pack_id, "updated": False, "reason": str(exc)}
@@ -2882,6 +2975,53 @@ def _sources_named_as_tests(
     )
 
 
+def _shared_repro(
+    request: "_ValidatePatchRequest", pid: str, pack: dict[str, Any], cache: dict[str, Any], *, tool: str,
+    changed: list[str], tree: Path, fresh_base: Any, venv_cache: Path, node_cache: Path, timeout_s: int,
+    tests: dict[str, Any] | None,
+) -> tuple[dict[str, Any], Any]:
+    """The patch's files by kind, and the request's one repro run where *pack*'s decision reads it, else None. *cache*
+    holds that run and the sources, so every pack of the request gets the same ones."""
+    from auditor import evidence
+
+    if "sources" not in cache:  # before the first repro run, which copies the patch's tests onto this tree
+        req_ids = _request_pack_ids(request) or [pid]
+        cited_paths = [
+            evidence.cited_rel(p)
+            for rid in req_ids
+            if (p := (pack if rid == pid else _load_pack_for_repo(rid, request.repo)[0])) is not None
+        ]
+        cache["sources"] = _sources_named_as_tests(changed, fresh_base, cited_paths)
+    sources = cache["sources"]
+    ch = evidence.classify_changes(changed, sources)
+    # With a waiver too: it is the last resort (evidence.decide), so the tests get their chance to show the bug.
+    # Docs or config with a test counts too: the dev tree keeps the old config, so a test can fail there.
+    # A pack that needs no repro gets the run only where the patched run alone doesn't count (a project left to
+    # lint, #1032): there a test failing on dev is the evidence, and elsewhere the run would cost a dev-side run
+    # for nothing.
+    # Not for packs whose decision never reads one: those a scan judges, ones citing a test, and the kinds that stay
+    # in progress whatever the evidence (below).
+    wants_repro = (
+        bool(ch["code"])
+        if pack.get("kind") == "verification"
+        else (
+            evidence.needs_repro(pack)
+            or (
+                pack.get("kind") not in evidence.SCAN_JUDGED_KINDS | {"extraction", "readiness"}
+                and not evidence.is_test_file(evidence.cited_rel(pack, changed, sources), sources)
+                and not evidence.tests_ran(tool, tests)
+            )
+        )
+    )
+    if not (wants_repro and ch["tests"] and (ch["code"] or ch["non_code"])):
+        return ch, None
+    if "repro" not in cache:
+        cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,
+                                            node_cache=node_cache, timeout_s=timeout_s, changed=changed,
+                                            sources=sources)
+    return ch, cache["repro"]
+
+
 def _judge_evidence(
     request: "_ValidatePatchRequest", *, tool: str, changed: list[str], tree: Path, fresh_base: Any,
     base_sha: str, venv_cache: Path, node_cache: Path, timeout_s: int,
@@ -2903,36 +3043,12 @@ def _judge_evidence(
     if pack is None:
         return {"pack": {"id": pid, "updated": False, "reason": why}}
     cache = repro_cache if repro_cache is not None else {}
-    if "sources" not in cache:  # before the first repro run, which copies the patch's tests onto this tree
-        req_ids = _request_pack_ids(request) or [pid]
-        cited_paths = [
-            evidence.cited_rel(p)
-            for rid in req_ids
-            if (p := (pack if rid == pid else _load_pack_for_repo(rid, request.repo)[0])) is not None
-        ]
-        cache["sources"] = _sources_named_as_tests(changed, fresh_base, cited_paths)
+    ch, repro = _shared_repro(request, pid, pack, cache, tool=tool, changed=changed, tree=tree, fresh_base=fresh_base,
+                              venv_cache=venv_cache, node_cache=node_cache, timeout_s=timeout_s, tests=tests)
     sources = cache["sources"]
-    ch = evidence.classify_changes(changed, sources)
-    repro = None
     named = request.pack_tests.get(pid)
     matched = False
-    # With a waiver too: it is the last resort (evidence.decide), so the tests get their chance to show the bug.
-    # Docs or config with a test counts too: the dev tree keeps the old config, so a test can fail there.
-    # A pack that needs no repro gets the run only where the patched run alone doesn't count (a project left to
-    # lint, #1032): there a test failing on dev is the evidence, and elsewhere the run would cost a dev-side run
-    # for nothing.
-    # Not for packs whose decision never reads one: those a scan judges, ones citing a test, and the kinds that stay
-    # in progress whatever the evidence (below).
-    wants_repro = evidence.needs_repro(pack) or (
-        pack.get("kind") not in evidence.SCAN_JUDGED_KINDS | {"extraction", "readiness"}
-        and not evidence.is_test_file(evidence.cited_rel(pack, changed, sources), sources)
-        and not evidence.tests_ran(tool, tests))
-    if wants_repro and ch["tests"] and (ch["code"] or ch["non_code"]):
-        if "repro" not in cache:
-            cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,
-                                                node_cache=node_cache, timeout_s=timeout_s, changed=changed,
-                                                sources=sources)
-        repro = cache["repro"]
+    if repro is not None:
         # Every pack is judged on its own tests, alone or not: one diff fixing two things must not let either
         # fix vouch for the other. A lone pack that cites no file has nothing to match tests against, so it
         # keeps the whole run; pack_tests names a pack's tests when its test doesn't name its module.
@@ -2940,6 +3056,7 @@ def _judge_evidence(
             repro = evidence.for_pack(repro, pack, tree, named=named)
             matched = not named
     verdict = None
+    prop_verdict = None
     if pack.get("kind") in evidence.STRUCTURE_KINDS and structure_scans is not None:
         from auditor.structure import judge
 
@@ -2952,6 +3069,32 @@ def _judge_evidence(
         dev_tree, patched_tree = judge_trees()
         verdict = (shared_helpers.judge(pack, dev_tree, patched_tree) if dev_tree and patched_tree else
                    {"gone": False, "reason": "couldn't check for the copy: no dev or patched tree to scan"})
+    elif pack.get("kind") == "verification":
+        if judge_trees is not None:
+            dev_tree, patched_tree = judge_trees()
+            if dev_tree and patched_tree:
+                prop_verdict = evidence.judge_property_tests(
+                    patched_tree,
+                    evidence.property_test_candidates(changed, sources),
+                    pack,
+                    named=named,
+                    base_tree=dev_tree,
+                )
+                matched = not named and evidence.cites_a_file(pack)
+            else:
+                prop_verdict = {
+                    "verified": False,
+                    "framework": "",
+                    "targets": [],
+                    "reason": "couldn't check property tests: no clean dev or patched tree to scan",
+                }
+        else:
+            prop_verdict = {
+                "verified": False,
+                "framework": "",
+                "targets": [],
+                "reason": "couldn't check property tests: no clean dev or patched tree to scan",
+            }
     relands: list[dict[str, Any]] = []
     relands_check = ""
     if reland_scan is not None:
@@ -2963,7 +3106,8 @@ def _judge_evidence(
     if (wire := tripwire.active()) is not None and wire.tripped:  # the repro runs read a decoy: nothing moves
         return {"pack": {"id": pid, "updated": False, "reason": wire.reason()}}
     d = evidence.decide(pack, tool=tool, changed=changed, repro=repro, waiver=request.evidence_waiver or "",
-                        base_sha=base_sha, structure=verdict, tests=tests, relands=relands,
+                        base_sha=base_sha, structure=verdict, property_check=prop_verdict,
+                        tests=tests, relands=relands,
                         relands_check=relands_check, reland_reviewed=request.reland_reviewed or "",
                         lint_only_why=lint_only_why, sources=sources)
     if request.base_ref:
@@ -2977,7 +3121,7 @@ def _judge_evidence(
             # so what ran there is never read as evidence about the request's version
             d.evidence["python_other"] = others
     if d.kind in evidence.TEST_KINDS:
-        d.evidence["tests_from"] = "named" if named else "matched" if d.kind == "repro" and matched else "whole_run"
+        d.evidence["tests_from"] = "named" if named else "matched" if d.kind in ("repro", "property") and matched else "whole_run"
     if d.kind == "repro" and repro is not None:
         # The tests the decision rested on, as patched (#261): a labeller later judges the test the bar ran.
         d.evidence["repro_sources"] = evidence.repro_test_sources(tree, repro.repro, ch["tests"])
@@ -3001,16 +3145,17 @@ def _judge_evidence(
         note = f"validate_patch passed (repo={request.repo}, tool={tool}, evidence={d.kind})"
     else:
         note = f"validate_patch passed, unverified (repo={request.repo}, tool={tool}): {d.reason}"
-    if pack.get("kind") == "extraction":
-        # One PR of several (the shared function, then one per consumer): the pack closes when the
-        # nightly sync finds no copy left on dev (auditor.extraction.sync_packs), not on a first pass.
-        status = "in_progress"
-        note = f"{note}; extraction stays in progress until no copy is left on dev"
-    elif pack.get("kind") == "readiness":
-        # A readiness pack (#545) is done when its check passes on dev, which only the nightly readiness run
-        # sees (auditor.readiness_packs.sync_packs): CI green, or a workflow that runs, can't be shown by a patch.
-        status = "in_progress"
-        note = f"{note}; readiness stays in progress until its check passes on dev"
+    if status != "obsolete":
+        if pack.get("kind") == "extraction":
+            # One PR of several (the shared function, then one per consumer): the pack closes when the
+            # nightly sync finds no copy left on dev (auditor.extraction.sync_packs), not on a first pass.
+            status = "in_progress"
+            note = f"{note}; extraction stays in progress until no copy is left on dev"
+        elif pack.get("kind") == "readiness":
+            # A readiness pack (#545) is done when its check passes on dev, which only the nightly readiness run
+            # sees (auditor.readiness_packs.sync_packs): CI green, or a workflow that runs, can't be shown by a patch.
+            status = "in_progress"
+            note = f"{note}; readiness stays in progress until its check passes on dev"
     had = pack.get("status")
     if request.replay or action_log.caller().startswith("job:"):
         # The nightly sweeper and the merge bot replay a PR's diff without the waiver or pack_tests its agent sent:
@@ -3028,7 +3173,8 @@ def _judge_evidence(
     out = _resolve_pack_after_validation(pid, repo=request.repo, tool=tool, status=status,
                                          note=note, evidence=d.evidence)
     out["evidence"] = d.kind
-    out["reason"] = d.reason
+    if "refused" not in out:  # else the refusal is what the agent must read: a person closed the pack
+        out["reason"] = d.reason
     # Only where the pack did resolve on it: not an extraction or readiness pack left in progress, nor a write
     # that didn't happen.
     if d.kind == "waiver" and out.get("updated") and out.get("status") == "resolved":
@@ -3212,7 +3358,7 @@ def _failed_attempt_reason(response: dict) -> str:
 
 # Packs a revalidation may touch: resolved on a waiver, or left unverified. Evidence it may record.
 REVALIDATE_FROM = frozenset({"resolved", "unverified"})
-REVALIDATE_TO = frozenset({"repro", "tests", "test_only", "non_code", "structure"})
+REVALIDATE_TO = frozenset({"repro", "property", "tests", "test_only", "non_code", "structure"})
 
 
 def _upgrade_evidence(request: "_ValidatePatchRequest", pack: dict[str, Any], d: Any, *, tool: str,
@@ -3352,18 +3498,21 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         raise HTTPException(status_code=400, detail=f"Cannot resolve repo path: {exc}") from exc
 
     timeout_s = max(10, min(request.timeout_s or test_timeout_s(), test_timeout_s()))
-    tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
     patch_applied = False
     patch_error = ""
-    from auditor import merge_trust, netns, readiness_shown
+    from auditor import merge_trust, netns, readiness_shown, tripwire, validation_progress
 
-    # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
-    net_scope = netns.set_scope(request.repo, tmp_root)
-    from auditor import tripwire
-
+    tmp_root: Path | None = None
+    net_scope = None
     wire_token = None
     python_token = None
+    shown_run = ""
     try:
+        tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
+        # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
+        net_scope = netns.set_scope(request.repo, tmp_root)
+        if not (request.revalidate or request.replay):
+            shown_run = validation_progress.begin(cfg.output_dir, repo=request.repo, packs=_request_pack_ids(request))
         # Decoy credentials in every child's HOME, and every child's output screened for them (#356).
         wire = tripwire.arm(tmp_root / "home")
         wire_token = tripwire.set_active(wire)
@@ -3596,6 +3745,14 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         repro_cache: dict[str, Any] = {}
         results: list[dict[str, Any]] = []
         evidence_started = time.perf_counter()
+        if len(pack_ids) > 1 and passed and not refuted and evidence_bar_enabled():
+            # The repro run before any pack is judged: it can trip the wire, and then no pack may move, not even one
+            # whose own decision needs no repro.
+            for pid in pack_ids:
+                if (pack := _load_pack_for_repo(pid, request.repo)[0]) is not None:
+                    _shared_repro(request, pid, pack, repro_cache, tool=val_result.tool, changed=changed,
+                                  tree=repo_copy, fresh_base=_fresh_base, venv_cache=venv_cache, node_cache=node_cache,
+                                  timeout_s=timeout_s, tests=val_result.tests)
         for pid in pack_ids:
             res: dict[str, Any]
             if wire.tripped:
@@ -3695,8 +3852,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             reset_requested_python(python_token)
         if wire_token is not None:
             tripwire.reset_active(wire_token)
-        netns.reset_scope(net_scope)
-        shutil.rmtree(tmp_root, ignore_errors=True)
+        if net_scope is not None:
+            netns.reset_scope(net_scope)
+        if tmp_root is not None:
+            shutil.rmtree(tmp_root, ignore_errors=True)
+        validation_progress.end(cfg.output_dir, shown_run)  # after the evidence is recorded: the PR's labels read it
 
 
 # ── Repo status + raw diff endpoints ─────────────────────────────────────────
@@ -4146,7 +4306,7 @@ def list_agent_packs(
         "layers": idx_meta.get("layers", {}),
         "kind_counts": idx_meta.get("kind_counts", {}),
         "status_counts": idx_meta.get("status_counts", {}),
-        "packs": packs,
+        "packs": untrusted.pack(packs),
         # Always serve current discovery (older INDEX.json files point specialist at kind=architecture).
         # index_file stays relative to the output root (PACK_DISCOVERY's), never the server's path
         "discovery": dict(PACK_DISCOVERY),
@@ -4612,6 +4772,96 @@ def get_landing() -> JSONResponse:
     return JSONResponse(landing_queue.status(_output_dir()))
 
 
+class LandingSubmitRequest(BaseModel):
+    repo: str
+    patch: str
+    base_sha: str
+    title: str
+    message: str = ""
+
+
+class LandingHoldRequest(BaseModel):
+    id: str
+    hold: bool = True
+    reason: str = ""
+
+
+@app.post("/audit/landing/submit", dependencies=[Depends(_require_mutating_auth)])
+def post_landing_submit(body: LandingSubmitRequest) -> JSONResponse:
+    """Stage 2 PR-free submission (#2660): verify exact-diff ``validate_patch`` evidence, ``LOW`` tier, ``<= 100`` added
+    lines, non-sensitive paths, and ``merge`` rank, then split by deterministic pack hash or queue for batch testing."""
+    from auditor import landing_submissions
+
+    _refuse_if_suspended(body.repo)
+    res = landing_submissions.submit(
+        body.repo,
+        patch=body.patch,
+        base_sha=body.base_sha,
+        title=body.title,
+        message=body.message,
+        agent=action_log.agent(),
+        output_dir=_output_dir(),
+    )
+    out = {**res, "attribution": _attribution()}
+    if res.get("accepted"):
+        return JSONResponse(status_code=202, content=out)
+    return JSONResponse(status_code=409, content={"detail": {**out, "error": "not queued: " + "; ".join(res.get("reasons") or [])}})
+
+
+@app.post(
+    "/audit/landing/hold",
+    tags=["ui"],
+    responses=answers(LandingHoldAnswer),
+    dependencies=[Depends(_require_person_auth)],
+)
+def post_landing_hold(
+    body: LandingHoldRequest,
+    authorization: str | None = Header(default=None),
+) -> JSONResponse:
+    """Hold or release an unlanded Stage 2 submission (#2660). Person-only: every agent token is refused."""
+    from auditor import landing_submissions
+
+    by = "person"
+    if action_log.caller() == "jwt":
+        from auditor.auth import verify_jwt_token
+
+        by = verify_jwt_token((authorization or "").strip()[7:].strip()).subject or "person"
+    try:
+        view = landing_submissions.set_hold(
+            body.id,
+            hold=body.hold,
+            by=by,
+            reason=body.reason,
+            output_dir=_output_dir(),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc), headers=_PERSON_ONLY) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse({"ok": True, "submission": view})
+
+
+@app.get("/audit/landing/submissions", tags=["ui"], responses=answers(LandingSubmissionsReport))
+def get_landing_submissions(repo: str = "") -> JSONResponse:
+    """List Stage 2 PR-free submissions and landed commits (#2660). Read-only."""
+    from auditor import landing_submissions
+
+    return JSONResponse(landing_submissions.list_submissions(repo=repo, output_dir=_output_dir()))
+
+
+@app.get("/audit/landing/submissions/{submission_id}", tags=["ui"], responses=answers(LandingSubmissionView))
+def get_landing_submission(submission_id: str, dev_tip: str = "") -> JSONResponse:
+    """Inspect one Stage 2 PR-free submission (#2660). Read-only."""
+    from auditor import landing_submissions
+
+    got = landing_submissions.get_submission(submission_id, output_dir=_output_dir(), dev_tip=dev_tip)
+    if got is None:
+        raise HTTPException(status_code=404, detail=f"no submission {submission_id!r}")
+    return JSONResponse(got)
+
+
 def _require_person(
     _auth: None = Depends(_require_mutating_auth),
     x_api_token: str | None = Header(default=None, alias="X-API-Token"),
@@ -4620,13 +4870,7 @@ def _require_person(
     """A person only (the shared token, an auth code, an admin JWT): every agent token is refused, admin included,
     so no agent can grant itself anything. Returns the person the credential names: an admin JWT's subject, or ""
     for the shared token and an auth code, which name nobody."""
-    from auditor import agent_tokens
-
-    try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused as exc:
-        action_log.refuse("token_refused")
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    grant = _agent_grant(x_api_token)
     if grant is not None or action_log.agent():
         action_log.refuse("agent_not_person")
         raise HTTPException(status_code=403, detail="merge and tag grants are a person's: no agent token may add or "
@@ -4637,6 +4881,11 @@ def _require_person(
     from auditor.auth import verify_jwt_token
 
     return verify_jwt_token((authorization or "").strip()[7:].strip()).subject  # verified by _require_mutating_auth
+
+
+# What the contract (auditor/ui_contract.py) reads each route's credentials from.
+app.state.write_auth = _require_mutating_auth
+app.state.person_auth = frozenset({_require_person_auth, _require_person})
 
 
 def _grantor(claimed: str, person: str) -> tuple[str, str]:
@@ -4655,13 +4904,17 @@ def _grantor(claimed: str, person: str) -> tuple[str, str]:
     return person, f"{how}:{person}"
 
 
+_GRANT_EXPIRES = Field(..., min_length=10, max_length=40, json_schema_extra={"format": "date-time"},
+                       description=f"ISO time, at most {MAX_DAYS} days ahead: a later one is refused (422)")
+
+
 class _GrantAdd(BaseModel):
     agent: str = Field(..., min_length=1, max_length=100, description="<tool>[:<model>], or * for any agent")
     repos: list[str] = Field(..., min_length=1, max_length=50)
     reason: str = Field(..., min_length=20, max_length=1000)
     by: str = Field(..., min_length=1, max_length=80, description="the person giving the grant")
-    expires: str = Field(..., min_length=10, max_length=40, description="ISO time, at most 30 days ahead")
-    tier_ceiling: str = Field(default="", max_length=10, description="LOW, MEDIUM or HIGH; empty for any tier")
+    expires: str = _GRANT_EXPIRES
+    tier_ceiling: Literal[Tier, ""] = Field(default="", description="empty for any tier")
 
 
 class _GrantRevoke(BaseModel):
@@ -4716,7 +4969,7 @@ class _TagGrantAdd(BaseModel):
     level: Literal["nightly", "rc", "release"]
     reason: str = Field(..., min_length=20, max_length=1000)
     by: str = Field(..., min_length=1, max_length=80, description="the person giving the grant")
-    expires: str = Field(..., min_length=10, max_length=40, description="ISO time, at most 30 days ahead")
+    expires: str = _GRANT_EXPIRES
 
 
 @app.get("/audit/autonomy/tag-grants.json", tags=[UI_TAG], responses=answers(TagGrants))
@@ -4930,8 +5183,9 @@ def get_agent_pack_bundle(
         description="Specialist statuses to include (comma-separated); the default is the claimable ones",
     ),
 ) -> JSONResponse:
-    """One-call mission bundle: world model + ranked specialist packs + capped briefs."""
-    from auditor import clear_packs
+    """One-call mission bundle: world model + ranked specialist packs + capped briefs. A pack agents already refused
+    is left out and counted in ``refused``."""
+    from auditor import clear_packs, pack_feedback
     from auditor.agent_pack import build_pack_bundle, index_path, rebuild_index
     from conductor.publish import public_base_url
 
@@ -4947,11 +5201,17 @@ def get_agent_pack_bundle(
             limit_specialists=limit_specialists,
             status=status,
             public_base_url=public_base_url(),
+            refused=lambda pack_id: pack_feedback.refused(out, pack_id) is not None,
             reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return JSONResponse(bundle)
+    if bundle["refused"]:
+        bundle["hints"].append(f"{bundle['refused']} pack(s) agents already refused are left out. Those that wait for a "
+                               "person's decision: GET /audit/work/triage?kind=decide&format=text (MCP triage_list), to go "
+                               "through with your user.")
+    # an agent's first call: the packs beside the briefs quote the same repo text the briefs wrap
+    return JSONResponse(untrusted.bundle(bundle))
 
 
 # The statuses that take a pack for one agent. The shared AI_AUDIT_API_TOKEN may never set them; an agent's own token,
@@ -4963,7 +5223,7 @@ SHARED_TOKEN_CLAIM_REFUSED = ("a pack is claimed only with an agent's own token:
 
 
 class _PackStatusRequest(BaseModel):
-    status: Literal["open", "claimed", "in_progress", "unverified", "resolved", "wontfix", "obsolete"]
+    status: PackStatus
     note: str = ""
     # Compare-and-set: apply only if the pack is currently in one of these (else 409).
     expect_status: list[str] | None = None
@@ -5005,7 +5265,8 @@ def record_class_guard(pack_id: str, request: _ClassGuardRequest) -> JSONRespons
           responses=answers(StatusSaved))
 def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
                           background_tasks: BackgroundTasks) -> JSONResponse:
-    """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json)."""
+    """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json). One a person closed moves only
+    for a person's own credential."""
     from auditor import clear_packs
     from auditor.agent_pack import (
         CLAIMABLE_STATUSES,
@@ -5013,10 +5274,11 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         DirectResolveRefused,
         DuplicateKeeperRefused,
         PackStatusConflict,
+        PersonClosed,
         load_pack,
         refresh_pack_rag,
-        update_pack_status,
     )
+    from auditor.proposal_approval import NotApproved, set_status
     from conductor.publish import public_base_url
 
     action_log.note(to=request.status, force=bool(request.force), override=bool(request.override_reason))
@@ -5057,7 +5319,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         # current holder's status ("claimed") would take the pack over, the same as force.
         expect = CLAIMABLE_STATUSES if expect is None else CLAIMABLE_STATUSES.intersection(expect)
     try:
-        updated = update_pack_status(
+        updated = set_status(
             _output_dir(),
             pack_id,
             request.status,
@@ -5065,7 +5327,16 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
             public_base_url=public_base_url(),
             expect=expect,
             override_reason=request.override_reason,
+            person=_person_by(),
         )
+    except PersonClosed as exc:
+        action_log.refuse("person_closed")
+        raise HTTPException(status_code=403, detail=str(exc), headers=_PERSON_ONLY) from exc
+    except NotApproved as exc:
+        action_log.refuse("proposal_not_approved")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't save the status: {exc}") from exc
     except DirectResolveRefused as exc:
         action_log.refuse("direct_resolve_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -5080,7 +5351,8 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         raise HTTPException(status_code=409, detail={
             "error": f"pack {pack_id} is already {exc.current}; pick another pack: packs_bundle lists only "
                      "packs a claim can take",
-            "status": exc.current, "status_note": exc.note, "status_updated_at": exc.at,
+            # the holder wrote the note
+            "status": exc.current, "status_note": untrusted.block(exc.note) if exc.note else "", "status_updated_at": exc.at,
         }) from exc
     if updated is None:
         action_log.refuse("pack_not_found")
@@ -5108,21 +5380,93 @@ class _PackFeedbackRequest(BaseModel):
     blocked_on: str = Field(default="", max_length=300,
                             description="with blocked_on_repo: the GitHub PR or issue that unblocks the pack, as its "
                                         "URL or owner/repo#number")
+    owner_repo: str = Field(default="", max_length=140,
+                            description="with blocked_on_repo: the repo the fix waits on, when there is no PR or issue "
+                                        "to name. For a repo scanned here, move the pack instead")
+    evidence: str = Field(default="", max_length=500,
+                          description="with reconsider: what the person didn't have when they closed the pack: a commit, a "
+                                      "PR or issue, path:line")
+    evidence_at: str = Field(default="", max_length=40,
+                             description="with reconsider: when that came about (ISO date or time). Needed once they have "
+                                         "said to keep it closed: it must be newer than that")
+
+
+class _PackMoveRequest(BaseModel):
+    owner_repo: str = Field(..., min_length=1, max_length=100, description="the scanned repo whose code the fix changes")
+    reason: str = Field(..., min_length=20, max_length=1000, description="why the fix lives there")
+    path: str = Field(default="", max_length=300, description="path[:line] in that repo, when you know it")
+
+
+@app.post("/audit/packs/{pack_id}/move", dependencies=[Depends(_require_mutating_auth)])
+def post_pack_move(pack_id: str, request: _PackMoveRequest, background_tasks: BackgroundTasks) -> JSONResponse:
+    """Hand a pack to the scanned repo that owns its fix: a pack there, and this one closed as its duplicate."""
+    from auditor import pack_move
+    from auditor.agent_pack import PackStatusConflict, load_pack, refresh_pack_rag
+    from conductor.publish import public_base_url
+
+    # the move writes in this repo too; it is in the body, so the auth step couldn't check it (#273)
+    _refuse_if_suspended(pack_move.repo_name(request.owner_repo))
+    try:
+        moved = pack_move.move(_output_dir(), pack_id, owner_repo=request.owner_repo, reason=request.reason,
+                               path=request.path, public_base_url=public_base_url())
+    except LookupError as exc:
+        action_log.refuse("pack_not_found")
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PackStatusConflict as exc:
+        action_log.refuse("pack_held")
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:  # MoveRefused, and a refused keeper or bulk note
+        action_log.refuse("move_refused")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    out = _output_dir()
+
+    def _refresh(pid: str) -> None:
+        try:
+            refresh_pack_rag(out, load_pack(out, pid))
+        except Exception:  # the move stands; the next emit re-syncs
+            logger.warning("post-move RAG refresh failed for %s", pid, exc_info=True)
+
+    for pid in (pack_id, moved["moved_to"]):
+        background_tasks.add_task(_refresh, pid)
+    return JSONResponse({**moved, "attribution": _attribution()})
 
 
 @app.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
 def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONResponse:
     """Record why an agent couldn't fix a pack (#242). Never changes the pack's status or any gate."""
-    from auditor import pack_feedback
+    from auditor import pack_feedback, work
     from auditor.agent_pack import pack_file_path
+    from conductor.publish import agent_api_base
 
     action_log.note(category=request.category)
     if not pack_file_path(_output_dir(), pack_id).exists():
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
+    if request.category == "blocked_on_repo" and not (request.blocked_on.strip() or request.owner_repo.strip()):
+        raise HTTPException(status_code=422, detail="blocked_on_repo needs blocked_on (the PR or issue it waits for) or "
+                                                    "owner_repo. If the fix lives in a repo scanned here, move the pack "
+                                                    f"there instead: POST /audit/packs/{pack_id}/move")
+    if request.category == pack_feedback.DECIDED:  # whoever asks: the person's own route checks the pack's state too
+        action_log.refuse("decided_by_feedback")
+        raise HTTPException(status_code=403, detail="decided is a person's answer, and only they record it: point the "
+                                                    f"user at {work.decision_page(agent_api_base(), pack_id)}. With "
+                                                    "nobody to ask, send needs_human with the question, the options "
+                                                    "and what each costs")
+    if request.category == pack_feedback.RECONSIDER:
+        from auditor import reconsider
+
+        try:
+            entry = reconsider.ask(_output_dir(), pack_id, message=request.message, evidence=request.evidence,
+                                   evidence_at=request.evidence_at, agent=action_log.agent() or request.agent)
+        except ValueError as exc:
+            action_log.refuse("reconsider_refused")
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse({**entry, "waits_for": work.decision_page(agent_api_base(), pack_id)})
     try:
         entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
                                      message=request.message, agent=action_log.agent() or request.agent,
-                                     copied_from=request.copied_from, blocked_on=request.blocked_on)
+                                     copied_from=request.copied_from, blocked_on=request.blocked_on,
+                                     owner_repo=request.owner_repo, evidence=request.evidence,
+                                     evidence_at=request.evidence_at)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse({**entry, "count": len(pack_feedback.for_pack(_output_dir(), pack_id))})
@@ -5133,7 +5477,7 @@ def get_pack_feedback_json(limit: int = Query(default=100, ge=1, le=1000)) -> JS
     """Agent feedback across packs (#242): counts by category and pack, latest entries first."""
     from auditor import pack_feedback
 
-    return JSONResponse(pack_feedback.summary(_output_dir(), limit=limit))
+    return JSONResponse(pack_feedback.for_agents(pack_feedback.summary(_output_dir(), limit=limit)))
 
 
 @app.get("/audit/feedback/patterns")
@@ -5141,7 +5485,7 @@ def get_pack_feedback_patterns() -> JSONResponse:
     """What agents' feedback says again and again: scanner rules they keep calling wrong, and what stops them."""
     from auditor import pack_feedback
 
-    return JSONResponse(pack_feedback.patterns(_output_dir()))
+    return JSONResponse(pack_feedback.for_agents(pack_feedback.patterns(_output_dir())))
 
 
 @app.get("/audit/packs/{pack_id}")
@@ -5184,11 +5528,12 @@ def get_agent_pack_brief(pack_id: str) -> PlainTextResponse:
     data = load_pack(out, pack_id)
     if data is None:
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
-    from auditor import area_recurrence
+    from auditor import area_recurrence, stigmergy
 
     from conductor.publish import public_base_url
 
     brief = AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md(link_base=public_base_url())
+    brief += stigmergy.brief_section(out, data)
     # the #336 trial: half of the packs whose file had a close finding fixed before are asked to sweep ("" else)
     brief += area_recurrence.brief_section(out, pack_id)
     # what earlier agents reported (#242), so the next one starts from it

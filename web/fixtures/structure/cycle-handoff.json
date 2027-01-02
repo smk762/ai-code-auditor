@@ -1,0 +1,8 @@
+{
+ "id": "cyc-0005",
+ "repo": "kiln",
+ "agent": "cursor:grok-4.7",
+ "prompt": "Propose how to break module cycle cyc-0005 in the repo kiln.\n\nThis is an investigation. Change no code.",
+ "url": "https://audit.example/audit/cycles/cyc-0005/handoff?agent=cursor%3Agrok-4.7",
+ "instruction": "Fetch your instructions from the ai-code-auditor and follow them: curl -s \"https://audit.example/audit/cycles/cyc-0005/handoff?agent=cursor%3Agrok-4.7&format=text\""
+}

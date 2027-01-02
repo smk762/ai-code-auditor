@@ -107,6 +107,25 @@ def test_conductor_never_sends_temperature_to_claude(monkeypatch: pytest.MonkeyP
     assert seen["temperature"] is None
 
 
+def test_the_conductor_charges_reasoning_counted_outside_the_completion(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    import conductor.llm as cl
+
+    answer = SimpleNamespace(raise_for_status=lambda: None, json=lambda: {
+        "choices": [{"message": {"content": "ok"}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 450}})
+    booked: list[dict[str, int]] = []
+    monkeypatch.setitem(__import__("sys").modules, "litellm", None)  # force requests path
+    monkeypatch.setenv("AI_AUDIT_XAI_API_KEY", "k")
+    monkeypatch.setattr(cl.model_scope, "check", lambda *_a, **_k: None)
+    monkeypatch.setattr(cl.requests, "post", lambda *_a, **_k: answer)
+    monkeypatch.setattr(cl, "get_ledger", lambda: SimpleNamespace(
+        check=lambda *_a, **_k: None, record_usage_or_refuse=lambda _lane, _model, usage, **_k: booked.append(usage)))
+    assert cl.completion([{"role": "user", "content": "hi"}], model="xai/grok-4.7") == "ok"
+    assert booked == [{"input_tokens": 100, "output_tokens": 350}]
+
+
 def test_anthropic_health_check_needs_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     ok, msg = _client("anthropic").health_check()

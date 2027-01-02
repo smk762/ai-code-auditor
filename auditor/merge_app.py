@@ -294,7 +294,7 @@ class GitHubAppHub:
 def _json(raw: str) -> Any:
     try:
         return json.loads(raw) if raw.strip() else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
 
 

@@ -1,6 +1,6 @@
-"""Chancellor two-stage prescreen and single top-model counsel across 5 feeds (#2267).
+"""Chancellor two-stage prescreen and single top-model counsel across 6 feeds (#2267).
 
-Chancellor prepares a concise, leverage-prioritized human decision digest from 5 live feeds:
+Chancellor prepares a concise, leverage-prioritized human decision digest from 6 live feeds:
 
 1. ``needs_human_prs`` — open PRs carrying ``needs-human``, live-verified against the forge so closed,
    merged, or unlabelled PRs are dropped as stale, ranked by unblock leverage (:func:`waiting_pr.waits_for`).
@@ -14,6 +14,11 @@ Chancellor prepares a concise, leverage-prioritized human decision digest from 5
    unapproved extraction candidates, unlabelled harm candidates).
 5. ``eval_proposals`` — pending strict-Weismann germline routing proposals from
    ``<output_dir>/eval_proposals.json``.
+6. ``pack_decisions`` — packs agents refused, which nothing offers again until a person decides, and packs a person
+   closed that an agent, or a later scan or GC, asks them to look at again: with who asks and why
+   (``pack_decisions.waiting``, :mod:`auditor.reconsider`). By severity and age, each linking to its place on ``/ui/decisions``. At most
+   :data:`PACKS_LISTED` get a card, so the digest's price doesn't grow with the backlog; ``feed_counts`` has them all
+   and ``not_listed`` says how many have no card.
 
 A feed that couldn't be read, or was read only in part, is in the digest's ``unread_feeds`` with the reason, and
 ``complete`` is then false: an unread feed is never reported as one with nothing in it (its count is ``None``).
@@ -54,6 +59,7 @@ from auditor import (
     harm_labels,
     harness_changes,
     model_registry,
+    pack_decisions,
     pr_labeller,
     pr_labels,
     repo_paths,
@@ -62,6 +68,7 @@ from auditor import (
     textio,
     untrusted,
     waiting_pr,
+    work,
     yamlio,
 )
 from auditor.chancellor_forge import MAX_CONCURRENT_FETCH, FeedUnread, GhForgeClient, PullRequestRecord
@@ -76,7 +83,9 @@ FEEDS: tuple[str, ...] = (
     "proposed_adrs",
     "pending_approvals",
     "eval_proposals",
+    "pack_decisions",
 )
+PACKS_LISTED = 5  # cards for refused packs in one digest; the page they link to has every one
 ADR_SKIP_FILES = frozenset({"0000-template.md", "readme.md"})
 ADR_STALE_DAYS = 14
 # The one repo whose merged PRs count as harness changes by the paths they touch, with no command in their text.
@@ -311,6 +320,7 @@ class ChancellorDigest:
     returned_count: int = 0
     counsel_prompt_preview: str = ""
     unread_feeds: tuple[UnreadFeed, ...] = ()
+    not_listed: dict[str, int] = field(default_factory=dict)  # counted in feed_counts, with no card
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -324,6 +334,7 @@ class ChancellorDigest:
             "deferred_count": self.deferred_count,
             "stale_dropped_count": self.stale_dropped_count,
             "feed_counts": dict(self.feed_counts),
+            "not_listed": dict(self.not_listed),
             "complete": not self.unread_feeds,
             "unread_feeds": [u.to_dict() for u in self.unread_feeds],
             "cost_estimate": self.cost_estimate.to_dict(),
@@ -350,7 +361,7 @@ class ForgeClient(Protocol):
 
 
 class ChancellorSources(Protocol):
-    """Injectable source facade covering all 5 Chancellor feeds."""
+    """Injectable source facade covering all 6 Chancellor feeds."""
 
     def list_open_prs(self, repo: str | None = None) -> Sequence[PullRequestRecord]: ...
 
@@ -369,6 +380,8 @@ class ChancellorSources(Protocol):
     def read_pending_approvals(self) -> list[dict[str, Any]]: ...
 
     def read_eval_proposals(self) -> list[dict[str, Any]]: ...
+
+    def read_pack_decisions(self) -> list[dict[str, Any]]: ...
 
 
 LlmComplete = Callable[[str, str], str]
@@ -570,6 +583,13 @@ class DefaultChancellorSources:
             for item in eval_bot.with_decisions(self.output_dir, (r for r in rows if isinstance(r, Mapping)))
             if str(item.get("status") or "pending").strip().lower() in pending_states
         ]
+
+    def read_pack_decisions(self) -> list[dict[str, Any]]:
+        try:
+            return pack_decisions.waiting(self.output_dir)
+        except pack_decisions.Unreadable as exc:
+            logger.warning("chancellor: refused packs: %s", exc)
+            raise FeedUnread({"refused packs": str(exc)}, nothing_read=True) from exc
 
     def list_adr_files(self, repo: str | None = None) -> list[AdrFile]:
         mirrors = self._get_mirrors()
@@ -907,6 +927,9 @@ def _safe_harness_action(cmd: str, *, repo: str, pr_number: Any) -> str:
     )
 
 
+_REF_WORDS = frozenset({"pr", "prs", "pull", "issue", "issues"})
+
+
 def _is_harness_pr_recorded(
     pr: PullRequestRecord,
     commands: Sequence[str],
@@ -927,7 +950,9 @@ def _is_harness_pr_recorded(
         if qualified_this_re.search(combined):
             return True
         if bare_ref_re.search(combined):
-            named_repos = {m.split("/")[-1].lower() for m in qualified_any_re.findall(combined)}
+            # "PR#12" names no repo: the word before "#" is what the number is
+            named_repos = {m.split("/")[-1].lower() for m in qualified_any_re.findall(combined)
+                           if m.lower() not in _REF_WORDS}
             if named_repos:
                 if repo_lower in named_repos:
                     return True
@@ -968,7 +993,7 @@ def _harness_rules() -> str:
                                  *autonomy.POLICY_PATHS, *pr_labeller.HARNESS_PATHS]).encode())[:16]
 
 
-# ── Stage 1: Deterministic live prescreen across 5 feeds ─────────────────────
+# ── Stage 1: Deterministic live prescreen across 6 feeds ─────────────────────
 
 
 def _owner_of(slug: str, default: str = "smk762") -> str:
@@ -1165,7 +1190,7 @@ def _matching_open_packs(
                 pack_paths.append(str(extra))
         norm_pack_paths = {n for p in pack_paths if (n := p.strip().removeprefix("./").lower())}
         if norm_pack_paths & cited_norm or any(
-            cp in pp or pp in cp for cp in cited_norm for pp in norm_pack_paths
+            pp.endswith("/" + cp) for cp in cited_norm for pp in norm_pack_paths  # a pack may hold an absolute path
         ):
             hits.append({
                 "id": str(pack.get("id") or ""),
@@ -1269,7 +1294,10 @@ def _collect_pending_approvals(
         else:
             try:
                 count = int(raw_count)
-            except (TypeError, ValueError, OverflowError):
+            except OverflowError:  # an infinite count: the approval is still pending, so its row stays
+                logger.warning("chancellor: invalid pending approval count in row: %r", row)
+                count = 1
+            except (TypeError, ValueError):
                 logger.warning("chancellor: invalid pending approval count in row: %r", row)
                 continue
         items.append(
@@ -1323,6 +1351,55 @@ def _collect_eval_proposals(
     return items
 
 
+_MAX_ASKED = 500  # characters of a refusal a card carries; the page has every report whole
+_MAX_CLOSED = 200  # of it, the reason a person gave when they closed the pack
+
+
+def _collect_pack_decisions(
+    sources: ChancellorSources,
+    *,
+    repo: str | None,
+    unread: Unread,
+) -> list[RawFeedItem]:
+    """The packs that wait for a person's decision. The title and summary are our own words: the finding's and the
+    agents' are in ``about``, in an untrusted-data block."""
+    from conductor.publish import public_base_url
+
+    base = public_base_url()
+    items: list[RawFeedItem] = []
+    for row in _reading("pack_decisions", unread, sources.read_pack_decisions):
+        if repo and row["repo"] != repo:
+            continue
+        severity, days = row["severity"] or "unrated", row["days"]
+        again = row["kind"] == pack_decisions.RECONSIDER
+        said = f"Closed because: {row['closed_note'][:_MAX_CLOSED]} | Asked: {row['asked']}" if again else row["asked"]
+        about = " | ".join(" ".join(str(t).split()) for t in (row["path"], row["title"], said))[:_MAX_ASKED]
+        items.append(
+            RawFeedItem(
+                item_id=f"pack:{row['id']}",
+                feed="pack_decisions",
+                repo=row["repo"],
+                title=f"{'Look again at a closed' if again else 'Decide on a refused'} {severity} pack in {row['repo']}",
+                url=work.decision_page(base, row["id"]),
+                summary=(f"You closed it ({row['closed']}); {row['who']} asks you to reconsider; waiting {days} day(s)" if again
+                         else f"Agents refused it ({', '.join(row['reported'])}); waiting {days} day(s) for an answer"),
+                fingerprint={"reports": row["reports"], "last_report": row["last"]},
+                metadata={"severity": severity, "age_days": days, "since": row["since"], "reported": row["reported"],
+                          "version": row["version"], "kind": row["kind"],
+                          "about": untrusted.block(about)},
+            )
+        )
+    return items
+
+
+def _list_few_packs(items: list[RawFeedItem]) -> tuple[list[RawFeedItem], int]:
+    """*items*, ranked, with only the first :data:`PACKS_LISTED` refused packs, and how many more there were. A snoozed
+    one takes no place."""
+    few = {it.item_id for it in [it for it in items if it.feed == "pack_decisions" and not it.deferred][:PACKS_LISTED]}
+    kept = [it for it in items if it.feed != "pack_decisions" or it.deferred or it.item_id in few]
+    return kept, len(items) - len(kept)
+
+
 # ── Prioritization & deferral application ────────────────────────────────────
 
 
@@ -1355,6 +1432,11 @@ def _score_item(item: RawFeedItem) -> float:
     if item.feed == "pending_approvals":
         kind_bonus = 20.0 if item.metadata.get("kind") == "harm_candidate" else 0.0
         return round(400.0 + kind_bonus + resurfaced_bonus, 2)
+    if item.feed == "pack_decisions":
+        # CRITICAL and HIGH above every PR that blocks no other, MEDIUM among the top of those (700 to 725), LOW under
+        # them; the longest wait first within each. PACKS_LISTED keeps them from crowding the PRs out.
+        tier = {"CRITICAL": 840.0, "HIGH": 800.0, "MEDIUM": 715.0}.get(str(item.metadata.get("severity")), 610.0)
+        return round(tier + min(int(item.metadata.get("age_days") or 0), 60) * 0.5 + resurfaced_bonus, 2)
     return round(100.0 + resurfaced_bonus, 2)
 
 
@@ -1452,6 +1534,8 @@ def _fence_item_prose(item: RawFeedItem) -> str:
     for key in ("slug", "body_excerpt", "content_excerpt", "details", "primary_command", "drift_commits", "reverts"):
         if item.metadata.get(key):
             payload[key] = item.metadata[key]
+    if item.metadata.get("about") and item.feed == "pack_decisions":
+        payload["about"] = untrusted.unwrap(item.metadata["about"])  # the whole payload goes in one block below
     return untrusted.block(json.dumps(payload, indent=2, sort_keys=True, default=str))
 
 
@@ -1762,6 +1846,41 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
             ),
             decide_later,
         )
+    elif item.feed == "pack_decisions":
+        pack_id = item.item_id.removeprefix("pack:")
+        again = item.metadata.get("kind") == pack_decisions.RECONSIDER
+        why = (f"{item.summary}. It stays closed unless you reopen it." if again else
+               f"Agents refused this {item.metadata.get('severity')} pack ({', '.join(item.metadata.get('reported') or [])}) "
+               f"and nothing offers it again until you decide. It has waited {item.metadata.get('age_days')} day(s).")
+        counsel = (
+            "Open it on the decisions page, which shows your answer, each request and its evidence. Nobody has checked them."
+            if again else
+            "Open it on the decisions page, which shows the finding and every report. Check the reports against the code: "
+            "nobody else has."
+        )
+
+        def answer(name: str, label: str, tradeoffs: str, note: str) -> DecisionOption:
+            return DecisionOption(
+                id=name, label=label, tradeoffs=tradeoffs,
+                action=shlex.join(["ai-audit", "decide", "answer", pack_id, name,
+                                   "--version", str(item.metadata.get("version") or ""), "--note", note]))
+
+        options = (
+            answer("reopen", "Reopen it", "Goes back to the agents with your note in its brief; costs a session and a review.",
+                   "<what to do differently now>"),
+            answer("keep_closed", "Keep it closed", "Ends the request; only evidence newer than this answer raises another.",
+                   "<why it stays closed>"),
+            decide_later,
+        ) if again else (
+            answer("fix", "Fix it, and say which way",
+                   "Goes back to the agents with your note in its brief; costs a session and a review.", "<which way>"),
+            answer("not_a_defect", "Close it: not a defect here",
+                   "Closes as wontfix and counts against the rule that found it; a wrong call hides a real defect.",
+                   "<why it is not a defect>"),
+            answer("leave", "Close it: real, but leave it",
+                   "Closes as wontfix; the defect stays, on record as your choice.", "<why not to fix it>"),
+            decide_later,
+        )
     else:
         kind = str(item.metadata.get("kind") or "approval")
         why = f"Pending human `{kind}` approval in {item.repo}: {item.summary}"
@@ -1822,6 +1941,9 @@ def _apply_prescreen_filter(
     except (ValueError, TypeError) as exc:
         logger.warning("chancellor prescreen returned unparseable output: %s", exc)
         return items
+    except Exception:  # a provider that fails is a filter that can't run: keep every item
+        logger.exception("chancellor prescreen failed; keeping every item")
+        return items
     keep_ids = parsed.get("keep_ids") if isinstance(parsed, Mapping) else None
     if not isinstance(keep_ids, list):
         return items
@@ -1829,7 +1951,7 @@ def _apply_prescreen_filter(
     protected = {
         it.item_id
         for it in active
-        if it.feed == "unapplied_harness_commands" or it.blocks_count > 0
+        if it.feed in ("unapplied_harness_commands", "pack_decisions") or it.blocks_count > 0
     }
     return [it for it in items if it.deferred or it.item_id in keep_set or it.item_id in protected]
 
@@ -1858,28 +1980,27 @@ def _merge_llm_counsel(
         why = why + eval_bot.returned_note(card.metadata) if why else card.why_needed
         counsel = str(override.get("counsel") or card.counsel)
         raw_opts = override.get("options")
-        allowed_actions = {o.id: o.action for o in card.options}
+        unused = {o.id: o for o in card.options}
         opts: list[DecisionOption] = []
-        if isinstance(raw_opts, list) and raw_opts:
-            for idx, ro in enumerate(raw_opts):
-                if not isinstance(ro, Mapping) or not ro.get("label"):
-                    continue
-                opt_id = str(ro.get("id") or f"opt_{idx + 1}")
-                if opt_id not in allowed_actions:
+        if isinstance(raw_opts, list):
+            for ro in raw_opts:
+                # An id the card doesn't have, or one the model already used, is no option.
+                known = unused.pop(str(ro.get("id") or ""), None) if isinstance(ro, Mapping) else None
+                if known is None:
                     continue
                 opts.append(
                     DecisionOption(
-                        id=opt_id,
-                        label=str(ro["label"]),
+                        id=known.id,
+                        # The model read untrusted text: what an option is called and what it runs are the card's own.
+                        label=known.label,
                         tradeoffs=str(ro.get("tradeoffs") or ""),
                         recommended=ro.get("recommended") is True,  # bool("false") is True: only a real true counts
-                        # Never accept model-supplied action strings: map known option ids to the card's deterministic actions.
-                        action=allowed_actions[opt_id],
+                        action=known.action,
                     )
                 )
         if opts and (own := next((o for o in card.options if o.id == "reject_proposal"), None)):
             # The command that records a rejection, never the model's wording of it.
-            opts = [o for o in opts if o.id != own.id and not o.label.lower().startswith("reject")] + [own]
+            opts = [o for o in opts if o.id != own.id] + [own]
         if not opts or card.feed == "unapplied_harness_commands":
             # The model read the PR's text, so its options could carry the raw command back in as an action.
             opts = list(card.options)
@@ -1931,7 +2052,7 @@ def build_digest(
     now: datetime | None = None,
     patient: bool = False,
 ) -> ChancellorDigest:
-    """Run Stage 1 prescreen + Stage 2 top-model counsel across all 5 feeds.
+    """Run Stage 1 prescreen + Stage 2 top-model counsel across all 6 feeds.
 
     When ``dry_run=True``, computes exact token estimates and USD price from
     :mod:`auditor.model_registry` (``config/models.yaml``) without calling any LLM callback.
@@ -1959,12 +2080,17 @@ def build_digest(
         all_raw += _collect_pending_approvals(src, repo=repo, unread=unread)
     if feed in (None, "", "eval_proposals"):
         all_raw += _collect_eval_proposals(src, repo=repo, unread=unread)
+    if feed in (None, "", "pack_decisions"):
+        all_raw += _collect_pack_decisions(src, repo=repo, unread=unread)
     filtered, deferred_count = _apply_deferrals(
         all_raw,
         output_dir=output_dir,
         include_deferred=include_deferred,
         now=at,
     )
+    not_listed = 0
+    if feed != "pack_decisions" or llm_complete is not None:  # asked for alone and for free: every card, as a snooze needs
+        filtered, not_listed = _list_few_packs(filtered)
 
     if not dry_run and prescreen_complete is not None:
         filtered = _apply_prescreen_filter(
@@ -1974,7 +2100,7 @@ def build_digest(
         )
 
     counts = {name: 0 for name in FEEDS}
-    total_active_count = 0
+    counts["pack_decisions"] = total_active_count = not_listed
     for item in filtered:
         if not item.deferred:
             total_active_count += 1
@@ -1998,8 +2124,12 @@ def build_digest(
 
     cards = [_default_card(it) for it in selected]
     if not dry_run and llm_complete is not None and active_items:
-        raw_counsel = llm_complete(counsel_model, counsel_prompt)
-        cards = _merge_llm_counsel(cards, raw_counsel)
+        try:
+            raw_counsel = llm_complete(counsel_model, counsel_prompt)
+        except Exception:  # a provider that fails leaves the deterministic cards, as a bad answer does
+            logger.exception("chancellor counsel failed; using the deterministic cards")
+        else:
+            cards = _merge_llm_counsel(cards, raw_counsel)
 
     return ChancellorDigest(
         generated_at=at.isoformat() if now is not None else utc_now_iso(),
@@ -2015,4 +2145,5 @@ def build_digest(
         cost_estimate=cost_estimate,
         counsel_prompt_preview=counsel_prompt if include_prompts else "",
         unread_feeds=tuple(unread[name] for name in FEEDS if name in unread),
+        not_listed={"pack_decisions": not_listed} if not_listed else {},
     )

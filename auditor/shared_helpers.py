@@ -180,7 +180,7 @@ def _comments_from(text: str, start: int) -> list[tuple[int, str]]:
                 if line.startswith(quote, i):
                     i += len(quote)
                     quote = ""
-                elif len(quote) == 1 and line[i] == "\\":
+                elif line[i] == "\\":  # in a raw string too, a quote after a backslash does not close it
                     i += 2
                 else:
                     i += 1

@@ -490,7 +490,14 @@ def test_a_diff_the_model_could_not_review_is_not_audited(monkeypatch: pytest.Mo
 
     result.unreviewed_files = set()  # reviewed: an ordinary audit, packs emitted
     out = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}).json()
-    assert out["audited"] is True and "message" not in out and emitted == [1]
+    assert out["audited"] is True and "message" not in out and emitted == [1] and "packs_error" not in out
+
+    def full(findings, **kw):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(agent_pack, "emit_packs_from_findings", full)  # reviewed, and its packs are lost: said
+    out = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}).json()
+    assert out["audited"] is True and out["agent_packs"] == [] and "couldn't all be written" in out["packs_error"]
 
 
 def test_a_mirror_missing_after_the_review_is_not_a_500(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -590,3 +597,137 @@ def test_report_reads_only_the_runs_known_report_files(client: TestClient, tmp_p
     (tmp_path / "run_eco-new.json").write_text("{}")
     r = client.get("/audit/reports/eco-new")
     assert r.status_code == 200 and "# Eco" in r.text and "not a report" not in r.text
+
+
+def test_action_summary_empty_group_by_uses_documented_default(client: TestClient, tmp_path) -> None:
+    from auditor import usage_store
+
+    usage_store.refresh(tmp_path)
+    r = client.get("/audit/actions/summary.json?group_by=")
+    assert r.status_code == 200
+    assert r.json()["group_by"] == ["action_type", "model", "tier"]
+
+
+def test_cancel_run_concurrent_delete_returns_404(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import contextmanager
+
+    from auditor import db
+    from auditor.db import AuditRun, db_session, utcnow
+
+    with db_session() as s:
+        s.add(AuditRun(run_id="eco-race", pipeline="ecosystem-audit", status="cancelled",
+                       started_at=utcnow(), finished_at=utcnow(), metadata_json={}))
+
+    real_session = db.db_session
+    calls = {"n": 0}
+
+    @contextmanager
+    def deleting_session():
+        calls["n"] += 1
+        if calls["n"] == 2:
+            from sqlalchemy import select
+
+            with real_session() as s:
+                row = s.execute(select(AuditRun).where(AuditRun.run_id == "eco-race")).scalar_one_or_none()
+                if row is not None:
+                    s.delete(row)
+        with real_session() as s:
+            yield s
+
+    monkeypatch.setattr(audit_api, "db_session", deleting_session)
+    r = TestClient(audit_api.app, raise_server_exceptions=False).post("/audit/runs/eco-race/cancel")
+    assert r.status_code == 404
+
+
+def test_report_discards_file_rewritten_during_read(client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import time
+    from datetime import timedelta
+    from pathlib import Path
+
+    from auditor.db import AuditRun, db_session, utcnow
+
+    with db_session() as s:
+        s.add(AuditRun(run_id="eco-mix", pipeline="ecosystem-audit", status="completed",
+                       started_at=utcnow() - timedelta(hours=2),
+                       finished_at=utcnow() - timedelta(hours=2) + timedelta(minutes=5),
+                       metadata_json={}))
+    old_t = time.time() - 2 * 3600 + 240
+    report = tmp_path / "ecosystem_report.md"
+    sentinel = tmp_path / "run_eco-mix.json"
+    report.write_text("# old run report")
+    sentinel.write_text("{}")
+    os.utime(report, (old_t, old_t))
+    os.utime(sentinel, (old_t + 10, old_t + 10))
+
+    real_read_text = Path.read_text
+
+    def racing_read_text(self: Path, *args, **kwargs):
+        if self == report:
+            self.write_text("# newer run report")
+            now = time.time()
+            os.utime(self, (now, now))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", racing_read_text)
+    r = client.get("/audit/reports/eco-mix")
+    assert r.status_code == 410
+
+
+def test_audit_diff_empty_diff_returns_standard_shape(client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor.config import EcosystemConfig, RepoConfig
+
+    cfg = EcosystemConfig(output_dir=str(tmp_path), repos=[RepoConfig(name="demo", path=str(tmp_path))])
+    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda *a, **kw: cfg)
+    r = client.post("/audit/diff", json={"repo": "demo", "diff": "   \n"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "audited"
+    assert body["audited"] is True
+    assert body["run_id"].startswith("diff-demo-")
+    assert body["unreviewed_files"] == []
+    assert body["directly_changed"] == []
+    assert body["transitively_affected"] == []
+    assert body["agent_packs"] == []
+    assert "generated_at" in body
+
+
+def test_validate_patch_rejects_combined_pack_id_and_pack_ids_over_cap(client: TestClient) -> None:
+    cap = audit_api.MAX_PACKS_PER_VALIDATION
+    r = client.post(
+        "/audit/validate_patch",
+        json={
+            "repo": "demo",
+            "patch": "diff",
+            "pack_id": "pack-0",
+            "pack_ids": [f"pack-{i}" for i in range(1, cap + 1)],
+        },
+    )
+    assert r.status_code == 422
+
+
+def test_validate_patch_rejects_non_positive_timeout_s(client: TestClient) -> None:
+    for bad in (0, -5):
+        r = client.post("/audit/validate_patch", json={"repo": "demo", "patch": "diff", "timeout_s": bad})
+        assert r.status_code == 422
+
+
+def test_validate_patch_cleans_temp_dir_when_netns_set_scope_fails(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    from auditor import netns
+    from auditor.config import EcosystemConfig, RepoConfig
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    cfg = EcosystemConfig(output_dir=str(tmp_path), repos=[RepoConfig(name="demo", path=str(tmp_path))])
+    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda *a, **kw: cfg)
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    monkeypatch.setattr(netns, "set_scope", lambda repo, root: (_ for _ in ()).throw(RuntimeError("netns boom")))
+    r = TestClient(audit_api.app, raise_server_exceptions=False).post(
+        "/audit/validate_patch", json={"repo": "demo", "patch": "diff"}
+    )
+    assert r.status_code == 500
+    assert list(scratch.iterdir()) == []
