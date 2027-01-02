@@ -31,7 +31,11 @@ UNCLEAR = "unclear"
 # v4 (2026-12-10): test_quality decided by location (the item now carries its file path); resource_leak (acquired,
 # never released) and unbounded_resource (no upper bound) told apart. On the v3 blind set 7 of the 20 family-level
 # misses were gold test_quality on non-test code, and 3 were the resource pair. Judged on the next blind set only.
-PROMPT_VERSION = "v4"
+# v5 (2027-01-02): unvalidated path/branch/id segments ('/', '..') building filesystem paths routed to path_traversal
+# instead of missing_validation; resource_leak restricted to OS/runtime handles (files, sockets, HTTP sessions, child
+# processes, GPU memory) rather than logical claim/reservation state (logic_error / stale_state). Judged on the next
+# blind set only.
+PROMPT_VERSION = "v5"
 # Per version, the answers an earlier version gave that this one must ask again: the classes it carved up. An
 # earlier answer outside these can't have become one of the new classes, so a pack none of whose answers is in
 # them keeps them (pack_classes). A version not listed here re-asks every pack.
@@ -39,6 +43,7 @@ RECONSIDER: dict[str, frozenset[str]] = {
     "v2": frozenset({"unhandled_error", "logic_error"}),
     "v3": frozenset({"unhandled_error", "logic_error", "undecodable_input"}),
     "v4": frozenset({"test_quality", "resource_leak", "unbounded_resource"}),
+    "v5": frozenset({"resource_leak", "missing_validation", "logic_error"}),
 }
 LANE = "classes"
 CHUNK = 20
@@ -57,12 +62,16 @@ Rules:
 a crash on an empty list is unhandled_error, but a crash on bytes that aren't valid UTF-8 is undecodable_input (only when the decode itself is the failure: \
 when it is one of several ways bad input fails, or which error surfaces depends on the path, it is unhandled_error); \
 a print() left in from debugging is debug_print, not logic_error; a value that is accepted unchecked is missing_validation \
-even if it later crashes.
+even if it later crashes, except when an unvalidated name, id, branch or archive entry is joined or interpolated into a \
+filesystem path so '/' or '..' can create nested directories or leave the intended root — that is path_traversal, not \
+missing_validation.
 - Each finding starts with its file path in brackets. test_quality is only for a finding in a test file whose test \
 cannot detect what it claims; a gap in non-test code is classed by its mechanism, even when it reads as cases the code \
 misses.
-- A handle, file, process or GPU allocation that is never released, or is left running after a stop or an error, is \
-resource_leak; unbounded_resource is input or work with no upper bound the code sets.
+- An OS or runtime handle — a file, socket, HTTP session, child process, thread or GPU allocation — that is never closed \
+or released, or is left running after a stop or an error, is resource_leak (logical application state such as a task \
+claim, status flag, reservation or map entry left set after an error is logic_error or stale_state, never resource_leak); \
+unbounded_resource is input or work with no upper bound the code sets.
 - logic_error is for plain logic bugs (wrong computation, wrong condition, wrong mapping) that fit no other class.
 - If you genuinely cannot tell, answer "unclear". Precision matters more than coverage: a wrong class sends a \
 guard after the wrong thing.
