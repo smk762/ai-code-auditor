@@ -109,12 +109,6 @@
    "count": 1
   },
   {
-   "rule": "credential-plain-http",
-   "path": "auditor/agent_box.py",
-   "text": "\"headers\": {\"X-API-Token\": agent_token}}}}",
-   "count": 1
-  },
-  {
    "rule": "dockerfile-user-copy",
    "path": "tests/test_dockerfile_user.py",
    "text": "elif len(parts) == 2 and parts[0].upper() == \"USER\":",
@@ -122,7 +116,7 @@
   },
   {
    "rule": "http-middleware",
-   "path": "auditor/audit_api.py",
+   "path": "auditor/api_core.py",
    "text": "@app.middleware(\"http\")",
    "count": 3
   },
@@ -388,12 +382,6 @@
    "rule": "service-peer-label",
    "path": "docker-compose.yml",
    "text": "auditor:",
-   "count": 1
-  },
-  {
-   "rule": "unbounded-read",
-   "path": "auditor/awaiting_evidence.py",
-   "text": "raw = resp.read().decode(\"utf-8\", errors=\"replace\")",
    "count": 1
   },
   {

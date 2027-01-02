@@ -113,7 +113,7 @@ def test_the_patchs_own_code_cannot_write_the_answer(patched) -> None:
     (tree / ".github/workflows").mkdir(parents=True)
     (tree / ".github/workflows/branch-rules.yml").write_text("name: Branch rules\non: [push]\njobs: {}\n")
     assert readiness_shown.on_patch("demo", {PID: "branch_rules"}, tree, index)[PID]["status"] == "fail"
-    src = (ROOT / "auditor/audit_api.py").read_text(encoding="utf-8")
+    src = (ROOT / "auditor/api_evidence.py").read_text(encoding="utf-8")
     body = src[src.index("def validate_patch_endpoint("):]
     assert body.index("readiness_shown.on_patch(") < body.index("val_result = validate_patch_tree(")
 
@@ -128,7 +128,7 @@ def test_only_the_labels_and_the_sweeper_read_it() -> None:
     readers = {f.name for f in (ROOT / "auditor").rglob("*.py")
                if "readiness_shown" in f.read_text(encoding="utf-8")} - {"readiness_shown.py"}
     # pr_state only sees that a record changed, and has pr_labeller work the labels out again
-    assert readers == {"audit_api.py", "pr_labeller.py", "pr_labels.py", "awaiting_evidence.py", "pr_state.py"}
+    assert readers == {"api_evidence.py", "pr_labeller.py", "pr_labels.py", "awaiting_evidence.py", "pr_state.py"}
 
 
 def test_a_damaged_record_whose_packs_is_not_a_map_shows_nothing_and_breaks_nothing(patched, tmp_path: Path) -> None:

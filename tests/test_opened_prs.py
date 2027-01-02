@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, audit_api, opened_prs
+from auditor import action_log, agent_tokens, api_prs, opened_prs
 
 HEAD = "ab" * 20
 OTHER = "cd" * 20
@@ -307,7 +307,7 @@ def api(client: TestClient, monkeypatch) -> TestClient:
 def test_the_agent_is_the_tokens_and_a_shared_token_records_nothing(api: TestClient, tmp_path: Path,
                                                                     monkeypatch) -> None:
     """The body cannot name an agent, and the shared token writes no line."""
-    src = inspect.getsource(audit_api.post_opened_pr)
+    src = inspect.getsource(api_prs.post_opened_pr)
     assert "body.agent" not in src and "request.agent" not in src
     assert "action_log.agent()" in src
 

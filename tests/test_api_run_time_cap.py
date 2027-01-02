@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import update
 
-from auditor import audit_api, limits, locks, proc
+from auditor import api_app, audit_api, limits, locks, proc
 from auditor.db import AuditRun, db_session
 from tests.test_locks_packs import FakeRedis
 from tests.test_proc import _alive
@@ -41,7 +41,7 @@ def _wait(what, timeout: float = 20.0) -> None:
 class Api:
     def __init__(self, tmp: Path, monkeypatch: pytest.MonkeyPatch):
         self.tmp, self.pids, self.redis = tmp, tmp / "pids", FakeRedis()
-        self.client = TestClient(audit_api.app)
+        self.client = TestClient(api_app.app)
         self.spawned: list[subprocess.Popen] = []
         self.records = ""  # a status written to the run's row while the pipeline still runs
         real = subprocess.Popen

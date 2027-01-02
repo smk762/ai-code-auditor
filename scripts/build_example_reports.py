@@ -167,7 +167,7 @@ def validate(ws: Path) -> str:
     from fastapi.testclient import TestClient
 
     from auditor.agent_pack import list_packs
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     client = TestClient(app)
     lines = ["# Patch Validation", "", "Responses from `POST /audit/validate_patch`, one patch per pack.", "",

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, chancellor, eval_bot, governance_surfaces, rankings
+from auditor import agent_tokens, api_app, chancellor, eval_bot, governance_surfaces, rankings
 
 WHY = "Luna's PRs still wait for a person to merge them"
 PROMOTE: dict[str, Any] = {"proposal_id": "ep-aaaaaaaaaaaa", "kind": "promote_to_regular_share", "summary": "Promote luna",
@@ -111,7 +111,7 @@ def test_new_evidence_omits_active_rejection_decision(tmp_path: Path, monkeypatc
     secret = "shared-" + "s" * 30
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", secret)
     headers = {"X-API-Token": secret}
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
 
     def run_trip(tripped_at: str) -> None:
         (tmp_path / "routing_circuit.json").write_text(json.dumps({
@@ -337,7 +337,7 @@ def test_an_agents_token_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "s" * 30)
     _run(tmp_path, PROMOTE)
     token = agent_tokens.add("claude-code:claude-opus-5.6", "admin")
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     body = {"item_id": "eval:ep-aaaaaaaaaaaa", "reason": WHY}
     assert client.post("/audit/chancellor/reject", json=body, headers={"X-API-Token": token}).status_code == 403
     assert not (tmp_path / eval_bot.DECISIONS_FILENAME).exists()

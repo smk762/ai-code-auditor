@@ -84,7 +84,7 @@ def test_a_citation_written_as_a_link_is_the_same_citation() -> None:
 
 
 def test_the_rendered_page_the_app_reads(wiki: Path, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     client = TestClient(app)
     page = wiki / "wiki" / "svc" / "overview.md"
@@ -109,7 +109,7 @@ def test_the_rendered_page_the_app_reads(wiki: Path, monkeypatch) -> None:
 
 
 def test_the_refresh_status_is_only_about_this_repo(wiki: Path, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     client = TestClient(app)
     last = {"repos": ["svc"], "finished_at": "2026-11-14T05:00:00+00:00", "cost_usd": 0.5,
@@ -152,7 +152,7 @@ def test_the_internal_pages_skip_reason_wins_over_the_public_one() -> None:
 
 def test_search_links_stay_on_this_site(monkeypatch) -> None:
     from auditor import rag_client
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     hit = {"score": 0.5, "title": "svc — Overview", "text": "x" * 900, "tags": ["kind:wiki", "repo:svc"], "path": None}
     asked = {}

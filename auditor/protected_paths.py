@@ -48,6 +48,7 @@ MERGE_POLICY: tuple[str, ...] = (
     # whether CI is green on a head, and the one check in that rollup this repo decides itself, with how it counts a PR's
     # size (the floor it compares with is in config/limits.yaml, held below)
     "auditor/check_runs.py", "auditor/pre_merge_review.py", "auditor/diff_size.py",
+    "auditor/review_carry.py",  # when a review of an earlier commit still counts for that check
     # which host the merge credential is sent to, first and after a redirect; pr_intel's github_graphql sends it to read
     # the CI rollup and a person's holds
     "auditor/http_credential.py", "auditor/http_open.py", "auditor/pr_intel.py",
@@ -103,9 +104,15 @@ MERGE_POLICY: tuple[str, ...] = (
     "agents.yaml", "*/agents.yaml", "routing.yaml", "*/routing.yaml", "auditor/agents_config.py",
     # a person's harm labels move ranks (#546): the module and its store
     "auditor/harm_labels.py", "harm_labels.jsonl", "*/harm_labels.jsonl",
-    # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop), and
-    # the routes that refuse agent tokens a person's grants and labels (PERSON_ROUTES, WORK_ROUTES' enforcement)
-    "auditor/risk.py", "auditor/audit_api.py",
+    # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop)
+    "auditor/risk.py",
+    # the API: who a request is and what it may call, refusing agent tokens a person's grants and labels (PERSON_ROUTES,
+    # WORK_ROUTES' enforcement); the file that puts every route on the app; and the routes that merge, tag, grant, issue
+    # tokens, label harm, resolve or take a pack, or check their caller themselves. The ordinary routes (audit_api.py) are
+    # not held: the test below fails when one is served without its auth or in another's place, or reaches a decider
+    "auditor/api_core.py", "auditor/api_app.py", "auditor/api_merge.py", "auditor/api_tokens.py", "auditor/api_harm.py",
+    "auditor/api_evidence.py", "auditor/api_packs.py", "auditor/api_prs.py", "auditor/api_hooks.py",
+    "tests/test_api_authority.py",
 )
 
 JUDGES: tuple[str, ...] = (

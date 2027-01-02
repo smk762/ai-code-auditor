@@ -18,6 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 KNOWN = frozenset({
     "auditor/agent_usage.py",
+    "auditor/api_evidence.py",  # with api_merge and api_packs: moved out of audit_api.py as they were
+    "auditor/api_merge.py",
+    "auditor/api_packs.py",
     "auditor/area_recurrence.py",
     "auditor/audit_api.py",
     "auditor/batch_review.py",

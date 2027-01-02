@@ -624,8 +624,8 @@ def test_the_loop_prompt_says_dont_watch_ci_and_nothing_else(tmp_path, monkeypat
     (tmp_path / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [_e("p1")]}))
     hand = work.handoff(tmp_path, "r", ["p1"], base_url="http://h", loop=True)
     for model in (pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU):
-        prompt = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p1", agent=pack_loop.agent_for(model),
-                                           max_validates=3, validate_max_time=4200) + hand["prompt"]
+        _, seen = _work_one(tmp_path, monkeypatch, _p("p1"), hand=hand, model=model)
+        prompt = seen["prompt"]
         assert "Don't watch CI" in prompt and trailers.LOOP_PR_STEP in prompt
         for contradiction in (trailers.PR_STEP, "GET /audit/house-rules", "overrides"):
             assert contradiction not in prompt
@@ -1015,7 +1015,7 @@ def test_prs_from_run_lines_are_followed(tmp_path):
 def test_status_cuts_the_last_run_and_sums_recent_nights(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     d = tmp_path / pack_loop.REPORT_DIR
     d.mkdir()
@@ -1042,7 +1042,7 @@ def test_status_cuts_the_last_run_and_sums_recent_nights(tmp_path, monkeypatch):
     assert s["days"] == [{"date": "2026-12-05", **opus, "preflight_skipped": 0, "by_model": {pack_loop.UNRECORDED_MODEL: opus},
                           "by_billing": {"api": {**opus, "attempts": 3, "limited": 0, "errors": 0, "mean_min": 0.0}}}]
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    assert TestClient(audit_api.app).get("/audit/pack-loop.json").json()["last"]["stopped"] == "no packs left to try"
+    assert TestClient(api_app.app).get("/audit/pack-loop.json").json()["last"]["stopped"] == "no packs left to try"
 
 
 def test_the_nightly_unit_follows_the_batch_review_and_spends_nothing_unbudgeted():
@@ -1292,14 +1292,14 @@ def test_each_model_signs_as_its_own_agent():
     assert pack_loop.agent_for(pack_loop.HAIKU) == "claude-code:claude-haiku-5.5"
 
 
-def _work_one(tmp_path, monkeypatch, pick, res=None, **kw):
+def _work_one(tmp_path, monkeypatch, pick, res=None, hand=None, **kw):
     seen = {}
 
     class FakeApi:
         base = "http://x"
 
         def handoff(self, _repo, pid):
-            return {"ids": [pid], "prompt": "do it"}
+            return hand if hand is not None else {"ids": [pid], "prompt": "do it"}
 
     def session(_bin, prompt, _cwd, *, budget_usd, model, note="", billing="api"):
         seen.update(prompt=prompt, model=model)

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from auditor import equivalence, untrusted
 from auditor.agent_pack import load_pack, rebuild_index, write_pack
-from auditor.audit_api import app
+from auditor.api_app import app
 from auditor.llm_client import AUDIT_INSTRUCTIONS_V2, AUDIT_INSTRUCTIONS_V3, PROMPTS
 from tests.test_agent_pack import PATCH, _mk_pack, _validate_setup
 

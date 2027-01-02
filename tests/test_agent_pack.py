@@ -16,10 +16,11 @@ from auditor.agent_pack import (
     stable_pack_id,
     write_pack,
 )
-from auditor.audit_api import app
+from auditor.api_app import app
 from auditor.contracts import Finding
 from auditor.validator import suggest_test_commands
 from conductor.missions import WorkerResult, WorkerTask
+from tests.api_config import patch_api_config
 
 
 def test_stable_pack_id_deterministic():
@@ -517,7 +518,7 @@ def _client(tmp_path: Path, monkeypatch) -> TestClient:
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos: list = []
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")  # never hit the network in tests
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
     return TestClient(app)
@@ -608,7 +609,7 @@ def _validate_setup(tmp_path: Path, monkeypatch, *, passed: bool):
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda repo: Path(repo.path))
@@ -667,6 +668,24 @@ def test_validate_patch_pass_resolves_pack(tmp_path: Path, monkeypatch):
     assert load_pack(out, "pack-untouched")["status"] == "open"
     assert load_pack(out, "pack-fixme")["status"] == "resolved"
     assert list_packs(out) == index_before
+
+
+def test_a_passing_validate_patch_leaves_a_pack_a_person_closed_closed(tmp_path: Path, monkeypatch):
+    out = _validate_setup(tmp_path, monkeypatch, passed=True)
+    shut = _mk_pack("pack-shut")
+    shut.location["file_path"] = "a.txt"
+    shut.narrative["finding_type"] = "contract"
+    write_pack(shut, out)
+    rebuild_index(out)
+    from auditor.agent_pack import update_pack_status
+
+    update_pack_status(out, "pack-shut", "wontfix", "Meant to be so.", person="token")
+    before = load_pack(out, "pack-shut")
+    body = TestClient(app).post("/audit/validate_patch", json={"repo": "argus-cortex", "patch": PATCH, "pack_id": "pack-shut"}).json()
+    assert body["passed"] is True and body["pack"]["updated"] is False
+    assert "only a person reopens it" in body["pack"]["reason"] and "reconsider" in body["pack"]["reason"]
+    after = load_pack(out, "pack-shut")
+    assert (after["status"], after["status_note"], after["governance"]) == ("wontfix", "Meant to be so.", before["governance"])
 
 
 def test_validate_patch_failure_or_wrong_repo_leaves_pack_open(tmp_path: Path, monkeypatch):

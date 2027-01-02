@@ -9,11 +9,12 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor.audit_api import app
+from auditor.api_app import app
 from auditor.git_ops import commit_repair, is_git_repo
 from conductor.mirrors import checkout_scan_branch
 from conductor.rest_window import RestWindowConfig, should_freeze_launches
 from conductor.session import run_rest_session
+from tests.api_config import patch_api_config
 
 
 def _git_init_with_commit(repo: Path) -> None:
@@ -138,7 +139,7 @@ def test_mutating_api_requires_token_when_configured(monkeypatch) -> None:
         repos = []
         output_dir = "reports"
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Eco())
+    patch_api_config(monkeypatch, lambda: _Eco())
     client = TestClient(app)
     denied = client.post("/audit/git/push", json={"repo": "nope"})
     assert denied.status_code == 401

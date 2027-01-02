@@ -14,7 +14,7 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import (action_log, agent_tokens, audit_api, autonomy, landing_entries, merge_enforcement, merge_grants, merge_trust,
+from auditor import (action_log, agent_tokens, api_app, autonomy, landing_entries, merge_enforcement, merge_grants, merge_trust,
                      repo_readiness, server_merge, suspension, trust_policy, watchdog)
 
 REAL_LOAD_CONFIG = autonomy.load_config  # the fixture replaces it; the policy-file tests need the real loader
@@ -156,7 +156,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _validated(tmp_path, FIX, CC)
     _rank(tmp_path, CC, "merge")
     w["token"] = agent_tokens.add(CC, "work", note="test")
-    w["client"] = TestClient(audit_api.app, raise_server_exceptions=False)
+    w["client"] = TestClient(api_app.app, raise_server_exceptions=False)
     return w
 
 
@@ -672,6 +672,19 @@ def test_a_merge_call_that_errors_is_recorded_as_error_not_merged(world) -> None
     status, body = _merge(world)
     assert status == 409 and body["outcome"] == "error" and "merge_error" in body["codes"]
     assert server_merge.merged_shas(world["out"]) == {}
+
+
+@pytest.mark.parametrize("body", [b"<html>", b"[" * 100_000 + b"]" * 100_000])
+def test_an_unreadable_merge_reply_raises_instead_of_reading_as_not_merged(
+        body: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub may have merged it: {} would be recorded as a refusal, where the route's answer is "unknown"."""
+    import io
+
+    from auditor import http_open
+
+    monkeypatch.setattr(http_open, "urlopen", lambda *_a, **_k: io.BytesIO(body))
+    with pytest.raises((ValueError, RecursionError)):
+        server_merge.GitHubMergeHub("t").merge("o/r", 1, sha="a" * 40, message="m")
 
 
 def test_a_server_error_on_the_merge_call_is_error_not_a_refusal(world) -> None:

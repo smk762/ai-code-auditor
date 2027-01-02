@@ -7,8 +7,9 @@ can't resolve before any money is spent:
 * not work (the world model), or not open / unverified, unless it is a **stale claim**: claimed or in progress with
   no status change for ``stale_days`` and no PR. A stale claim is released (back to ``open``, compare-and-set on its
   current status, with a note) just before its session starts.
-* feedback that says another agent can't or shouldn't fix it (:data:`BLOCKING_FEEDBACK`),
-* :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs. A pack a lower model failed, raised to HIGH, is
+* agents refused it (:func:`auditor.pack_feedback.refused`): it waits for a person's decision,
+* :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs, counted again from a person's answer to fix the
+  pack (``pack_decisions``). A pack a lower model failed, raised to HIGH, is
   instead dropped once each model of the HIGH cell, then each ``last_resort`` one, had its one try (:func:`_nobody_left`);
   one pinned to Opus (security) keeps the plain limit,
 * no working checkout ``~/<repo>`` (never a mirror), or a checkout with nothing ``validate_patch`` can isolate
@@ -332,8 +333,8 @@ EFFORT = "medium"
 EFFORT_VAR = "CLAUDE_CODE_EFFORT_LEVEL"
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
+REFUSED_WHY = "feedback says "  # how select's reason for a pack agents refused opens
 MAX_CONSECUTIVE_MISSES = 3
-BLOCKING_FEEDBACK = frozenset({"blocked_on_repo", "blocked_by_env", "too_big", "false_positive"})
 CLAIMED = ("claimed", "in_progress")
 FREE = ("open", "unverified")  # nobody holds it: a session may claim it
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
@@ -384,7 +385,9 @@ decide, act, and finish.
 - Work exactly one pack, {pack_id}, by the instructions below. Say who you are as "{agent}".
 - If you can't resolve it (wrong, blocked, too big), record pack feedback with the reason, set the pack back to
   "open" with a note, and stop. Don't commit a partial fix. If its fix lives in another repo and you moved the pack
-  there, the move closed it: leave its status as it is, and stop with RESULT: blocked.
+  there, the move closed it: leave its status as it is, and stop with RESULT: blocked. If what to do is a person's
+  choice (a breaking change, a version bump, a design question), the category is needs_human, and the message has the
+  question, the options and what each costs. Never send "decided": that is a person's answer.
 - If validate_patch resolves it: commit (TZ=UTC, with the pr-summary trailers), push, open the PR into dev ready
   for review (a draft only if it touches auth, secrets, migrations, data deletion or another sensitive area), and
   stop. If it leaves the pack unverified (the fix passes, the evidence is missing) and you can't add the evidence:
@@ -409,13 +412,16 @@ decide, act, and finish.
   not be proven, revert any edit specific to it, record pack feedback with the reason, set that pack back to "open"
   (or "wontfix" if wrong), re-validate the remaining diff if it changed, and open the PR carrying ONLY the resolved
   packs. If NONE of the packs can be resolved, release them all and stop without a PR.
+- If what to do about a pack is a person's choice (a breaking change, a version bump, a design question), its feedback
+  category is needs_human, and the message has the question, the options and what each costs. Never send "decided":
+  that is a person's answer.
 - Don't watch CI or wait for it: the loop checks every PR it opened later and sends a session to fix it if it's
   red.
 - End with one line: RESULT: resolved|unverified|gave_up|blocked, then the PR URL if there is one.
 
 """ + TEST_RULES + "\n\n"
 
-_SOLO_COASSIGN_KINDS = frozenset({"class_guard", "extraction", "module_cycle", "private_import", "readiness"})
+_SOLO_COASSIGN_KINDS = frozenset({"class_guard", "extraction", "module_cycle", "private_import", "readiness", "verification"})
 
 CI_FIX = """You are running unattended in the CI pass of the ai-code-auditor's pack loop. Nobody will answer a question:
 decide, act, and finish.
@@ -695,6 +701,22 @@ def running_comparisons(comps: list[comparisons.Comparison] | None = None) -> li
     return [c for c in comps if c.sample and c.name in trials]
 
 
+def _normalize_cell_standby(cell_raw: Mapping[str, Any]) -> dict[str, Any]:
+    cell_out = dict(cell_raw)
+    standby_raw = cell_raw.get("standby")
+    if isinstance(standby_raw, list):
+        norm_standby: list[Any] = []
+        for arm in standby_raw:
+            if isinstance(arm, Mapping) and "share_pct" in arm and "weight" not in arm:
+                arm_out = {k: v for k, v in arm.items() if k != "share_pct"}
+                arm_out["weight"] = arm["share_pct"]
+                norm_standby.append(arm_out)
+            else:
+                norm_standby.append(arm)
+        cell_out["standby"] = norm_standby
+    return cell_out
+
+
 def _normalize_routing_raw(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Adapt ``config/routing.yaml`` shorthand (``standby[*].share_pct`` and trials omitting ``task_type``) into
     the strict :func:`task_routing.parse_routing_config` schema without weakening any validation checks."""
@@ -708,22 +730,22 @@ def _normalize_routing_raw(raw: Mapping[str, Any]) -> dict[str, Any]:
                 continue
             tiers_out: dict[str, Any] = {}
             for tier_key, cell_raw in tiers_raw.items():
+                if ttype == "bug_security" and str(tier_key).strip() == "subclasses" and isinstance(cell_raw, Mapping):
+                    subs_out: dict[str, Any] = {}
+                    for sub_key, sub_tiers in cell_raw.items():
+                        if isinstance(sub_tiers, Mapping):
+                            subs_out[sub_key] = {
+                                sk: _normalize_cell_standby(sv) if isinstance(sv, Mapping) else sv
+                                for sk, sv in sub_tiers.items()
+                            }
+                        else:
+                            subs_out[sub_key] = sub_tiers
+                    tiers_out[tier_key] = subs_out
+                    continue
                 if not isinstance(cell_raw, Mapping):
                     tiers_out[tier_key] = cell_raw
                     continue
-                cell_out = dict(cell_raw)
-                standby_raw = cell_raw.get("standby")
-                if isinstance(standby_raw, list):
-                    norm_standby: list[Any] = []
-                    for arm in standby_raw:
-                        if isinstance(arm, Mapping) and "share_pct" in arm and "weight" not in arm:
-                            arm_out = {k: v for k, v in arm.items() if k != "share_pct"}
-                            arm_out["weight"] = arm["share_pct"]
-                            norm_standby.append(arm_out)
-                        else:
-                            norm_standby.append(arm)
-                    cell_out["standby"] = norm_standby
-                tiers_out[tier_key] = cell_out
+                tiers_out[tier_key] = _normalize_cell_standby(cell_raw)
             tasks_out[ttype] = tiers_out
         out["tasks"] = tasks_out
 
@@ -808,11 +830,32 @@ def route_with_task_policy(
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}", deal=pinned_deal)
 
+    loaded = _load_task_routing_config(routing_cfg)
+    day = today or datetime.now(UTC).date()
     esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    stig_meta: dict[str, Any] | None = None
     if esc is not None:
         min_sev = esc.min_severity.upper()
         if min_sev in TIER_MODEL and _TIER_RANK[min_sev] > _TIER_RANK[tier]:
             tier = min_sev
+    elif output_dir is not None and tier in ("LOW", "MEDIUM"):
+        in_trial = any(
+            t.task_type == task_type and t.tier == tier and t.active(day) and pick.id in t.sample_ids
+            for t in loaded.trials
+        )
+        if not in_trial:
+            from auditor import stigmergy
+
+            pressure = stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path)
+            if pressure.pre_escalate:
+                orig_tier = tier
+                tier = "MEDIUM" if tier == "LOW" else "HIGH"
+                stig_meta = {
+                    "from_tier": orig_tier,
+                    "to_tier": tier,
+                    "pressure_score": round(pressure.score, 3),
+                    "pressure_tier": pressure.tier,
+                }
 
     from auditor import model_scope
 
@@ -831,7 +874,6 @@ def route_with_task_policy(
             return False
         return provider_usable is None or bool(provider_usable(model))
 
-    loaded = _load_task_routing_config(routing_cfg)
     tr = task_routing.route_task(
         loaded,
         item_id=pick.id,
@@ -855,6 +897,8 @@ def route_with_task_policy(
         "agent": tr.agent,
         "routing_mode": "task_routing",
     }
+    if stig_meta is not None:
+        deal["stigmergic_pre_escalation"] = stig_meta
     if tr.fallback_from:
         deal["fallback_from"] = tr.fallback_from
 
@@ -869,7 +913,13 @@ def route_with_task_policy(
         route_tier = "standby"
     else:
         route_tier = tier_label(tier) if tr.model == TIER_MODEL[tier] else "regular_share"
-    return Route(tr.model, route_tier, f"{pick.severity}, {tr.why}", comparison=trial_name, deal=deal)
+    stig_note = (
+        f"; stigmergic pre-escalation ({stig_meta['from_tier']}->{stig_meta['to_tier']}, "
+        f"pressure={stig_meta['pressure_score']:.2f})"
+        if stig_meta is not None
+        else ""
+    )
+    return Route(tr.model, route_tier, f"{pick.severity}, {tr.why}{stig_note}", comparison=trial_name, deal=deal)
 
 
 def route(
@@ -903,6 +953,7 @@ def route(
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
     esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    stig_meta: dict[str, Any] | None = None
     if esc is not None:
         min_sev = esc.min_severity.upper()
         if min_sev in OPUS_SEVERITIES:
@@ -918,6 +969,24 @@ def route(
             )
         if min_sev in TIER_MODEL and _TIER_RANK[min_sev] > _TIER_RANK[tier]:
             tier = min_sev
+    elif output_dir is not None and tier in ("LOW", "MEDIUM"):
+        in_sample = any(
+            c.sample and any(pid == pick.id for pid, _ in c.sample_ids)
+            for c in comparisons.load()
+        )
+        if not in_sample:
+            from auditor import stigmergy
+
+            pressure = stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path)
+            if pressure.pre_escalate:
+                orig_tier = tier
+                tier = "MEDIUM" if tier == "LOW" else "HIGH"
+                stig_meta = {
+                    "from_tier": orig_tier,
+                    "to_tier": tier,
+                    "pressure_score": round(pressure.score, 3),
+                    "pressure_tier": pressure.tier,
+                }
     seen: dict[str, tuple[str, str]] = {}  # each arm's model asked once: the hold and every arm's code agree
 
     def held(arm: comparisons.Arm) -> tuple[str, str]:
@@ -936,7 +1005,14 @@ def route(
         deal["escalated_from_agent"] = esc.escalated_from_agent
         deal["escalated_from_model"] = esc.escalated_from_model
         deal["escalated_min_severity"] = esc.min_severity
+    if stig_meta is not None:
+        deal["stigmergic_pre_escalation"] = stig_meta
     holds = "".join(f"; {s.comparison}: {s.why.split(': ', 1)[-1]}" for s in got.steps if s.outcome == "held")
+    if stig_meta is not None:
+        holds += (
+            f"; stigmergic pre-escalation ({stig_meta['from_tier']}->{stig_meta['to_tier']}, "
+            f"pressure={stig_meta['pressure_score']:.2f})"
+        )
     if got.arm is not None and got.comparison is not None:
         dealt = got.steps[-1].why
         return Route(got.arm.model, "compare", f"{pick.severity}, {got.comparison.name}: {dealt}{holds}",
@@ -1015,7 +1091,7 @@ def _task_routing_hosted_providers(
     """Providers referenced by active arms (regular_share, standby, or matching trials) in ``task_routing``."""
     loaded = _load_task_routing_config(routing_cfg)
     active_models: set[str] = set()
-    for tiers in loaded.tasks.values():
+    for tiers in (*loaded.tasks.values(), *loaded.bug_security_subclasses.values()):
         for cell in tiers.values():
             for share_arm in cell.regular_share:
                 if not share_arm.stopped(today):
@@ -1049,7 +1125,8 @@ def _task_routing_cell_models(
     loaded = _load_task_routing_config(routing_cfg)
     day = today or datetime.now(UTC).date()
     task_type = task_routing.classify_task_type(kind=pick.kind, finding_class=pick.finding_class)
-    tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
+    raw_tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
+    tier = raw_tier
     escalation = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
     pinned_to_top = not tier
     if escalation is not None and tier and tier != "CRITICAL":
@@ -1058,12 +1135,33 @@ def _task_routing_cell_models(
             pinned_to_top = True
         elif min_sev in TIER_MODEL and _TIER_RANK.get(min_sev, 0) > _TIER_RANK.get(tier, 0):
             tier = min_sev
-    cell = None if pinned_to_top else (loaded.tasks.get(task_type) or {}).get(tier)
+    elif output_dir is not None and tier in ("LOW", "MEDIUM"):
+        in_trial = any(
+            t.task_type == task_type and t.tier == tier and t.active(day) and pick.id in t.sample_ids
+            for t in loaded.trials
+        )
+        if not in_trial:
+            from auditor import stigmergy
+
+            if stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path).pre_escalate:
+                tier = "MEDIUM" if tier == "LOW" else "HIGH"
+    keep_last_resort_out = escalation is not None or raw_tier in ("LOW", "MEDIUM")
+    last_models = {a.model for a in loaded.last_resort} if keep_last_resort_out else set()
+    sub_cls = risk.classify_bug_security_subclass(pick.finding_class) if task_type == "bug_security" else ""
+    cell = (
+        None
+        if pinned_to_top
+        else (
+            (loaded.bug_security_subclasses.get(sub_cls) or {}).get(tier)
+            or (loaded.tasks.get(task_type) or {}).get(tier)
+        )
+    )
     check_tier = "CRITICAL" if pick.severity in OPUS_SEVERITIES or pinned_to_top and escalation is not None else (tier or "HIGH")
     is_public = model_scope.public(pick.repo)
     allow_outside = model_scope.opted_in(pick.repo)
     store = task_routing.CircuitBreakerStore(output_dir) if output_dir is not None else None
     models: list[str] = []
+    fallback_last: list[str] = []
     seen: set[str] = set()
     if cell is None:
         arms: list[tuple[str, str, bool]] = [(session_agent(MODEL), MODEL, False)]
@@ -1091,8 +1189,11 @@ def _task_routing_cell_models(
         if hold is not None and hold(model, pick)[1]:
             continue
         seen.add(model)
-        models.append(model)
-    return models
+        if model in last_models:
+            fallback_last.append(model)
+        else:
+            models.append(model)
+    return models or (fallback_last if escalation is not None else [])
 
 
 # ── the work only one provider may do goes first ─────────────────────────────
@@ -1156,7 +1257,7 @@ def exclusive_first(
                 if routing_cfg is not None
                 else exclusive(p, r, hold, output_dir=output_dir)
             )
-        elif output_dir is not None and pre_escalation.is_pack_escalated(output_dir, p.id):
+        elif output_dir is not None and _needs_escalated_route(output_dir, p):
             r = route(p, cfg=cfg, hold=hold, output_dir=output_dir)
             is_excl = exclusive(p, r, hold, output_dir=output_dir)
         else:
@@ -1476,6 +1577,8 @@ def _validatable(checkout: Path, repo: str, file_path: str) -> bool:
             if d == checkout or checkout not in d.parents:
                 return False
             d = d.parent
+    if not checkout.is_dir():
+        return False
     return any((c / m).exists() for c in (checkout, *(x for x in checkout.iterdir() if x.is_dir()))
                for m in PROJECT_MARKERS)
 
@@ -1515,6 +1618,17 @@ def _post_escalation_failures(output_dir: Path, pack_id: str, esc: pre_escalatio
     return agents
 
 
+def _failed_since(output_dir: Path, pack_id: str, since: datetime) -> int:
+    """The failed ``validate_patch`` runs of anyone but the fix loop after *since*. One without a time counts."""
+    from auditor.agent_pack import load_pack
+
+    pack = load_pack(output_dir, pack_id) or {}
+    attempts = (pack.get("verification") or {}).get("attempts") or []
+    late = [a for a in attempts if isinstance(a, dict)
+            and ((at := _parse_iso_utc(str(a.get("at") or a.get("timestamp") or ""))) is None or at > since)]
+    return _attempts_failed({"verification": {"attempts": late}}, outside=False)
+
+
 def _nobody_left(pick: Pick, out: Path, failures: int, routing_cfg: task_routing.RoutingConfig, *, cfg: Any = None,
                  hold: Callable[[str, Pick], tuple[str, str]] | None = None) -> str:
     """Why no model may try the raised *pick* again, or "". Each model of the HIGH cell gets one try, then each
@@ -1526,6 +1640,14 @@ def _nobody_left(pick: Pick, out: Path, failures: int, routing_cfg: task_routing
     if r.deal.get("pool") == "pinned" and failures >= MAX_FAILED_ATTEMPTS:
         return f"{failures} failed validate_patch runs already"
     return ""
+
+
+def _stale(entry: Mapping[str, Any], before: datetime) -> bool:
+    """Whether the claim on *entry* (an index entry, or the pack) is one nobody works any more: held since before
+    *before*, and no PR, the place to finish work in flight. One whose age can't be read is live."""
+    at = work._ts(entry.get("status_updated_at"))
+    pr = entry.get("draft_pr_url") or (entry.get("repair") or {}).get("draft_pr_url")
+    return str(entry.get("status") or "") in CLAIMED and not pr and at is not None and at <= before
 
 
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
@@ -1582,11 +1704,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             continue
         stale = False
         if status in CLAIMED:
-            at = work._ts(e.get("status_updated_at"))
-            if e.get("draft_pr_url"):
-                continue  # work in flight: its PR is the place to finish it
-            if at is None or at > stale_before:
-                continue  # a live claim: another agent holds it
+            if not _stale(e, stale_before):
+                continue
             stale = True
         elif status not in FREE:
             continue
@@ -1607,14 +1726,19 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if not _validatable(Path(checkout), repo, str(e.get("file_path") or "")):
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
             continue
-        blocking = [f for f in pack_feedback.standing(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
-        if blocking:
-            skip(e, f"feedback says {blocking[-1].get('category')}: {str(blocking[-1].get('message') or '')[:120]}")
+        if refusal := pack_feedback.refused(out, pid):
+            skip(e, f"{REFUSED_WHY}{refusal.get('category')}: {str(refusal.get('message') or '')[:120]}")
             continue
+        # A person who said to fix it after the tries ran out gives it those tries again, each model's one included.
+        # What was tried stays on record: `worked` below counts it all.
+        told = pack_feedback.told_to_fix(out, pid)
+        if told and esc is not None and ((at := _parse_iso_utc(esc.escalated_at)) is None or told > at):
+            esc = replace(esc, escalated_at=told.isoformat())
         failures = _post_escalation_failures(out, pid, esc) if esc is not None else []
         post_esc_fails = len(failures)
         one_each = esc is not None and (routing_cfg is not None or use_task_routing())
-        if not one_each and (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS:
+        if not one_each and (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS and not (
+                told and _failed_since(out, pid, told) < MAX_FAILED_ATTEMPTS):
             if esc is None or post_esc_fails >= MAX_FAILED_ATTEMPTS:
                 skip(e, f"{n} failed validate_patch runs already")
                 continue
@@ -2512,6 +2636,14 @@ def _result_line(text: str) -> str:
     return ""
 
 
+def _needs_escalated_route(output_dir: str | Path, pick: Pick) -> bool:
+    if pre_escalation.is_pack_escalated(output_dir, pick.id):
+        return True
+    from auditor import stigmergy
+
+    return stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path).pre_escalate
+
+
 def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd: float, stale_days: int,
              model: str | None = None, handed: Route | None = None,
              routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
@@ -2527,7 +2659,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         r = Route(model, "forced", "--model")
     elif handed is not None:
         r = handed
-    elif routing_cfg is not None or use_task_routing() or pre_escalation.is_pack_escalated(output_dir, pick.id):
+    elif routing_cfg is not None or use_task_routing() or _needs_escalated_route(output_dir, pick):
         r = route(pick, routing_cfg=routing_cfg, output_dir=output_dir)
     else:
         r = route(pick)
@@ -4313,7 +4445,7 @@ def reserving(worker: Callable[..., Any], hold: Callable[[float], Any] | None = 
         elif (
             kw.get("routing_cfg") is not None
             or use_task_routing()
-            or (kw.get("output_dir") is not None and pre_escalation.is_pack_escalated(kw.get("output_dir"), pick.id))
+            or (kw.get("output_dir") is not None and _needs_escalated_route(kw["output_dir"], pick))
         ):
             routed_model = route(pick, routing_cfg=kw.get("routing_cfg"), output_dir=kw.get("output_dir")).model
         else:
@@ -4499,7 +4631,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         return model or assign.get(pick.id)
 
     def _route_pick(pick: Pick) -> Route:
-        if routing_cfg is not None or use_task_routing() or pre_escalation.is_pack_escalated(out, pick.id):
+        if routing_cfg is not None or use_task_routing() or _needs_escalated_route(out, pick):
             return route(pick, routing_cfg=routing_cfg, output_dir=out)
         return route(pick)
 
@@ -4524,7 +4656,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         try:
             if routing_cfg is not None or use_task_routing():
                 rep.picks = exclusive_first(rep.picks, routing_cfg=routing_cfg, output_dir=out)
-            elif any(pre_escalation.is_pack_escalated(out, p.id) for p in rep.picks):
+            elif any(_needs_escalated_route(out, p) for p in rep.picks):
                 rep.picks = exclusive_first(rep.picks, output_dir=out)
             else:
                 rep.picks = exclusive_first(rep.picks)
@@ -4928,9 +5060,14 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             """Guardrails 1 & 2: non-RCT/non-trial/non-standby, non-raised, non-CRITICAL, non-sensitive, standard fix kind."""
             if p.severity == "CRITICAL" or p.kind in _SOLO_COASSIGN_KINDS:
                 return False
-            if p.raised or pre_escalation.is_pack_escalated(out, p.id):
+            if p.raised or _needs_escalated_route(out, p):
                 return False
-            if r_p is not None and (r_p.comparison or r_p.handed or r_p.deal.get("pool") in ("trial", "standby")):
+            if r_p is not None and (
+                r_p.comparison
+                or r_p.handed
+                or r_p.deal.get("pool") in ("trial", "standby")
+                or r_p.deal.get("stigmergic_pre_escalation")
+            ):
                 return False
             if security_reason(p, cfg=cfg_sec):
                 return False

@@ -1,4 +1,4 @@
-"""Usage per agent. The token list and its writes stay in ``audit_api``, beside the auth they need."""
+"""Usage per agent. The token list and its writes are in ``api_tokens``."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
