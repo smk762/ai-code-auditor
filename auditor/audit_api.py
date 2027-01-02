@@ -911,7 +911,8 @@ def get_work_next(
     it gave up itself are held back; a token that is refused names nobody, and the answer is the one anyone gets.
     ``skip_dropped`` is how many ids of *skip* were past ``clear_packs.MAX_SKIP`` and ignored. In a repo with too many
     open PRs agents can finish, only a HIGH or CRITICAL pack is handed out; else ``none`` and ``clear_first``
-    (``auditor/pr_cap.py``), whose ``prompt`` says what to do."""
+    (``auditor/pr_cap.py``), whose ``prompt`` says what to do. ``unlanded`` is the asker's fixes that left the landing
+    queue without landing, whose ``prompt`` comes before any pack, or null."""
     from auditor import clear_packs, pr_cap
     from conductor.publish import agent_api_base
 
@@ -927,6 +928,7 @@ def get_work_next(
         res = clear_packs.next_pack(out, repo.strip(), severity=severity, skip=ids, agent=agent, cap=cap)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    res["unlanded"] = clear_packs.unlanded(out, repo.strip(), agent, agent_api_base())
     if res["clear_first"]:
         res["clear_first"]["prompt"] = pr_cap.clear_first(gates[-1], agent_api_base())
     if len(given) > len(ids):

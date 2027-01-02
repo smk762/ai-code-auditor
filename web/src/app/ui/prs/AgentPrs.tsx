@@ -338,6 +338,7 @@ function DirectLandingSubmissions() {
               <div><b>Selected change:</b> <Code>{chosen.id}</Code> · <Code>{chosen.repo}</Code> · base <Code>{sha(chosen.base_sha, 12)}</Code>{chosen.commit_sha && <> · landed <ExtLink href={chosen.commit_url}><Code>{sha(chosen.commit_sha, 12)}</Code></ExtLink></>}</div>
               {chosen.stale && <p><Tag tone="warn">Replaced</Tag> {chosen.stale_reason}</p>}
               {chosen.held && <p><Tag tone="warn">Held</Tag> {chosen.hold_reason} (by <Code>{chosen.held_by || "person"}</Code> at <Code>{chosen.held_at}</Code>)</p>}
+              {chosen.state === "left" && <p><Tag tone="warn">Left the queue</Tag> {chosen.left_reason}{chosen.pr > 0 && <> · now PR #{chosen.pr}</>}</p>}
               <div className="muted">
                 <b>Stages:</b> submitted <Code>{chosen.stages.submitted || "—"}</Code> · validated <Code>{chosen.stages.validated || "—"}</Code> · queued <Code>{chosen.stages.queued || "—"}</Code> · batch tested <Code>{chosen.stages.tested || "—"}</Code> · landed <Code>{chosen.stages.landed || "—"}</Code>
               </div>

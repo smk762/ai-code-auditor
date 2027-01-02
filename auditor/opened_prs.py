@@ -124,6 +124,7 @@ class ForgePr:
 
     head: str
     pack_backed: bool
+    packs: tuple[str, ...] = ()  # those its commits or its body name in a ``Pack:`` trailer
     reads: PrReads | None = field(default=None, compare=False, repr=False)
 
 
@@ -160,7 +161,8 @@ def judge(meta: Mapping[str, Any], messages: Sequence[str]) -> ForgePr:
         raise ValueError("the PR has no head commit")
     body = str(meta.get("body") or "")
     backed = pre_merge_review.is_pack_pr(body) or any(trailers.pack_ids(m) for m in messages)
-    return ForgePr(head=head, pack_backed=backed)
+    named = dict.fromkeys(pid for text in (body, *messages) for pid in trailers.pack_ids(text))
+    return ForgePr(head=head, pack_backed=backed, packs=tuple(named))
 
 
 def lookup(repo: str, number: int) -> ForgePr:

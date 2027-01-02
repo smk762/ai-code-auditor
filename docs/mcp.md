@@ -88,7 +88,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `packs_next(repo, severity, skip)`
 
-**Read-only.** The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list). needs_decision counts the packs agents refused, never offered here: triage_list(repo, kind="decide") has them, to go through with the user. none says why there is nothing to take; with clear_first, too many open PRs wait for an agent there, and its prompt says which to clear before you ask again. It claims nothing: claim it with pack_set_status, and on a 409 for a held pack ask again with the pack in skip.
+**Read-only.** The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back (a fixed comparison sample's packs, stale claims, packs you gave feedback on and released, your skip list). needs_decision counts the packs agents refused, never offered here: triage_list(repo, kind="decide") has them, to go through with the user. none says why there is nothing to take; with clear_first, too many open PRs wait for an agent there, and its prompt says which to clear before you ask again. With unlanded, fixes of yours left the landing queue: do what its prompt says first. It claims nothing: claim it with pack_set_status, and on a 409 for a held pack ask again with the pack in skip.
 
 ### `pr_audit(repo, pr)`
 

@@ -3,8 +3,10 @@ hash-split trial, person-only holds, per-change inspection page, and 1-commit-pe
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import subprocess
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -170,10 +172,12 @@ class DirectForge(FakeGitHub):
                 if mode is None:
                     raise landing_queue.Conflict(f"{fp.path} does not exist on target tree")
                 if mode != "100644":
-                    raise landing_queue.Conflict(f"{fp.path} has mode {mode!r}, not 100644")
+                    raise landing_queue.NeedsPr(f"{fp.path} has mode {mode!r}, not 100644")
                 cur = parent_files.get(fp.path)
             try:
                 updated = landing_submissions.apply_file_patch(cur, fp)
+            except landing_submissions.NeedsPr as exc:
+                raise landing_queue.NeedsPr(str(exc)) from exc
             except landing_submissions.PatchConflict as exc:
                 raise landing_queue.Conflict(str(exc)) from exc
             if updated is None:
@@ -794,6 +798,17 @@ def test_shifted_lines_apply_only_where_they_match_once(tmp_path: Path) -> None:
             apply(dev, _diff(tmp_path, before, after))
 
 
+def test_a_final_newline_dev_changed_is_a_conflict(tmp_path: Path) -> None:
+    """Else the patch would undo dev's change, and the landed commit's diff would match no validated one."""
+    bare = _BODY.removesuffix("\n")
+    for before, after, dev in ((_BODY, _BODY + "end\n", bare), (bare, bare + "\nend", _BODY)):
+        fp = _diff(tmp_path, before, after)
+        assert landing_submissions.apply_file_patch(before, fp) == after
+        for shift in ("", "new\n"):
+            with pytest.raises(landing_submissions.PatchConflict):
+                landing_submissions.apply_file_patch(shift + dev, fp)
+
+
 def test_a_shifted_patch_is_the_one_git_makes(tmp_path: Path) -> None:
     """The oracle: wherever a shifted patch applies, ``git apply`` gives the same file."""
     import random
@@ -819,9 +834,7 @@ def test_a_shifted_patch_is_the_one_git_makes(tmp_path: Path) -> None:
     assert applied >= 15
 
 
-def test_a_conflicting_fix_is_taken_again_once_after_a_new_validation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _stage2_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> landing_entries.Config:
     monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", "ghs_" + "m" * 30)
     monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "owner/demo")
     monkeypatch.setattr(repo_readiness, "ci_merge_signal", lambda *a, **k: repo_readiness.MergeSignal(True, "ok"))
@@ -830,15 +843,26 @@ def test_a_conflicting_fix_is_taken_again_once_after_a_new_validation(
     monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: policy)
     _set_rank(tmp_path, AGENT, "merge")
     _write_pack(tmp_path, "pack-demo-s1")
-    patch = _make_patch("pkg/a.py")
+    return cfg
+
+
+def _validate(tmp_path: Path, patch: str, at: datetime) -> None:
+    assert merge_trust.record(tmp_path, repo="demo", patch=patch, agent=AGENT, base_sha=BASE_SHA,
+                              packs=[{"id": "pack-demo-s1", "class": "silent_failure"}])
     runs = tmp_path / merge_trust.RECORD_NAME
+    rows = [json.loads(ln) for ln in runs.read_text(encoding="utf-8").splitlines()]
+    rows[-1]["at"] = at.isoformat(timespec="seconds")
+    runs.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def test_a_conflicting_fix_is_taken_again_once_after_a_new_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _stage2_on(tmp_path, monkeypatch)
+    patch = _make_patch("pkg/a.py")
 
     def validate(at: datetime) -> None:
-        assert merge_trust.record(tmp_path, repo="demo", patch=patch, agent=AGENT, base_sha=BASE_SHA,
-                                  packs=[{"id": "pack-demo-s1", "class": "silent_failure"}])
-        rows = [json.loads(ln) for ln in runs.read_text(encoding="utf-8").splitlines()]
-        rows[-1]["at"] = at.isoformat(timespec="seconds")
-        runs.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        _validate(tmp_path, patch, at)
 
     def submit(at: datetime, base: str = BASE_SHA) -> dict:
         return landing_submissions.submit("demo", patch=patch, base_sha=base, title="fix: pkg/a.py (pack-demo-s1)",
@@ -870,5 +894,163 @@ def test_a_conflicting_fix_is_taken_again_once_after_a_new_validation(
     left = landing_submissions.get_submission(again["submission"]["id"], output_dir=tmp_path)
     assert left and left["conflicts"] == landing_submissions.CONFLICT_TRIES and "Open a PR" in left["left_reason"]
 
+    # Out for good: it isn't asked for one more validation, which wouldn't help
+    assert submit(T0 + 6 * minute, "c" * 40)["codes"] == ["left_queue"]
     validate(T0 + 6 * minute)
-    assert "left_queue" in submit(T0 + 7 * minute, "c" * 40)["codes"]
+    assert submit(T0 + 7 * minute, "c" * 40)["codes"] == ["left_queue"]
+
+
+def test_a_fix_updated_to_dev_keeps_its_conflicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An update to ``dev`` that removes another line has another fingerprint, and is the same fix."""
+    cfg = _stage2_on(tmp_path, monkeypatch)
+    hub, minute, first = DirectForge(), timedelta(minutes=1), ""
+
+    def submit(patch: str, at: datetime) -> dict:
+        return landing_submissions.submit("demo", patch=patch, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                          agent=AGENT, output_dir=tmp_path, cfg=cfg, codeowners="", now=at)
+
+    for n in (1, 2):
+        patch = _make_patch("pkg/a.py", old_line=f"old = {n}")
+        hub.files_by_ref["dev0"]["pkg/a.py"] = f"ctx = 0\nold = {n + 1}\n"
+        _validate(tmp_path, patch, T0 + (10 * n - 1) * minute)
+        got = submit(patch, T0 + 10 * n * minute)
+        assert got["accepted"] and got["submission"]["conflicts"] == n - 1, got
+        first = first or got["submission"]["id"]
+        landing_queue.run(tmp_path, cfg=cfg, hub=hub, now=T0 + (10 * n + 1) * minute, sleep=lambda s: None)
+    third = _make_patch("pkg/a.py", old_line="old = 3")
+    _validate(tmp_path, third, T0 + 29 * minute)
+    got = submit(third, T0 + 30 * minute)
+    assert got["codes"] == ["left_queue"] and "open a PR" in got["reasons"][0]
+
+    # A fix for the pack that landed since ends the count: only that it landed holds the next one back
+    landing_submissions.mark_landed(first, slug="owner/demo", commit_sha="d" * 40, batch_id="b", output_dir=tmp_path,
+                                    now=T0 + 31 * minute)
+    _validate(tmp_path, third, T0 + 32 * minute)
+    assert submit(third, T0 + 33 * minute)["codes"] == ["already_landed"]
+
+
+def test_a_validation_made_during_the_pass_is_older_than_its_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _stage2_on(tmp_path, monkeypatch)
+    patch, hub = _make_patch("pkg/a.py"), DirectForge()
+    hub.files_by_ref["dev0"]["pkg/a.py"] = "ctx = 0\nold = 2\n"
+    _validate(tmp_path, patch, T0 + timedelta(seconds=30))
+
+    def submit(at: datetime) -> dict:
+        return landing_submissions.submit("demo", patch=patch, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                          agent=AGENT, output_dir=tmp_path, cfg=cfg, codeowners="", now=at)
+
+    assert submit(T0 + timedelta(seconds=40))["accepted"]
+    clock = itertools.count(step=60)  # a slow pass: every look at the clock is a minute later
+    with monkeypatch.context() as slow:
+        slow.setattr(time, "monotonic", lambda: float(next(clock)))
+        landing_queue.run(tmp_path, cfg=cfg, hub=hub, now=T0, sleep=lambda s: None)
+    assert submit(T0 + timedelta(minutes=30))["codes"] == ["needs_revalidation"]
+
+
+def test_a_hold_put_on_while_a_batch_is_built_outlasts_its_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _stage2_on(tmp_path, monkeypatch)
+    patch, hub, minute = _make_patch("pkg/a.py"), DirectForge(), timedelta(minutes=1)
+    hub.files_by_ref["dev0"]["pkg/a.py"] = "ctx = 0\nold = 2\n"
+    _validate(tmp_path, patch, T0 - minute)
+
+    def submit(at: datetime) -> dict:
+        return landing_submissions.submit("demo", patch=patch, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                          agent=AGENT, output_dir=tmp_path, cfg=cfg, codeowners="", now=at)
+
+    sid = submit(T0)["submission"]["id"]
+    create = hub.create_branch
+
+    def held_meanwhile(slug: str, branch: str, sha: str) -> None:
+        landing_submissions.set_hold(sid, hold=True, by="owner", reason="look first", output_dir=tmp_path, now=T0)
+        create(slug, branch, sha)
+
+    monkeypatch.setattr(hub, "create_branch", held_meanwhile)
+    landing_queue.run(tmp_path, cfg=cfg, hub=hub, now=T0 + minute, sleep=lambda s: None)
+    kept = landing_submissions.get_submission(sid, output_dir=tmp_path)
+    assert kept and (kept["state"], kept["held"], kept["left_code"]) == ("held", True, "")
+    assert not [r for r in landing_queue.read_log(tmp_path) if r["event"] == "left"]
+    _validate(tmp_path, patch, T0 + 2 * minute)
+    assert submit(T0 + 3 * minute)["codes"] == ["submission_held"]
+
+
+@pytest.mark.parametrize("why", ["CR in the file", "executable"])
+def test_a_file_only_a_pr_can_change_asks_for_no_new_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    cfg = _stage2_on(tmp_path, monkeypatch)
+    patch, hub = _make_patch("pkg/a.py"), DirectForge()
+    if why == "executable":
+        hub.modes_by_ref["dev0"]["pkg/a.py"] = "100755"
+    else:
+        hub.files_by_ref["dev0"]["pkg/a.py"] = "ctx = 0\nold = 1\nx\r\n"
+    _validate(tmp_path, patch, T0 - timedelta(minutes=1))
+    got = landing_submissions.submit("demo", patch=patch, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                     agent=AGENT, output_dir=tmp_path, cfg=cfg, codeowners="", now=T0)
+    landing_queue.run(tmp_path, cfg=cfg, hub=hub, now=T0 + timedelta(minutes=1), sleep=lambda s: None)
+    left = landing_submissions.get_submission(got["submission"]["id"], output_dir=tmp_path)
+    assert left and (left["state"], left["left_code"], left["conflicts"]) == ("left", "needs_pr", 0)
+    assert "Open a PR" in left["left_reason"] and "validate_patch" not in left["left_reason"]
+    assert landing_entries.turned_away("demo", left["fingerprint"], output_dir=tmp_path)
+
+
+def test_an_agent_asking_for_work_hears_of_its_fixes_that_left_the_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor import clear_packs, opened_prs
+
+    cfg = _stage2_on(tmp_path, monkeypatch)
+    monkeypatch.setattr(landing_entries, "load_config", lambda *a: cfg)
+    monkeypatch.setattr(clear_packs, "next_pack", lambda *a, **k: {"pack": None, "none": "nothing left", "clear_first": None})
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKENS", str(tmp_path / "tokens.json"))
+    mine, theirs = agent_tokens.add(AGENT, "work"), agent_tokens.add(OTHER_AGENT, "work")
+    client = TestClient(api_app.app)
+
+    def told(token: str = mine) -> dict | None:
+        return client.get("/audit/work/next", params={"repo": "demo"}, headers={"X-API-Token": token}).json()["unlanded"]
+
+    def submit(at: datetime) -> dict:
+        return landing_submissions.submit("demo", patch=patch, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                          agent=AGENT, output_dir=tmp_path, cfg=cfg, codeowners="", now=at)
+
+    patch, hub, minute = _make_patch("pkg/a.py"), DirectForge(), timedelta(minutes=1)
+    hub.files_by_ref["dev0"]["pkg/a.py"] = "ctx = 0\nold = 2\n"
+    _validate(tmp_path, patch, T0 - minute)
+    posted = client.post("/audit/landing/submit", headers={"X-API-Token": mine}, json={
+        "repo": "demo", "patch": patch, "base_sha": BASE_SHA, "title": "fix: pkg/a.py (pack-demo-s1)"})
+    sid = posted.json()["submission"]["id"]
+    assert posted.status_code == 202 and sid in posted.json()["next"] and told() is None
+
+    landing_submissions.mark_left(sid, code="conflict", why="it conflicts", for_good=True, output_dir=tmp_path, now=T0)
+    got = told()
+    assert got and got["ids"] == [sid] and "submit it again" in got["prompt"] and "open a PR" not in got["prompt"]
+    assert told(theirs) is None and told("not-a-token") is None
+
+    _validate(tmp_path, patch, T0 + minute)
+    assert submit(datetime.now(UTC))["accepted"] and told() is None  # it is in the queue again
+    landing_submissions.mark_left(sid, code="conflict", why="it conflicts", for_good=True, output_dir=tmp_path, now=T0 + 3 * minute)
+    got = told()
+    assert got and "open a PR" in got["prompt"] and "submit it again" not in got["prompt"]
+
+    # Reopened, the pack is offered like any other
+    agent_pack.update_pack_status(tmp_path, "pack-demo-s1", "open", "again")
+    assert told() is None
+    _write_pack(tmp_path, "pack-demo-s1")
+    assert told()
+
+    # A PR that names the pack takes the fix up once it is registered
+    meta = {"state": "open", "base": {"ref": "dev"}, "head": {"sha": "e" * 40}, "body": ""}
+    found = opened_prs.judge(meta, ["fix: pkg/a.py\n\nPack: pack-demo-s1\n"])
+    monkeypatch.setattr(opened_prs, "lookup", lambda repo, pr: found)
+    assert client.post("/audit/prs/opened", json={"repo": "demo", "pr": 9}, headers={"X-API-Token": mine}).status_code == 200
+    assert told() is None
+    view = client.get(f"/audit/landing/submissions/{sid}").json()
+    assert (view["state"], view["pr"]) == ("left", 9)
+
+    (tmp_path / landing_submissions.SUBMISSIONS_NAME).write_text("{", encoding="utf-8")
+    assert told() is None  # a damaged store keeps nobody from the next pack

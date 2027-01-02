@@ -12302,6 +12302,11 @@
             "title": "Paths",
             "type": "array"
           },
+          "pr": {
+            "default": 0,
+            "title": "Pr",
+            "type": "integer"
+          },
           "repo": {
             "title": "Repo",
             "type": "string"

@@ -87,7 +87,7 @@ _PASSING = frozenset({"mergeable_unknown", "ci_not_green", "pr_unreadable", "hol
 # The same for a PR queued by rank that isn't in a batch (in one, it would hold up the others).
 _SOON = _PASSING | {"dev_red", "no_merge_signal"}
 RANK_WAIT = timedelta(hours=24)  # for one wait, from the pass that first saw it
-FOR_GOOD = frozenset({"fails_ci", "conflict", "code_owned", "too_many_files", "empty", "github_refuses"})
+FOR_GOOD = frozenset({"fails_ci", "conflict", "needs_pr", "code_owned", "too_many_files", "empty", "github_refuses"})
 
 QUEUE_QUERY = """
 query($owner: String!, $name: String!, $label: String!) {
@@ -118,6 +118,10 @@ query($owner: String!, $name: String!, $label: String!) {
 
 class Conflict(Exception):
     """GitHub couldn't merge a commit into the branch."""
+
+
+class NeedsPr(Conflict):
+    """Direct landing can't edit a file as ``dev`` has it, whatever the patch (:class:`landing_submissions.NeedsPr`)."""
 
 
 class GitHubQueueHub(server_merge.GitHubMergeHub):
@@ -220,10 +224,12 @@ class GitHubQueueHub(server_merge.GitHubMergeHub):
                 if mode is None:
                     raise Conflict(f"{fp.path} does not exist on target tree")
                 if mode != "100644":
-                    raise Conflict(f"{fp.path} has git mode {mode!r}; direct landing supports 100644 files only")
+                    raise NeedsPr(f"{fp.path} has git mode {mode!r}; direct landing supports 100644 files only")
                 cur = self.file_at(slug, fp.path, parent_sha)
             try:
                 updated = landing_submissions.apply_file_patch(cur, fp)
+            except landing_submissions.NeedsPr as exc:
+                raise NeedsPr(str(exc)) from exc
             except landing_submissions.PatchConflict as exc:
                 raise Conflict(str(exc)) from exc
             if updated is None:
@@ -462,9 +468,11 @@ class _Pass:
         p.verdict, p.code, p.why = _LEAVES, code, why
         if p.is_submission:
             sid = str(p.key)
-            landing_submissions.mark_left(
-                sid, code=code, why=why, for_good=code in FOR_GOOD, output_dir=self.out, now=self.now
-            )
+            if not landing_submissions.mark_left(
+                # the time now, not when the pass began: a validation made during the pass is older than the conflict
+                sid, code=code, why=why, for_good=code in FOR_GOOD, output_dir=self.out, now=self.at()
+            ):
+                return  # held, replaced or landed meanwhile
             self.log("left", pr=sid, submission=sid, code=code, why=why, by_rank=True, direct=True)
             logger.warning("landing queue: %s %s left (%s): %s", self.slug, sid, code, why)
             return
@@ -727,7 +735,9 @@ class _Pass:
                     else:
                         merged = self.hub.merge_into(self.slug, work, p.head, f"Test #{p.number} for landing")
                 except Conflict as exc:
-                    if not members:
+                    if not members and isinstance(exc, NeedsPr):
+                        self.leave(p, "needs_pr", f"it can't land without a PR: {exc}. Open a PR for it")
+                    elif not members:
                         self.leave(p, "conflict", f"it conflicts with dev ({exc})" if p.is_submission else "it conflicts with dev")
                     continue  # it conflicts with a PR before it: it stays approved, for a later batch
                 except urllib.error.HTTPError as exc:

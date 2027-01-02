@@ -47,7 +47,7 @@ SUBMISSIONS_NAME = "landing_submissions.json"
 SUBMISSIONS_LOCK = "landing_submissions.lock"
 LANDED_COMMITS_NAME = "landed_commits.jsonl"
 TrialArm = Literal["direct_land", "control_pr"]
-CONFLICT_TRIES = 2  # times one change may conflict with dev before it needs a PR
+CONFLICT_TRIES = 2  # times one fix may conflict with dev before it needs a PR
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _SUB_ID_RE = re.compile(r"^sub-[0-9a-f]{12}$")
 _HUNK_RE = re.compile(r"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
@@ -65,6 +65,10 @@ _UNSUPPORTED_MARKERS = (
 
 class PatchConflict(Exception):
     """The unified diff does not apply cleanly byte-for-byte to the target tree."""
+
+
+class NeedsPr(PatchConflict):
+    """Direct landing can't edit the target file, whatever the diff: validating it again won't help."""
 
 
 @dataclass(frozen=True)
@@ -229,9 +233,9 @@ def _split_keep_lines(content: str) -> tuple[list[str], bool]:
 
 
 def _places(old_lines: Sequence[str], fp: FilePatch) -> list[int]:
-    """Where each hunk of *fp* starts in *old_lines*. The stated line numbers, when every hunk matches there. Else
-    ``dev`` shifted the lines: each hunk must then match whole, its context included, in exactly one place. One that
-    matches nowhere or in several is a conflict, so a copy of the same lines is never patched by guess."""
+    """Where each hunk of *fp* starts in *old_lines*. The stated line numbers, when every hunk matches there (as
+    ``git apply`` does, even if the same lines are elsewhere too). Else ``dev`` shifted the lines: each hunk must then
+    match whole, its context included, in exactly one place. One that matches nowhere or in several is a conflict."""
     stated = [0 if start == 0 and count == 0 else start - 1 for start, count, *_ in fp.hunks]
     blocks = [[ln[1:] for ln in body if ln[:1] in (" ", "-")] for *_, body in fp.hunks]
     if all(old_lines[at:at + len(block)] == block for at, block in zip(stated, blocks, strict=True)):
@@ -242,8 +246,8 @@ def _places(old_lines: Sequence[str], fp: FilePatch) -> list[int]:
             raise PatchConflict(f"{fp.path}: hunk at {start} has no lines to find it by")
         found = [i for i in range(len(old_lines) - len(block) + 1) if old_lines[i:i + len(block)] == block]
         if len(found) != 1:
-            raise PatchConflict(f"{fp.path}: context mismatch at line {start}, and its lines match "
-                                f"{len(found) or 'no'} other place{'s' if len(found) > 1 else ''}")
+            raise PatchConflict(f"{fp.path}: dev moved or changed its lines, and the hunk at line {start} matches "
+                                f"{len(found) or 'no'} place{'s' if len(found) > 1 else ''}")
         if any(ln.startswith("\\") for ln in body) and found[0] + len(block) != len(old_lines):
             raise PatchConflict(f"{fp.path}: hunk at {start} ends the file, which has grown since")
         places.append(found[0])
@@ -258,7 +262,7 @@ def apply_file_patch(base_content: str | None, fp: FilePatch) -> str | None:
     if not fp.is_new and base_content is None:
         raise PatchConflict(f"{fp.path} does not exist on target tree")
     if base_content is not None and "\r" in base_content:
-        raise PatchConflict(f"{fp.path} uses CR/CRLF line endings and requires a standard PR")
+        raise NeedsPr(f"{fp.path} uses CR/CRLF line endings and requires a standard PR")
 
     old_lines, had_trailing_nl = _split_keep_lines(base_content or "")
     out_lines: list[str] = []
@@ -289,10 +293,12 @@ def apply_file_patch(base_content: str | None, fp: FilePatch) -> str | None:
         out_lines.extend(old_lines[cursor:idx])
         pos = idx
         prev_tag = ""
+        old_no_nl = False  # the patch says the old file ends here, without a newline
         for bln in body:
             tag = bln[:1]
             text = bln[1:]
             if tag == "\\":
+                old_no_nl = old_no_nl or prev_tag in (" ", "-")
                 if prev_tag in ("+", " ") and pos == len(old_lines):
                     last_added_or_ctx_no_nl = True
                 continue
@@ -308,6 +314,8 @@ def apply_file_patch(base_content: str | None, fp: FilePatch) -> str | None:
             prev_tag = tag
         if pos - idx != old_count:
             raise PatchConflict(f"{fp.path}: consumed {pos - idx} lines, expected {old_count}")
+        if old_count and old_no_nl != (pos == len(old_lines) and not had_trailing_nl):
+            raise PatchConflict(f"{fp.path}: dev changed whether the file ends with a newline")
         if change_positions and h_idx == len(fp.hunks) - 1 and trail_ctx < 3 and pos != len(old_lines):
             raise PatchConflict(
                 f"{fp.path}: target file grew within 3 lines of hunk EOF ({trail_ctx} trailing context lines)"
@@ -468,9 +476,16 @@ def _owned(codeowners: str, path: str) -> bool:
     return landing_entries.owned(codeowners, path)
 
 
-def _conflicts(subs: Mapping[str, Mapping[str, Any]], repo: str, fingerprint: str) -> tuple[int, str]:
-    """``(times, when last)`` this change left the queue because it conflicted with ``dev``."""
-    same = [s for s in subs.values() if s.get("repo") == repo and s.get("fingerprint") == fingerprint]
+def _conflicts(subs: Mapping[str, Mapping[str, Any]], repo: str, fingerprint: str,
+               packs: Iterable[str]) -> tuple[int, str]:
+    """``(times, when last)`` this fix left the queue because it conflicted with ``dev``: the same change, or any for the
+    same packs, whoever sent it, since one updated to ``dev`` often has another fingerprint. Only since a fix for them
+    last landed: a reopened pack starts again."""
+    wanted = set(packs)
+    same = [s for s in subs.values() if s.get("repo") == repo and (
+        s.get("fingerprint") == fingerprint or wanted & set(s.get("packs") or []))]
+    landed = max((at for s in same if (at := str((s.get("stages") or {}).get("landed") or ""))), default="")
+    same = [s for s in same if not landed or _after(str((s.get("stages") or {}).get("submitted") or ""), landed)]
     return (max((int(s.get("conflicts") or 0) for s in same), default=0),
             max((str(s.get("left_at") or "") for s in same if s.get("left_code") == "conflict"), default=""))
 
@@ -576,11 +591,15 @@ def submit(
         codes.append("no_merge_signal")
         reasons.append(f"CI merge signal not green for {repo}: {sig_reason}")
 
+    conflicts, conflicted_at = _conflicts(_store_raw(out)["submissions"], repo, decision.fingerprint,
+                                          decision.packs)
     if why_left := landing_entries.turned_away(repo, decision.fingerprint, output_dir=out):
-        codes.append("left_queue")
+        codes.append("left_queue")  # alone: out for good, so another validation would be wasted
         reasons.append(f"this patch already left the landing queue: {why_left}")
-    conflicts, conflicted_at = _conflicts(_store_raw(out)["submissions"], repo, decision.fingerprint)
-    if conflicted_at and not _after(decision.validated_at, conflicted_at):
+    elif conflicts >= CONFLICT_TRIES:
+        codes.append("left_queue")
+        reasons.append(f"this fix conflicted with dev {conflicts} times: open a PR for it")
+    elif conflicted_at and not _after(decision.validated_at, conflicted_at):
         codes.append("needs_revalidation")
         reasons.append("this patch conflicted with dev: update it to current dev, run validate_patch on it once, then submit it again")
 
@@ -732,6 +751,7 @@ def submit(
             "left_reason": "",
             "left_at": "",
             "conflicts": conflicts,
+            "pr": 0,
             "superseded_by": "",
             "superseded_at": "",
             "stages": {
@@ -861,6 +881,55 @@ def list_submissions(
     return {"submissions": rows, "landed": landed[:100]}
 
 
+def unlanded(repo: str, agent: str, *, output_dir: str | Path | None = None) -> list[dict[str, Any]]:
+    """*agent*'s fixes for *repo* that left the queue and that nothing has taken up since: no newer submission for their
+    packs, no registered PR (:func:`moved_to_pr`), and the pack still counted as resolved, so nobody else is offered it."""
+    from auditor.agent_pack import load_pack
+
+    out = landing_entries.out_dir(output_dir)
+    newest: dict[str, dict[str, Any]] = {}
+    for rec in sorted(_store_raw(out)["submissions"].values(),
+                      key=lambda r: str((r.get("stages") or {}).get("submitted") or "")):
+        if rec.get("repo") == repo:
+            newest.update({str(pid): rec for pid in rec.get("packs") or []})
+    found: dict[str, dict[str, Any]] = {}
+    for pid, rec in newest.items():
+        if rec.get("state") != "left" or rec.get("agent") != agent or rec.get("pr"):
+            continue
+        if (load_pack(out, pid) or {}).get("status") == "resolved":
+            found[str(rec["id"])] = rec
+    return sorted(found.values(), key=lambda r: str(r.get("left_at") or ""))
+
+
+def unlanded_first(repo: str, agent: str, base_url: str, *, output_dir: str | Path | None = None) -> dict[str, Any] | None:
+    """What ``GET /audit/work/next`` tells *agent* about its :func:`unlanded` fixes, or None. Ids and codes only: a
+    reason can quote the repo."""
+    rows = unlanded(repo, agent, output_dir=output_dir) if agent else []
+    if not rows:
+        return None
+    lines = [f"Finish these first: {len(rows)} of your fixes in {repo} left the landing queue, so they are not on dev, "
+             "though their packs count as resolved."]
+    for r in rows:
+        again = r.get("left_code") == "conflict" and int(r.get("conflicts") or 0) < CONFLICT_TRIES
+        lines.append(f"- {r['id']} ({', '.join(r['packs'])}), {r['left_code']}: " + (
+            "update it to current dev, run validate_patch on it once, then submit it again." if again else
+            "open a PR for it and register that PR."))
+    lines.append(f"Why each one left: GET {base_url.rstrip('/')}/audit/landing/submissions/<id> (`left_reason`). If your "
+                 "branch is gone, fix the pack again from its brief. If dev already has the fix, leave it and go on.")
+    return {"ids": [str(r["id"]) for r in rows], "prompt": "\n".join(lines)}
+
+
+def moved_to_pr(repo: str, packs: Iterable[str], pr: int, *, output_dir: str | Path | None = None) -> None:
+    """PR *pr* carries fixes for *packs*: their submissions that left the queue are taken care of."""
+    named, out = set(packs), landing_entries.out_dir(output_dir)
+    if not named or not (out / SUBMISSIONS_NAME).exists():
+        return
+    with _editing(out) as subs:
+        for rec in subs.values():
+            if rec.get("repo") == repo and rec.get("state") == "left" and named & set(rec.get("packs") or []):
+                rec["pr"] = pr
+
+
 def queued_raw(repo: str, *, output_dir: str | Path | None = None) -> list[dict[str, Any]]:
     """Unheld submissions ready or currently in a batch for *repo*, oldest queued first (includes ``patch``)."""
     out = landing_entries.out_dir(output_dir)
@@ -953,16 +1022,17 @@ def mark_left(
     for_good: bool = False,
     output_dir: str | Path | None = None,
     now: datetime,
-) -> None:
-    """Take a submission out of the queue. *for_good* shuts its change out, except one that conflicted with ``dev``
+) -> bool:
+    """Take a submission out of the queue. False when it isn't in it any more: one a person held meanwhile stays held,
+    so its agent can't queue it again past the hold. *for_good* shuts its change out, except a fix that conflicted with ``dev``
     fewer than :data:`CONFLICT_TRIES` times: :func:`submit` takes that again after a newer validation."""
     out = landing_entries.out_dir(output_dir)
     fp = ""
     repo = ""
     with _editing(out) as subs:
         rec = subs.get(submission_id)
-        if rec is None:
-            return
+        if rec is None or rec.get("held") or rec.get("state") not in ("queued", "testing"):
+            return False
         repo = str(rec.get("repo") or "")
         fp = str(rec.get("fingerprint") or "")
         if code == "conflict":
@@ -976,6 +1046,7 @@ def mark_left(
         rec["left_reason"] = why
     if for_good and repo and fp:
         landing_entries.drop(repo, 0, fp, output_dir=out, now=now, for_good=why)
+    return True
 
 
 def mark_landed(
