@@ -59,3 +59,22 @@ def came_back_score(title_a: str, title_b: str, line_a: int | None = None, line_
         near = bool(line_a and line_b) and abs(int(line_a) - int(line_b)) <= REWORD_NEAR_LINES
         return 1.0 if near and (title_a or "").strip() == (title_b or "").strip() else 0.0
     return 1.0 if title_a == title_b else reworded_score(title_a, title_b, line_a, line_b)
+
+
+_SNIPPET_LINE_RE = re.compile(r"^\s*(\d+)\| ?(.*)$")
+CORE_RADIUS = 2
+
+
+def squeeze(line: str) -> str:
+    return " ".join(line.split())
+
+
+def cited_core(snippet: str, line: int) -> list[str]:
+    """The non-blank lines within ±CORE_RADIUS of *line* in a numbered snippet, whitespace-normalised.
+    Empty when the snippet has no numbered lines there or they are all trivial (``}``, ``)``…)."""
+    core = []
+    for raw in snippet.splitlines():
+        m = _SNIPPET_LINE_RE.match(raw)
+        if m and abs(int(m.group(1)) - line) <= CORE_RADIUS and (t := squeeze(m.group(2))):
+            core.append(t)
+    return core if any(len(t) >= 4 and re.search(r"\w", t) for t in core) else []

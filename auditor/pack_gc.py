@@ -117,6 +117,7 @@ from argus_cortex.fs import safe_join
 from argus_cortex.hashing import sha256_hex
 
 from auditor import vendored
+from auditor.finding_match import CORE_RADIUS, cited_core, squeeze
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import excluded as path_matches
 from auditor.repo_paths import mirror_paths, rel_path
@@ -293,28 +294,9 @@ class Mirror:
 
 # ── planning ─────────────────────────────────────────────────────────────────
 
-_SNIPPET_LINE_RE = re.compile(r"^\s*(\d+)\| ?(.*)$")
-CORE_RADIUS = 2
-
-
-def _norm(line: str) -> str:
-    return " ".join(line.split())
-
-
-def cited_core(snippet: str, line: int) -> list[str]:
-    """The non-blank lines within ±CORE_RADIUS of *line* in a numbered snippet, whitespace-normalised.
-    Empty when the snippet has no numbered lines there or they are all trivial (``}``, ``)``…)."""
-    core = []
-    for raw in snippet.splitlines():
-        m = _SNIPPET_LINE_RE.match(raw)
-        if m and abs(int(m.group(1)) - line) <= CORE_RADIUS and (t := _norm(m.group(2))):
-            core.append(t)
-    return core if any(len(t) >= 4 and re.search(r"\w", t) for t in core) else []
-
-
 def code_still_there(core: list[str], current: list[str]) -> bool:
     """Whether *core* occurs as a contiguous run of non-blank lines anywhere in *current*."""
-    cur = [t for t in (_norm(x) for x in current) if t]
+    cur = [t for t in (squeeze(x) for x in current) if t]
     n = len(core)
     return any(cur[i:i + n] == core for i in range(len(cur) - n + 1))
 

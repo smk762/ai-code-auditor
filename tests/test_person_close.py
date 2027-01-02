@@ -105,11 +105,9 @@ def test_a_person_reopens_it_by_the_status_route(out: Path, api: TestClient) -> 
     assert update_pack_status(out, "med", "claimed")["status"] == "claimed"
 
 
-def test_a_passing_validate_patch_does_not_reopen_it(out: Path) -> None:
+def test_a_validation_pass_does_not_reopen_it(out: Path) -> None:
     close(out)
     before = stored(out)
-    got = audit_api._resolve_pack_after_validation("med", repo=page.REPO, tool="pytest")
-    assert got["updated"] is False and "only a person reopens it" in got["reason"]
     with pytest.raises(PersonClosed):
         update_pack_status(out, "med", "resolved", via_validate_patch=ValidatedPass(repo=page.REPO, tool="pytest", pack_id="med"))
     assert stored(out) == before

@@ -20,6 +20,8 @@ from typing import Any
 
 from argus_cortex.hashing import sha256_hex
 
+from auditor.finding_match import cited_core
+
 KEY = "closed_by_person"
 MAX_WHY = 300
 
@@ -40,7 +42,7 @@ def new(by: str, at: str) -> dict[str, Any]:
 
 def same(a: Mapping[str, Any] | None, b: Mapping[str, Any] | None) -> bool:
     """Whether two records are one close, whatever evidence each has."""
-    return bool(a and b) and [a.get(k) for k in ("by", "at")] == [b.get(k) for k in ("by", "at")]  # type: ignore[union-attr]
+    return a is not None and b is not None and (a.get("by"), a.get("at")) == (b.get("by"), b.get("at"))
 
 
 def add_evidence(close: dict[str, Any], kind: str, key: str, why: str) -> None:
@@ -54,8 +56,6 @@ def add_evidence(close: dict[str, Any], kind: str, key: str, why: str) -> None:
 
 def code_key(location: Mapping[str, Any]) -> str:
     """The cited code as a short hash: the same lines reported again are the same evidence."""
-    from auditor.pack_gc import cited_core
-
     snippet = str(location.get("code_snippet") or "")
     try:
         core = cited_core(snippet, int(location.get("line") or 0))
