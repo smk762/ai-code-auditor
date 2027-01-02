@@ -350,14 +350,18 @@ def _why_not(out: Path, e: dict[str, Any], entries: list[dict[str, Any]], held: 
 def _both_or_neither(out: Path, pack_id: str, status: str, note: str, say: Callable[[], dict[str, Any]], *, by: str,
                      expect: Any, public_base_url: str, duplicate_of: str | None = None,
                      person_closed: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Set the pack's status, as *by*'s own, and write the log line *say* writes, under the caller's pack lock. When the line can't be
-    written the pack goes back to what it was and the error is raised; :class:`HalfSaved` when it can't, or when it changed
+    """Set the pack's status, as *by*'s own, and write the log line *say* writes, under the caller's pack lock. When the
+    line can't be written the pack goes back to what it was and the error is raised; :class:`HalfSaved` when it can't, or when it changed
     again meanwhile and that change stays."""
     if not by.strip() or pack_feedback.names_an_agent(by):
         raise ValueError("only a person answers or takes an answer back")
     before = agent_pack.load_pack(out, pack_id)
-    changed = agent_pack.update_pack_status(out, pack_id, status, note, expect=expect, public_base_url=public_base_url,
-                                            duplicate_of=duplicate_of, person=by, person_closed=person_closed)
+    try:  # a failed write here takes its own part back
+        changed = agent_pack.update_pack_status(out, pack_id, status, note, expect=expect, public_base_url=public_base_url,
+                                                duplicate_of=duplicate_of, person=by, person_closed=person_closed)
+    except agent_pack.PartWritten as exc:
+        logger.error("%s", exc)
+        raise HalfSaved(str(exc)) from exc
     if before is None or changed is None:
         raise LookupError(f"Pack {pack_id!r} not found.")
     try:
@@ -427,7 +431,17 @@ def answer(output_dir: str | Path, pack_id: str, *, answer: str, note: str, by: 
                                      expect=("wontfix",) if answer == "reopen" else work.HANDED_OVER,
                                      duplicate_of="" if answer == "reopen" else None)
     return {"id": pack_id, "answer": answer, "note": entry["message"], "by": entry["by"], "at": entry["at"],
-            "status": status, "kept_off": kept_off(out, pack_id) if answer in _WORKED_ON else ""}
+            "status": status,
+            "kept_off": _kept_off_if_known(out, pack_id) if answer in _WORKED_ON else ""}
+
+
+def _kept_off_if_known(out: Path, pack_id: str) -> str:
+    """:func:`kept_off` once the answer is stored: failing to work it out must not read as the answer failing."""
+    try:
+        return kept_off(out, pack_id)
+    except (OSError, ValueError) as exc:
+        logger.warning("the answer on %s is saved, but whether agents are offered it is unknown: %s", pack_id, exc)
+        return ""
 
 
 def undo(output_dir: str | Path, pack_id: str, *, by: str, public_base_url: str = "") -> dict[str, Any]:

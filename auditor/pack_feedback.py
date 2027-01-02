@@ -296,12 +296,6 @@ def last_verdict(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
                  if e.get("category") != DECIDED or (e.get("answer") or {}).get("answer") == "leave"), None)
 
 
-def left_as_is(entries: list[dict[str, Any]]) -> bool:
-    """Whether the last word on the finding is a person's "real, but leave it": a closed pack that was not wrong."""
-    last = last_verdict(entries)
-    return ((last or {}).get("answer") or {}).get("answer") == "leave" and not said_real_since(entries, last)
-
-
 def said_real_since(entries: list[dict[str, Any]], entry: dict[str, Any] | None) -> bool:
     """Whether a person stood by the finding after *entry* (:data:`SAYS_REAL`). "Keep it closed" says nothing new of it."""
     later = entries[next((n for n, e in enumerate(entries) if e is entry), -1) + 1:]
@@ -311,6 +305,12 @@ def said_real_since(entries: list[dict[str, Any]], entry: dict[str, Any] | None)
 def called_wrong(entries: list[dict[str, Any]]) -> bool:
     """Whether someone called the finding wrong, and no person has said since that it is real (:data:`SAYS_REAL`)."""
     return any(e.get("category") == "false_positive" and not said_real_since(entries, e) for e in entries)
+
+
+def said_real(entries: list[dict[str, Any]]) -> bool:
+    """Whether a person said the finding is real and nobody has called it wrong since: a close after that, by them or by
+    an agent, was not because it was wrong."""
+    return said_real_since(entries, None) and not called_wrong(entries)
 
 
 def told_to_fix(output_dir: str | Path, pack_id: str) -> datetime | None:

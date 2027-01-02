@@ -1,9 +1,9 @@
 """A pack a person closed, and what has turned up since: the record every pack writer reads (``agent_pack``).
 
 ``governance.closed_by_person`` is set when a person closes a pack as ``wontfix``: an answer on the decision page, or the
-status route or CLI with a person's own credential. It says who and when; the why is the pack's ``status_note``. While it stands only a person changes the
-pack's status: ``AgentCodingPack.apply_status`` and ``write_pack`` refuse every other caller, so a route, a nightly step
-or a scan that was never told about the rule is refused too. The record goes when a person reopens the pack.
+status route or CLI with a person's own credential. It says who and when; the why is the pack's ``status_note``. While it
+stands only a person changes the pack's status: ``AgentCodingPack.apply_status`` and ``write_pack`` refuse every other
+caller, so a route, a nightly step or a scan that was never told about the rule is refused too. The record goes when a person reopens the pack.
 
 A close with no record (an agent's, a job's, GC's, or any made before this existed) has no such protection. The shared
 token closed packs for agents too until it was rotated, so an old one can't be told from a person's.
