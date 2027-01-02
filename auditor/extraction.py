@@ -51,6 +51,7 @@ import yaml
 
 from argus_cortex.fs import PathRefused, safe_join
 
+from auditor import person_close
 from auditor.contracts import utc_now_iso
 from auditor.decisions import DecisionConflict as DecisionConflict
 from auditor.decisions import close_idle, locked, save_decisions
@@ -583,7 +584,7 @@ def decide(output_dir: str | Path, candidate_id: str, status: str, *, target_rep
             out = _write_approved(output_dir, candidate_id, decision, repo_paths or {}, public_base_url, person=person)
         else:
             had = close_idle(output_dir, pid, "wontfix", f"extraction dismissed{': ' + note if note else ''}",
-                             person=person)
+                             person=person, ended=prev)
             out = {"pack_id": pid if had else None, "status": "wontfix" if had else None}
         decisions[candidate_id] = decision
         save_decisions(p, decisions)
@@ -601,7 +602,8 @@ def withdraw(output_dir: str | Path, candidate_id: str, *, public_base_url: str 
         decisions = load_decisions(p)
         if candidate_id not in decisions:
             return None
-        had = close_idle(output_dir, pack_id(candidate_id), "obsolete", "extraction approval withdrawn", person=person)
+        had = close_idle(output_dir, pack_id(candidate_id), "obsolete", "extraction approval withdrawn", person=person,
+                         ended=decisions[candidate_id])
         del decisions[candidate_id]
         save_decisions(p, decisions)
         reindex_pack(output_dir, pack_id(candidate_id), public_base_url=public_base_url)
@@ -629,10 +631,14 @@ def sync_packs(output_dir: str | Path, repo_paths: dict[str, str | Path], *, pub
         approved = {cid: d for cid, d in decisions.items() if d.get("status") == "approved"}
         wanted = {pack_id(c) for c in approved}
         for cid, d in approved.items():
+            had = load_pack(output_dir, pack_id(cid)) or {}
             res = _write_approved(output_dir, cid, d, repo_paths, public_base_url, run_id)
             out["refreshed"] += 1
             out["left"][res["pack_id"]] = res["left"]
-            if res["done"] and res["status"] in _WORKING:
+            # a person who reopened it with every copy gone already knew that
+            known = (((had.get("governance") or {}).get("extraction") or {}).get("left") == 0
+                     and person_close.reopened_at(had.get("status_history")))
+            if res["done"] and res["status"] in _WORKING and not known:
                 data = load_pack(output_dir, res["pack_id"])
                 pack = AgentCodingPack.from_dict(data or {}, fallback_id=res["pack_id"])
                 pack.apply_status("resolved", f"every copy is gone from dev ({res['copies']} checked)")

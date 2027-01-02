@@ -172,6 +172,7 @@ class AgentCodingPack:
         if not person and (close := self.person_closed()):
             raise PersonClosed(self.work_item_id, self.status, close, self.status_note)
         now = utc_now_iso()
+        reopens = person and person != FOUND_BACK and self.status in person_close.CLOSED and status not in person_close.CLOSED
         self.governance.pop(person_close.KEY, None)
         if person and status in person_close.CLOSED:
             self.governance[person_close.KEY] = person_close.new(person, now)
@@ -183,6 +184,8 @@ class AgentCodingPack:
             entry["request"] = rid
         if who := action_log.agent():  # the agent its token names (#270), never a self-reported one
             entry["agent"] = who
+        if reopens:
+            entry[person_close.REOPENED_BY] = person
         self.status_history = [*self.status_history, entry][-_STATUS_HISTORY_MAX:]
 
     def person_closed(self) -> dict[str, Any] | None:
@@ -962,10 +965,13 @@ def write_pack(
     return path
 
 
+FOUND_BACK = "found back"  # no person: a check
+
+
 def reopen_found_back(pack: AgentCodingPack, output_dir: str | Path, why: str) -> None:
     """Reopen and write *pack*: a check that reads dev itself found its defect there. One a person marked ``resolved`` is
     reopened too, since what they said no longer holds; one they closed any other way is not (:class:`PersonClosed`)."""
-    who = "found back" if pack.status == "resolved" else ""
+    who = FOUND_BACK if pack.status == "resolved" else ""
     pack.apply_status("open", why, person=who)
     write_pack(pack, output_dir, preserve_status=False, person=who)
 
@@ -2266,7 +2272,8 @@ def dedupe_packs(
                 sc = reworded_score(str(e.get("title") or ""), str(k.get("title") or ""), e.get("line"), k.get("line"))
                 if sc > best_score:
                     best, best_score = k, sc
-            if best is not None and str(e.get("status") or DEFAULT_PACK_STATUS) == "open":
+            if best is not None and str(e.get("status") or DEFAULT_PACK_STATUS) == "open" and not person_close.reopened_at(
+                    (load_pack(output_dir, str(e["id"])) or {}).get("status_history")):  # they want it worked: not a duplicate
                 dupes.append({"id": e["id"], "duplicate_of": best["id"], "title": e.get("title", ""),
                               "keeper_status": best.get("status", "")})
             else:
@@ -2283,7 +2290,7 @@ def dedupe_packs(
             if data is None:
                 continue
             pack = AgentCodingPack.from_dict(data, fallback_id=d["id"])
-            if (pack.status or DEFAULT_PACK_STATUS) != "open":
+            if (pack.status or DEFAULT_PACK_STATUS) != "open" or person_close.reopened_at(pack.status_history):
                 continue
             pack.apply_status("wontfix", f"duplicate of {d['duplicate_of']}")
             pack.governance["duplicate_of"] = d["duplicate_of"]

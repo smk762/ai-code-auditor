@@ -515,11 +515,13 @@ def _root_examples(rows: list[dict[str, Any]], packs: list[dict[str, Any]]) -> l
 
 
 def for_agents(got: dict[str, Any]) -> dict[str, Any]:
-    """:func:`summary` or :func:`patterns` as a route answers it: each message in an untrusted-data block, each agent id
+    """:func:`summary` or :func:`patterns` as a route answers it: each message, and what an answer
+    keeps of the close it is about, in an untrusted-data block, each agent id
     as the characters one may have."""
     out = dict(got)
     if "latest" in got:
-        out["latest"] = [{**untrusted.fields(r, "message", "evidence"), "agent": _AGENT_UNSAFE.sub("", str(r.get("agent") or ""))[:MAX_AGENT]}
+        out["latest"] = [{**untrusted.fields(r, "message", "evidence"), **untrusted.pack({"answer": r["answer"]} if r.get("answer") else {}),
+                          "agent": _AGENT_UNSAFE.sub("", str(r.get("agent") or ""))[:MAX_AGENT]}
                          for r in got["latest"]]
     for key in ("blocked", "root_examples"):
         if key in got:

@@ -164,6 +164,9 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
     ``refresh``, ``obsolete`` and ``waiting`` (failed checks the caps left for a later night)."""
     repos = (report or {}).get("repos") or {}
     status = {pid: str(d.get("status") or "open") for pid, d in existing.items()}
+
+    def reopened_since(pid: str) -> bool:  # by a person, after this report: only a later one may close it again
+        return person_close.reopened_after(existing[pid].get("status_history"), (report or {}).get("generated_at"))
     wanted: dict[str, tuple[str, dict[str, Any], str]] = {}  # pid → (repo, check, dev_sha), for every check read
     unread: set[str] = set()
     resolve, refresh, candidates, held_now = [], [], [], []
@@ -177,7 +180,7 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
             pid = pack_id(repo, str(c["id"]))
             wanted[pid] = (repo, c, sha)
             st = status.get(pid)
-            if c.get("status") == PASS and st in ACTIVE:
+            if c.get("status") == PASS and st in ACTIVE and not reopened_since(pid):
                 resolve.append(pid)
             elif c.get("status") == FAIL:
                 if st in ACTIVE or (st == "obsolete" and person_close.record(existing[pid])):
@@ -191,7 +194,7 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
     # known before the caps, so a pack this sync retires does not keep a max_active or max_per_repo slot.
     read = set(repos) - unread
     obsolete = {pid for pid, st in status.items() if st in ACTIVE and pid not in wanted
-                and str(((existing[pid].get("repo") or {}).get("name")) or "") in read}
+                and str(((existing[pid].get("repo") or {}).get("name")) or "") in read and not reopened_since(pid)}
     active_by_repo: dict[str, int] = {}
     for pid, st in status.items():
         if st in ACTIVE and pid not in resolve and pid not in obsolete:

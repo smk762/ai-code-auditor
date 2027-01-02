@@ -12,6 +12,7 @@ from auditor.fsutil import atomic_write_text
 
 # Statuses an approval change may move a pack out of; anything else is someone's work in flight.
 _IDLE = frozenset({"open", "obsolete", "wontfix"})
+APPROVAL = "approval"  # in a closed pack's governance: the approval it was opened on, for who reopens it (``proposal_approval``)
 
 
 class DecisionConflict(Exception):
@@ -51,9 +52,11 @@ def save_decisions(path: Path, decisions: dict[str, dict[str, Any]], key: str = 
     atomic_write_text(path, json.dumps({key: decisions}, indent=2, sort_keys=True) + "\n")
 
 
-def close_idle(output_dir: str | Path, pid: str, status: str, note: str, *, person: str = "") -> str | None:
+def close_idle(output_dir: str | Path, pid: str, status: str, note: str, *, person: str = "",
+               ended: dict[str, Any] | None = None) -> str | None:
     """Close an idle pack; raise DecisionConflict if someone holds it. Returns the status it had. *person* is who decided it,
     when a person did: the close is recorded as theirs (:mod:`auditor.person_close`), also on a pack closed already.
+    *ended* is the decision this ends: an approval is kept on the pack.
 
     The load, check and write are one step under ``pack_lock`` (re-entrant, so callers that already
     hold it are fine): a claim landing between them would otherwise be overwritten."""
@@ -68,7 +71,11 @@ def close_idle(output_dir: str | Path, pid: str, status: str, note: str, *, pers
         if current not in _IDLE:
             raise DecisionConflict(f"{pid} is {current}: an agent is working on it. Finish or release it first.")
         theirs = pack.person_closed()  # for anyone else it stays as they left it
-        if (current != status or not theirs) if person else (current != status and not theirs):
+        moves = (current != status or not theirs) if person else (current != status and not theirs)
+        if moves:
             pack.apply_status(status, note, person=person)
+        if keep := (ended or {}).get("status") == "approved":
+            pack.governance[APPROVAL] = ended
+        if moves or keep:
             write_pack(pack, output_dir, preserve_status=False, person=person)
     return current

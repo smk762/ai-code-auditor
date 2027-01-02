@@ -5240,8 +5240,8 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         PersonClosed,
         load_pack,
         refresh_pack_rag,
-        update_pack_status,
     )
+    from auditor.proposal_approval import NotApproved, set_status
     from conductor.publish import public_base_url
 
     action_log.note(to=request.status, force=bool(request.force), override=bool(request.override_reason))
@@ -5282,7 +5282,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         # current holder's status ("claimed") would take the pack over, the same as force.
         expect = CLAIMABLE_STATUSES if expect is None else CLAIMABLE_STATUSES.intersection(expect)
     try:
-        updated = update_pack_status(
+        updated = set_status(
             _output_dir(),
             pack_id,
             request.status,
@@ -5295,6 +5295,11 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
     except PersonClosed as exc:
         action_log.refuse("person_closed")
         raise HTTPException(status_code=403, detail=str(exc), headers=_PERSON_ONLY) from exc
+    except NotApproved as exc:
+        action_log.refuse("proposal_not_approved")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't save the status: {exc}") from exc
     except DirectResolveRefused as exc:
         action_log.refuse("direct_resolve_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc

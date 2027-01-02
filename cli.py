@@ -4193,7 +4193,12 @@ def _person_here() -> str:
     """Who runs this command, as a person's close or reopening names them: "" in an agent's session."""
     import getpass
 
-    return "" if os.getenv("AI_AUDIT_AGENT_TOKEN") else f"cli:{getpass.getuser()}"
+    if os.getenv("AI_AUDIT_AGENT_TOKEN"):
+        return ""
+    try:
+        return f"cli:{getpass.getuser()}"
+    except (OSError, KeyError, ImportError):  # a container's user with no account entry
+        return "cli:unknown"
 
 
 def _run_approve_extraction(args: argparse.Namespace, cfg) -> None:
@@ -4457,7 +4462,8 @@ def main() -> None:
                 verb = "would close" if args.dry_run else "closed"
                 print(f"{verb} {len(dupes)} duplicate pack(s) as wontfix")
         elif args.set_status:
-            from auditor.agent_pack import refresh_pack_rag, update_pack_status
+            from auditor.agent_pack import refresh_pack_rag
+            from auditor.proposal_approval import NotApproved, set_status
 
             if not args.pack_id:
                 raise SystemExit("--set-status requires --id PACK_ID")
@@ -4469,7 +4475,7 @@ def main() -> None:
             )
 
             try:
-                updated = update_pack_status(
+                updated = set_status(
                     out,
                     args.pack_id,
                     args.set_status,
@@ -4478,7 +4484,7 @@ def main() -> None:
                     override_reason=args.override_reason,
                     person=_person_here(),
                 )
-            except (PersonClosed, DirectResolveRefused, BulkWontfixRefused, DuplicateKeeperRefused) as exc:
+            except (PersonClosed, NotApproved, DirectResolveRefused, BulkWontfixRefused, DuplicateKeeperRefused) as exc:
                 raise SystemExit(str(exc)) from exc
             if updated is None:
                 raise SystemExit(f"Pack not found: {args.pack_id}")

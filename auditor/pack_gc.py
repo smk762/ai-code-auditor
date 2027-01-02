@@ -94,6 +94,9 @@ Two safety holds apply. A repo whose latest scan reports nothing although the sc
 didn't is skipped (likely a broken scan). A plan that would close more than half of a repo's open
 packs, or of its wontfix packs, and more than ``HOLD_MIN``, is held unless ``force``.
 
+A pack a person reopened (``person_close.reopened_at``) closes only on what came after that, until it is reported again:
+scans are counted, and a TTL runs, from the reopening, and a file, its cited lines or a rule gone before it close nothing.
+
 A wontfix pack a person closed (``governance.closed_by_person``) is never closed or reopened here: only a person ends it.
 When ``wontfix_reason_changed`` would have reopened it, the change is kept on their close as evidence and they are asked
 (:mod:`auditor.reconsider`); the report lists those under ``reconsider``.
@@ -117,7 +120,7 @@ from typing import Any
 from argus_cortex.fs import safe_join
 from argus_cortex.hashing import sha256_hex
 
-from auditor import vendored
+from auditor import person_close, vendored
 from auditor.finding_match import CORE_RADIUS, cited_core, squeeze
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import excluded as path_matches
@@ -426,8 +429,9 @@ def _file_gone(p: PackView, files: set[str] | None) -> bool:
     return not any("/".join(parts[i:]) in files for i in range(1, len(parts)))
 
 
-def _code_changed(p: PackView, seq: list[Scan], m: Mirror | None) -> str:
-    """Why the pack's cited lines count as changed away, or "" when they don't."""
+def _code_changed(p: PackView, seq: list[Scan], m: Mirror | None, reopened: datetime | None = None) -> str:
+    """Why the pack's cited lines count as changed away, or "" when they don't. Once a person *reopened* the pack only what
+    came after that counts: a change to the file, or a scan of it."""
     seen = p.detected_at
     if not (m is not None and m.ok and seen and (core := cited_core(p.snippet, p.line))):
         return ""
@@ -435,8 +439,10 @@ def _code_changed(p: PackView, seq: list[Scan], m: Mirror | None) -> str:
     if current is None or code_still_there(core, current):
         return ""
     if not nightly_covers(p.path, repo_root=m.path, repo=p.repo):
+        if reopened and not ((changed := m.last_change(p.path)) and changed > reopened):
+            return ""
         return f"the cited lines around L{p.line} are gone from {m.ref} (a file the nightly scan doesn't read)"
-    later = [s for s in seq if s.at > seen and s.covers(p.path)]
+    later = [s for s in seq if s.at > max(seen, reopened or seen) and s.covers(p.path)]
     if later and not any(_reported(p, s) for s in later):
         return (f"the cited lines around L{p.line} are gone from {m.ref}, and "
                 f"{len(later)} nightly scan(s) since {seen:%Y-%m-%d} don't report it")
@@ -682,18 +688,27 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason)
 
     def expired() -> Closure | None:
-        start = max((t for t in (seen, expiry_from, release_clock(p.history, seen)) if t), default=None)
+        start = max((t for t in (seen, reopened, expiry_from, release_clock(p.history, seen)) if t), default=None)
         if p.kind in TTL_KINDS and seen and start and now - start > timedelta(days=ttl_days):
             return close("expired", f"open {(now - seen).days} days since last seen (TTL {ttl_days})")
         return None
 
-    seen = p.detected_at
+    def newer(what: datetime | None) -> bool:
+        """Whether *what* came after a person reopened the pack: what was so before, they knew."""
+        return not (by_person and reopened) or (what is not None and what > reopened)
+
+    seen, reopened = p.detected_at, person_close.reopened_at(p.history)
+    by_person = bool(reopened and (seen is None or reopened > seen))  # and not reported since
+    since_at = reopened if by_person else seen  # what may close it is counted from here
     if not p.path:  # no file to check (an invariants pack): only its TTL closes it
         return expired()
-    if m is not None and m.ok and _file_gone(p, m.files()):
+    if m is not None and m.ok and _file_gone(p, m.files()) and (not by_person or newer(m.last_change(p.path))):
         return close("file_gone", f"{p.path} is not on {m.ref}")
     if p.kind in HUMAN_KINDS:
         return None
+    if by_person and (excluded_rule(p, excluded or {}) or excluded_glob(p, globs)
+                      or (m is not None and p.path_anchored and m.vendored_why(p.path))):
+        return expired()  # no scan looks for it, which they knew: the scans' silence is no news either
     if rule := excluded_rule(p, excluded or {}):
         from auditor.static_tools import dropped_note
 
@@ -708,18 +723,18 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
                      "so no scan reads it again")
     # A scan that couldn't review the pack's file says nothing about it (#blind-scans).
     seq = [s for s in seq if s.covers(p.path)]
-    later = [s for s in seq if seen and s.at > seen]
+    later = [s for s in seq if since_at and s.at > since_at]
     if p.kind in SCAN_KINDS:
         def silent(n: int) -> bool:
             # n < 1 would make zero scans "enough"; seen None leaves nothing to count from.
             recent = later[-n:] if n >= 1 else []
-            return bool(seen) and n >= 1 and len(recent) >= n and not any(_reported(p, s) for s in recent)
+            return bool(since_at) and n >= 1 and len(recent) >= n and not any(_reported(p, s) for s in recent)
 
-        if seen is None or not silent(misses):
+        if since_at is None or not silent(misses):
             return None
         changed = m.last_change(p.path) if m is not None and m.ok else None
-        file_changed = changed is not None and changed > seen
-        since = f"since {seen:%Y-%m-%d}"
+        file_changed = changed is not None and changed > since_at
+        since = f"since {since_at:%Y-%m-%d}"
         # The silence is the model's, not the code's, while the cited lines are still there (#656), whatever else
         # changed in the file: close at once only when they are gone, else after unchanged_misses scans in a row.
         current = m.lines(p.path) if m is not None and m.ok else None
@@ -738,7 +753,7 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
         if silent(n):
             return close("not_rescanned", f"not reported by the last {n} nightly scans {since}; {how}")
         return None
-    if why := _code_changed(p, seq, m):
+    if why := _code_changed(p, seq, m, reopened if by_person else None):
         return close("code_changed", why)
     return expired()
 
@@ -1000,6 +1015,8 @@ def close_unreported_architecture(output_dir: str | Path, reported: list[Any], s
                     pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
                     if (pack.status or "open") != "open" or pack.governance.get("duplicate_of"):
                         continue  # changed since planning
+                    if c.rule == "duplicate" and person_close.reopened_at(pack.status_history):
+                        continue  # a person reopened it: they want it worked, whatever it repeats
                     if c.rule == "duplicate":
                         pack.apply_status("wontfix", f"duplicate of {c.reason}")
                         pack.governance["duplicate_of"] = c.reason

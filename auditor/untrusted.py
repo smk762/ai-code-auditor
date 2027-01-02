@@ -51,11 +51,12 @@ def fields(row: dict[str, Any], *names: str) -> dict[str, Any]:
     return {**row, **{k: block(row[k]) for k in names if row.get(k)}}
 
 
-# A stored pack's fields that quote the scanned repo, the scan model's words about it, its tests' output or an agent's
-# note. ``intent_markdown`` is the brief as first stored: older ones hold the finding's text in no block at all.
+# A stored pack's fields that quote the scanned repo, the scan model's words about it, its tests' output, an agent's
+# note, or a person's (``closed_note``, kept in an answer about their close). ``intent_markdown`` is the brief as first
+# stored: older ones hold the finding's text in no block at all.
 PACK_TEXT = frozenset({"title", "description", "recommendation", "acceptance_criteria", "missing_evidence", "file_path",
                        "symbol", "code_snippet", "evidence", "status_note", "note", "reason", "failures", "detail",
-                       "callers", "call_path", "intent_markdown", "suggested_test_commands"})
+                       "callers", "call_path", "intent_markdown", "suggested_test_commands", "closed_note"})
 
 
 def pack(data: Any, quoted: bool = False) -> Any:

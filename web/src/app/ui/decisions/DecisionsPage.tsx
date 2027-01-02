@@ -263,7 +263,7 @@ function Pack({ p }: { p: Item }) {
       {p.person_only && <p className="muted">Only a person may change this: {p.person_only}.</p>}
       {p.closed && <>
         <h3>A person closed it</h3>
-        <p><strong>{p.closed.answer ? SAID[p.closed.answer] : "Closed as wontfix"}</strong> <span className="muted">by {p.closed.by} · {when(p.closed.at)}</span></p>
+        <p><strong>{p.closed.answer ? SAID[p.closed.answer] : `Closed as ${p.status}`}</strong> <span className="muted">by {p.closed.by} · {when(p.closed.at)}</span></p>
         <p className="said">{p.closed.note || "No reason was given."}</p>
       </>}
       {!!p.requests.length && <>

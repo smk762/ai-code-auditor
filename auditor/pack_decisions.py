@@ -15,7 +15,8 @@ that isn't there, is refused. "Decide later" is not an answer and is not stored:
 
 A pack a person closed comes back here when it is asked about (:mod:`auditor.reconsider`), with their answer, the new
 reason and its evidence. Two answers, both ``decided`` entries: ``reopen``, and the note goes in the brief, or
-``keep_closed``, which ends the request. Only a person's answer reopens it: no agent, job or nightly step can
+``keep_closed``, which ends the request. Reopening a dismissed or withdrawn proposal's pack approves the proposal again
+(:mod:`auditor.proposal_approval`). Only a person's answer reopens it: no agent, job or nightly step can
 (``agent_pack.PersonClosed``).
 
 Only a person answers: the routes (``routes/decisions.py``) take no agent token, admin scope included, the CLI is in
@@ -52,6 +53,7 @@ from auditor import (
     pack_feedback,
     person_close,
     person_packs,
+    proposal_approval,
     reconsider,
     task_routing,
     work,
@@ -407,7 +409,7 @@ def answer(output_dir: str | Path, pack_id: str, *, answer: str, note: str, by: 
         raise ValueError(f"the note is still the placeholder {note}: write {_ASKS.get(answer, 'why not to fix it')}")
     note.encode("utf-8")  # a lone surrogate is no text: refuse it here, before the pack is closed
     out = Path(output_dir)
-    with agent_pack.pack_lock(out):
+    with proposal_approval.held(out, pack_id) as approval:
         e, _ = _find(out, pack_id)
         entries = pack_feedback.for_pack(out, pack_id)
         stops, held = _stops(out, [e])
@@ -436,6 +438,7 @@ def answer(output_dir: str | Path, pack_id: str, *, answer: str, note: str, by: 
             closed = agent_pack.load_pack(out, pack_id) or {}
             said |= {"closed": person_close.record(closed), "closed_note": str(closed.get("status_note") or ""),
                      "was_duplicate_of": str(e.get("duplicate_of") or "")}
+            approval.grant(by)  # or the next sync would close a dismissed proposal's pack again
         if answer in ("fix", "keep_closed"):
             entry = say()  # the pack's state is right already
         else:
@@ -460,7 +463,7 @@ def undo(output_dir: str | Path, pack_id: str, *, by: str, public_base_url: str 
     """Take the pack's answer back: it waits again, with the reports and the waiting time it had. Refused
     (:class:`NotWaiting`) once the pack's status changed, a fix was tried or anything was said after the answer."""
     out = Path(output_dir)
-    with agent_pack.pack_lock(out):
+    with proposal_approval.held(out, pack_id) as approval:
         e, _ = _find(out, pack_id)
         said, status = _answer_of(pack_feedback.for_pack(out, pack_id)), str(e.get("status") or "open")
         if said is None:
@@ -474,6 +477,7 @@ def undo(output_dir: str | Path, pack_id: str, *, by: str, public_base_url: str 
         given = said["answer"]
         if given.get("answer") == "reopen" and isinstance(given.get("closed"), dict):
             status = str(given.get("was") or "wontfix")
+            approval.take_back()
             _both_or_neither(out, pack_id, status, str(given.get("closed_note") or ""), say, by=by,
                              expect=work.HANDED_OVER, public_base_url=public_base_url,
                              duplicate_of=given.get("was_duplicate_of"), person_closed=given["closed"])

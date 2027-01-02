@@ -10,6 +10,9 @@ person reopens the pack.
 One automatic move is let through, on a pack a person marked ``resolved`` only: a check that reads dev itself and finds
 the defect there (``agent_pack.reopen_found_back``). "Resolved" says it is fixed, and the check says it isn't.
 
+A reopening by a person is marked in the pack's ``status_history`` (:func:`reopened_at`): pack GC and the nightly syncs
+close such a pack again only on something found after it (:func:`reopened_after`).
+
 A close with no record (an agent's, a job's, GC's, or any made before this existed) has no such protection. The shared
 token closed packs for agents too until it was rotated, so an old one can't be told from a person's.
 
@@ -30,6 +33,7 @@ from auditor.finding_match import CORE_RADIUS, numbered_lines, squeeze, telling
 
 KEY = "closed_by_person"
 CLOSED = ("wontfix", "obsolete", "resolved")
+REOPENED_BY = "reopened_by"  # on a status history entry: the person who took a closed pack back to work with it
 MAX_WHY = 300
 
 
@@ -115,6 +119,29 @@ def index_entry(status: Any, governance: Any) -> dict[str, Any]:
         return {}
     found = {kind: {k: v for k, v in e.items() if k not in ("keys", "code")} for kind, e in (close.get("evidence") or {}).items()}
     return {KEY: {"by": close["by"], "at": close.get("at"), **({"evidence": found} if found else {})}}
+
+
+def reopened_at(history: Any) -> datetime | None:
+    """When a person last reopened a closed pack, from its status history."""
+    for h in reversed(history if isinstance(history, list) else []):
+        if isinstance(h, dict) and h.get(REOPENED_BY) and (at := _when(h.get("at"))):
+            return at
+    return None
+
+
+def reopened_after(history: Any, evidence_at: Any) -> bool:
+    """Whether a person reopened the pack at or after *evidence_at* (a time or its text). They knew what was found by then, so
+    no nightly step closes the pack on it again. Evidence whose time can't be read counts as older."""
+    at, found = reopened_at(history), _when(evidence_at)
+    return at is not None and (found is None or found <= at)
+
+
+def _when(raw: Any) -> datetime | None:
+    try:
+        at = raw if isinstance(raw, datetime) else datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
 def how_to_ask(pack_id: str) -> str:

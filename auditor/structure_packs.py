@@ -31,6 +31,7 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_join
 
+from auditor import person_close
 from auditor.contracts import utc_now_iso
 from auditor.decisions import close_idle, load_decisions, locked, save_decisions
 from auditor.structure import REPORT_NAME, load_report
@@ -226,7 +227,7 @@ def decide(output_dir: str | Path, cid: str, status: str, *, note: str = "", pub
                 public_base_url=public_base_url)}
         else:
             had = close_idle(output_dir, pack_id(cid), "wontfix", f"cycle dismissed{': ' + note if note else ''}",
-                             person=person)
+                             person=person, ended=decisions.get(cid))
             out = {"pack_id": pack_id(cid) if had else None, "status": "wontfix" if had else None}
         decisions[cid] = d
         save_decisions(p, decisions)
@@ -244,11 +245,19 @@ def withdraw(output_dir: str | Path, cid: str, *, public_base_url: str = "",
         decisions = load_decisions(p)
         if cid not in decisions:
             return None
-        had = close_idle(output_dir, pack_id(cid), "obsolete", "cycle approval withdrawn", person=person)
+        had = close_idle(output_dir, pack_id(cid), "obsolete", "cycle approval withdrawn", person=person,
+                         ended=decisions[cid])
         del decisions[cid]
         save_decisions(p, decisions)
         reindex_pack(output_dir, pack_id(cid), public_base_url=public_base_url)
     return {"id": cid, "decision": None, "pack_status": "obsolete" if had else None}
+
+
+def _reopened_since(output_dir: str | Path, pid: str, scan: dict[str, Any] | None) -> bool:
+    """Whether a person reopened the pack after *scan* was made: only a later one may say that its defect is gone."""
+    from auditor.agent_pack import load_pack
+
+    return person_close.reopened_after((load_pack(output_dir, pid) or {}).get("status_history"), (scan or {}).get("at"))
 
 
 def sync_packs(output_dir: str | Path, *, public_base_url: str = "", run_id: str = "",
@@ -261,7 +270,8 @@ def sync_packs(output_dir: str | Path, *, public_base_url: str = "", run_id: str
     changed = False
     with locked(p), pack_lock(output_dir):
         decisions = load_decisions(p)
-        by_id = {r["id"]: r for r in rows(load_report(output_dir), decisions, _resolved(output_dir, decisions))}
+        scan = load_report(output_dir)
+        by_id = {r["id"]: r for r in rows(scan, decisions, _resolved(output_dir, decisions))}
         approved = {c: d for c, d in decisions.items() if d.get("status") == "approved"}
         for cid, d in approved.items():
             reported = by_id[cid]["reported"]
@@ -277,7 +287,7 @@ def sync_packs(output_dir: str | Path, *, public_base_url: str = "", run_id: str
                 now = _write(output_dir, cid, d, ("obsolete",), "the cycle is on dev again",
                              public_base_url=public_base_url, run_id=run_id)
                 out["written" if status is None else "reopened"] += now == "open"  # one a person closed stays closed
-            elif not reported and status == "open":
+            elif not reported and status == "open" and not _reopened_since(output_dir, pack_id(cid), scan):
                 close_idle(output_dir, pack_id(cid), "obsolete", "the structure scan no longer finds this cycle on dev")
                 out["gone"] += 1
         if changed:
@@ -638,7 +648,7 @@ def decide_private_import(output_dir: str | Path, item_id: str, status: str, *, 
             out: dict[str, Any] = {"pack_id": pid, "status": pack_status}
         else:
             had = close_idle(output_dir, pid, "wontfix", f"private import dismissed{': ' + note if note else ''}",
-                             person=person)
+                             person=person, ended=decisions.get(item_id))
             out = {"pack_id": pid if had else None, "status": "wontfix" if had else None}
         decisions[item_id] = d
         save_decisions(p, decisions)
@@ -709,7 +719,7 @@ def sync_private_import_packs(output_dir: str | Path, *, public_base_url: str = 
                         public_base_url=public_base_url, run_id=run_id,
                     )
                 out["preserved"] += 1
-            elif not reported and status == "open":
+            elif not reported and status == "open" and not _reopened_since(output_dir, pid, scan):
                 if not dry_run:
                     close_idle(output_dir, pid, "obsolete",
                                "the structure scan no longer finds this private import on dev")
@@ -771,7 +781,7 @@ def sync_private_import_packs(output_dir: str | Path, *, public_base_url: str = 
             if auto_emit_unapproved:
                 r = repos_map.get(entry_repo) if isinstance(repos_map, dict) else None
                 known = isinstance(r, dict) and not r.get("error") and bool(r.get("complete"))
-                if not known:
+                if not known or _reopened_since(output_dir, pid, scan):
                     out["unknown"] += 1
                     continue
                 if not dry_run:

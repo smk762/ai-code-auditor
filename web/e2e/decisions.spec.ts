@@ -200,3 +200,14 @@ test("the overview and the triage list lead to it", async ({ page }) => {
   await page.getByRole("link", { name: "Decide it" }).click();
   await expect(pack(page).getByRole("heading", { name: "Manifest rows accept any text as a hash" })).toBeVisible();
 });
+
+for (const status of ["obsolete", "resolved", "wontfix"]) {
+  test(`a pack a person closed as ${status} says so`, async ({ page }) => {
+    await api(page);
+    const item = fixture<{ closed: object }>("decisions/pack-harbour-0073.json");
+    await page.route(/\/audit\/packs\/pack-harbour-0073\/decision$/, (route) =>
+      route.fulfill({ json: { ...item, status, closed: { ...item.closed, answer: "" } } }));
+    await page.goto("/ui/decisions?item=pack-harbour-0073");
+    await expect(pack(page)).toContainText(`Closed as ${status}`);
+  });
+}
