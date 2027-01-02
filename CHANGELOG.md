@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Updating the checkout no longer ends a running pack loop over a new limit:** a key in `config/limits.yaml` that the running
+  process's code doesn't know is left out with a warning, and the rest of the file applies. At a start, and for any other
+  fault in a limits file, it still refuses.
 - **Checksums of vendored files are no longer reported as leaked keys:** a gitleaks hit on a `.dh-shared.json` or vendored
   `manifest.json` line is left out when the value is the sha256 of the file that line names, at the same commit. Any other
   hit stands. The frozen rule files in `tests/fixtures/pack_awareness_drift` are no longer scanned as live instructions.

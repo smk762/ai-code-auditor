@@ -278,6 +278,53 @@ def test_an_edit_applies_without_a_restart(tmp_path: Path, monkeypatch) -> None:
     assert limits.count("validate.max_concurrent") == 12
 
 
+def test_a_newer_shared_file_under_a_running_process_leaves_out_only_its_new_keys(tmp_path: Path, monkeypatch, caplog) -> None:
+    """2027-01-02: a pull during the night brought the file a key the running pack loop's code didn't know, and ended it."""
+    p = _write(tmp_path, "validate:\n  max_concurrent: 5\nspend:\n  total_usd: 12\n", monkeypatch)
+    assert limits.count("validate.max_concurrent") == 5
+    p.write_text("validate:\n  max_concurrent: 6\n  next_years_limit: 3\nbrand_new:\n  a: 1\nspend:\n  total_usd: 9\n")
+    with caplog.at_level(logging.WARNING, logger="auditor.limits"):
+        assert limits.count("validate.max_concurrent") == 6 and limits.usd("spend.total_usd") == 9
+        limits.load()
+    said = [r.getMessage() for r in caplog.records if "left out" in r.getMessage()]
+    assert len(said) == 1 and "validate.next_years_limit, brand_new.a" in said[0]  # once, not on every lookup
+    assert "validate.next_years_limit" not in limits.load()
+    # a limit the newer file renamed keeps its value; a spend cap gone from it takes its default, never an older number
+    p.write_text("validate:\n  concurrent_renamed: 6\n")
+    assert limits.count("validate.max_concurrent") == 6
+    assert limits.usd("spend.total_usd") == limits.SPEC["spend.total_usd"][1]
+    # with nothing unknown in it, a limit gone from the file takes its default as always
+    p.write_text("{}\n")
+    assert limits.count("validate.max_concurrent") == limits.SPEC["validate.max_concurrent"][1]
+
+
+@pytest.mark.parametrize("case", ["first load", "bad value beside it", "moved key", "not YAML", "local file", "profile file",
+                                  "another file"])
+def test_an_unknown_key_is_still_refused_everywhere_else(case: str, tmp_path: Path, monkeypatch) -> None:
+    new = "validate:\n  next_years_limit: 3\n"
+    shared = _write(tmp_path, new if case == "first load" else "validate:\n  max_concurrent: 5\n", monkeypatch)
+    local, own = _local(tmp_path, "", monkeypatch), tmp_path / "own.yaml"
+    if case == "profile file":
+        own.write_text("")
+        monkeypatch.setattr(limits, "config_path", lambda *a: own)
+    if case != "first load":
+        assert limits.count("validate.max_concurrent") == 5
+    if case == "another file":  # not the file this process started on, so nothing says it is merely newer
+        other = tmp_path / "other.yaml"
+        other.write_text(new)
+        monkeypatch.setattr(limits, "SHARED", other)
+    elif case == "local file":
+        local.write_text("spend:\n  next_years_cap: 3\n")
+    elif case == "profile file":
+        own.write_text(new)
+    elif case != "first load":
+        shared.write_text({"bad value beside it": new + "  max_concurrent: -1\n",
+                           "moved key": new + "tag:\n  trust_max_age_hours: 1\n", "not YAML": new + "a: [\n"}[case])
+    for _ in range(2):  # and it stays refused: a failed load is never cached
+        with pytest.raises(limits.LimitsError):
+            limits.load()
+
+
 def test_per_provider_caps_reach_the_ledger(tmp_path: Path, monkeypatch) -> None:
     _write(tmp_path, "spend:\n  providers:\n    xai_usd: 0.5\n    gemini_usd: null\n", monkeypatch)
     ledger = SpendLedger(tmp_path / "spend.db")
