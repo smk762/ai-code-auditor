@@ -461,6 +461,18 @@ def _build_parser() -> argparse.ArgumentParser:
     hl.add_argument("--diff", action="store_true", help="list: each commit's diff from the repo's mirror")
     hl.add_argument("--json", action="store_true", help="list: print JSON")
 
+    dec = sub.add_parser(
+        "decide",
+        help="The packs agents refused, which wait for a person (/ui/decisions): list them, answer one, or take an answer back",
+    )
+    dec.add_argument("action", choices=["list", "answer", "undo"],
+                     help="list: what waits, most severe first; answer: record your answer (a person); undo: take it back (a person)")
+    dec.add_argument("id", nargs="?", default="", help="answer, undo: the pack id, from list")
+    dec.add_argument("answer", nargs="?", default="", help="answer: fix, not_a_defect or leave")
+    dec.add_argument("--note", default="", help="answer: which way to fix it, or why not to (10+ characters)")
+    dec.add_argument("--repo", default="", help="list: only this repo")
+    dec.add_argument("--json", action="store_true", help="list: print JSON")
+
     hco = sub.add_parser(
         "harm-council",
         help="Harm council: models suggest a harm label for each fix-forward candidate; a person still decides, and "
@@ -2550,6 +2562,45 @@ def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
             print(untrusted.block(_clean(c["diff"], multiline=True)))
 
 
+def _run_decide(args: argparse.Namespace, output_dir: str) -> None:
+    """``ai-audit decide``: the CLI side of /ui/decisions. Only a person answers: main() refuses ``answer`` and ``undo``
+    in an agent session (``PERSON_ONLY``), and with auth on they need an admin login."""
+    import getpass
+
+    from auditor import pack_decisions, untrusted
+    from auditor.agent_pack import load_pack, refresh_pack_rag
+    from conductor.publish import public_base_url
+
+    try:
+        if args.action == "list":
+            rows = pack_decisions.waiting(output_dir, args.repo)
+            if args.json:
+                print(json.dumps([untrusted.fields(r, "title", "path", "asked") for r in rows], indent=2))
+                return
+            print(f"{len(rows)} waiting for a decision. {untrusted.NOTE}")
+            for r in rows:
+                print(f"\n{r['id']} | {r['repo']} | {r['severity'] or 'n/a'} | waiting {r['days']} days | "
+                      f"refused as {', '.join(r['reported'])}")
+                print(untrusted.block(" | ".join(" ".join(r[k].split()) for k in ("path", "title", "asked"))))
+            return
+        if not args.id or (args.action == "answer" and not args.answer):
+            raise SystemExit("ai-audit decide answer <id> <fix|not_a_defect|leave> --note \"…\", or decide undo <id> "
+                             "(ids: ai-audit decide list)")
+        by, base = f"cli:{getpass.getuser()}", public_base_url()
+        if args.action == "undo":
+            got = pack_decisions.undo(output_dir, args.id, by=by, public_base_url=base)
+            print(f"{got['id']}: answer taken back; it is {got['status']} and waits for a decision again")
+        else:
+            seen = pack_decisions.item(output_dir, args.id)["version"]
+            got = pack_decisions.answer(output_dir, args.id, answer=args.answer, note=args.note, by=by, version=seen,
+                                        public_base_url=base)
+            print(f"{got['id']}: {got['answer']} (by {got['by']}); it is {got['status']} now"
+                  + (f". No agent will be offered it yet: {got['kept_off']}" if got["kept_off"] else ""))
+    except (LookupError, ValueError, pack_decisions.NotWaiting, pack_decisions.Unreadable) as exc:
+        raise SystemExit(f"ai-audit decide {args.action}: {exc}") from exc
+    refresh_pack_rag(output_dir, load_pack(output_dir, args.id))
+
+
 AGENT_SESSION_BY = "cli:agent-session"
 
 
@@ -2847,6 +2898,7 @@ PERSON_ONLY: tuple[tuple[str, str | None, frozenset[str] | None, str | None], ..
     ("tag-grant", "tg_command", frozenset({"add", "revoke"}), None),
     ("agent-token", "at_command", frozenset({"add", "revoke", "rotate"}), None),
     ("harm-label", "action", frozenset({"add"}), None),
+    ("decide", "action", frozenset({"answer", "undo"}), None),  # a refused pack's answer
     ("autonomy", "action", frozenset({"resume"}), None),
     ("validate-circuit", None, None, "clear"),  # reopening validation a repo's tests timed out
     ("credit", "credit_command", frozenset({"set"}), None),  # a person's reading of a provider balance
@@ -4718,6 +4770,8 @@ def main() -> None:
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
     elif args.command == "harm-label":
         _run_harm_label(args, cfg.output_dir)
+    elif args.command == "decide":
+        _run_decide(args, cfg.output_dir)
     elif args.command == "pr-audit":
         _run_pr_audit(args, cfg.output_dir)
     elif args.command == "harm-council":

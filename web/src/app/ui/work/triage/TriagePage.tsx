@@ -1,6 +1,7 @@
 "use client";
 // The tasks worth a daytime session (GET /audit/work/triage, MCP triage_list), each picked up through the hand-off.
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { AppLink } from "@/components/AppLink";
 import { ChartCard } from "@/components/ChartCard";
 import { DataTable } from "@/components/DataTable";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
@@ -12,15 +13,19 @@ import { type Json, useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
 import { int, plural, severityLevel } from "@/lib/format";
 import { define, type Term } from "@/lib/glossary";
-import { packUrl } from "@/lib/links";
+import { decisionUrl, packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { series, type Token } from "@/lib/palette";
 import type { Column } from "@/lib/table";
+import { unfence } from "@/lib/untrusted";
 import { Defs } from "../marks";
+import { REPORTED } from "../reported";
 import "../work.css";
 
 type Triage = Json<"/audit/work/triage">;
 type Task = Triage["tasks"][number];
+/** A task with its text out of the blocks an agent reads it in. */
+const plain = (t: Task): Task => ({ ...t, path: unfence(t.path), title: unfence(t.title), asked: unfence(t.asked) });
 type Kind = Task["kind"];
 
 const LIMIT = 50;
@@ -60,12 +65,6 @@ function ByRepo({ repos }: { repos: Triage["repos"] }) {
   );
 }
 
-// why agents refused a pack (pack_feedback.CATEGORY_HINTS)
-const REPORTED: Record<string, string> = {
-  false_positive: "the finding is wrong", too_big: "too big for one pull request", blocked_by_env: "can't be tested here",
-  needs_human: "what to do is your choice", cant_reproduce: "the failure couldn't be reproduced", unclear: "the brief is unclear",
-  already_fixed: "already fixed", harness_problem: "our tools got in the way", other: "another reason", blocked_on_repo: "the fix is in another repo",
-};
 const taskColumns = (busy: boolean, handOff: (ids: string[], repo: string) => unknown): Column<Task>[] => [
   { key: "severity", label: "Severity", info: "The severity of the task's most severe pack.", first: "desc", sort: (t) => severityLevel(t.severity), render: (t) => (t.severity ? <Severity value={t.severity} /> : "—") },
   { key: "task", label: "Task", className: "title", value: (t) => [t.packs === 1 ? t.title : t.path, t.repo, t.why].filter(Boolean).join(" · "), render: (t) => (
@@ -73,7 +72,8 @@ const taskColumns = (busy: boolean, handOff: (ids: string[], repo: string) => un
       <div className="muted mono">{t.repo}{t.path && t.packs === 1 && <> · {t.path}</>}</div>
       {t.why && <div className="muted">{t.why}</div>}
       {t.reported.length > 0 && <div className="muted">Agents refused it: {t.reported.map((c) => REPORTED[c] ?? c).join("; ")}</div>}
-      {t.asked && <div>{t.asked}</div>}</>
+      {t.asked && <div>{t.asked}</div>}
+      {t.kind === "decide" && <AppLink href={decisionUrl(t.ids[0] ?? "")}>Decide it</AppLink>}</>
   ) },
   { key: "kind", label: "Kind", className: "wide", info: <Defs rows={KIND_DEFS} />, value: (t) => NAME[t.kind] },
   { key: "packs", label: "Packs", num: true, className: "packs", info: "How many open packs the task holds. For a task of several, the bar splits them by severity.",
@@ -99,6 +99,7 @@ export function TriagePage() {
   const [last, setLast] = useState<Triage>();
   if (data && data !== last) setLast(data);
   const repos = (data ?? last)?.repos ?? [];
+  const tasks = useMemo(() => data?.tasks.map(plain) ?? [], [data]);
 
   return (
     <div className="work-page">
@@ -127,7 +128,7 @@ export function TriagePage() {
         {!data ? <Waiting error={error} /> : !data.tasks.length ? (
           <Empty>Nothing to triage here. <a href={`/ui/work${f.repo ? `?repo=${encodeURIComponent(f.repo)}` : ""}`}>The pack list</a> has any smaller packs.</Empty>
         ) : (
-          <DataTable tableClass="rows" label="Tasks" filter={false} columns={taskColumns(hand.busy, handOff)} rows={data.tasks} keyOf={(t) => `${t.kind}:${t.ids[0]}`} />
+          <DataTable tableClass="rows" label="Tasks" filter={false} columns={taskColumns(hand.busy, handOff)} rows={tasks} keyOf={(t) => `${t.kind}:${t.ids[0]}`} />
         )}
         {data && <Pager offset={offset} limit={LIMIT} total={data.total} go={(o) => { set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
       </section>

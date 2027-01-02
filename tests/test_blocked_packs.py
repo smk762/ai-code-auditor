@@ -528,7 +528,7 @@ def test_an_ended_block_leaves_the_other_refusals_standing(suite, monkeypatch) -
     now = datetime.now(UTC) + timedelta(minutes=1)
     blocked_packs.refresh(out, api=_api("closed", now.isoformat()), now=now)
     assert _offered(suite) == [False] * 4 and _to_decide(out) == [(["pack-one"], ["needs_human"])]
-    pack_feedback.record(out, "pack-one", category="decided", message="the user: keep both")
+    pack_feedback.record(out, "pack-one", category="decided", message="the user: keep both", by="token")
     assert _offered(suite) == [True] * 4 and _to_decide(out) == []
 
 
@@ -588,7 +588,7 @@ def test_a_pack_waiting_for_a_person_does_not_expire_until_they_answer(suite, ca
         return [c.pack_id for c in plan["closures"] if c.rule == "expired"]
 
     assert expired(now + timedelta(days=2)) == ["pack-two"] == expired(now + timedelta(days=400))
-    pack_feedback.record(out, "pack-one", category="decided", message="the user: keep both")
+    pack_feedback.record(out, "pack-one", category="decided", message="the user: keep both", by="token")
     assert expired(now + timedelta(days=29)) == ["pack-two"]  # its whole time again, from the answer
     assert expired(now + timedelta(days=31)) == ["pack-one", "pack-two"]
 

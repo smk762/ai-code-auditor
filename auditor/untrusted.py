@@ -17,6 +17,7 @@ text and a model reads as escaped. So the only bare fence line in a block is its
 from __future__ import annotations
 
 import re
+from typing import Any
 
 LABEL = "untrusted-repo-data"
 FENCE = "```"
@@ -43,6 +44,37 @@ def block(text: str) -> str:
 def wrap_escaped(text: str) -> str:
     """Text already through :func:`escape` (and then perhaps cut short) in its block."""
     return f"{FENCE}{LABEL}\n{text}\n{FENCE}"
+
+
+def fields(row: dict[str, Any], *names: str) -> dict[str, Any]:
+    """*row* with each of those fields in its own block, for JSON an agent reads; a blank or missing one stays as it is."""
+    return {**row, **{k: block(row[k]) for k in names if row.get(k)}}
+
+
+# A stored pack's fields that quote the scanned repo, the scan model's words about it, or an agent's note.
+PACK_TEXT = frozenset({"title", "description", "recommendation", "acceptance_criteria", "file_path", "symbol",
+                       "code_snippet", "evidence", "status_note", "note"})
+
+
+def pack(data: Any, quoted: bool = False) -> Any:
+    """A stored pack, or any JSON holding some, with every string under a :data:`PACK_TEXT` key in its own block."""
+    if isinstance(data, dict):
+        return {k: pack(v, quoted or k in PACK_TEXT) for k, v in data.items()}
+    if isinstance(data, list):
+        return [pack(v, quoted) for v in data]
+    return block(data) if quoted and isinstance(data, str) and data else data
+
+
+_ESCAPED_LINE = re.compile(r"^([ \t]*)\\(`{3,}|~{3,})", re.MULTILINE)
+
+
+def unwrap(text: str) -> str:
+    """The text inside one :func:`block`, for a reader that lays it out itself: a page that escapes it, or an answer
+    that puts several in one block. Anything else comes back as it is."""
+    head, tail = f"{FENCE}{LABEL}\n", f"\n{FENCE}"
+    if not (text.startswith(head) and text.endswith(tail) and len(text) >= len(head) + len(tail)):
+        return text
+    return _ESCAPED_LINE.sub(r"\1\2", text[len(head):-len(tail)])
 
 
 OVERHEAD = len(block(""))  # characters a block adds around its content

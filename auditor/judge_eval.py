@@ -26,7 +26,6 @@ commands only.
 """
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from collections import Counter
@@ -40,7 +39,6 @@ from auditor.agent_pack import load_pack
 from auditor.prompt_retention import Known, _relative
 from auditor.recurrence_labels import wilson
 from auditor.repo_scanner import SOURCE_EXTENSIONS
-from auditor.textio import read_text_lenient
 
 MIN_PER_SET = 30
 MIN_REASON = 40  # a false_positive note shorter than this rarely says why the code is fine
@@ -86,33 +84,28 @@ def dev_at(mirror: Path, branch: str, when: str) -> str | None:
     return None
 
 
-def _latest(path: Path) -> dict[str, Any] | None:
-    last = None
-    for line in read_text_lenient(path).split("\n"):  # as pack_feedback reads it: a message can hold U+2028
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(row, dict):
-            last = row
-    return last
-
-
 def known_false(output_dir: str | Path, mirrors: dict[str, Path]) -> tuple[list[Known], Counter[str]]:
     """LLM-scan packs an agent last called ``false_positive`` with a reason, each at ``dev`` when it said so, in
     pack-id order. A pack later resolved contradicts the label and is left out. ``Known.base_sha`` holds that
     commit, so ``prompt_retention.sample`` cuts the unit as it does for the real set. Returns what was skipped
     and why as well."""
     from auditor.pack_feedback import (
+        DECIDED,
         DIR_NAME,  # this module is a report: it may read feedback (#634)
+        last_verdict,
+        read_log,
     )
 
     root = Path(output_dir) / DIR_NAME
     out: list[Known] = []
     skipped: Counter[str] = Counter()
     for path in sorted(root.glob("*.jsonl")) if root.is_dir() else []:
-        row = _latest(path)
+        entries = read_log(path)
+        row = last_verdict(entries)
         if not row or row.get("category") != "false_positive":
+            continue
+        if any(e.get("category") == DECIDED and e.get("answer") for e in entries[entries.index(row) + 1:]):
+            skipped["a person said it is real since"] += 1
             continue
         if len(" ".join(str(row.get("message") or "").split())) < MIN_REASON:
             skipped["no reason given"] += 1

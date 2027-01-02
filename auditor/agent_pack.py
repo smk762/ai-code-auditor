@@ -433,7 +433,7 @@ class AgentCodingPack:
             f"severity={entry['severity']} repo={entry['repo']}",
             untrusted.NOTE,
             untrusted.block("\n".join(d for d in data if d)),
-            f"Fetch full pack via GET /audit/packs/{self.work_item_id}",
+            f"Its whole brief: GET /audit/packs/{self.work_item_id}/brief",
         ]
         return "\n".join(p for p in parts if p)
 
@@ -1844,7 +1844,7 @@ def build_pack_bundle(
         "reserved": dict(sorted(held.items())),
         "discovery": discovery,
         "hints": [
-            "Read briefs_markdown first; fetch GET /audit/packs/{id} for full evidence.",
+            "Read briefs_markdown first; GET /audit/packs/{id}/brief has any pack's whole brief.",
             untrusted.NOTE,
             "Claim work: POST /audit/packs/{id}/status {\"status\": \"claimed\"} (mutating auth).",
             "After a fix: POST /audit/validate_patch with pack_id to auto-resolve the pack.",

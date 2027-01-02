@@ -1,6 +1,6 @@
 """A person's decisions on the API (``audit_api.PERSON_ROUTES``): grants, harm labels, issuing, revoking and
-rotating agent tokens, a timeout circuit clear, a credit reading and an extraction decision refuse every agent
-token, admin scope included, and still take a person's credential (the shared token the UI pages send)."""
+rotating agent tokens, a timeout circuit clear, a credit reading, an extraction decision and the answer to a refused
+pack refuse every agent token, admin scope included, and still take a person's credential (the shared token the UI pages send)."""
 from __future__ import annotations
 
 import sys
@@ -26,7 +26,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
 
 def _url(route: str) -> str:
     return (route.replace("{sha_prefix}", "abcdef123456").replace("{candidate_id}", "ext-none")
-            .replace("{grant_id}", "mg-none"))
+            .replace("{grant_id}", "mg-none").replace("{pack_id}", "pack-none"))
 
 
 def _person_gated(route: APIRoute) -> bool:
@@ -94,7 +94,7 @@ def test_an_admin_agent_token_can_still_read_the_token_list(api: TestClient, set
 
 
 ADMIN_FORBIDDEN = ("a grant", "a harm label", "issuing, revoking or rotating a token", "a credit reading",
-                   "a timeout circuit clear", "an extraction decision")
+                   "a timeout circuit clear", "an extraction decision", "the answer to a refused pack")
 
 
 def _admin_scope_says_never(text: str) -> None:

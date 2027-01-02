@@ -8,7 +8,8 @@ can't resolve before any money is spent:
   no status change for ``stale_days`` and no PR. A stale claim is released (back to ``open``, compare-and-set on its
   current status, with a note) just before its session starts.
 * agents refused it (:func:`auditor.pack_feedback.refused`): it waits for a person's decision,
-* :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs. A pack a lower model failed, raised to HIGH, is
+* :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs, counted again from a person's answer to fix the
+  pack (``pack_decisions``). A pack a lower model failed, raised to HIGH, is
   instead dropped once each model of the HIGH cell, then each ``last_resort`` one, had its one try (:func:`_nobody_left`);
   one pinned to Opus (security) keeps the plain limit,
 * no working checkout ``~/<repo>`` (never a mirror), or a checkout with nothing ``validate_patch`` can isolate
@@ -332,6 +333,7 @@ EFFORT = "medium"
 EFFORT_VAR = "CLAUDE_CODE_EFFORT_LEVEL"
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
+REFUSED_WHY = "feedback says "  # how select's reason for a pack agents refused opens
 MAX_CONSECUTIVE_MISSES = 3
 CLAIMED = ("claimed", "in_progress")
 FREE = ("open", "unverified")  # nobody holds it: a session may claim it
@@ -1519,6 +1521,17 @@ def _post_escalation_failures(output_dir: Path, pack_id: str, esc: pre_escalatio
     return agents
 
 
+def _failed_since(output_dir: Path, pack_id: str, since: datetime) -> int:
+    """The failed ``validate_patch`` runs of anyone but the fix loop after *since*. One without a time counts."""
+    from auditor.agent_pack import load_pack
+
+    pack = load_pack(output_dir, pack_id) or {}
+    attempts = (pack.get("verification") or {}).get("attempts") or []
+    late = [a for a in attempts if isinstance(a, dict)
+            and ((at := _parse_iso_utc(str(a.get("at") or a.get("timestamp") or ""))) is None or at > since)]
+    return _attempts_failed({"verification": {"attempts": late}}, outside=False)
+
+
 def _nobody_left(pick: Pick, out: Path, failures: int, routing_cfg: task_routing.RoutingConfig, *, cfg: Any = None,
                  hold: Callable[[str, Pick], tuple[str, str]] | None = None) -> str:
     """Why no model may try the raised *pick* again, or "". Each model of the HIGH cell gets one try, then each
@@ -1640,12 +1653,18 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
             continue
         if refusal := pack_feedback.refused(out, pid):
-            skip(e, f"feedback says {refusal.get('category')}: {str(refusal.get('message') or '')[:120]}")
+            skip(e, f"{REFUSED_WHY}{refusal.get('category')}: {str(refusal.get('message') or '')[:120]}")
             continue
+        # A person who said to fix it after the tries ran out gives it those tries again, each model's one included.
+        # What was tried stays on record: `worked` below counts it all.
+        told = pack_feedback.told_to_fix(out, pid)
+        if told and esc is not None and ((at := _parse_iso_utc(esc.escalated_at)) is None or told > at):
+            esc = replace(esc, escalated_at=told.isoformat())
         failures = _post_escalation_failures(out, pid, esc) if esc is not None else []
         post_esc_fails = len(failures)
         one_each = esc is not None and (routing_cfg is not None or use_task_routing())
-        if not one_each and (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS:
+        if not one_each and (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS and not (
+                told and _failed_since(out, pid, told) < MAX_FAILED_ATTEMPTS):
             if esc is None or post_esc_fails >= MAX_FAILED_ATTEMPTS:
                 skip(e, f"{n} failed validate_patch runs already")
                 continue
