@@ -101,6 +101,7 @@ _PACK_ROW_RE = re.compile(r"^\|\s*`(pack-[a-z0-9][a-z0-9-]*)`", re.MULTILINE)
 # What a retry can fix: the run ran out of time, or the validator host couldn't set up isolation this time. Any
 # other skip ("no recognised project type", #405) is the same on every run, so it goes to a person at once.
 _ENV_MARKERS = ("timed out", "timeout", "network isolation failed", "isolation is unavailable")
+_TIMEOUT_RE = re.compile(r"\b(?:timed\s+out|timeout)\b", re.IGNORECASE)
 
 Poster = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -230,7 +231,7 @@ def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]
         held = [] if lifted else [x for x in ((NEEDS_HUMAN, *o.held) if o.held else ()) if x.lower() not in have_lower]
         return held, [x for x in (LABEL, LEGACY, *sorted(pr_labels.EVIDENCE_REASONS), SWEEP_FAILED) if x.lower() in have_lower]
     reason = _HANDOFF_REASON.get(o.result) or (
-        pr_labels.TEST_TIMEOUT if any(m in o.detail.lower() for m in ("timed out", "timeout", "in time"))
+        pr_labels.TEST_TIMEOUT if _TIMEOUT_RE.search(o.detail)
         else pr_labels.TEST_ENV_ERROR)
     hold = (NEEDS_HUMAN,) if _to_person(o, have_lower) else ()
     add = [x for x in (*hold, LABEL, reason, SWEEP_FAILED) if x.lower() not in have_lower]
@@ -407,7 +408,7 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
                 if _client_timeout(exc):
                     # no answer in time (a client timeout, a 408, or a proxy 504): counted like a run that
                     # timed out, so it can't retry this commit every night
-                    o.result, o.detail = "env", f"validate_patch didn't answer in time: {exc}"[:300]
+                    o.result, o.detail = "env", f"validate_patch timed out (didn't answer in time): {exc}"[:300]
                     o.env_failures += 1
                     if o.env_failures >= MAX_ENV_FAILURES:
                         o.result = "escalated"

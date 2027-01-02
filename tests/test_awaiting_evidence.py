@@ -1102,3 +1102,54 @@ def test_a_sweep_is_blind_only_when_no_label_search_answered(tmp_path, monkeypat
     monkeypatch.setattr(ae.GitHubHub, "open_prs", open_prs)
     rep = ae.run(tmp_path, hub=ae.GitHubHub(token="t"), post=lambda body: {}, repos={"x"})
     assert (rep["blind"], rep["counts"]) == (blind, {"error": 1})
+
+
+@pytest.mark.parametrize("skipped_reason", [
+    "network isolation failed: container finished in time",
+    "network isolation failed in timestamp setup",
+    "isolation is unavailable in timely mode",
+    "network isolation failed with timeout_s=1200",
+])
+def test_escalated_env_failure_with_in_time_phrase_is_not_labelled_timeout(tmp_path, skipped_reason):
+    """Non-timeout env failures mentioning 'in time'/'in timestamp'/'timeout_s' must label test-env-error, not test-timeout."""
+    hub = FakeHub([_pr(labels=(ae.LABEL, "test-env-error"))])
+    skipped = {"passed": False, "skipped": True, "patch_applied": True, "errors": [],
+               "skipped_reason": skipped_reason}
+    for _ in range(ae.MAX_ENV_FAILURES):
+        rep = _run(tmp_path, hub, lambda body: skipped)
+    assert rep["counts"] == {"escalated": 1}
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN, ae.SWEEP_FAILED], [])]
+
+
+def test_client_timeout_without_message_still_escalates_as_test_timeout(tmp_path):
+    """A message-less TimeoutError still carries an explicit timeout phrase in detail and labels test-timeout."""
+    hub = FakeHub([_pr()])
+
+    def post(body):
+        raise TimeoutError()
+
+    for _ in range(ae.MAX_ENV_FAILURES):
+        rep = _run(tmp_path, hub, post)
+    assert rep["counts"] == {"escalated": 1}
+    assert hub.label_calls == _handed("test-timeout")
+
+
+@pytest.mark.parametrize(("detail", "expected_reason"), [
+    ("tests timed out after 600s", "test-timeout"),
+    ("HTTP Error 504: Gateway Timeout", "test-timeout"),
+    ("network isolation failed in timestamp check", "test-env-error"),
+    ("finished in time", "test-env-error"),
+    ("in timely cleanup", "test-env-error"),
+    ("timeout_s=1200", "test-env-error"),
+])
+def test_verdict_labels_matches_timeout_phrases_on_word_boundaries(detail, expected_reason):
+    outcome = ae.Outcome(url=_pr()["url"], repo="ai-code-auditor", number=7, head=HEAD,
+                         result="escalated", detail=detail)
+    add, remove = ae.verdict_labels(outcome, [ae.LABEL, "test-env-error"])
+    if expected_reason == "test-env-error":
+        assert add == [ae.NEEDS_HUMAN, ae.SWEEP_FAILED]
+        assert remove == []
+    else:
+        assert add == [ae.NEEDS_HUMAN, expected_reason, ae.SWEEP_FAILED]
+        assert remove == ["test-env-error"]
+
