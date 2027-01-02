@@ -2910,7 +2910,7 @@ def _resolve_pack_after_validation(
             via_validate_patch=ValidatedPass(repo=repo, tool=tool, pack_id=pack_id),
         )
     except PersonClosed as exc:  # the run stands and is kept as an attempt; only the person's reopening makes it count
-        return {"id": pack_id, "updated": False, "reason": str(exc)}
+        return {"id": pack_id, "updated": False, "refused": "person_closed", "reason": str(exc)}
     except Exception as exc:  # closure is best-effort; the validation result stands
         logger.warning("could not set pack %s to %s: %s", pack_id, status, exc, exc_info=True)
         return {"id": pack_id, "updated": False, "reason": str(exc)}
@@ -3135,7 +3135,8 @@ def _judge_evidence(
     out = _resolve_pack_after_validation(pid, repo=request.repo, tool=tool, status=status,
                                          note=note, evidence=d.evidence)
     out["evidence"] = d.kind
-    out["reason"] = d.reason
+    if "refused" not in out:  # else the refusal is what the agent must read: a person closed the pack
+        out["reason"] = d.reason
     # Only where the pack did resolve on it: not an extraction or readiness pack left in progress, nor a write
     # that didn't happen.
     if d.kind == "waiver" and out.get("updated") and out.get("status") == "resolved":
