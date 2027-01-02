@@ -391,7 +391,8 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
         if p.status == "wontfix" and p.closed_by_person:
             considered[(p.repo, p.status)] -= 1  # a person's close is only theirs to end: no rule here applies to it
             if not p.duplicate_of and (why := _reason_changed(p, m)):
-                reconsider.append(Closure(p.id, p.repo, p.path, p.title, p.kind, "wontfix_reason_changed", why, "wontfix", "wontfix"))
+                reconsider.append(Closure(p.id, p.repo, p.path, p.title, p.kind, "wontfix_reason_changed", why, "wontfix",
+                                          "wontfix"))
             continue
         if p.status == "wontfix":
             c = _judge_wontfix(p, seq, m, keeper_status=status_of.get(p.duplicate_of, ""), excluded=excluded,
@@ -871,10 +872,12 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
              excluded=dropped_rules(), path_excludes=path_excludes(),
              expiry_from=blocked_packs.expiry_from(out, now=now))
     closed = 0 if dry_run else apply(out, p["closures"], public_base_url=public_base_url)
+    kept = {v.id: v.kept_at for v in packs}
     for c in [] if dry_run else p["reconsider"]:
         why = c.reason.split("; recheck the reason")[0]
-        agent_pack.note_evidence(out, c.pack_id, "recheck", sha256_hex(why.split(" changed on ")[0].encode())[:12], why,
-                                 public_base_url=public_base_url)
+        # what changed, and since which answer: another change to the same lines after a "keep it closed" is new
+        key = sha256_hex(f"{why.split(' changed on ')[0]} {kept.get(c.pack_id) or ''}".encode())[:12]
+        agent_pack.note_evidence(out, c.pack_id, "recheck", key, why, public_base_url=public_base_url)
     by_rule: dict[str, int] = defaultdict(int)
     by_repo: dict[str, int] = defaultdict(int)
     for c in p["closures"]:

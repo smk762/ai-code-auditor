@@ -5543,6 +5543,16 @@
             "title": "Brief Html",
             "type": "string"
           },
+          "closed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonsClose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "days": {
             "title": "Days",
             "type": "integer"
@@ -5553,6 +5563,14 @@
           },
           "kept_off": {
             "title": "Kept Off",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "refused",
+              "reconsider"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "line": {
@@ -5585,6 +5603,17 @@
             "title": "Reports",
             "type": "array"
           },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/ReconsiderRequest"
+            },
+            "title": "Requests",
+            "type": "array"
+          },
+          "requests_total": {
+            "title": "Requests Total",
+            "type": "integer"
+          },
           "severity": {
             "title": "Severity",
             "type": "string"
@@ -5616,6 +5645,7 @@
         },
         "required": [
           "id",
+          "kind",
           "repo",
           "title",
           "severity",
@@ -5629,6 +5659,9 @@
           "since",
           "days",
           "version",
+          "closed",
+          "requests",
+          "requests_total",
           "answered",
           "reports",
           "related",
@@ -5712,7 +5745,9 @@
             "enum": [
               "fix",
               "not_a_defect",
-              "leave"
+              "leave",
+              "reopen",
+              "keep_closed"
             ],
             "title": "Answer",
             "type": "string"
@@ -5749,6 +5784,14 @@
             "title": "Id",
             "type": "string"
           },
+          "kind": {
+            "enum": [
+              "refused",
+              "reconsider"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
           "repo": {
             "title": "Repo",
             "type": "string"
@@ -5775,6 +5818,7 @@
         },
         "required": [
           "id",
+          "kind",
           "repo",
           "title",
           "severity",
@@ -9411,7 +9455,9 @@
             "enum": [
               "fix",
               "not_a_defect",
-              "leave"
+              "leave",
+              "reopen",
+              "keep_closed"
             ],
             "title": "Answer",
             "type": "string"
@@ -9450,7 +9496,9 @@
             "enum": [
               "fix",
               "not_a_defect",
-              "leave"
+              "leave",
+              "reopen",
+              "keep_closed"
             ],
             "title": "Answer",
             "type": "string"
@@ -16956,6 +17004,50 @@
         "title": "Persistence",
         "type": "object"
       },
+      "PersonsClose": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fix",
+                  "not_a_defect",
+                  "leave",
+                  "reopen",
+                  "keep_closed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "title": "Answer"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "at",
+          "answer",
+          "note"
+        ],
+        "title": "PersonsClose",
+        "type": "object"
+      },
       "Pin": {
         "additionalProperties": false,
         "properties": {
@@ -20392,6 +20484,40 @@
         "title": "RecentMerge",
         "type": "object"
       },
+      "ReconsiderRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "evidence": {
+            "title": "Evidence",
+            "type": "string"
+          },
+          "evidence_at": {
+            "title": "Evidence At",
+            "type": "string"
+          },
+          "message_html": {
+            "title": "Message Html",
+            "type": "string"
+          },
+          "who": {
+            "title": "Who",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "who",
+          "message_html",
+          "evidence",
+          "evidence_at"
+        ],
+        "title": "ReconsiderRequest",
+        "type": "object"
+      },
       "Recurrence": {
         "additionalProperties": false,
         "properties": {
@@ -23259,7 +23385,9 @@
             "enum": [
               "fix",
               "not_a_defect",
-              "leave"
+              "leave",
+              "reopen",
+              "keep_closed"
             ],
             "title": "Answer",
             "type": "string"
@@ -35863,7 +35991,7 @@
     },
     "/audit/packs/{pack_id}/status": {
       "post": {
-        "description": "Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json).",
+        "description": "Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json). One a person closed moves only\nfor a person's own credential.",
         "operationId": "set_agent_pack_status_audit_packs__pack_id__status_post",
         "parameters": [
           {

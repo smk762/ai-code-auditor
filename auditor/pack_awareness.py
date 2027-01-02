@@ -151,6 +151,8 @@ gains, costs and breaks, and your recommendation; then act on their answer. If a
 records the answer themselves, at {base}/ui/decisions?item=<id> (no agent's token may); work it once its brief ends with
 their `decided` report. With nobody to ask, send `needs_human` with the question and options: no agent is offered the pack until a person decides.
 `GET {base}/audit/work/triage?repo={repo}&kind=decide&format=text` lists the packs waiting for that.
+**A person closed it?** Only a person reopens it. With something they didn't have, send `"category":"reconsider"`, a message
+saying why and `"evidence"` (a commit, a PR or issue, `path:line`): it stays closed until they answer.
 **Copied code?** If the flagged code copies a pattern from elsewhere in the repo, fixed or not, send the same call with
 `"category":"root_example"` and `"copied_from":"<path>:<line>"` of the original, so the root gets fixed, not each copy.
 

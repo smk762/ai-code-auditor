@@ -1,5 +1,6 @@
 {
   "id": "pack-forge-0050",
+  "kind": "refused",
   "repo": "forge",
   "title": "Manifest rows accept any text as a hash",
   "severity": "LOW",
@@ -13,6 +14,9 @@
   "kept_off": "",
   "days": 9,
   "version": "bd3399f471ae515e",
+  "closed": null,
+  "requests": [],
+  "requests_total": 0,
   "answered": null,
   "reports": [
     {

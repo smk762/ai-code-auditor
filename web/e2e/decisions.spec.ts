@@ -145,6 +145,30 @@ test("a pack an answer can't bring back says what keeps it off, and a held one t
   await expect(page.getByRole("button", { name: "Held for a model comparison (1)" })).toBeVisible();
 });
 
+test("a pack you closed shows your answer, who asks and why, and takes only reopen or keep closed", async ({ page }) => {
+  const server = await api(page);
+  await page.goto("/ui/decisions?item=pack-harbour-0073");
+  await expect(pack(page).getByRole("heading", { name: "The health route answers without a login" })).toBeVisible();
+  await expect(pack(page)).toContainText("Not a defect here by token");
+  await expect(pack(page)).toContainText("Public on purpose: the load balancer calls it.");
+  const asked = pack(page).getByRole("list", { name: "Requests" });
+  await expect(asked.getByRole("listitem")).toHaveCount(2);
+  await expect(asked).toContainText("claude-code:claude-opus-5.6");
+  await expect(asked.locator("strong", { hasText: "database host" })).toBeVisible(); // rendered
+  await expect(asked).toContainText("Evidence: https://git.example.net/harbour/pull/41");
+  await expect(asked).toContainText("The chancellor");
+  await expect(answer(page).getByRole("group", { name: "Answer" }).getByRole("button")).toHaveText(["1Reopen", "2Keep it closed"]);
+  await page.keyboard.press("3");
+  await expect(note(page)).toHaveCount(0);
+  await page.keyboard.press("2");
+  await expect(answer(page)).toContainText("Only evidence newer than this answer can raise another.");
+  await note(page).fill("The host name is public too.");
+  await page.keyboard.press("Control+Enter");
+  await expect(answer(page).getByRole("status")).toContainText("Saved: Keep it closed.");
+  const { version } = fixture<{ version: string }>("decisions/pack-harbour-0073.json");
+  expect(server.sent).toEqual([{ method: "POST", id: "pack-harbour-0073", body: { answer: "keep_closed", note: "The host name is public too.", version } }]);
+});
+
 test("an empty queue says so, and one that can't be read says it failed", async ({ page, api: mock }) => {
   mock.answer("/audit/decisions.json", { json: { ...QUEUE, total: 0, rows: [], by_severity: {}, long_wait: 0, repos: [], held: [], answered: [] } });
   await page.goto("/ui/decisions");

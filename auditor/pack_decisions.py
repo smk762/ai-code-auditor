@@ -138,15 +138,24 @@ def _waits(e: dict[str, Any], stops: list[dict[str, Any]], entries: list[dict[st
             "version": version_of(e, entries)}
 
 
-def _asked(e: dict[str, Any], entries: list[dict[str, Any]], now: datetime) -> dict[str, Any] | None:
+def _asked(out: Path, e: dict[str, Any], entries: list[dict[str, Any]], now: datetime) -> dict[str, Any] | None:
     """A pack a person closed as a row that waits, when something asks them to look again: one row however many asked."""
     asks = reconsider.pending(e.get(person_close.KEY), entries)
     if not asks:
         return None
+    note = str((agent_pack.load_pack(out, str(e["id"])) or {}).get("status_note") or "")
     return {**_facts(e), "kind": RECONSIDER, "path": work.repo_path(e), "since": asks[0]["at"],
             "days": _age_days(asks[0]["at"], now), "reported": [pack_feedback.RECONSIDER],
             "asked": " ".join(filter(None, (asks[-1]["message"], asks[-1]["evidence"]))), "reports": len(asks),
-            "last": asks[-1]["at"], "version": version_of(e, entries)}
+            "last": asks[-1]["at"], "version": version_of(e, entries), "closed": str(e[person_close.KEY].get("at") or "")[:10],
+            "closed_note": note,
+            "who": _who(asks)}
+
+
+def _who(asks: list[dict[str, str]]) -> str:
+    """Who asks, by kind: an agent's own name stays on the page, beside what it says."""
+    names = sorted({reconsider.CHANCELLOR if a["who"] == reconsider.CHANCELLOR else "an agent" for a in asks})
+    return " and ".join("the chancellor" if n == reconsider.CHANCELLOR else n for n in names)
 
 
 def waiting(output_dir: str | Path, repo: str = "", *, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -164,7 +173,7 @@ def _queue(out: Path, repo: str, now: datetime) -> tuple[list[dict[str, Any]], l
         rows = [_waits(e, stops[str(e["id"])], pack_feedback.for_pack(out, str(e["id"])), now)
                 for e in entries if str(e.get("id") or "") in stops]
         rows += [row for e in entries if e.get(person_close.KEY)
-                 and (row := _asked(e, pack_feedback.for_pack(out, str(e["id"])), now))]
+                 and (row := _asked(out, e, pack_feedback.for_pack(out, str(e["id"])), now))]
     except OSError as exc:
         raise Unreadable(f"the packs' feedback could not be read ({type(exc).__name__})") from exc
     return (sorted(rows, key=lambda r: (_rank(r["severity"]), r["since"], r["id"])),
@@ -298,7 +307,7 @@ def item(output_dir: str | Path, pack_id: str, *, link_base: str = "", now: date
                if f is not said and f.get("agent") != pack_feedback.PREFLIGHT_AGENT]
     close = e.get(person_close.KEY)
     asks = reconsider.pending(close, entries)
-    waits = (_waits(e, stops, entries, now) if stops else _asked(e, entries, now)) or {"kind": REFUSED, "since": "", "days": 0}
+    waits = (_waits(e, stops, entries, now) if stops else _asked(out, e, entries, now)) or {"kind": REFUSED, "since": "", "days": 0}
     return {**_facts(e), "kind": waits["kind"], "path": work.repo_path(e), "line": int(e.get("line") or 0), "status": status,
             "person_only": person_packs.person_only(e), "waiting": bool(stops or asks), "since": waits["since"],
             "closed": _closed(close, data, entries) if close else None,

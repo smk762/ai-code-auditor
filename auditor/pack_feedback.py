@@ -204,7 +204,10 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
         raise ValueError("evidence and evidence_at go with category reconsider")
     if len(evidence) > MAX_EVIDENCE:
         raise ValueError(f"evidence must be at most {MAX_EVIDENCE} characters: point at it (a commit, a PR or issue, path:line)")
-    if category == DECIDED and (answer or {}).get("answer") not in ON_A_CLOSE:  # it ends every stop before it, so never one that an answer can't settle
+    if category == RECONSIDER and answer:
+        raise ValueError("a request to reconsider is never an answer")
+    # it ends every stop before it, so never one that an answer can't settle
+    if category == DECIDED and (answer or {}).get("answer") not in ON_A_CLOSE:
         stops = pack_refusals(output_dir, pack_id)
         if not stops:
             raise ValueError("decided answers a refused pack, and no refusal stands on this one: act on the user's answer")
@@ -317,7 +320,8 @@ def told_to_fix(output_dir: str | Path, pack_id: str) -> datetime | None:
     """When a person last answered that the pack is to be fixed, or reopened it, or None: its tries are counted from then
     (``pack_loop.select``), or the answer would reach nobody once agents had used them up."""
     said = [e for e in for_pack(output_dir, pack_id) if e.get("category") == DECIDED]
-    return when(said[-1].get("at")) if said and (said[-1].get("answer") or {"answer": "fix"}).get("answer") in ("fix", "reopen") else None
+    last = (said[-1].get("answer") or {"answer": "fix"}).get("answer") if said else ""
+    return when(said[-1].get("at")) if last in ("fix", "reopen") else None
 
 
 def brief_section(entries: list[dict[str, Any]], limit: int = BRIEF_LIMIT) -> str:
@@ -342,6 +346,8 @@ def brief_section(entries: list[dict[str, Any]], limit: int = BRIEF_LIMIT) -> st
         category = e.get("category") if e.get("category") in CATEGORIES else "other"
         at = re.sub(r"[^0-9-]", "", str(e.get("at", ""))[:10])
         text = " ".join(str(e.get("message", "")).split())
+        if e.get("evidence"):
+            text += f"\nEvidence: {' '.join(str(e['evidence']).split())}"
         try:
             src = clean_copied_from(str(e.get("copied_from") or ""))
         except ValueError:
@@ -492,7 +498,7 @@ def for_agents(got: dict[str, Any]) -> dict[str, Any]:
     as the characters one may have."""
     out = dict(got)
     if "latest" in got:
-        out["latest"] = [{**untrusted.fields(r, "message"), "agent": _AGENT_UNSAFE.sub("", str(r.get("agent") or ""))[:MAX_AGENT]}
+        out["latest"] = [{**untrusted.fields(r, "message", "evidence"), "agent": _AGENT_UNSAFE.sub("", str(r.get("agent") or ""))[:MAX_AGENT]}
                          for r in got["latest"]]
     for key in ("blocked", "root_examples"):
         if key in got:

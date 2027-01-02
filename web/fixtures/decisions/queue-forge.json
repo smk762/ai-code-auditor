@@ -4,6 +4,7 @@
   "rows": [
     {
       "id": "pack-forge-0060",
+      "kind": "refused",
       "repo": "forge",
       "title": "Two exports started together write the same file",
       "severity": "HIGH",
@@ -16,6 +17,7 @@
     },
     {
       "id": "pack-forge-0061",
+      "kind": "refused",
       "repo": "forge",
       "title": "A cancelled upload keeps its row",
       "severity": "MEDIUM",
@@ -27,6 +29,7 @@
     },
     {
       "id": "pack-forge-0050",
+      "kind": "refused",
       "repo": "forge",
       "title": "Manifest rows accept any text as a hash",
       "severity": "LOW",

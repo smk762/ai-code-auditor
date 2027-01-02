@@ -119,6 +119,11 @@ to ask, or if they choose to wait, send `needs_human` with the question and the 
 with `"copied_from": "<path>:<line>"` of the original: `ai-audit feedback-patterns` ranks the places several packs
 name, so the root example gets fixed or banned instead of each copy.
 
+A pack a person closed is only theirs to reopen: every route refuses an agent's token, a passing `validate_patch`
+included. With something they didn't have, ask: the same feedback call with `"category": "reconsider"`, a message saying why
+and `"evidence"` (a commit, a PR or issue, `path:line`). The pack stays closed, and the request waits on the decision page.
+Once they have said to keep it closed, only newer evidence asks again: send `"evidence_at"` too, when it came about.
+
 When the finding is real but its fix lives in another suite repo (a copied or generated file, a shared library, another
 service's API), hand it over: `POST /audit/packs/<id>/move` (MCP `pack_move`) with `"owner_repo"`, a `"reason"` and the
 `"path"` there if you know it. It becomes a pack in that repo and this one closes as its duplicate.

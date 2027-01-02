@@ -15,11 +15,10 @@ reported the finding again, and ``recheck``, GC finding that code the reason cit
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 from argus_cortex.hashing import sha256_hex
-
-from auditor.contracts import utc_now_iso
 
 KEY = "closed_by_person"
 MAX_WHY = 300
@@ -47,7 +46,7 @@ def same(a: Mapping[str, Any] | None, b: Mapping[str, Any] | None) -> bool:
 def add_evidence(close: dict[str, Any], kind: str, key: str, why: str) -> None:
     """Note what turned up, in place. The same thing found again keeps the time it was first found: a nightly scan that
     repeats itself is not new evidence each night."""
-    now, had = utc_now_iso(), (close.get("evidence") or {}).get(kind) or {}
+    now, had = datetime.now(UTC).isoformat(), (close.get("evidence") or {}).get(kind) or {}
     first = had.get("first_at") if had.get("key") == key else None
     close["evidence"] = {**(close.get("evidence") or {}),
                          kind: {"key": key, "first_at": first or now, "at": now, "why": why[:MAX_WHY]}}
@@ -69,3 +68,8 @@ def index_entry(status: Any, governance: Any) -> dict[str, Any]:
     """What INDEX.json keeps of the close, so nothing opens every pack to find the few with new evidence."""
     close = of(status, governance)
     return {KEY: {k: close[k] for k in ("by", "at", "evidence") if close.get(k)}} if close else {}
+
+
+def how_to_ask(pack_id: str) -> str:
+    return (f"POST /audit/packs/{pack_id}/feedback (MCP pack_feedback) with category \"reconsider\", a message saying why and "
+            "evidence (a commit, a PR or issue, path:line). The pack stays closed until they answer")

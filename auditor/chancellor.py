@@ -14,8 +14,9 @@ Chancellor prepares a concise, leverage-prioritized human decision digest from 6
    unapproved extraction candidates, unlabelled harm candidates).
 5. ``eval_proposals`` — pending strict-Weismann germline routing proposals from
    ``<output_dir>/eval_proposals.json``.
-6. ``pack_decisions`` — packs agents refused, which nothing offers again until a person decides
-   (``pack_decisions.waiting``), by severity and age, each linking to its place on ``/ui/decisions``. At most
+6. ``pack_decisions`` — packs agents refused, which nothing offers again until a person decides, and packs a person
+   closed that an agent, or a later scan or GC, asks them to look at again: with who asks and why
+   (``pack_decisions.waiting``, :mod:`auditor.reconsider`). By severity and age, each linking to its place on ``/ui/decisions``. At most
    :data:`PACKS_LISTED` get a card, so the digest's price doesn't grow with the backlog; ``feed_counts`` has them all
    and ``not_listed`` says how many have no card.
 
@@ -1351,6 +1352,7 @@ def _collect_eval_proposals(
 
 
 _MAX_ASKED = 500  # characters of a refusal a card carries; the page has every report whole
+_MAX_CLOSED = 200  # of it, the reason a person gave when they closed the pack
 
 
 def _collect_pack_decisions(
@@ -1369,18 +1371,21 @@ def _collect_pack_decisions(
         if repo and row["repo"] != repo:
             continue
         severity, days = row["severity"] or "unrated", row["days"]
-        about = " | ".join(" ".join(str(row[k]).split()) for k in ("path", "title", "asked"))[:_MAX_ASKED]
+        again = row["kind"] == pack_decisions.RECONSIDER
+        said = f"Closed because: {row['closed_note'][:_MAX_CLOSED]} | Asked: {row['asked']}" if again else row["asked"]
+        about = " | ".join(" ".join(str(t).split()) for t in (row["path"], row["title"], said))[:_MAX_ASKED]
         items.append(
             RawFeedItem(
                 item_id=f"pack:{row['id']}",
                 feed="pack_decisions",
                 repo=row["repo"],
-                title=f"Decide on a refused {severity} pack in {row['repo']}",
+                title=f"{'Look again at a closed' if again else 'Decide on a refused'} {severity} pack in {row['repo']}",
                 url=work.decision_page(base, row["id"]),
-                summary=f"Agents refused it ({', '.join(row['reported'])}); waiting {days} day(s) for an answer",
+                summary=(f"You closed it ({row['closed']}); {row['who']} asks you to reconsider; waiting {days} day(s)" if again
+                         else f"Agents refused it ({', '.join(row['reported'])}); waiting {days} day(s) for an answer"),
                 fingerprint={"reports": row["reports"], "last_report": row["last"]},
                 metadata={"severity": severity, "age_days": days, "since": row["since"], "reported": row["reported"],
-                          "version": row["version"],
+                          "version": row["version"], "kind": row["kind"],
                           "about": untrusted.block(about)},
             )
         )
@@ -1843,9 +1848,13 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         )
     elif item.feed == "pack_decisions":
         pack_id = item.item_id.removeprefix("pack:")
-        why = (f"Agents refused this {item.metadata.get('severity')} pack ({', '.join(item.metadata.get('reported') or [])}) "
+        again = item.metadata.get("kind") == pack_decisions.RECONSIDER
+        why = (f"{item.summary}. It stays closed unless you reopen it." if again else
+               f"Agents refused this {item.metadata.get('severity')} pack ({', '.join(item.metadata.get('reported') or [])}) "
                f"and nothing offers it again until you decide. It has waited {item.metadata.get('age_days')} day(s).")
         counsel = (
+            "Open it on the decisions page, which shows your answer, each request and its evidence. Nobody has checked them."
+            if again else
             "Open it on the decisions page, which shows the finding and every report. Check the reports against the code: "
             "nobody else has."
         )
@@ -1857,6 +1866,12 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
                                    "--version", str(item.metadata.get("version") or ""), "--note", note]))
 
         options = (
+            answer("reopen", "Reopen it", "Goes back to the agents with your note in its brief; costs a session and a review.",
+                   "<what to do differently now>"),
+            answer("keep_closed", "Keep it closed", "Ends the request; only evidence newer than this answer raises another.",
+                   "<why it stays closed>"),
+            decide_later,
+        ) if again else (
             answer("fix", "Fix it, and say which way",
                    "Goes back to the agents with your note in its brief; costs a session and a review.", "<which way>"),
             answer("not_a_defect", "Close it: not a defect here",

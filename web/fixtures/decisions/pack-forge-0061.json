@@ -1,5 +1,6 @@
 {
   "id": "pack-forge-0061",
+  "kind": "refused",
   "repo": "forge",
   "title": "A cancelled upload keeps its row",
   "severity": "MEDIUM",
@@ -13,6 +14,9 @@
   "kept_off": "",
   "days": 15,
   "version": "bdc230427b1a8712",
+  "closed": null,
+  "requests": [],
+  "requests_total": 0,
   "answered": null,
   "reports": [
     {

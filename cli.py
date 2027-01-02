@@ -463,13 +463,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     dec = sub.add_parser(
         "decide",
-        help="The packs agents refused, which wait for a person (/ui/decisions): list them, answer one, or take an answer back",
+        help="The packs that wait for a person (/ui/decisions), refused by agents or closed and asked about again: list them, "
+             "answer one, or take an answer back",
     )
     dec.add_argument("action", choices=["list", "answer", "undo"],
                      help="list: what waits, most severe first; answer: record your answer (a person); undo: take it back (a person)")
     dec.add_argument("id", nargs="?", default="", help="answer, undo: the pack id, from list")
-    dec.add_argument("answer", nargs="?", default="", help="answer: fix, not_a_defect or leave")
-    dec.add_argument("--note", default="", help="answer: which way to fix it, or why not to (10+ characters)")
+    dec.add_argument("answer", nargs="?", default="", help="answer: fix, not_a_defect or leave; for a pack you closed, reopen or keep_closed")
+    dec.add_argument("--note", default="", help="answer: which way to fix it, or why not to; what to do differently, or why it stays closed (10+ characters)")
     dec.add_argument("--version", default="", help="answer: the pack's version as list showed it; refused when the pack changed since")
     dec.add_argument("--repo", default="", help="list: only this repo")
     dec.add_argument("--json", action="store_true", help="list: print JSON")
@@ -2615,16 +2616,18 @@ def _run_decide(args: argparse.Namespace, output_dir: str) -> None:
         if args.action == "list":
             rows = pack_decisions.waiting(output_dir, args.repo)
             if args.json:
-                print(json.dumps([untrusted.fields(r, "title", "path", "asked") for r in rows], indent=2))
+                print(json.dumps([untrusted.fields(r, "title", "path", "asked", "closed_note") for r in rows], indent=2))
                 return
             print(f"{len(rows)} waiting for a decision. {untrusted.NOTE}")
             for r in rows:
                 print(f"\n{r['id']} | {r['repo']} | {r['severity'] or 'n/a'} | waiting {r['days']} days | "
-                      f"refused as {', '.join(r['reported'])} | version {r['version']}")
-                print(untrusted.block(" | ".join(" ".join(r[k].split()) for k in ("path", "title", "asked"))))
+                      + (f"closed {r['closed']}, {r['who']} asks to reconsider (reopen, keep_closed)"
+                         if r["kind"] == pack_decisions.RECONSIDER else f"refused as {', '.join(r['reported'])}")
+                      + f" | version {r['version']}")
+                print(untrusted.block(" | ".join(" ".join(r[k].split()) for k in ("path", "title", "closed_note", "asked") if k in r)))
             return
         if not args.id or (args.action == "answer" and not args.answer):
-            raise SystemExit("ai-audit decide answer <id> <fix|not_a_defect|leave> --version <version> --note \"…\", or "
+            raise SystemExit("ai-audit decide answer <id> <fix|not_a_defect|leave|reopen|keep_closed> --version <version> --note \"…\", or "
                              "decide undo <id> (ids and versions: ai-audit decide list)")
         if args.action == "answer" and not args.version:
             raise SystemExit("ai-audit decide answer: --version is missing. It is the pack's version as you read it "
@@ -4449,12 +4452,15 @@ def main() -> None:
         elif args.set_status:
             from auditor.agent_pack import refresh_pack_rag, update_pack_status
 
+            import getpass
+
             if not args.pack_id:
                 raise SystemExit("--set-status requires --id PACK_ID")
             from auditor.agent_pack import (
                 BulkWontfixRefused,
                 DirectResolveRefused,
                 DuplicateKeeperRefused,
+                PersonClosed,
             )
 
             try:
@@ -4465,8 +4471,9 @@ def main() -> None:
                     args.note,
                     public_base_url=public_base_url(),
                     override_reason=args.override_reason,
+                    person="" if os.getenv("AI_AUDIT_AGENT_TOKEN") else f"cli:{getpass.getuser()}",
                 )
-            except (DirectResolveRefused, BulkWontfixRefused, DuplicateKeeperRefused) as exc:
+            except (PersonClosed, DirectResolveRefused, BulkWontfixRefused, DuplicateKeeperRefused) as exc:
                 raise SystemExit(str(exc)) from exc
             if updated is None:
                 raise SystemExit(f"Pack not found: {args.pack_id}")

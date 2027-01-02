@@ -296,6 +296,8 @@ class AgentCodingPack:
             *([f"- **class:** `{fc_}` (guard task: `{(self.governance or {}).get('class_parent')}`)"]
               if (fc_ := ((self.governance or {}).get("finding_class") or {}).get("id"))
               and (self.governance or {}).get("class_parent") else []),
+            *([f"- **closed by a person:** only a person reopens it, so don't work on it. With evidence they didn't have, ask "
+               f"them: {person_close.how_to_ask(self.work_item_id)}."] if self.person_closed() else []),
             *(["", untrusted.NOTE] if note else []),
             "",
             "## Finding",
@@ -957,7 +959,8 @@ def write_pack(
 
 
 def _stored_person_close(path: Path) -> tuple[dict[str, Any], str] | None:
-    """The person's close in a stored pack, and their note. Nearly every pack has none, so the YAML is parsed only when the text says so."""
+    """The person's close in a stored pack, and their note. Nearly every pack has none, so the YAML is parsed only when
+    the text says so."""
     try:
         if f"{person_close.KEY}:" not in path.read_text(encoding="utf-8", errors="replace"):
             return None
@@ -1229,12 +1232,7 @@ class PersonClosed(PackStatusConflict):
     def __str__(self) -> str:
         return (f"nothing was changed: a person ({self.by}) closed pack {self.pack_id} on {self.at[:16].replace('T', ' ')} "
                 f"UTC, and only a person reopens it. Their reason:\n{untrusted.block(self.note)}\nDon't work on it. If you have "
-                f"something they didn't, ask them to reconsider: {self.how_to_ask(self.pack_id)}")
-
-    @staticmethod
-    def how_to_ask(pack_id: str) -> str:
-        return (f"POST /audit/packs/{pack_id}/feedback (MCP pack_feedback) with category \"reconsider\", a message saying why "
-                "and evidence (a commit, a PR or issue, path:line). The pack stays closed until they answer")
+                f"something they didn't, ask them to reconsider: {person_close.how_to_ask(self.pack_id)}")
 
 
 class PartWritten(OSError):
@@ -1528,8 +1526,6 @@ def update_pack_status(
         current = pack.status or DEFAULT_PACK_STATUS
         if expect is not None and current not in expect:
             raise PackStatusConflict(pack_id, current, pack.status_note, pack.status_updated_at)
-        if not person and (close := pack.person_closed()):
-            raise PersonClosed(pack_id, close, pack.status_note)
         if keeper and (why := _keeper_problem(pack_id, keeper, lambda k: load_pack(output_dir, k) is not None,
                                               lambda k: _stored_duplicate_of(output_dir, k))):
             raise DuplicateKeeperRefused(f"not wontfix: {why}. Name the pack this one repeats, or write the note "
@@ -1647,7 +1643,8 @@ def put_back_status(output_dir: str | Path, pack_id: str, *, before: dict[str, A
             pack.governance[person_close.KEY] = close
         write_pack(pack, output_dir, preserve_status=False, person="put back")
         _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
-        if new.status == "wontfix":
+        # a put-back of an earlier close (its time isn't this change's) wrote no line of its own
+        if new.status == "wontfix" and (new.person_closed() or {}).get("at") in (None, new.status_updated_at):
             _forget_wontfix_note(output_dir, pack_id)
     return True
 
@@ -1745,6 +1742,7 @@ def snapshot_pack_lifecycle(output_dir: str | Path) -> dict[str, dict[str, Any]]
             "status_updated_at": pack.status_updated_at,
             "status_history": pack.status_history,
             "draft_pr_url": pack.repair.get("draft_pr_url"),
+            person_close.KEY: pack.person_closed(),
         }
     return snap
 
@@ -1774,6 +1772,8 @@ def restore_pack_lifecycle(
             pack.status_note = str(state.get("status_note") or "")
             pack.status_updated_at = snap_at
             pack.status_history = list(state.get("status_history") or [])
+            if (close := state.get(person_close.KEY)) and not pack.governance.get(person_close.KEY):
+                pack.governance[person_close.KEY] = close
             if state.get("draft_pr_url") and not pack.repair.get("draft_pr_url"):
                 pack.repair["draft_pr_url"] = state["draft_pr_url"]
             write_pack(pack, output_dir, preserve_status=False)

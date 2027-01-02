@@ -231,7 +231,8 @@ def _refused_text(rows: list[dict[str, Any]]) -> str:
     high = sum(r["severity"] in ("CRITICAL", "HIGH") for r in rows)
     old = sum(r["days"] > pack_decisions.LONG_WAIT_DAYS for r in rows)
     more = [f"{high} critical or high" if high else "", f"{old} for over {pack_decisions.LONG_WAIT_DAYS} days" if old else ""]
-    return _n(len(rows), "refused pack waits", "refused packs wait") + " for your decision" + "".join(f", {m}" for m in more if m)
+    return _n(len(rows), *(("refused pack waits", "refused packs wait")
+                            if all(r["kind"] == pack_decisions.REFUSED for r in rows) else ("pack waits", "packs wait"))) + " for your decision" + "".join(f", {m}" for m in more if m)
 
 
 def overview_data(output_dir: str | Path, *, detail: bool = False) -> dict[str, Any]:

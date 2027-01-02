@@ -16,3 +16,4 @@
 .decisions .closed { font-size: 13px; overflow-wrap: anywhere; }
 .decisions .closed p { margin: 0 0 8px; }
 .decisions .err p { margin: 0 0 6px; }
+.decisions .evidence .said { font-size: 13px; margin: 0 0 8px; overflow-wrap: anywhere; }

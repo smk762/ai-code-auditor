@@ -1,5 +1,6 @@
 {
   "id": "pack-harbour-0071",
+  "kind": "refused",
   "repo": "harbour",
   "title": "An unused argument in the report builder",
   "severity": "LOW",
@@ -13,6 +14,9 @@
   "kept_off": "",
   "days": 0,
   "version": "9f7d3d89ddb0a068",
+  "closed": null,
+  "requests": [],
+  "requests_total": 0,
   "answered": null,
   "reports": [
     {

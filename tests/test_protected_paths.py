@@ -82,6 +82,7 @@ NOT_A_DECIDER = {
     "auditor/pack_loop.py": "what the agent box's boundary test checks, not a part of the check",
     "auditor/bombadil.py": "a source name the trust metrics leave out of the scans",
     "auditor/contracts.py": "the shape of a parsed diff",
+    "auditor/person_close.py": "the record of a close a person made: a flag pack GC reads, no metric does",
     "auditor/db.py": "the findings tables",
     "auditor/github_schema.py": "reads a PR body's status card, for the PR report",
     "auditor/linchpin.py": "the PR report's cross-repo blockers",
