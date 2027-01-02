@@ -14,6 +14,7 @@ from pathlib import Path
 from argus_cortex.fs import PathRefused, safe_name
 
 from auditor.config import RepoConfig, get_secret_from_env
+from auditor.git_ops import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -28,9 +29,6 @@ GIT_NETWORK_TIMEOUT_S = 600
 # path or name is refused (ValueError) or a git step fails (RuntimeError): the errors a caller that can go without
 # the repo catches. Anything else is a bug.
 RESOLVE_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, RuntimeError)
-
-# The userinfo of a URL (``https://user:token@host``), masked in error text, including ``@`` or ``/`` in passwords.
-_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)(?:[^\s/'\"<>`]+|[^\s:/'\"<>`]+:(?!\d+/)[^\s'\"<>`]+)@")
 
 
 def head_commit(repo_path: Path) -> dict[str, str]:
@@ -288,7 +286,7 @@ def _sanitize_git_output(text: str, token: str = "") -> str:
     """Mask URL credentials and any known token value in git's output."""
     if token:
         text = text.replace(token, "***")
-    return _URL_USERINFO.sub(r"\1***@", text)
+    return redact_secrets(text)
 
 
 def _ensure_git_ok(result: subprocess.CompletedProcess[str], repo_name: str, token: str = "") -> None:

@@ -6,13 +6,14 @@ import logging
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
-from auditor import (api_app, audit_api, class_gold, diff_auditor, git_ops, harm_labels, netns, rag_client, repo_resolver,
-                     validator)
+from auditor import (api_app, audit_api, class_gold, diff_auditor, git_ops, harm_labels, netns, repo_resolver, validator)
 from tests.api_config import patch_api_config
 
 HOST = "/srv/somewhere/private"
@@ -223,11 +224,20 @@ def test_an_invalid_config_names_the_file_and_the_key(client: TestClient, monkey
     _clean(r.text, tmp_path)
 
 
-def test_a_search_outage_does_not_name_the_service_address(client: TestClient, monkeypatch) -> None:
-    down = _raises(RuntimeError("rag-chat unreachable at http://rag.internal:8000/search: refused"))
-    monkeypatch.setattr(rag_client, "search", down)
+@pytest.mark.parametrize("path", ["/audit/search", "/audit/wiki/search.json"])
+def test_a_search_outage_does_not_name_the_service_address(client: TestClient, monkeypatch, caplog, path) -> None:
+    monkeypatch.setenv("RAG_CHAT_URL", "http://127.0.0.1:9")  # nothing listens there: requests words the real error
+    r = client.get(path, params={"q": "x"})
+    assert r.status_code == 502 and r.json()["detail"] == "rag-chat is unreachable; see the audit-api log"
+    assert "127.0.0.1" in caplog.text
+
+
+def test_a_search_error_reply_is_not_passed_on(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setenv("RAG_CHAT_URL", "http://127.0.0.1:9")
+    answer = SimpleNamespace(status_code=500, text="", json=lambda: {"detail": "no route to qdrant.internal:6333"})
+    monkeypatch.setattr(requests, "post", lambda *a, **k: answer)
     r = client.get("/audit/search", params={"q": "x"})
-    assert r.status_code == 502 and "rag-chat unreachable" in r.text and "rag.internal" not in r.text
+    assert r.status_code == 502 and "HTTP 500" in r.text and "qdrant" not in r.text
 
 
 def test_what_a_reply_leaves_out_is_logged_without_credentials(caplog) -> None:
@@ -241,18 +251,139 @@ def test_what_a_reply_leaves_out_is_logged_without_credentials(caplog) -> None:
 
 @pytest.mark.parametrize("exc, said", [
     (PermissionError(13, "Permission denied", f"{HOST}/x"), "Permission denied"),
-    (TimeoutError("the forge took too long"), "the forge took too long"),
-    (URLError(OSError(111, "Connection refused")), "Connection refused"),
+    (TimeoutError(f"{HOST} took too long"), "timed out"),
+    (URLError(ConnectionRefusedError(111, "Connection refused")), "Connection refused"),
+    (requests.ConnectionError("HTTPConnectionPool(host='db.internal', port=80)"), "unreachable"),
+    (HTTPError(f"http://db.internal{HOST}", 503, "db.internal is down", None, None), "HTTP 503"),
+    (requests.exceptions.InvalidURL("bad db.internal"), "unreachable"),
+    (SQLAlchemyError("connection to server at db.internal (10.0.0.7) failed"), "unexpected SQLAlchemyError"),
+    (git_ops.GitError(f"{HOST}/r1 is busy"), "r1 is busy"),
+    (ValueError("limits.yaml: cap must be a number"), "cap must be a number"),
 ])
-def test_an_os_error_keeps_its_reason(exc, said) -> None:
+def test_only_this_projects_words_pass_through(exc, said) -> None:
     from auditor.public_errors import public_error
 
-    assert said in public_error(exc) and HOST not in public_error(exc)
+    text = public_error(exc)
+    assert said in text and HOST not in text and "db.internal" not in text and "10.0.0.7" not in text
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("server at db.internal:5432 refused"), SQLAlchemyError("db.internal")])
+def test_a_registration_step_that_breaks_is_named_by_its_type(client: TestClient, monkeypatch, exc) -> None:
+    from auditor import agent_tokens, opened_prs, pr_audit, pr_card, pr_labeller
+
+    monkeypatch.setattr(opened_prs, "lookup", lambda repo, number: opened_prs.ForgePr(head="a" * 40, pack_backed=False))
+    monkeypatch.setattr(opened_prs, "check_repo", lambda repo: repo)
+    for module, name in ((pr_labeller, "label_pr"), (pr_card, "sync_pr"), (pr_audit, "start")):
+        monkeypatch.setattr(module, name, _raises(exc))
+    token = agent_tokens.add("claude-code:claude-opus-5.5", "work")
+    r = client.post("/audit/prs/opened", json={"repo": "r1", "pr": 7}, headers={"X-API-Token": token})
+    assert r.status_code == 200 and r.json()["recorded"] is True, r.text
+    assert "db.internal" not in r.text and f"unexpected {type(exc).__name__}" in r.json()["card"]["problem"]
+
+
+# ── git's causes ─────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("command, stderr, said", [
+    ("commit", "hook: fatal: unable to access 'x': connection refused\nssh: connection refused", "see the log"),
+    ("push", "fatal: unable to access 'x': Failed to connect\nerror: failed to push some refs to 'y'", "see the log"),
+    ("push", " ! [remote rejected] dev -> dev (cannot lock ref 'refs/heads/dev')\nerror: failed to push some refs",
+     "see the log"),
+    ("push", " ! [remote rejected] dev -> dev (protected branch hook declined)\nerror: failed to push some refs",
+     "rules refused"),
+    ("push", "git@forge: Permission denied (publickey).\nfatal: Could not read from remote repository.", "credentials"),
+    ("commit", "fatal: Unable to create '/x/.git/index.lock': File exists.", "lock file"),
+    ("commit", "Author identity unknown\n\n*** Please tell me who you are.", "no author identity"),
+])
+def test_a_cause_is_named_only_where_git_itself_says_it(command, stderr, said) -> None:
+    assert said in git_ops.failure_cause(stderr, command)
+
+
+@pytest.mark.parametrize("route, body", [("branch", {"slug": "fix"}), ("commit", {"message": "m"}), ("push", {})])
+def test_an_unresolved_checkout_says_so_on_every_git_route(client: TestClient, monkeypatch, tmp_path, route, body) -> None:
+    monkeypatch.setattr(repo_resolver, "resolve_repo_path", _raises(RuntimeError(STDERR)))
+    r = client.post(f"/audit/git/{route}", json={"repo": "r1", **body})
+    assert r.status_code == 500 and "Cannot resolve" in r.json()["detail"]
+    _clean(r.text, tmp_path)
+
+
+# ── other replies ────────────────────────────────────────────────────────────
+
+def test_a_node_check_that_cannot_start_names_no_path(monkeypatch, tmp_path) -> None:
+    from auditor import validate_node
+
+    (tmp_path / "a.js").write_text("1\n")
+    monkeypatch.setattr(validate_node.shutil, "which", lambda name: f"{HOST}/{name}")
+    monkeypatch.setattr(validate_node.subprocess, "Popen",
+                        _raises(FileNotFoundError(2, "No such file or directory", f"{HOST}/node")))
+    out = validate_node.validate_node_projects(tmp_path, ["a.js"], cache_dir=tmp_path / "cache")
+    assert "No such file" in repr(out) and HOST not in repr(out)
+
+
+@pytest.mark.parametrize("error, said", [
+    (f"fatal: unable to access 'https://db.internal{HOST}/': Could not resolve host: db.internal", "could not be reached"),
+    (f"cache dir {HOST} unusable: [Errno 13] Permission denied: '{HOST}'", "see the log"),
+    ("git fetch timed out after 20s", "git fetch timed out after 20s"),
+    ("dev not found on origin", "dev not found on origin"),
+])
+def test_a_failed_base_fetch_says_why_not_where(client: TestClient, repo: Path, monkeypatch, caplog, error, said) -> None:
+    from auditor import validate_base
+
+    sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    base = validate_base.BaseRef(git_dir=repo / ".git", ref="HEAD", sha=sha, fetch_error=error)
+    monkeypatch.setattr(validate_base, "resolve_base", lambda *a, **k: base)
+    r = client.post("/audit/validate_patch", json={"repo": "r1", "patch": "not a patch"})
+    assert said in r.json()["base_fetch_error"]
+    assert HOST not in r.text and "db.internal" not in r.text
+    assert said == error or error in caplog.text
+
+
+def test_a_half_saved_answer_names_no_folder(client: TestClient, monkeypatch) -> None:
+    from auditor import pack_decisions
+
+    half = pack_decisions.HalfSaved(f"med was set to wontfix: [Errno 28] No space left on device: '{HOST}/med.yaml'")
+    monkeypatch.setattr(pack_decisions, "answer", _raises(half))
+    r = client.post("/audit/packs/med/decision", json={"answer": "leave", "note": "n", "version": "v"})
+    assert r.status_code == 503 and "med was set to wontfix" in r.text and "No space left" in r.text
+    assert HOST not in r.text
+
+
+# ── redaction and long output ────────────────────────────────────────────────
+
+@pytest.mark.parametrize("url", ["https://u:s3/cr3t@h.example/r", "https://u:s3@cr3t@h.example/r", "https://u:s3@x/cr3t@h.example/r",
+                                 "https://ok.example/a,https://u:s3cr3t@h.example/r", "https://s3cr3t@h.example/r", "https://u:s3'cr3t@h.example/r"])
+def test_a_url_password_is_redacted_whole(url) -> None:
+    said = git_ops.redact_secrets(f"fatal: unable to access '{url}'")
+    assert "s3" not in said and "cr3t" not in said and "***@h.example/r" in said
+
+
+def test_urls_without_a_password_are_left_alone() -> None:
+    plain = "https://h.example/@name/r https://h.example:8443/@name/r http://[::1]:80/@name"
+    assert git_ops.redact_secrets(plain) == plain
+
+
+@pytest.mark.parametrize("token", ["a-" * 80_000, "a://" * 40_000, "u:p@" * 40_000, "https://" + "u:p@/" * 32_000,
+                                   "x" * 160_000])
+def test_redacting_one_long_token_is_quick(token) -> None:
+    import time
+
+    t0 = time.process_time()
+    git_ops.redact_secrets(token)
+    assert time.process_time() - t0 < 5
+
+
+def test_a_cut_through_a_path_or_url_leaves_none_of_it() -> None:
+    from auditor.public_errors import public_tail
+
+    line = f'  File "{HOST}/deep/step.py", line 3 from https://u:pw@db.internal{HOST}/x\n'
+    for pad in range(len(line) + 1):
+        said = public_tail(line * 200 + "z" * pad + "\nValueError: bad row", 300)
+        assert "private" not in said and "internal" not in said and "somewhere" not in said, (pad, said)
+        assert said.endswith("ValueError: bad row")
 
 
 def test_ingest_output_is_logged_without_credentials(client: TestClient, monkeypatch, caplog) -> None:
     monkeypatch.setattr(audit_api.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
-        cmd, 2, "", "POST https://u:s3cret@rag.internal/ingest failed"))
+        cmd, 2, "", "POST https://u:s3cret" + "p" * 3990 + "@h/ failed"))
     r = client.post("/audit/ingest")
     assert r.status_code == 500 and "exit 2" in r.text
-    assert "ingest failed" in caplog.text and "s3cret" not in caplog.text
+    assert "failed" in caplog.text and "s3cret" not in caplog.text and "ppp" not in caplog.text

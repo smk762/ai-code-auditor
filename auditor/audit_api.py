@@ -216,7 +216,7 @@ from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_
 from auditor.git_ops import failure_cause, redact_secrets
 from auditor.locks import release_lock
 from auditor.proc import release, stop
-from auditor.public_errors import CHECKOUT_UNRESOLVED, public_error, public_tail
+from auditor.public_errors import CHECKOUT_UNRESOLVED, log_output, public_error, public_tail
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG, person
 from auditor.run_views import run_to_dict as _row_to_dict
@@ -316,7 +316,7 @@ def _db_finish_run_timed_out(run_id: str, cap_h: float, stderr_tail: str) -> Non
                 f"Timed out: stopped at the {cap_h:g} h cap (scan.api_run_max_hours in config/limits.yaml)"
                 + (f" during {stage}." if stage else ".")]
         if stderr_tail:
-            errs.append(f"Pipeline output before the stop: {public_tail(stderr_tail)}")
+            errs.append(f"Pipeline output before the stop: {public_tail(stderr_tail, 1500)}")
         session.execute(
             update(AuditRun)
             .where(AuditRun.run_id == run_id, AuditRun.status == "running")
@@ -337,7 +337,7 @@ def _db_merge_cancelled_stderr(run_id: str, stderr_tail: str) -> None:
             return
         meta = dict(row.metadata_json or {})
         errs = list(meta.get("errors", []))
-        msg = f"Pipeline output after cancel: {public_tail(stderr_tail)}"
+        msg = f"Pipeline output after cancel: {public_tail(stderr_tail, 1500)}"
         if msg not in errs:
             errs.append(msg)
         meta["errors"] = errs
@@ -464,6 +464,8 @@ def _run_pipeline(run_id: str, cap_h: float) -> None:
 
     if rc is None and not timed_out:
         return
+    if rc != 0 and stderr:  # the run's record keeps only its end, without folders
+        logger.error("Audit pipeline %s failed (exit %s); its output:\n%s", run_id, rc, log_output(stderr))
 
     # The outcome decides, not the event alone: a cancel that lands after the pipeline exited
     # cleanly (terminate() on a finished process) stopped nothing, and the run did its work.
@@ -484,7 +486,7 @@ def _run_pipeline(run_id: str, cap_h: float) -> None:
                 if row is not None:
                     meta = dict(row.metadata_json or {})
                     errs = list(meta.get("errors", []))
-                    errs.append(f"Pipeline exit {rc}: {public_tail(stderr or '')}")
+                    errs.append(f"Pipeline exit {rc}: {public_tail(stderr or '', 2000)}")
                     meta["errors"] = errs
                     row.metadata_json = meta
                     row.status = "failed"
@@ -1990,7 +1992,7 @@ def repos_status() -> JSONResponse:
                     entry["diff_error"] = f"base branch {base!r} not found in local refs"
                 else:
                     logger.warning("repos status: %s: git diff failed: %s", repo.name, redact_secrets(stderr)[:800])
-                    entry["diff_error"] = f"git diff failed: {failure_cause(stderr)}"
+                    entry["diff_error"] = f"git diff failed: {failure_cause(stderr, 'diff')}"
             else:
                 stat = r.stdout.strip()
                 entry["has_diff"] = bool(stat)
@@ -2099,7 +2101,7 @@ def git_raw_diff(request: _RawDiffRequest) -> JSONResponse:
             )
         else:
             reason = "git_error"
-            error  = f"git diff failed: {failure_cause(stderr)}"
+            error  = f"git diff failed: {failure_cause(stderr, 'diff')}"
             logger.warning("git diff: %s: %s", request.repo, redact_secrets(stderr)[:800])
         return JSONResponse({
             "diff": "", "is_empty": True,
@@ -2164,6 +2166,17 @@ def _push_args(branch: str, remote: str) -> tuple[str, str]:
     return branch, remote
 
 
+def _git_checkout(repo_cfg: Any) -> Path:
+    """The checkout a git route works in, or a 500 that says it can't be resolved."""
+    from auditor.repo_resolver import RESOLVE_ERRORS, resolve_repo_path
+
+    try:
+        return resolve_repo_path(repo_cfg)
+    except RESOLVE_ERRORS as exc:
+        logger.exception("git: %s: checkout not resolved", repo_cfg.name)
+        raise HTTPException(status_code=500, detail=CHECKOUT_UNRESOLVED) from exc
+
+
 @router.post("/audit/git/branch", dependencies=[Depends(_require_mutating_auth)])
 def git_create_branch(request: _GitBranchRequest) -> JSONResponse:
     """Create (and check out) a ``repair/<slug>`` branch for *repo*.
@@ -2174,15 +2187,14 @@ def git_create_branch(request: _GitBranchRequest) -> JSONResponse:
         is_new:      bool — False if the branch already existed.
     """
     from auditor.git_ops import create_repair_branch, GitError
-    from auditor.repo_resolver import resolve_repo_path
 
     cfg = load_ecosystem_config()
     repo_cfg = next((r for r in cfg.repos if r.name == request.repo), None)
     if repo_cfg is None:
         raise HTTPException(status_code=404, detail=f"Repo {request.repo!r} not found.")
 
+    repo_path = _git_checkout(repo_cfg)
     try:
-        repo_path = resolve_repo_path(repo_cfg)
         result = create_repair_branch(
             repo_path,
             slug=request.slug,
@@ -2213,15 +2225,14 @@ def git_commit(request: _GitCommitRequest) -> JSONResponse:
         skipped:      bool — True when nothing was staged (clean working tree).
     """
     from auditor.git_ops import commit_repair, GitError
-    from auditor.repo_resolver import resolve_repo_path
 
     cfg = load_ecosystem_config()
     repo_cfg = next((r for r in cfg.repos if r.name == request.repo), None)
     if repo_cfg is None:
         raise HTTPException(status_code=404, detail=f"Repo {request.repo!r} not found.")
 
+    repo_path = _git_checkout(repo_cfg)
     try:
-        repo_path = resolve_repo_path(repo_cfg)
         result = commit_repair(
             repo_path,
             message=request.message,
@@ -2260,7 +2271,6 @@ def git_push(request: _GitPushRequest) -> JSONResponse:
         skipped_reason: str — non-empty when pushed=False
     """
     from auditor.git_ops import push_repair_branch, GitError
-    from auditor.repo_resolver import resolve_repo_path
 
     try:
         branch, remote = _push_args(request.branch, request.remote)
@@ -2272,8 +2282,8 @@ def git_push(request: _GitPushRequest) -> JSONResponse:
     if repo_cfg is None:
         raise HTTPException(status_code=404, detail=f"Repo {request.repo!r} not found.")
 
+    repo_path = _git_checkout(repo_cfg)
     try:
-        repo_path = resolve_repo_path(repo_cfg)
         result = push_repair_branch(
             repo_path,
             branch=branch or None,
@@ -2730,7 +2740,7 @@ def trigger_ingest() -> JSONResponse:
         raise HTTPException(status_code=504, detail=f"Ingest timed out after {timeout_s}s.") from exc
     if result.returncode != 0:
         # stderr can name internal hosts, paths or credentialed URLs: log it, don't return it
-        logger.error("RAG ingest failed (exit %s): %s", result.returncode, redact_secrets(result.stderr[-4000:]))
+        logger.error("RAG ingest failed (exit %s): %s", result.returncode, redact_secrets(result.stderr)[-4000:])
         raise HTTPException(
             status_code=500,
             detail=f"Ingest failed (exit {result.returncode}); see the audit-api log.",

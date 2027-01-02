@@ -25,7 +25,7 @@ from auditor import action_log, limits, validate_slots
 from auditor.api_core import _attribution, _output_dir, _refuse_if_suspended, _require_mutating_auth
 from auditor.api_packs import HOLDING_STATUSES
 from auditor.config import load_ecosystem_config
-from auditor.public_errors import CHECKOUT_UNRESOLVED, public_error
+from auditor.public_errors import CHECKOUT_UNRESOLVED, public_fetch_error, unexpected_error
 from auditor.textio import LENIENT_TEXT
 
 logger = logging.getLogger(__name__)
@@ -129,7 +129,7 @@ def _base_fields(base: Any, repo: str, output_dir: str | Path) -> dict[str, Any]
         "base_ref": base.ref, "base_sha": base.sha, "base_source": base.source, "base_fresh": base.fresh,
     }
     if base.fetch_error:
-        out["base_fetch_error"] = base.fetch_error
+        out["base_fetch_error"] = public_fetch_error(base.fetch_error)
     try:
         polled = (load_state(merge_poll_state_path(output_dir)).get("repos") or {}).get(repo) or {}
         out.update(staleness(base, str(polled.get("sha") or "")))
@@ -315,7 +315,7 @@ def _resolve_pack_after_validation(
         return {"id": pack_id, "updated": False, "refused": "person_closed", "reason": str(exc)}
     except Exception as exc:  # closure is best-effort; the validation result stands
         logger.warning("could not set pack %s to %s: %s", pack_id, status, exc, exc_info=True)
-        return {"id": pack_id, "updated": False, "reason": public_error(exc)}
+        return {"id": pack_id, "updated": False, "reason": unexpected_error(exc)}
     if updated is None:  # an expect/status mismatch: nothing changed, nothing to re-send
         return {"id": pack_id, "updated": False, "status": status}
     # The status the writer stored, not the one asked for: a class pack's pass is progress (in_progress), not resolved.

@@ -124,40 +124,69 @@ class PushResult:
 
 # ── Low-level subprocess wrapper ──────────────────────────────────────────────
 
-_URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@")
+_SCHEME = r"[a-z][a-z0-9+.-]{0,30}://"  # bounded: unbounded, one long unbroken token takes quadratic time
+_URL_RE = re.compile(rf"""({_SCHEME})((?:(?!{_SCHEME})[^\s'"<>`])+)""", re.IGNORECASE)
+_USERINFO_RE = re.compile(rf"({_SCHEME})[^/@\s]+@", re.IGNORECASE)  # a password can hold the quotes _URL_RE ends at
 _AUTH_HEADER_RE = re.compile(r"(?i)\b(authorization:\s*)(?:\S+\s+)?\S+")
 _SECRET_CONFIG_RE = re.compile(r"(?i)^([^=]*(?:extraheader|password|token|secret)[^=]*=).*$")
 
 
-# Why git failed, from its stderr, in words a reply may carry (the stderr itself names host paths and remotes).
-_FAILURE_CAUSES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.IGNORECASE), why) for p, why in (
-    (r"unable to create '[^'\n]*\.lock'[^\n]*file exists",
-     "a git lock file is left in the checkout: once no git runs there, remove it"),
-    (r"unknown revision|bad revision", "the ref is not in this checkout: fetch it first"),
-    (r"cannot change to ", "the checkout is missing on this host"),
-    (r"not a git repository", "the checkout is not a git repository"),
-    (r"detected dubious ownership", "the checkout belongs to another user"),
-    (r"would be overwritten by", "local changes would be overwritten: commit or stash them first"),
-    (r"identity unknown|tell me who you are|empty ident", "git has no author identity to commit with"),
-    (r"\[remote rejected\]|protected branch", "the remote's rules refused the push"),
-    (r"non-fast-forward|fetch first|\[rejected\]", "the remote branch has commits this one lacks: merge them first"),
-    (r"authentication failed|could not read (?:username|password)|permission denied \(publickey|"
-     r"returned error: 40[13]", "the remote refused the credentials"),
-    (r"repository not found|does not appear to be a git repository|returned error: 404",
+# Why git failed, from its stderr, in words a reply may carry (the stderr itself names host paths and remotes). By the
+# command that ran, and only from a line git itself writes: a hook prints to the same stderr, whatever it likes.
+_LOCKED = (r"^(?:fatal|error): unable to create '[^'\n]*\.lock'[^\n]*file exists",
+           "a git lock file is left in the checkout: once no git runs there, remove it")
+_CHECKOUT = ((r"^fatal: cannot change to ", "the checkout is missing on this host"),
+             (r"^fatal: not a git repository", "the checkout is not a git repository"),
+             (r"^fatal: detected dubious ownership", "the checkout belongs to another user"))
+_REMOTE = (
+    (r"^fatal: couldn't find remote ref", "the remote has no such branch"),
+    (r"^fatal: (?:authentication failed|could not read (?:username|password))|"
+     r"^fatal: unable to access [^\n]*returned error: 40[13]|^\S+: permission denied \([^)\n]*publickey",
+     "the remote refused the credentials"),
+    (r"^(?:remote|error|fatal): [^\n]*(?:repository not found|repository '[^\n]*' not found)|"
+     r"^fatal: [^\n]*(?:does not appear to be a git repository|returned error: 404)",
      "the remote has no such repo, or the credentials can't see it"),
-    (r"could not resolve host|connection (?:refused|reset|timed out)|failed to connect|network is unreachable",
-     "the remote could not be reached"),
-))
+    (r"^(?:fatal: unable to access|ssh:) [^\n]*(?:could not resolve host|connection (?:refused|reset|timed out)|"
+     r"failed to connect|network is unreachable)", "the remote could not be reached"))
+_REASONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "commit": (_LOCKED, (r"^(?:author|committer) identity unknown|^\*\*\* please tell me who you are|^fatal: empty ident",
+                         "git has no author identity to commit with")),
+    "checkout": (_LOCKED, *_CHECKOUT, (r"^error: [^\n]*would be overwritten by",
+                                       "local changes would be overwritten: commit or stash them first")),
+    "diff": (*_CHECKOUT, (r"^fatal: [^\n]*(?:unknown revision|bad revision)", "the ref is not in this checkout: fetch it first")),
+    "fetch": (_LOCKED, *_CHECKOUT, *_REMOTE),
+    "push": ((r"^\s*! \[rejected\][^\n]*\((?:non-fast-forward|fetch first)\)",
+              "the remote branch has commits this one lacks: merge them first"),
+             (r"^\s*! \[remote rejected\][^\n]*\((?:protected branch|pre-receive hook|push declined)",
+              "the remote's rules refused the push")),
+}
+_FAILURE_CAUSES = {command: tuple((re.compile(p, re.IGNORECASE | re.MULTILINE), why) for p, why in rows)
+                   for command, rows in {**_REASONS, "connect": _REMOTE, "": (_LOCKED, *_CHECKOUT)}.items()}
 
 
-def failure_cause(stderr: str) -> str:
-    """Why git failed, in fixed words that may leave the host."""
-    return next((why for rx, why in _FAILURE_CAUSES if rx.search(stderr)), "see the log for git's output")
+def failure_cause(stderr: str, command: str) -> str:
+    """Why ``git <command>`` failed, in fixed words that may leave the host; where that isn't clear, where to look."""
+    tables = [_FAILURE_CAUSES.get(command, _FAILURE_CAUSES[""])]
+    if command == "push" and "failed to push some refs" not in stderr:  # never got as far as a pre-push hook's answer
+        tables.append(_FAILURE_CAUSES["connect"])
+    return next((why for table in tables for rx, why in table if rx.search(stderr)), "see the log for git's output")
+
+
+def _mask_userinfo(m: re.Match[str]) -> str:
+    scheme, rest = m.groups()
+    at = rest.partition("/")[0].rfind("@")
+    if not rest.startswith("["):  # an IPv6 host has colons of its own
+        if re.match(r"[^:/]+:\d+/", rest):  # a port, or a password of digits and a slash: "/@name" is a path
+            at = max(at, *(i.start() for i in re.finditer(r"(?<!/)@", rest)), -1)
+        elif re.match(r"[^:/]+:", rest):  # user:password, which can hold "/" and "@"
+            at = rest.rfind("@")
+    return f"{scheme}***{rest[at:]}" if at >= 0 else m.group(0)
 
 
 def redact_secrets(text: str) -> str:
-    """Drop URL userinfo (``https://user:token@host`` → ``https://***@host``) and auth header values."""
-    text = _URL_USERINFO_RE.sub(r"\1***@", text or "")
+    """Drop URL userinfo (``https://user:token@host`` → ``https://***@host``), a password holding ``/`` or ``@``
+    included, and auth header values. The one place it is done; linear in the text's length."""
+    text = _USERINFO_RE.sub(r"\1***@", _URL_RE.sub(_mask_userinfo, text or ""))
     return _AUTH_HEADER_RE.sub(r"\1***", text)
 
 
@@ -217,7 +246,7 @@ def _git(
         stderr = redact_secrets(result.stderr.strip())[:800]
         raise GitError(
             f"git {_redact_args(args)!r} failed (rc={result.returncode}): {stderr}",
-            public=f"git {_subcommand(args)} failed (exit {result.returncode}): {failure_cause(result.stderr)}",
+            public=f"git {_subcommand(args)} failed (exit {result.returncode}): {failure_cause(result.stderr, _subcommand(args))}",
         )
     return result
 

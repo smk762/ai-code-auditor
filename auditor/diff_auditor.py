@@ -62,7 +62,7 @@ def get_diff_from_branch(repo_path: Path, compare_branch: str) -> str:
     if result.returncode != 0:
         raise GitError(
             f"git diff {compare_branch!r}...HEAD failed: {redact_secrets(result.stderr.strip())[:400]}",
-            public=f"git diff {compare_branch!r}...HEAD failed: {failure_cause(result.stderr)}",
+            public=f"git diff {compare_branch!r}...HEAD failed: {failure_cause(result.stderr, 'diff')}",
         )
     return result.stdout
 

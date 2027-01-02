@@ -60,7 +60,7 @@ _QUOTED_DIR_RE = re.compile(r"(?<=['\"(])/[^'\"()\n]*/")  # closed by a quote or
 _HOST_DIR_RE = re.compile(r"(?<![\w./])/(?:[^\s/'\":()]+/)+")
 
 
-def without_host_dirs(text: str) -> str:
+def without_host_dirs(text: str, limit: int = _MAX_CHARS) -> str:
     """*text* with each absolute path cut to its last part and each URL gone: pytest names this host's folders."""
     # Cut short first: the text can be a line the patch's own code printed, and no test timeout covers this.
-    return _HOST_DIR_RE.sub("", _QUOTED_DIR_RE.sub("", _URL_RE.sub("<url>", text[:_MAX_CHARS])))
+    return _HOST_DIR_RE.sub("", _QUOTED_DIR_RE.sub("", _URL_RE.sub("<url>", text[:limit])))

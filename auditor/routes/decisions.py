@@ -88,7 +88,7 @@ def _changed(out_dir: str, pack_id: str, background_tasks: BackgroundTasks, writ
         action_log.refuse("decision_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except pack_decisions.HalfSaved as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=public_error(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the answer: {type(exc).__name__}") from exc
     background_tasks.add_task(refresh_pack_rag, out_dir, load_pack(out_dir, pack_id))
