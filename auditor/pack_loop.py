@@ -1540,29 +1540,6 @@ def _stale(entry: Mapping[str, Any], before: datetime) -> bool:
     return str(entry.get("status") or "") in CLAIMED and not pr and at is not None and at <= before
 
 
-def release_refused(output_dir: Path, api: Api, *, stale_days: int = STALE_DAYS, now: datetime | None = None) -> list[str]:
-    """Set back to ``open`` each pack agents refused whose claim went stale. No session starts on a refused pack, so
-    none would release it, and the triage list shows a person only packs nobody holds."""
-    from auditor.agent_pack import load_pack
-
-    before = (now or datetime.now(UTC)) - timedelta(days=stale_days)
-    done = []
-    for e in work.work_entries(output_dir):
-        pid = str(e.get("id") or "")
-        if not _stale(e, before) or not pack_feedback.refused(output_dir, pid, now=now):
-            continue
-        try:
-            held = load_pack(output_dir, pid) or {}
-            if not _stale(held, before):  # claimed again since the index was written
-                continue
-            api.release(pid, str(held["status"]), f"pack-loop: released a stale {held['status']} claim (no change for "
-                                                  f"{stale_days}+ days, no PR): agents refused it")
-            done.append(pid)
-        except Exception as exc:  # one bad pack must not stop the others' release, nor the run
-            logger.warning("pack-loop: couldn't release %s's stale claim: %s", pid, exc, exc_info=True)
-    return done
-
-
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
            severities: list[str] | None = None, repos: list[str] | None = None, ids: list[str] | None = None,
            checkout_map: dict[str, Path] | None = None, interactive: bool = False,
@@ -4570,8 +4547,6 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             return rep
         if not locked:
             rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
-            if freed := release_refused(out, api, stale_days=stale_days):
-                logger.info("pack-loop: released the stale claim on %d refused pack(s): %s", len(freed), ", ".join(freed))
             if agent_box.wanted() and (swept := agent_box.sweep(
                     agent_box.load_config(), before=lambda b: session_archive.save_transcript(
                         out, agent_box.only_transcript(b)))):  # a killed run never got to keep its own

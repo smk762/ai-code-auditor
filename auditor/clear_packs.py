@@ -199,7 +199,7 @@ def gave_up(output_dir: str | Path, pack_id: str, agent: str, *, now: datetime |
 def to_decide(output_dir: str | Path, repo: str = "", *, sampled: Collection[str] | None = None) -> dict[str, list[dict[str, Any]]]:
     """The packs of *repo* (every repo's when empty) that wait for a person's decision, each with the refusals it
     waits on: the ``decide`` tasks, and the ``needs_decision`` count of ``packs_next``. A claimed one isn't among them:
-    somebody holds it, or the pack loop releases the claim once it is stale (``pack_loop.release_refused``)."""
+    somebody holds it, or the nightly step releases the claim once it is dead (:mod:`auditor.release_stuck`)."""
     out = Path(output_dir)
     sampled = awaiting_sample(out) if sampled is None else sampled
     ids = [str(e["id"]) for e in work.work_entries(out)
