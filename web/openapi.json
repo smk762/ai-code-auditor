@@ -12231,6 +12231,11 @@
             "title": "Commit Url",
             "type": "string"
           },
+          "conflicts": {
+            "default": 0,
+            "title": "Conflicts",
+            "type": "integer"
+          },
           "context_fingerprint": {
             "title": "Context Fingerprint",
             "type": "string"
@@ -12268,6 +12273,11 @@
           },
           "id": {
             "title": "Id",
+            "type": "string"
+          },
+          "left_at": {
+            "default": "",
+            "title": "Left At",
             "type": "string"
           },
           "left_code": {
@@ -35953,16 +35963,6 @@
             "required": true,
             "schema": {
               "title": "Submission Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "dev_tip",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Dev Tip",
               "type": "string"
             }
           }
