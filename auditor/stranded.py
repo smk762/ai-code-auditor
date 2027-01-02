@@ -183,7 +183,8 @@ def _work_blob(path: Path, rel: str) -> str | None:
             return _git(path, "hash-object", "--", rel).strip()
         except (subprocess.SubprocessError, OSError):
             return None
-    return "" if not file.exists() else None
+    # a dangling link is present (git holds the link itself): not gone, and no blob to compare
+    return None if os.path.lexists(path / rel) else ""  # the link itself, not the path it resolves to
 
 
 def _history_blobs(path: Path, base: str, rel: str) -> set[str]:
