@@ -1462,32 +1462,52 @@ class GovernanceProtocolModel(RuleBasedStateMachine):
         )
 
 
+def _derive_campaign_base_entropy(pytestconfig: pytest.Config, *, derandomize: bool) -> int:
+    cli_seed = pytestconfig.getoption("--hypothesis-seed", default=None)
+    if cli_seed is not None:
+        text = str(cli_seed).strip()
+        if text.isdigit():
+            return int(text) & ((1 << 128) - 1)
+        return int.from_bytes(hashlib.sha256(f"gov-protocol-seed:{text}".encode()).digest()[:16], "big")
+    if derandomize:
+        return int.from_bytes(hashlib.sha256(b"GovernanceProtocolModel:ci-derandomized").digest()[:16], "big")
+    return random.getrandbits(128)
+
+
 @pytest.mark.filterwarnings("ignore::hypothesis.errors.NonInteractiveExampleWarning")
 @pytest.mark.filterwarnings("ignore::hypothesis.errors.HypothesisWarning")
-def test_composite_governance_protocol_state_machine() -> None:
+def test_composite_governance_protocol_state_machine(pytestconfig: pytest.Config) -> None:
     GovernanceProtocolModel.reset_campaign_stats()
-    # Run 4 genuinely distinct ConjectureRunner sub-campaigns (4 x 35 = 140 examples) derived from the active PRNG
-    # seed so neither a single step-1 swarm mask nor `--hypothesis-seed=<N>` repeating one seed 4x can starve any path.
+    active = settings()
+    per_sub = max(35, active.max_examples // 4)
+    # Run 4 genuinely distinct ConjectureRunner sub-campaigns (4 x 35 = 140 examples on dev/ci; scaled on deep)
+    # honoring `--hypothesis-seed=<N>` and `derandomize=True` (`CI=1`) while avoiding single-mask swarm starvation.
     campaign_settings = settings(
-        max_examples=35,
+        active,
+        max_examples=per_sub,
         stateful_step_count=25,
         deadline=None,
         database=None,
+        derandomize=False,
         phases=(Phase.explicit, Phase.generate, Phase.shrink),
     )
-    base_entropy = random.getrandbits(128)
-    for idx in range(4):
-        sub_seed = (base_entropy + idx * 0x9E3779B97F4A7C15F39CC0605CEDC835) & ((1 << 128) - 1)
+    base_entropy = _derive_campaign_base_entropy(pytestconfig, derandomize=bool(active.derandomize))
+    try:
+        for idx in range(4):
+            sub_seed = (base_entropy + idx * 0x9E3779B97F4A7C15F39CC0605CEDC835) & ((1 << 128) - 1)
 
-        @hyp_seed(sub_seed)
-        class SubCampaignModel(GovernanceProtocolModel):
-            pass
+            @hyp_seed(sub_seed)
+            class SubCampaignModel(GovernanceProtocolModel):
+                pass
 
-        run_state_machine_as_test(SubCampaignModel, settings=campaign_settings)
-    stats = GovernanceProtocolModel.campaign_stats
-    assert stats["by_rank_merges"] >= 5, f"Autonomous Stage 1 by_rank merges were vacuous/too rare: {stats}"
-    assert stats["stage2_lands"] >= 5, f"Autonomous Stage 2 direct lands were vacuous/too rare: {stats}"
-    assert stats["by_label_merges"] >= 1, f"Human approved-to-land merges were never exercised: {stats}"
+            run_state_machine_as_test(SubCampaignModel, settings=campaign_settings)
+        stats = GovernanceProtocolModel.campaign_stats
+        assert stats["by_rank_merges"] >= 5, f"Autonomous Stage 1 by_rank merges were vacuous/too rare: {stats}"
+        assert stats["stage2_lands"] >= 5, f"Autonomous Stage 2 direct lands were vacuous/too rare: {stats}"
+        assert stats["by_label_merges"] >= 1, f"Human approved-to-land merges were never exercised: {stats}"
+    except BaseException as exc:
+        exc.add_note(f"Reproduce with: pytest --hypothesis-seed={base_entropy}")
+        raise
 
 
 def test_pinned_sequence_stale_push_bisection_and_mid_flight_suspension() -> None:
