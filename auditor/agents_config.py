@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from auditor import limits, profile, yamlio
+from auditor import limits, profile, risk, yamlio
 
 ARCHETYPES: tuple[str, ...] = (
     "deterministic_sweeper",
@@ -199,11 +199,16 @@ class RoutingConfig:
     trials: tuple[TrialConfig, ...]
     pinned: dict[str, PinnedModel]
     last_resort: tuple[RoutingArm, ...] = ()  # HIGH packs only, and last in line for one a lower model failed
+    bug_security_subclasses: dict[str, dict[str, TierRoutingPolicy]] = field(default_factory=dict)
 
-    def policy_for(self, task_type: str, tier: str) -> TierRoutingPolicy:
-        """Return the routing policy for (*task_type*, *tier*)."""
+    def policy_for(self, task_type: str, tier: str, *, subclass: str = "") -> TierRoutingPolicy:
+        """Return the routing policy for (*task_type*, *tier*), preferring an optional ``bug_security`` *subclass* cell."""
         if task_type not in self.tasks:
             raise KeyError(f"unknown task_type {task_type!r}; expected one of {', '.join(self.tasks)}")
+        if task_type == "bug_security" and subclass:
+            sub_tiers = self.bug_security_subclasses.get(subclass)
+            if sub_tiers and tier in sub_tiers:
+                return sub_tiers[tier]
         tiers = self.tasks[task_type]
         if tier not in tiers:
             raise KeyError(f"unknown routing tier {tier!r} for {task_type!r}; expected one of {', '.join(tiers)}")
@@ -607,25 +612,49 @@ def _parse_tier_policy(raw: Any, where: str) -> TierRoutingPolicy:
     return TierRoutingPolicy(salt=salt, standby_pct=standby_pct, regular_share=regular_share, standby=standby)
 
 
-def _parse_tasks(raw: Any) -> dict[str, dict[str, TierRoutingPolicy]]:
+def _parse_bug_security_subclasses(raw: Any) -> dict[str, dict[str, TierRoutingPolicy]]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise AgentsConfigError("tasks.bug_security.subclasses: must be a mapping")
+    _check_unknown(raw, frozenset(risk.BUG_SECURITY_SUBCLASSES), "tasks.bug_security.subclasses")
+    out: dict[str, dict[str, TierRoutingPolicy]] = {}
+    for sub_name, sub_tiers in raw.items():
+        where = f"tasks.bug_security.subclasses.{sub_name}"
+        if not isinstance(sub_tiers, dict) or not sub_tiers:
+            raise AgentsConfigError(f"{where}: must be a non-empty mapping of tiers")
+        _check_unknown(sub_tiers, frozenset(ROUTING_TIERS), where)
+        out[str(sub_name)] = {
+            tier: _parse_tier_policy(sub_tiers[tier], f"{where}.{tier}")
+            for tier in ROUTING_TIERS
+            if tier in sub_tiers
+        }
+    return out
+
+
+def _parse_tasks(raw: Any) -> tuple[dict[str, dict[str, TierRoutingPolicy]], dict[str, dict[str, TierRoutingPolicy]]]:
     if not isinstance(raw, dict) or not raw:
         raise AgentsConfigError("tasks: must be a non-empty mapping")
     _check_unknown(raw, frozenset(TASK_TYPES), "tasks")
     out: dict[str, dict[str, TierRoutingPolicy]] = {}
+    subclasses: dict[str, dict[str, TierRoutingPolicy]] = {}
     for task_type in TASK_TYPES:
         if task_type not in raw:
             raise AgentsConfigError(f"tasks: missing canonical task_type {task_type!r}")
         tiers_raw = raw[task_type]
         if not isinstance(tiers_raw, dict):
             raise AgentsConfigError(f"tasks.{task_type}: must be a mapping of tiers")
-        _check_unknown(tiers_raw, frozenset(ROUTING_TIERS), f"tasks.{task_type}")
+        allowed_keys = frozenset((*ROUTING_TIERS, "subclasses")) if task_type == "bug_security" else frozenset(ROUTING_TIERS)
+        _check_unknown(tiers_raw, allowed_keys, f"tasks.{task_type}")
         tier_map: dict[str, TierRoutingPolicy] = {}
         for tier in ROUTING_TIERS:
             if tier not in tiers_raw:
                 raise AgentsConfigError(f"tasks.{task_type}: missing tier {tier}")
             tier_map[tier] = _parse_tier_policy(tiers_raw[tier], f"tasks.{task_type}.{tier}")
         out[task_type] = tier_map
-    return out
+        if task_type == "bug_security" and "subclasses" in tiers_raw:
+            subclasses = _parse_bug_security_subclasses(tiers_raw["subclasses"])
+    return out, subclasses
 
 
 def _parse_trials(raw: Any) -> tuple[TrialConfig, ...]:
@@ -701,11 +730,30 @@ def load_routing_config(path: str | Path | None = None) -> RoutingConfig:
     if not isinstance(last_raw, list):
         raise AgentsConfigError("last_resort: must be a list of arms")
     last_resort = tuple(_parse_arm(a, f"last_resort[{i}]", require_share=False) for i, a in enumerate(last_raw))
+    tasks, subclasses = _parse_tasks(raw.get("tasks"))
+    top_models = {a.model for a in last_resort}
+    if top_models:
+        below_arms = [
+            (f"tasks.{t}.{tier}", arm.model)
+            for t, tiers in tasks.items()
+            for tier, pol in tiers.items()
+            if tier in ("LOW", "MEDIUM")
+            for arm in (*pol.regular_share, *pol.standby)
+        ] + [
+            (f"tasks.bug_security.subclasses.{sub}.{tier}", arm.model)
+            for sub, sub_tiers in subclasses.items()
+            for tier, pol in sub_tiers.items()
+            if tier in ("LOW", "MEDIUM")
+            for arm in (*pol.regular_share, *pol.standby)
+        ]
+        if bad := [f"{m} in {w}" for w, m in below_arms if m in top_models]:
+            raise AgentsConfigError(f"last_resort models work HIGH packs only: {', '.join(bad)}")
     return RoutingConfig(
         version=1,
         defaults=_parse_defaults(raw.get("defaults")),
-        tasks=_parse_tasks(raw.get("tasks")),
+        tasks=tasks,
         trials=_parse_trials(raw.get("trials")),
         pinned=_parse_pinned(raw.get("pinned")),
         last_resort=last_resort,
+        bug_security_subclasses=subclasses,
     )
