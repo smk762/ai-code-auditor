@@ -32,6 +32,8 @@ A fix that belongs to another scanned repo is not a block at all: ``pack_move.mo
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import threading
 from collections.abc import Iterable
@@ -41,6 +43,7 @@ from typing import Any, Literal, get_args
 
 from auditor import untrusted
 from auditor.agent_pack import pack_file_path
+from auditor.fsutil import append_line
 from auditor.textio import read_text_lenient
 
 Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "blocked_on_repo", "too_big", "unclear",
@@ -99,6 +102,7 @@ _REF_URL = re.compile(rf"https://github\.com/{_OWNER_REPO}/(?P<kind>pull|issues)
 _REF_SHORT = re.compile(rf"(?<![A-Za-z0-9._/-]){_OWNER_REPO}#(?P<number>[0-9]{{1,7}})(?![0-9A-Za-z])")
 
 _LOCK = threading.Lock()
+logger = logging.getLogger(__name__)
 # What an agent id may show outside a block: `<tool>:<model>` characters, never a sentence to read as advice.
 _AGENT_UNSAFE = re.compile(r"[^\w.:@/+-]")
 _AGENT_NAME = re.compile(r"(?:agent|job)(?:[^a-z0-9]|$)")  # agent:x, job:x: what action_log.caller() says of a token
@@ -230,9 +234,26 @@ def take_back(output_dir: str | Path, pack_id: str, *, by: str) -> dict[str, Any
 def _append(output_dir: str | Path, pack_id: str, entry: dict[str, Any]) -> dict[str, Any]:
     path = _path(output_dir, pack_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK, path.open("a", encoding="utf-8") as fh:
-        fh.write(_one_line(entry) + "\n")
+    line = _one_line(entry)
+    with _LOCK:
+        size = path.stat().st_size if path.exists() else 0
+        try:
+            append_line(path, line)
+        except Exception:
+            _cut_back(path, size, line)
+            raise
     return entry
+
+
+def _cut_back(path: Path, size: int, line: str) -> None:
+    """Take off what a failed append left of *line*. The caller is told nothing was saved, and a full disk can leave all
+    of a row but its end, which reads as an entry. Left alone when another process has added to the log since."""
+    try:
+        with path.open("r+b") as fh:
+            if size < fh.seek(0, os.SEEK_END) <= size + len(line.encode("utf-8")) + 2:  # the line, and a newline each side
+                fh.truncate(size)
+    except (OSError, ValueError) as exc:
+        logger.warning("%s: what a failed append left could not be taken off: %s", path.name, exc)
 
 
 def read_log(path: Path) -> list[dict[str, Any]]:

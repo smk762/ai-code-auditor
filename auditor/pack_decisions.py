@@ -364,7 +364,7 @@ def _kept_off_if_known(out: Path, pack_id: str) -> str:
     """:func:`kept_off` once the answer is stored: failing to work it out must not read as the answer failing."""
     try:
         return kept_off(out, pack_id)
-    except (OSError, ValueError) as exc:
+    except Exception as exc:  # a broken routing state raises its own kind
         logger.warning("the answer on %s is saved, but whether agents are offered it is unknown: %s", pack_id, exc)
         return ""
 
