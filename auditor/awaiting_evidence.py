@@ -51,6 +51,8 @@ comes off with the evidence labels once the PR is proven; ``needs-human`` is a p
 waited on evidence alone (``pr_labels.may_ready``: its ``Draft:`` line says ``evidence`` and nothing else, or it has no
 line and the old ``awaiting-evidence`` label); any other draft stays one, with its evidence labels cleared.
 ``awaiting_evidence.json`` keeps each PR's outcome and its count.
+
+The sweeper's other duty, the agent PRs nothing has moved for days, is :mod:`auditor.stale_prs`.
 Nothing here writes a pack, a mirror, or anything that gates packs or decides autonomy.
 """
 from __future__ import annotations
@@ -62,7 +64,6 @@ import re
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -90,6 +91,7 @@ NIGHT_LAST_START_S = 6.5 * 3600
 # Any other 4xx is the request itself (an unknown pack, a bad diff).
 _RETRYABLE_CLIENT_ERRORS = frozenset({409, 429})
 PR_COMMITS_CAP = 250  # GitHub lists no more of a PR's commits than this
+MAX_GITHUB_RESPONSE_BYTES = 20 * 1024 * 1024  # one REST answer, a PR's whole diff included
 PR_FILES_CAP = 3000  # nor more of its files than this
 # GitHub search returns at most 1000 hits. This query asks for 50 a page, so 20 pages is the whole answer.
 # hasNextPage after that, or with no cursor, is an incomplete list and must not be returned as finished.
@@ -99,6 +101,7 @@ _PACK_ROW_RE = re.compile(r"^\|\s*`(pack-[a-z0-9][a-z0-9-]*)`", re.MULTILINE)
 # What a retry can fix: the run ran out of time, or the validator host couldn't set up isolation this time. Any
 # other skip ("no recognised project type", #405) is the same on every run, so it goes to a person at once.
 _ENV_MARKERS = ("timed out", "timeout", "network isolation failed", "isolation is unavailable")
+_TIMEOUT_RE = re.compile(r"\b(?:timed\s+out|timeout)\b", re.IGNORECASE)
 
 Poster = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -228,7 +231,7 @@ def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]
         held = [] if lifted else [x for x in ((NEEDS_HUMAN, *o.held) if o.held else ()) if x.lower() not in have_lower]
         return held, [x for x in (LABEL, LEGACY, *sorted(pr_labels.EVIDENCE_REASONS), SWEEP_FAILED) if x.lower() in have_lower]
     reason = _HANDOFF_REASON.get(o.result) or (
-        pr_labels.TEST_TIMEOUT if any(m in o.detail.lower() for m in ("timed out", "timeout", "in time"))
+        pr_labels.TEST_TIMEOUT if _TIMEOUT_RE.search(o.detail)
         else pr_labels.TEST_ENV_ERROR)
     hold = (NEEDS_HUMAN,) if _to_person(o, have_lower) else ()
     add = [x for x in (*hold, LABEL, reason, SWEEP_FAILED) if x.lower() not in have_lower]
@@ -405,7 +408,7 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
                 if _client_timeout(exc):
                     # no answer in time (a client timeout, a 408, or a proxy 504): counted like a run that
                     # timed out, so it can't retry this commit every night
-                    o.result, o.detail = "env", f"validate_patch didn't answer in time: {exc}"[:300]
+                    o.result, o.detail = "env", f"validate_patch timed out (didn't answer in time): {exc}"[:300]
                     o.env_failures += 1
                     if o.env_failures >= MAX_ENV_FAILURES:
                         o.result = "escalated"
@@ -720,19 +723,22 @@ def enabled() -> bool:
     return os.getenv("AI_AUDIT_AWAITING_EVIDENCE", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = None,
-                began: float | None = None) -> dict[str, Any]:
+def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = None, began: float | None = None,
+                stale: Callable[[str | Path], dict[str, Any]] | None = None) -> dict[str, Any]:
     """Pipeline tail: at most ``nightly.awaiting_evidence_prs`` PRs a night, none started after
     ``nightly.awaiting_evidence_minutes`` (config/limits.yaml; each validation can take up to three test runs of
     ``validate.test_timeout_s``), nor :data:`NIGHT_LAST_START_S` after *began*, when the night's run started
     (``time.monotonic()``). Never raises. Recorded as a run of the
     ``evidence-sweeper`` standing agent, failed when no search answered, or every validation it set
-    out on errored or timed out."""
+    out on errored or timed out. *stale* is the sweeper's other duty (``stale_prs.run_quietly``), run first: a PR it
+    closes needs no validation, and one it merges dev into is validated as it is now. The same run records it."""
     out = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
     if not enabled():
         off = "AI_AUDIT_AWAITING_EVIDENCE=0"
         standing_agents.record_quietly(AGENT_ID, out, note=f"switched off: {off}")
         return {"skipped": off}
+    late = began is not None and time.monotonic() >= began + NIGHT_LAST_START_S
+    others = stale(out) if stale is not None and not late else {}
     try:
         r = run(out, limit=limits.count("nightly.awaiting_evidence_prs"),
                 minutes=limits.count("nightly.awaiting_evidence_minutes"), held=held,
@@ -748,6 +754,12 @@ def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = Non
         logger.warning("awaiting-evidence pass failed: %s", exc, exc_info=True)
         got = {"error": str(exc)[:300]}
         said, failed = "", type(exc).__name__
+    if others:
+        got["stale_prs"] = others
+        broke = [k for k in ("skipped", "error") if k in others]  # its text may name a path: it stays in the log
+        said += "; stale PRs: " + (broke[0] if broke else ", ".join(f"{k} {n}" for k, n in others.items()))
+        if broke:
+            failed = f"{failed}; stale PRs {broke[0]}".removeprefix("; ")
     standing_agents.record_quietly(AGENT_ID, out, failed=failed, note=said)
     return got
 
@@ -780,12 +792,15 @@ class GitHubHub:
         self.api = api
 
     def _call(self, method: str, path: str, body: Any = None, accept: str = "application/vnd.github+json") -> Any:
-        headers = http_credential.with_bearer(self.api + path, self.token, {
-            "Accept": accept, "Content-Type": "application/json", "User-Agent": "ai-code-auditor-awaiting-evidence"})
-        req = urllib.request.Request(self.api + path, method=method, headers=headers,
-                                     data=None if body is None else json.dumps(body).encode())
+        from argus_cortex.limits import read_response
+
+        req = http_credential.request(self.api + path, bearer=self.token, method=method,
+                                      data=None if body is None else json.dumps(body).encode(),
+                                      headers={"Accept": accept, "Content-Type": "application/json",
+                                               "User-Agent": "ai-code-auditor-awaiting-evidence"})
         with http_open.urlopen(req, timeout=60) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+            raw = read_response(resp, MAX_GITHUB_RESPONSE_BYTES, deadline=60,
+                                what="GitHub API response").decode("utf-8", errors="replace")
         return raw if "diff" in accept else (json.loads(raw) if raw.strip() else {})
 
     def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
@@ -870,7 +885,7 @@ class GitHubHub:
                         "repo": repo_name,
                         "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
                         "labels": [x["name"] for x in ((n.get("labels") or {}).get("nodes") or []) if x],
-                        "messages": msgs, "waiting_since": _waiting_since(n),
+                        "messages": msgs, "waiting_since": _waiting_since(n), "created": n.get("createdAt") or "",
                     })
                 info = search.get("pageInfo") or {}
                 if not info.get("hasNextPage"):
@@ -1009,7 +1024,8 @@ class GitHubHub:
         # Add and remove are separate calls. needs-human alone takes the PR out of the nightly selection
         # (run skips that label) even if awaiting-evidence is still on. If the remove then fails, undo the
         # add so a failed update leaves the PR selected and the next night can still post the handoff.
-        # Only a name this call added: one a person put on during the validation must stay.
+        # Only a name this call added: one a person put on during the validation must stay. When the labels couldn't be
+        # read first, nobody knows which those are, so none comes off: the sweep-failed label keeps the PR selected.
         already = self._issue_label_names(slug, number) if add else set()
         added, answer = False, None
         try:
@@ -1019,15 +1035,16 @@ class GitHubHub:
             for name in remove:
                 self._delete_label(slug, number, name)
         except Exception:
-            if added:
-                for name in add:
-                    if already is not None and name.lower() in already:
-                        continue  # a person put it there during the validation; deleting it would drop their hold
-                    try:
-                        self._delete_label(slug, number, name)
-                    except Exception:
-                        logger.warning("awaiting-evidence: could not undo label %s on %s#%s",
-                                       name, slug, number, exc_info=True)
+            if added and already is None:
+                logger.warning("awaiting-evidence: not undoing labels on %s#%s: what it had before is unknown", slug, number)
+            # not one a person put there during the validation: deleting it would drop their hold
+            undo = [x for x in add if x.lower() not in already] if added and already is not None else []
+            for name in undo:
+                try:
+                    self._delete_label(slug, number, name)
+                except Exception:
+                    logger.warning("awaiting-evidence: could not undo label %s on %s#%s",
+                                   name, slug, number, exc_info=True)
             raise
         if add:  # outside the try: a definition that can't be corrected must not take the labels off again
             pr_labels.repair(self, slug, add, answer)

@@ -8,6 +8,7 @@ import { get, type Json, send, useApi } from "@/lib/api";
 import { int, plural, when } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { CycleGraph } from "./CycleGraph";
+import { RequestProposal } from "./RequestProposal";
 import { AUTH_HINT, canHandOff, isThere, leaveFieldFirst, PackLink, RepoLink, Said, useSave } from "../parts";
 
 type Cycle = Json<"/audit/cycles/{cycle_id}/proposal">;
@@ -94,6 +95,7 @@ export function CycleDetail({ id, onChanged, next }: { id: string; onChanged?: (
       {(!d || editing) && (
         <>
           <ProposalCard p={c.proposal} />
+          {c.reported && <RequestProposal key={c.id} c={c} />}
           <DecisionForm key={`${d?.decided_at ?? ""}:${c.proposal?.at ?? ""}`} c={c} busy={busy} decide={decide} cancel={editing ? () => setEditing(false) : undefined} />
         </>
       )}

@@ -33,3 +33,20 @@ def no_credential(url: str) -> urllib.request.Request:
 
 def a_dict_that_is_no_headers() -> dict[str, str]:
     return {"token": "name of a field", "authorization_url": "https://example.test/authorize"}
+
+
+def non_credential_update_and_none_auth(url: str) -> None:
+    hdr = "Accept"
+    session = requests.Session()
+    session.auth = None
+    session.headers.update(Accept="application/json")
+    requests.get(url, headers={hdr: "application/json"}, auth=None, timeout=10)
+    hdr = "Authorization"
+    _ = hdr
+
+
+class ShadowedClassAttr:
+    Authorization = "Authorization"
+
+    def run(self, Authorization: str) -> dict[str, str]:
+        return {Authorization: "parameter-shadowed"}

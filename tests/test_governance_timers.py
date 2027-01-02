@@ -149,7 +149,8 @@ def test_install_overnight_timers_runs_without_USER_exported(tmp_path: Path) -> 
         stub = fake_bin / name
         stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-    env = {k: v for k, v in os.environ.items() if k != "USER"}
+    env = dict(os.environ)
+    env.pop("USER", None)
     env |= {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}", "XDG_CONFIG_HOME": str(tmp_path / "xdg")}
     res = subprocess.run(["bash", str(INSTALLER)], env=env, capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr

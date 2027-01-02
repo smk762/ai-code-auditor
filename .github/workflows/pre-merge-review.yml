@@ -4,6 +4,8 @@ name: Pre-merge review
 # `/code-review high --fix` of its head, recorded by a marker comment. Sets the "pre-merge review" commit status on
 # the head (logic: auditor/pre_merge_review.py, tests/test_pre_merge_review.py). A comment event's run belongs to
 # the default branch, not the PR, so the result goes on as a commit status, not as this job's own check.
+# `synchronize` is what sets it again after a merge of dev, whose review may still count (auditor/review_carry.py). The
+# checker fetches the history that needs into a repository of its own, so this checkout stays shallow.
 
 on:
   pull_request:

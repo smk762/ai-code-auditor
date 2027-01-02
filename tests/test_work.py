@@ -509,17 +509,19 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     assert trailers.LOOP_PR_STEP in loop["prompt"] and trailers.PR_STEP not in loop["prompt"]
     for said in ("watch CI,", "GET /audit/house-rules", "/audit/autonomy/decide"):
         assert said not in loop["prompt"]
-    # only the claim (the loop dealt it the pack: tests/test_reserved_packs.py), the last step, the several-packs note and
-    # the header naming the agent (the loop's session holds its own model's token)
-    # differ, and the page's copy line and URL are the same
+    # only the claim (the loop dealt it the pack: tests/test_reserved_packs.py), the last step, the several-packs note,
+    # whom to ask about a person's choice and the header naming the agent (the loop's session holds its own model's
+    # token) differ, and the page's copy line and URL are the same
     claim = '{"status":"claimed","take_reserved":true}'
     assert claim in loop["prompt"] and "take_reserved" not in page["prompt"]
     assert work.SEVERAL_PACKS in page["prompt"] and work.SEVERAL_PACKS not in loop["prompt"]
-    assert (loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP).replace(claim, '{"status":"claimed"}')
-            .replace(" take_reserved is for the pack you were given: claim any other pack without it, and leave one that "
-                     "gets a 409.", "")
-            == page["prompt"].replace(work.SEVERAL_PACKS, "").replace(", or it is reserved for a comparison", "")
-            .replace(work.WRITE_HEADERS, work.AUTH_HEADER).replace(work.NAMED, ""))
+    as_page = (loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP)
+               .replace(work.LOOP_CHOICE, work.USER_CHOICE)
+               .replace(claim, '{"status":"claimed"}')
+               .replace(" take_reserved is for the pack you were given: claim any other pack without it, and leave one that "
+                        "gets a 409.", ""))
+    assert as_page == (page["prompt"].replace(work.SEVERAL_PACKS, "").replace(", or it is reserved for a comparison", "")
+                       .replace(work.WRITE_HEADERS, work.AUTH_HEADER).replace(work.NAMED, ""))
     assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
@@ -591,7 +593,7 @@ def test_a_pack_an_agent_said_is_blocked_on_another_repo_is_not_handed_out_again
     res = work._handoff(entries, "demo", ["pack-a", "pack-b"], base_url="http://api", output_dir=tmp_path)
     assert res["ids"] == ["pack-b"]
     why = next(s["why"] for s in res["skipped"] if s["id"] == "pack-a")
-    assert why.startswith("blocked on another repo") and "ai-code-auditor" in why
+    assert why.startswith("blocked on another repo") and "architecture_rules" not in why  # its words stay in the brief
     # a later word from an agent that it isn't blocked any more puts it back
     pack_feedback.record(tmp_path, "pack-a", category="unclear", message="the auditor fix landed; recheck it")
     assert work._handoff(entries, "demo", ["pack-a"], base_url="http://api", output_dir=tmp_path)["ids"] == ["pack-a"]
