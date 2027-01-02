@@ -77,7 +77,7 @@ class FakeSources:
 def _refused(pid: str, severity: str = "MEDIUM", days: int = 0, asked: str = "one way or the other?", reports: int = 1) -> dict[str, Any]:
     return {"id": pid, "repo": "ai-code-auditor", "title": f"finding of {pid}", "severity": severity, "path": "a/b.py",
             "since": "2026-12-01T00:00:00+00:00", "days": days, "reported": ["needs_human"], "asked": asked,
-            "reports": reports, "last": f"2026-12-0{reports}T00:00:00+00:00"}
+            "reports": reports, "last": f"2026-12-0{reports}T00:00:00+00:00", "version": "0123456789abcdef"}
 
 
 def _pr(
@@ -1447,7 +1447,7 @@ def test_a_refused_packs_words_reach_a_prompt_or_a_card_only_as_untrusted_data(t
     assert shown["metadata"].pop("about").startswith("```untrusted-repo-data\n")
     assert "PLANTED" not in json.dumps(shown)
     assert card.url == "https://audit.example.net/ui/decisions?item=p%3B%20rm%20-rf%20x"
-    assert "ai-audit decide answer 'p; rm -rf x' fix" in card.options[0].action
+    assert "ai-audit decide answer 'p; rm -rf x' fix --version 0123456789abcdef" in card.options[0].action
 
 
 def test_the_cheap_model_can_not_drop_a_refused_pack(tmp_path: Path) -> None:

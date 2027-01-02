@@ -137,6 +137,27 @@ def test_patterns_name_the_rules_agents_keep_calling_wrong_and_what_stops_them(t
     assert pack_feedback.patterns(tmp_path / "none") == {"noisy_rules": [], "blocked": [], "root_examples": []}
 
 
+@pytest.mark.parametrize("answer, wrong", [("leave", 0), ("fix", 0), ("not_a_defect", 1)])
+def test_a_finding_a_person_called_real_counts_against_no_rule(tmp_path: Path, answer: str, wrong: int) -> None:
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    (tmp_path / "agent_packs").mkdir()
+    (tmp_path / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [
+        {"id": f"n{i}", "repo": "r", "title": "a.b.noisy-rule", "status": "wontfix", "detected_at": now.isoformat()}
+        for i in range(5)]}), encoding="utf-8")
+    for i in range(5):
+        pack_feedback.record(tmp_path, f"n{i}", category="false_positive", message="the code is fine as it is")
+    assert pack_feedback.patterns(tmp_path, now=now)["noisy_rules"]
+    for i in range(5):
+        pack_feedback.record(tmp_path, f"n{i}", category="false_positive" if answer == "not_a_defect" else "decided",
+                             message="a person looked at it", by="token", answer={"answer": answer, "was": "open"})
+    assert len(pack_feedback.patterns(tmp_path, now=now)["noisy_rules"]) == wrong
+    for i in range(5):  # said again after the person's answer, it counts again
+        pack_feedback.record(tmp_path, f"n{i}", category="false_positive", message="still fine, and here is why")
+    assert len(pack_feedback.patterns(tmp_path, now=now)["noisy_rules"]) == 1
+
+
 def test_patterns_match_an_int_index_id_with_a_string_pack_id_in_the_feedback(tmp_path: Path) -> None:
     """pack-ai-code-auditor-5cd2882a1e: the index held ``3`` as an int while the feedback journal held ``"3"`` as text,
     so the false positive never left the rule's open count and the blocked repo fell back to "". Both are normalised

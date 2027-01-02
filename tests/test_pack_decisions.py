@@ -19,7 +19,16 @@ from auditor import (
     pack_loop,
     ui_overview,
 )
-from auditor.agent_pack import index_path, load_pack, pack_file_path, rebuild_index, update_pack_status, write_pack
+from auditor.agent_pack import (
+    index_path,
+    load_pack,
+    pack_file_path,
+    rebuild_index,
+    record_validation_attempt,
+    update_pack_status,
+    wontfix_closes,
+    write_pack,
+)
 from tests.test_agent_pack import _mk_pack
 
 REPO, SHARED, OPUS = "demo", "shared-person-token", "claude-code:claude-opus-5.6"
@@ -151,7 +160,7 @@ def test_closing_goes_to_wontfix_with_the_reason_and_who_gave_it(out: Path, api:
 
 
 @pytest.mark.parametrize("answer, note, code", [
-    ("fix", "short", 422), ("fix", "   \n      ", 422), ("fix", "x" * 2001, 422), ("later", NOTE, 422), ("", NOTE, 422)])
+    ("fix", "<which way>", 422), ("leave", " <why not to fix it> ", 422), ("fix", "short", 422), ("fix", "   \n      ", 422), ("fix", "x" * 2001, 422), ("later", NOTE, 422), ("", NOTE, 422)])
 def test_a_bad_answer_changes_nothing(out: Path, api: TestClient, answer: str, note: str, code: int) -> None:
     refuse(out, "med")
     version = api.get("/audit/packs/med/decision").json()["version"]
@@ -220,7 +229,8 @@ def test_an_answer_taken_back_leaves_the_pack_waiting_as_before(out: Path, api: 
     (said,) = api.get("/audit/decisions.json").json()["answered"]
     assert said["id"] == "med" and said["answer"] == answer and said["can_undo"]
     assert undo(api, "med").status_code == 200
-    assert pack_decisions.waiting(out) == before and status(out, "med") == "open"
+    drop = lambda rows: [{k: v for k, v in r.items() if k != "version"} for r in rows]  # its state has a new time
+    assert drop(pack_decisions.waiting(out)) == drop(before) and status(out, "med") == "open"
     assert api.get("/audit/decisions.json").json()["answered"] == []
     assert undo(api, "med").status_code == 409
     assert post(api, "med", "fix", "Another way after all.").status_code == 200  # corrected
@@ -236,6 +246,107 @@ def test_an_answer_something_acted_on_stays(out: Path, api: TestClient) -> None:
     update_pack_status(out, "med", "open")
     refuse(out, "med", "unclear", "Log it where? Two places fit.")
     assert undo(api, "med").status_code == 409 and log(out, "med") == ["needs_human", "decided", "unclear"]
+
+
+def _attempt(out: Path, pid: str) -> None:
+    at = datetime.now(UTC).isoformat(timespec="seconds")  # as the validate route stamps it
+    record_validation_attempt(out, pid, {"at": at, "outcome": "failed", "reason": "1 failed"})
+
+
+def _tried_and_released(out: Path) -> None:
+    update_pack_status(out, "med", "claimed")
+    update_pack_status(out, "med", "open")
+
+
+def _reopened_and_closed(out: Path) -> None:
+    update_pack_status(out, "med", "open")
+    update_pack_status(out, "med", "wontfix", "An agent's own reason for this close.")
+
+
+@pytest.mark.parametrize("answer, acts", [
+    ("fix", _tried_and_released), ("fix", lambda out: _attempt(out, "med")),
+    ("leave", _reopened_and_closed), ("not_a_defect", _reopened_and_closed), ("leave", lambda out: _attempt(out, "med"))])
+def test_an_answer_acted_on_stays_though_the_pack_looks_as_it_left_it(out: Path, api: TestClient, answer: str, acts) -> None:
+    refuse(out, "med")
+    assert post(api, "med", answer).status_code == 200
+    left = status(out, "med")
+    acts(out)
+    assert status(out, "med") == left
+    was, said = load_pack(out, "med"), log(out, "med")
+    assert api.get("/audit/packs/med/decision").json()["answered"]["can_undo"] is False
+    assert [a["can_undo"] for a in api.get("/audit/decisions.json").json()["answered"]] == [False]
+    got = undo(api, "med")
+    assert got.status_code == 409 and "acted on" in got.json()["detail"]
+    assert load_pack(out, "med") == was and log(out, "med") == said
+
+
+def test_a_scan_that_reports_a_closed_pack_again_does_not_settle_the_answer(out: Path, api: TestClient) -> None:
+    refuse(out, "med")
+    post(api, "med", "leave")
+    write_pack(_mk_pack("med", repo=REPO, kind="nightly", severity="MEDIUM"), out, wontfix_closes=wontfix_closes(out))
+    assert "status" not in load_pack(out, "med")["status_history"][-1]  # noted, and still closed
+    assert undo(api, "med").status_code == 200 and status(out, "med") == "open"
+
+
+def test_taking_back_a_close_as_a_duplicate_drops_the_link(out: Path, api: TestClient) -> None:
+    write_pack(_mk_pack("pack-keeper", repo=REPO, kind="nightly", severity="LOW"), out)
+    rebuild_index(out)
+    refuse(out, "med")
+    assert post(api, "med", "leave", "Duplicate of pack-keeper, which has the fix.").status_code == 200
+    assert load_pack(out, "med")["governance"]["duplicate_of"] == "pack-keeper"
+    assert undo(api, "med").status_code == 200
+    assert "duplicate_of" not in load_pack(out, "med")["governance"]
+    (e,) = [e for e in json.loads(index_path(out).read_text())["packs"] if e["id"] == "med"]
+    assert e["duplicate_of"] == "" and e["status"] == "open"
+
+
+# ── both halves of an answer, or neither ─────────────────────────────────────
+
+def _no_log(monkeypatch, name: str, before=lambda: None) -> None:
+    def full(*_a, **_k):
+        before()
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(pack_decisions.pack_feedback, name, full)
+
+
+def _state(out: Path) -> tuple:
+    (e,) = [e for e in json.loads(index_path(out).read_text())["packs"] if e["id"] == "med"]
+    e.pop("url")  # written again from the server's address by any change
+    closes = out / "agent_packs" / ".wontfix_notes.jsonl"  # what a bulk close is counted from
+    return load_pack(out, "med"), e, log(out, "med"), closes.read_text().splitlines() if closes.exists() else []
+
+
+@pytest.mark.parametrize("answer", pack_decisions.ANSWERS)
+@pytest.mark.parametrize("note", [NOTE, "Duplicate of pack-keeper, which has the fix."])
+def test_an_answer_that_can_not_be_recorded_changes_nothing(out: Path, api: TestClient, monkeypatch, answer: str, note: str) -> None:
+    write_pack(_mk_pack("pack-keeper", repo=REPO, kind="nightly", severity="LOW"), out)
+    rebuild_index(out)
+    refuse(out, "med")
+    before = _state(out)
+    with monkeypatch.context() as m:
+        _no_log(m, "record")
+        got = post(api, "med", answer, note)
+    assert got.status_code == 503 and _state(out) == before
+    assert post(api, "med", answer, note).status_code == 200  # and it still takes one
+
+
+@pytest.mark.parametrize("answer", pack_decisions.ANSWERS)
+def test_an_answer_that_can_not_be_taken_back_still_stands(out: Path, api: TestClient, monkeypatch, answer: str) -> None:
+    refuse(out, "med")
+    post(api, "med", answer)
+    before = _state(out)
+    with monkeypatch.context() as m:
+        _no_log(m, "take_back")
+        assert undo(api, "med").status_code == 503
+    assert _state(out) == before and undo(api, "med").status_code == 200
+
+
+def test_putting_a_pack_back_overwrites_no_later_change(out: Path, api: TestClient, monkeypatch) -> None:
+    refuse(out, "med")
+    _no_log(monkeypatch, "record", lambda: update_pack_status(out, "med", "claimed", "someone else"))
+    got = post(api, "med", "leave")
+    assert got.status_code == 503 and "changed again meanwhile" in got.json()["detail"]
+    assert status(out, "med") == "claimed" and load_pack(out, "med")["status_note"] == "someone else"
 
 
 # ── who may answer ───────────────────────────────────────────────────────────
@@ -275,21 +386,39 @@ def test_a_persons_own_cli_answers_lists_and_takes_back(out: Path, capsys, monke
     monkeypatch.setenv("USER", "someone")
     refuse(out, "med")
 
-
     def run(*argv: str) -> None:
         monkeypatch.setattr("sys.argv", ["ai-audit", "decide", *argv])
         cli.main()
 
-    run("list")
-    assert "med" in capsys.readouterr().out
-    run("answer", "med", "fix", "--note", NOTE)
+    def listed() -> str:
+        capsys.readouterr()
+        run("list", "--json")
+        (row,) = json.loads(capsys.readouterr().out)
+        run("list")
+        assert f"| version {row['version']}" in capsys.readouterr().out
+        return row["version"]
+
+    seen = listed()
+    with pytest.raises(SystemExit, match="--version is missing"):
+        run("answer", "med", "fix", "--note", NOTE)
+    refuse(out, "med", message="And which of the two callers?")
+    with pytest.raises(SystemExit, match="changed since you opened it"):
+        run("answer", "med", "fix", "--version", seen, "--note", NOTE)
+    assert log(out, "med") == ["needs_human"] * 2
+    seen = listed()
+    with monkeypatch.context() as m:
+        _no_log(m, "record")
+        with pytest.raises(SystemExit, match="nothing was saved"):
+            run("answer", "med", "leave", "--version", seen, "--note", NOTE)
+    assert status(out, "med") == "open"
+    run("answer", "med", "fix", "--version", seen, "--note", NOTE)
     assert pack_feedback.for_pack(out, "med")[-1]["by"].startswith("cli:")
     run("undo", "med")
     assert len(pack_decisions.waiting(out)) == 1
     monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "an-agents")
     with pytest.raises(SystemExit):
-        run("answer", "med", "fix", "--note", NOTE)
-    assert log(out, "med") == ["needs_human"]
+        run("answer", "med", "fix", "--version", listed(), "--note", NOTE)
+    assert log(out, "med") == ["needs_human"] * 2
 
 
 # ── what an answer can and can't do ──────────────────────────────────────────
@@ -383,3 +512,6 @@ def test_the_chancellors_feed_reads_the_same_queue(out: Path) -> None:
     refuse(out, "high")
     digest = build_digest(out, feed="pack_decisions")
     assert [c.item_id for c in digest.cards] == ["pack:high", "pack:med"] and digest.feed_counts["pack_decisions"] == 2
+    version = pack_decisions.item(out, "high")["version"]
+    assert digest.cards[0].metadata["version"] == version
+    assert f"decide answer high fix --version {version} " in digest.cards[0].options[0].action

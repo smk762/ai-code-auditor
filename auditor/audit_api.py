@@ -5167,7 +5167,7 @@ def get_agent_pack_bundle(
                                "person's decision: GET /audit/work/triage?kind=decide&format=text (MCP triage_list), to go "
                                "through with your user.")
     # an agent's first call: the packs beside the briefs quote the same repo text the briefs wrap
-    return JSONResponse({**bundle, **{k: untrusted.pack(bundle[k]) for k in ("world_model", "specialists")}})
+    return JSONResponse(untrusted.bundle(bundle))
 
 
 # The statuses that take a pack for one agent. The shared AI_AUDIT_API_TOKEN may never set them; an agent's own token,

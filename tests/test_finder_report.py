@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 import yaml
 
-from auditor import finder_paired, finder_report, job_models, llm_cache
+from auditor import finder_paired, finder_report, job_models, llm_cache, pack_feedback
 from auditor.config import RepoConfig
 from auditor.llm_cache import ReviewCache
 from auditor.model_registry import REGISTRY
@@ -194,6 +194,19 @@ def test_undecided_findings_are_never_wrong_and_uneven_decision_speed_holds_the_
     assert packs["decided_share"]["share"] == round(28 / 108, 4)
     p = _pair(rep, OPUS, OPUS6)
     assert p["verdict"] == "not_enough_data" and "equally fast" in p["measures"]["confirmed_units"]["why"]
+
+
+@pytest.mark.parametrize("answer, wrong, no_verdict, false_positive", [("leave", 0, 3, 0), ("not_a_defect", 3, 0, 3)])
+def test_a_finding_a_person_left_as_real_is_not_wrong(nights: Nights, answer: str, wrong: int, no_verdict: int,
+                                                      false_positive: int) -> None:
+    keys = nights.deal(OPUS, 100)
+    nights.packs(keys[:3], "wrong")
+    for e in nights.index:
+        pack_feedback.record(nights.out, e["id"], category="needs_human", message="fix it or leave it?")
+        pack_feedback.record(nights.out, e["id"], category="decided" if answer == "leave" else "false_positive", by="token",
+                             message="not worth the change", answer={"answer": answer, "was": "open"})
+    got = _arm(nights.report(), OPUS)["packs"]
+    assert (got["wrong_share"]["k"], got["no_verdict"], got["false_positive"]) == (wrong, no_verdict, false_positive)
 
 
 def test_closed_repos_the_model_before_the_mix_and_the_hunt_stay_out(nights: Nights) -> None:

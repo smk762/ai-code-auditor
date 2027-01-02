@@ -470,6 +470,7 @@ def _build_parser() -> argparse.ArgumentParser:
     dec.add_argument("id", nargs="?", default="", help="answer, undo: the pack id, from list")
     dec.add_argument("answer", nargs="?", default="", help="answer: fix, not_a_defect or leave")
     dec.add_argument("--note", default="", help="answer: which way to fix it, or why not to (10+ characters)")
+    dec.add_argument("--version", default="", help="answer: the pack's version as list showed it; refused when the pack changed since")
     dec.add_argument("--repo", default="", help="list: only this repo")
     dec.add_argument("--json", action="store_true", help="list: print JSON")
 
@@ -2607,7 +2608,7 @@ def _run_decide(args: argparse.Namespace, output_dir: str) -> None:
     import getpass
 
     from auditor import pack_decisions, untrusted
-    from auditor.agent_pack import load_pack, refresh_pack_rag
+    from auditor.agent_pack import PackStatusConflict, load_pack, refresh_pack_rag
     from conductor.publish import public_base_url
 
     try:
@@ -2619,24 +2620,31 @@ def _run_decide(args: argparse.Namespace, output_dir: str) -> None:
             print(f"{len(rows)} waiting for a decision. {untrusted.NOTE}")
             for r in rows:
                 print(f"\n{r['id']} | {r['repo']} | {r['severity'] or 'n/a'} | waiting {r['days']} days | "
-                      f"refused as {', '.join(r['reported'])}")
+                      f"refused as {', '.join(r['reported'])} | version {r['version']}")
                 print(untrusted.block(" | ".join(" ".join(r[k].split()) for k in ("path", "title", "asked"))))
             return
         if not args.id or (args.action == "answer" and not args.answer):
-            raise SystemExit("ai-audit decide answer <id> <fix|not_a_defect|leave> --note \"…\", or decide undo <id> "
-                             "(ids: ai-audit decide list)")
+            raise SystemExit("ai-audit decide answer <id> <fix|not_a_defect|leave> --version <version> --note \"…\", or "
+                             "decide undo <id> (ids and versions: ai-audit decide list)")
+        if args.action == "answer" and not args.version:
+            raise SystemExit("ai-audit decide answer: --version is missing. It is the pack's version as you read it "
+                             "(ai-audit decide list shows it), so an answer never lands on a pack that changed since")
         by, base = f"cli:{getpass.getuser()}", public_base_url()
         if args.action == "undo":
             got = pack_decisions.undo(output_dir, args.id, by=by, public_base_url=base)
             print(f"{got['id']}: answer taken back; it is {got['status']} and waits for a decision again")
         else:
-            seen = pack_decisions.item(output_dir, args.id)["version"]
-            got = pack_decisions.answer(output_dir, args.id, answer=args.answer, note=args.note, by=by, version=seen,
-                                        public_base_url=base)
+            got = pack_decisions.answer(output_dir, args.id, answer=args.answer, note=args.note, by=by,
+                                        version=args.version, public_base_url=base)
             print(f"{got['id']}: {got['answer']} (by {got['by']}); it is {got['status']} now"
                   + (f". No agent will be offered it yet: {got['kept_off']}" if got["kept_off"] else ""))
-    except (LookupError, ValueError, pack_decisions.NotWaiting, pack_decisions.Unreadable) as exc:
+    except (LookupError, ValueError, pack_decisions.NotWaiting, pack_decisions.Unreadable, PackStatusConflict) as exc:
         raise SystemExit(f"ai-audit decide {args.action}: {exc}") from exc
+    except pack_decisions.HalfSaved as exc:
+        raise SystemExit(f"ai-audit decide {args.action}: {exc}") from exc
+    except OSError as exc:
+        raise SystemExit(f"ai-audit decide {args.action}: nothing was saved, the reports folder can't be read or written "
+                         f"({type(exc).__name__}: {exc})") from exc
     refresh_pack_rag(output_dir, load_pack(output_dir, args.id))
 
 
@@ -4307,7 +4315,7 @@ def main() -> None:
                 args.link_duplicates and args.apply):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
         if args.bundle:
-            from auditor import clear_packs, pack_feedback
+            from auditor import clear_packs, pack_feedback, untrusted
             from auditor.agent_pack import BUNDLE_STATUSES, build_pack_bundle
 
             if not args.repo:
@@ -4324,7 +4332,7 @@ def main() -> None:
                 reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
             )
             if args.json:
-                print(json.dumps(bundle, indent=2))
+                print(json.dumps(untrusted.bundle(bundle), indent=2))
             else:
                 print(bundle["briefs_markdown"])
                 print(

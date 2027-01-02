@@ -475,7 +475,7 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                   "API refuses it from any agent's token. Once they have chosen, give them the page for that pack, which "
                   "answer to press there (fix it, not a defect, or leave it) and a one or two line note to paste that says "
                   f"which way and why: {decision_page(base)}?item=<id>. Their own shell does the same: `ai-audit decide "
-                  "answer <id> fix --note \"<which way>\"`. Then read the brief again: when it ends with a `decided` report "
+                  "answer <id> fix --version <as ai-audit decide list shows it> --note \"<which way>\"`. Then read the brief again: when it ends with a `decided` report "
                   "from a person, claim the pack and work it by the steps above. An answer not to fix it closes the pack, "
                   "with nothing left to do. If the user chooses to wait for an event, send \"needs_human\" that names it; if "
                   "they put it off, record nothing. Either way it stays on the page. With nobody to ask, leave these packs."]

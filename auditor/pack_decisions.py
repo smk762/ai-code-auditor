@@ -19,7 +19,9 @@ a chat points the user at the pack's own address (``work.decision_page``) instea
 
 Everything is checked again under the pack lock, against the ``version`` the person was shown: a pack an agent claimed,
 somebody answered or a new report reached since then is refused (:class:`NotWaiting`) and nothing is written. An answer
-can be taken back while nothing has acted on it (:func:`undo`).
+and the close it makes are saved together or not at all (:func:`_both_or_neither`). It can be taken back while nothing
+has acted on it: no status change and no validation attempt after it, whatever state the pack is in by now
+(:func:`undo`).
 
 An answer promises only what it can do. ``fix`` gives a pack its tries again when agents had used them up
 (``pack_loop.select``), and where something else still keeps agents off it the page says what (:func:`kept_off`). A pack
@@ -29,8 +31,10 @@ sample is listed apart (``held``) and takes none either: closing it or handing i
 from __future__ import annotations
 
 import json
+import logging
 import re
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -45,7 +49,11 @@ RECENT_DAYS = 14   # how far back the answers a person may want to correct are l
 MAX_RECENT = 20
 MAX_RELATED = 8
 LONG_WAIT_DAYS = 14  # what "too long" means to the harness record this page is judged by
+_PLACEHOLDER = re.compile(r"<[^<>]*>")  # a note copied from a command's pattern and never filled in
 _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+
+
+logger = logging.getLogger(__name__)
 
 
 class Unreadable(RuntimeError):
@@ -54,6 +62,10 @@ class Unreadable(RuntimeError):
 
 class NotWaiting(RuntimeError):
     """The pack no longer waits for this answer: answered, claimed, closed, or changed since the person read it."""
+
+
+class HalfSaved(OSError):
+    """The answer could not be written and the pack could not be put back either: it says what state that left."""
 
 
 def _entries(out: Path) -> list[dict[str, Any]]:
@@ -99,11 +111,12 @@ def _facts(e: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(e["id"]), "repo": str(e["repo"]), "title": str(e.get("title") or e["id"]), "severity": _severity(e)}
 
 
-def _waits(e: dict[str, Any], stops: list[dict[str, Any]], now: datetime) -> dict[str, Any]:
+def _waits(e: dict[str, Any], stops: list[dict[str, Any]], entries: list[dict[str, Any]], now: datetime) -> dict[str, Any]:
     since = str(stops[0].get("at") or "")
     return {**_facts(e), "path": work.repo_path(e), "since": since, "days": _age_days(since, now),
             "reported": sorted({str(s.get("category")) for s in stops}),
-            "asked": str(stops[-1].get("message") or ""), "reports": len(stops), "last": str(stops[-1].get("at") or "")}
+            "asked": str(stops[-1].get("message") or ""), "reports": len(stops), "last": str(stops[-1].get("at") or ""),
+            "version": version_of(e, entries)}
 
 
 def waiting(output_dir: str | Path, repo: str = "", *, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -116,7 +129,11 @@ def _queue(out: Path, repo: str, now: datetime) -> tuple[list[dict[str, Any]], l
     """:func:`waiting`, and the refused packs a comparison's sample holds back from it."""
     entries = [e for e in _entries(out) if not repo or e["repo"] == repo]
     stops, held = _stops(out, entries)
-    rows = [_waits(e, stops[str(e["id"])], now) for e in entries if str(e.get("id") or "") in stops]
+    try:
+        rows = [_waits(e, stops[str(e["id"])], pack_feedback.for_pack(out, str(e["id"])), now)
+                for e in entries if str(e.get("id") or "") in stops]
+    except OSError as exc:
+        raise Unreadable(f"the packs' feedback could not be read ({type(exc).__name__})") from exc
     return (sorted(rows, key=lambda r: (_rank(r["severity"]), r["since"], r["id"])),
             [{**_facts(e), "comparison": held[str(e["id"])]} for e in entries if str(e.get("id") or "") in held])
 
@@ -143,14 +160,26 @@ def _answer_of(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
     return entries[-1] if entries and isinstance(entries[-1].get("answer"), dict) else None
 
 
-def _can_undo(said: dict[str, Any], status: str) -> bool:
-    """Whether the pack is still as the answer left it: closed by it, or not taken by anyone."""
-    return status == "wontfix" if said["answer"].get("answer") != "fix" else status in work.HANDED_OVER
+def _can_undo(said: dict[str, Any], status: str, pack: dict[str, Any] | None) -> bool:
+    """Whether the pack is still as the answer left it: closed by it, or not taken by anyone, with no status change and no
+    validation attempt since. The state alone can't tell: an agent may have claimed it, failed and released it, or
+    reopened it and closed it for a reason of its own. A scan reporting a closed pack again changes no status."""
+    if not (status == "wontfix" if said["answer"].get("answer") != "fix" else status in work.HANDED_OVER):
+        return False
+    at = pack_feedback._when(said.get("at"))
+    if pack is None or at is None:
+        return False
+    def since(rows: Any, start: datetime) -> bool:
+        return any((when := pack_feedback._when(r.get("at"))) and when > start for r in rows or [] if isinstance(r, dict))
+    changes = [h for h in pack.get("status_history") or [] if isinstance(h, dict) and h.get("status")]
+    tries = (pack.get("verification") or {}).get("attempts")
+    # an attempt's time is in whole seconds, so one in the answer's own second counts as after it
+    return not since(changes, at) and not since(tries, at.replace(microsecond=0) - timedelta(microseconds=1))
 
 
-def _said(said: dict[str, Any], status: str) -> dict[str, Any]:
+def _said(said: dict[str, Any], status: str, pack: dict[str, Any] | None) -> dict[str, Any]:
     return {"answer": said["answer"].get("answer"), "note": str(said.get("message") or ""), "by": str(said.get("by") or ""),
-            "at": str(said.get("at") or ""), "can_undo": _can_undo(said, status)}
+            "at": str(said.get("at") or ""), "can_undo": _can_undo(said, status, pack)}
 
 
 def recent(output_dir: str | Path, repo: str = "", *, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -170,9 +199,10 @@ def recent(output_dir: str | Path, repo: str = "", *, now: datetime | None = Non
         if last and (at := pack_feedback._when(last.get("at"))) and at.timestamp() >= oldest:
             found.append(last)
     packs = {str(e.get("id")): e for e in work.work_entries(out)} if found else {}
-    rows = [{**_facts(e), **_said(a, str(e.get("status") or "open"))} for a in found
+    here = [(a, e) for a in sorted(found, key=lambda a: str(a.get("at")), reverse=True)
             if (e := packs.get(str(a.get("pack_id")))) and (not repo or e["repo"] == repo)]
-    return sorted(rows, key=lambda r: r["at"], reverse=True)[:MAX_RECENT]
+    return [{**_facts(e), **_said(a, str(e.get("status") or "open"), agent_pack.load_pack(out, str(e["id"])))}
+            for a, e in here[:MAX_RECENT]]
 
 
 def version_of(e: dict[str, Any], entries: list[dict[str, Any]]) -> str:
@@ -230,13 +260,13 @@ def item(output_dir: str | Path, pack_id: str, *, link_base: str = "", now: date
             link_base=link_base))
     reports = [f for f in pack_feedback.verdicts(entries)
                if f is not said and f.get("agent") != pack_feedback.PREFLIGHT_AGENT]
-    waits = _waits(e, stops, now) if stops else {"since": "", "days": 0}
+    waits = _waits(e, stops, entries, now) if stops else {"since": "", "days": 0}
     return {**_facts(e), "path": work.repo_path(e), "line": int(e.get("line") or 0), "status": status,
             "person_only": person_packs.person_only(e), "waiting": bool(stops), "since": waits["since"],
             "why_not": "" if stops else _why_not(out, e, entries, held.get(pack_id, "")),
             "kept_off": kept_off(out, pack_id) if stops or (said and said["answer"].get("answer") == "fix") else "",
             "days": waits["days"], "version": version_of(e, entries),
-            "answered": _said(said, status) if said else None,
+            "answered": _said(said, status, data) if said else None,
             "reports": [{"at": str(f.get("at") or ""), "who": str(f.get("agent") or ""), "by": str(f.get("by") or ""),
                          "category": str(f.get("category") or "other"),
                          "message": str(f.get("message") or ""),
@@ -261,6 +291,31 @@ def _why_not(out: Path, e: dict[str, Any], entries: list[dict[str, Any]], held: 
     return "no refusal stands on it any more, so it waits for no decision"
 
 
+def _both_or_neither(out: Path, pack_id: str, status: str, note: str, say: Callable[[], dict[str, Any]], *, expect: Any,
+                     public_base_url: str, duplicate_of: str | None = None) -> dict[str, Any]:
+    """Set the pack's status and write the log line *say* writes, under the caller's pack lock. When the line can't be
+    written the pack goes back to what it was and the error is raised; :class:`HalfSaved` when it can't, or when it changed
+    again meanwhile and that change stays."""
+    before = agent_pack.load_pack(out, pack_id)
+    changed = agent_pack.update_pack_status(out, pack_id, status, note, expect=expect, public_base_url=public_base_url,
+                                            duplicate_of=duplicate_of)
+    if before is None or changed is None:
+        raise LookupError(f"Pack {pack_id!r} not found.")
+    try:
+        return say()
+    except BaseException as failed:
+        try:
+            back = agent_pack.put_back_status(out, pack_id, before=before, changed=changed, public_base_url=public_base_url)
+            why = "" if back else "it changed again meanwhile"
+        except Exception as exc:  # the first error is the one to raise
+            why = f"{type(exc).__name__}: {exc}"
+        if not why:
+            raise
+        logger.error("pack %s is %s with no answer on record, and could not be put back: %s", pack_id, status, why)
+        raise HalfSaved(f"{pack_id} was set to {status}, what you answered could not be recorded "
+                        f"({type(failed).__name__}) and the pack could not be put back: {why}") from failed
+
+
 def answer(output_dir: str | Path, pack_id: str, *, answer: str, note: str, by: str, version: str,
            public_base_url: str = "") -> dict[str, Any]:
     """Record *by*'s *answer* to the pack they saw as *version*. Returns what was stored, with the pack's new status.
@@ -273,6 +328,9 @@ def answer(output_dir: str | Path, pack_id: str, *, answer: str, note: str, by: 
     if not pack_feedback.MIN_MESSAGE <= len(note) <= pack_feedback.MAX_MESSAGE:
         raise ValueError(f"the note must be {pack_feedback.MIN_MESSAGE}-{pack_feedback.MAX_MESSAGE} characters: "
                          + ("which way to fix it" if answer == "fix" else "why not to fix it"))
+    if _PLACEHOLDER.fullmatch(note):
+        raise ValueError(f"the note is still the placeholder {note}: write " + (
+            "which way to fix it" if answer == "fix" else "why not to fix it"))
     note.encode("utf-8")  # a lone surrogate is no text: refuse it here, before the pack is closed
     out = Path(output_dir)
     with agent_pack.pack_lock(out):
@@ -285,31 +343,39 @@ def answer(output_dir: str | Path, pack_id: str, *, answer: str, note: str, by: 
             raise NotWaiting("Nothing was saved: this pack changed since you opened it (a new report, or its state). "
                              "Read it again, then answer.")
         was = str(e.get("status") or "open")
-        if answer != "fix":
-            agent_pack.update_pack_status(out, pack_id, "wontfix", note, expect=work.HANDED_OVER,
-                                          public_base_url=public_base_url)
-        entry = pack_feedback.record(out, pack_id, category=_CATEGORY[answer], message=note, by=by,
-                                     answer={"answer": answer, "was": was})
+        said = {"answer": answer, "was": was}
+        if answer != "fix" and agent_pack.duplicate_keeper(note):  # the close links the pack to it: undo needs the old link
+            said["was_duplicate_of"] = str(e.get("duplicate_of") or "")
+
+        def say() -> dict[str, Any]:
+            return pack_feedback.record(out, pack_id, category=_CATEGORY[answer], message=note, by=by, answer=said)
+        entry = say() if answer == "fix" else _both_or_neither(
+            out, pack_id, "wontfix", note, say, expect=work.HANDED_OVER, public_base_url=public_base_url)
     return {"id": pack_id, "answer": answer, "note": entry["message"], "by": entry["by"], "at": entry["at"],
             "status": was if answer == "fix" else "wontfix", "kept_off": kept_off(out, pack_id) if answer == "fix" else ""}
 
 
 def undo(output_dir: str | Path, pack_id: str, *, by: str, public_base_url: str = "") -> dict[str, Any]:
     """Take the pack's answer back: it waits again, with the reports and the waiting time it had. Refused
-    (:class:`NotWaiting`) once an agent took the pack or anything was said after the answer."""
+    (:class:`NotWaiting`) once the pack's status changed, a fix was tried or anything was said after the answer."""
     out = Path(output_dir)
     with agent_pack.pack_lock(out):
         e, _ = _find(out, pack_id)
         said, status = _answer_of(pack_feedback.for_pack(out, pack_id)), str(e.get("status") or "open")
         if said is None:
             raise NotWaiting("Nothing was taken back: a person's answer is not the last thing said about this pack.")
-        if not _can_undo(said, status):
-            raise NotWaiting(f"Nothing was taken back: the pack is {status.replace('_', ' ')} now, so the answer has "
-                             "been acted on.")
+        if not _can_undo(said, status, agent_pack.load_pack(out, pack_id)):
+            raise NotWaiting("Nothing was taken back: the answer has been acted on. The pack was claimed, tried or changed "
+                             f"after it, and is {status.replace('_', ' ')} now.")
+
+        def say() -> dict[str, Any]:
+            return pack_feedback.take_back(out, pack_id, by=by)
         if status == "wontfix":
             was = said["answer"].get("was")
             status = was if was in work.HANDED_OVER else "open"
-            agent_pack.update_pack_status(out, pack_id, status, expect=("wontfix",), public_base_url=public_base_url)
-        pack_feedback.take_back(out, pack_id, by=by)
+            _both_or_neither(out, pack_id, status, "", say, expect=("wontfix",), public_base_url=public_base_url,
+                             duplicate_of=said["answer"].get("was_duplicate_of"))
+        else:
+            say()
     return {"id": pack_id, "status": status}
 

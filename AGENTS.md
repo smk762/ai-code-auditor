@@ -113,7 +113,7 @@ separately. A pack agents refused is offered to no agent again (one report of `n
 `blocked_*`, or any two sessions' reports): it waits in `GET /audit/work/triage?kind=decide&format=text` (MCP `triage_list`) for a
 person. A `blocked_on_repo` report holds it only until the block ends, with nothing to decide. When what to do is a person's choice, ask your user, with the options and what each gains, costs and breaks,
 and act on the answer. When the pack was refused, only your user records the answer, on the decision page
-(`/ui/decisions?item=<id>`) or with their own `ai-audit decide answer`: every agent token is refused. Give them the link,
+(`/ui/decisions?item=<id>`) or with their own `ai-audit decide answer` (`ai-audit decide list` shows the `--version` it needs): every agent token is refused. Give them the link,
 which answer to press and a note to paste, and work the pack once its brief ends with their `decided` report. With nobody
 to ask, or if they choose to wait, send `needs_human` with the question and the options. When the flagged code copies a pattern from elsewhere in the repo, fixed or not, send `root_example`
 with `"copied_from": "<path>:<line>"` of the original: `ai-audit feedback-patterns` ranks the places several packs

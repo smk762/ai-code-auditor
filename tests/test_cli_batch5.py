@@ -162,7 +162,7 @@ PERSON_ONLY_ARGV = {
     "agent-token revoke": ["agent-token", "revoke", "--agent", "claude-code:claude-opus-5.5"],
     "agent-token rotate": ["agent-token", "rotate", "--sha", "abcdef12"],
     "harm-label add": ["harm-label", "add", "https://github.com/o/r/pull/1@abc", "harmful"],
-    "decide answer": ["decide", "answer", "pack-a", "fix", "--note", "a note of ten characters"],
+    "decide answer": ["decide", "answer", "pack-a", "fix", "--version", "0123456789abcdef", "--note", "a note of ten characters"],
     "decide undo": ["decide", "undo", "pack-a"],
     "autonomy resume": ["autonomy", "resume", "--id", "sus-1", "--reason", "a reason of twenty characters"],
     "validate-circuit --clear": ["validate-circuit", "--clear", "r"],

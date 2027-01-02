@@ -94,7 +94,7 @@ const How = () => (
     <p>Agents tried each of these packs and refused it: they judged the finding wrong, or what to do is your choice. No agent is offered it again until you decide. The most severe come first, and among those the ones that waited longest.</p>
     <dl>{CHOICES.map((c) => [<dt key={c.id}>{c.text}</dt>, <dd key={`${c.id}-does`}>{c.does}</dd>])}
       <dt>Decide later</dt><dd>Passes over the pack until you load this page again. Nothing is stored.</dd></dl>
-    <p>An answer can be taken back until something acts on it. Only a person&apos;s token is accepted here, never an agent&apos;s. Without the page: <code>ai-audit decide list</code> and <code>ai-audit decide answer &lt;pack&gt; fix --note &quot;...&quot;</code>.</p>
+    <p>An answer can be taken back until something acts on it. Only a person&apos;s token is accepted here, never an agent&apos;s. Without the page: <code>ai-audit decide list</code>, which shows each pack&apos;s version, and <code>ai-audit decide answer &lt;pack&gt; fix --version &lt;version&gt; --note &quot;...&quot;</code>.</p>
   </div>
 );
 

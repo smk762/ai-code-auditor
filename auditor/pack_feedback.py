@@ -276,6 +276,17 @@ def last_verdict(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
                  if e.get("category") != DECIDED or (e.get("answer") or {}).get("answer") == "leave"), None)
 
 
+def left_as_is(entries: list[dict[str, Any]]) -> bool:
+    """Whether the last word on the finding is a person's "real, but leave it": a closed pack that was not wrong."""
+    return ((last_verdict(entries) or {}).get("answer") or {}).get("answer") == "leave"
+
+
+def called_wrong(entries: list[dict[str, Any]]) -> bool:
+    """Whether someone called the finding wrong, and no person has said since that it is real (fix it, or leave it)."""
+    real = max((n for n, e in enumerate(entries) if e.get("category") == DECIDED and e.get("answer")), default=-1)
+    return any(e.get("category") == "false_positive" for e in entries[real + 1:])
+
+
 def told_to_fix(output_dir: str | Path, pack_id: str) -> datetime | None:
     """When a person last answered that the pack is to be fixed, or None: its tries are counted from then
     (``pack_loop.select``), or the answer would reach nobody once agents had used them up."""
@@ -381,9 +392,10 @@ def patterns(output_dir: str | Path, *, now: datetime | None = None) -> dict[str
     except (OSError, ValueError, AttributeError):
         packs = []
     root = Path(output_dir) / DIR_NAME
-    rows = [r for p in (sorted(root.glob("*.jsonl")) if root.is_dir() else []) for r in read_log(p)]
+    logs = [read_log(p) for p in (sorted(root.glob("*.jsonl")) if root.is_dir() else [])]
+    rows = [r for log in logs for r in log]
     # str() on both sides: a pack id can be written as an int in an id list yet read back as a string (or the reverse)
-    wrong = {str(r.get("pack_id") or "") for r in rows if r.get("category") == "false_positive"}
+    wrong = {str(log[0].get("pack_id") or "") for log in logs if called_wrong(log)}
     rules: dict[str, dict[str, Any]] = {}
     repo_of: dict[str, str] = {}
     for p in packs:

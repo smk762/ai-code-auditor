@@ -11,7 +11,8 @@ these units), and packs an earlier scan already held (a re-report keeps its firs
 
 **What becomes of a finding.** A finding that is new becomes a pack. *Confirmed*: resolved with a test that fails on dev
 and passes with the fix. *Fixed, not proven*: resolved on weaker evidence. *Wrong*: closed as wontfix, but not as a
-duplicate. These three are *judged*. *No verdict*: obsolete or a duplicate, which says nothing about the finding.
+duplicate. These three are *judged*. *No verdict*: obsolete or a duplicate, which says nothing about the finding, or
+closed by a person who said it is real and not worth fixing (``pack_decisions``): not wrong, and no test proves it.
 Everything else is *undecided*: shown, and never counted as wrong.
 
 **Per pair**, three measures, each ``better``, ``worse`` or ``not_enough_data`` (:data:`MEASURES`). The first decides the
@@ -224,13 +225,14 @@ def _ts(v: Any) -> float | None:
     return (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
 
 
-def outcome(pack: dict[str, Any], duplicate_of: str = "") -> str:
+def outcome(pack: dict[str, Any], duplicate_of: str = "", left: bool = False) -> str:
+    """*left*: a person closed it as real, but not worth fixing."""
     status = str(pack.get("status") or "open")
     if status == "resolved":
         ev = (pack.get("verification") or {}).get("evidence") or {}
         return "confirmed" if ev.get("kind") == "repro" and not ev.get("waiver") else "fixed"
     if status == "wontfix":
-        return "no_verdict" if duplicate_of else "wrong"
+        return "no_verdict" if duplicate_of or left else "wrong"
     return "no_verdict" if status == "obsolete" else "undecided"
 
 
@@ -253,7 +255,8 @@ def read_packs(output_dir: str | Path, units: dict[str, Unit]) -> list[Pack]:
         key = str((prov.get("found_by") or {}).get("key") or "")
         if key not in units:
             continue
-        got = outcome(doc, str(e.get("duplicate_of") or ""))
+        said = pack_feedback.for_pack(out, str(e["id"]))
+        got = outcome(doc, str(e.get("duplicate_of") or ""), pack_feedback.left_as_is(said))
         # a finding reported again adds an entry without a status, which decides nothing
         last: dict[str, Any] = next((h for h in reversed(doc.get("status_history") or []) if h.get("status")), {})
         packs.append(Pack(
@@ -261,8 +264,7 @@ def read_packs(output_dir: str | Path, units: dict[str, Unit]) -> list[Pack]:
             _ts(prov.get("first_detected_at") or prov.get("detected_at")) or since,
             _ts(doc.get("status_updated_at")) if got != "undecided" else None,
             str(last.get("agent") or "") if got != "undecided" else "",
-            got == "wrong" and any(r.get("category") == "false_positive"
-                                   for r in pack_feedback.for_pack(out, str(e["id"])))))
+            got == "wrong" and any(r.get("category") == "false_positive" for r in said)))
     return packs
 
 

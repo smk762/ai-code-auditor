@@ -1413,6 +1413,7 @@ def update_pack_status(
     expect: Any = None,
     via_validate_patch: ValidatedPass | None = None,
     override_reason: str = "",
+    duplicate_of: str | None = None,
 ) -> dict[str, Any] | None:
     """Persist a lifecycle status on the pack YAML and refresh INDEX.json.
 
@@ -1426,6 +1427,8 @@ def update_pack_status(
     of at least :data:`MIN_OVERRIDE_CHARS`, which is written into the note behind :data:`OVERRIDE_PREFIX`.
     Anything else raises ``DirectResolveRefused`` and writes nothing: this is the one writer every route, the
     MCP server and the CLI go through, so the evidence bar holds whichever way a caller comes in.
+
+    *duplicate_of* sets the pack's link to its keeper (``""`` drops it), for taking back a close whose note named one.
     """
     if status not in PACK_STATUSES:
         raise ValueError(f"invalid pack status {status!r}; expected one of {PACK_STATUSES}")
@@ -1492,6 +1495,8 @@ def update_pack_status(
                 pack.apply_status(status, (note or "")[:2000])
             if keeper:
                 pack.governance["duplicate_of"] = keeper
+            elif duplicate_of is not None:
+                _link(pack, duplicate_of)
             if repair_updates:
                 pack.repair.update(repair_updates)
             if verification_updates:
@@ -1501,6 +1506,53 @@ def update_pack_status(
             if bulk_log is not None:
                 atomic_write_text(packs_dir(output_dir) / _WONTFIX_NOTES, "\n".join(bulk_log) + "\n")
     return pack.to_dict()
+
+
+def _link(pack: AgentCodingPack, keeper: str) -> None:
+    if keeper:
+        pack.governance["duplicate_of"] = keeper
+    else:
+        pack.governance.pop("duplicate_of", None)
+
+
+def put_back_status(output_dir: str | Path, pack_id: str, *, before: dict[str, Any], changed: dict[str, Any],
+                    public_base_url: str = "") -> bool:
+    """Take back one :func:`update_pack_status` whose caller could not finish: the pack gets the status, note, history and
+    duplicate link of *before* again, as if the change had never been made. Only while the pack is still as *changed*,
+    what that call returned, left it: a later change is somebody's, and stays (False)."""
+    with pack_lock(output_dir):
+        data = load_pack(output_dir, pack_id)
+        if data is None:
+            return False
+        pack, old, new = (AgentCodingPack.from_dict(d, fallback_id=pack_id) for d in (data, before, changed))
+        if (pack.status, pack.status_updated_at, pack.status_history) != (new.status, new.status_updated_at, new.status_history):
+            return False
+        pack.status, pack.status_note = old.status, old.status_note
+        pack.status_updated_at, pack.status_history = old.status_updated_at, old.status_history
+        _link(pack, str(old.governance.get("duplicate_of") or ""))
+        write_pack(pack, output_dir, preserve_status=False)
+        _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
+        if new.status == "wontfix":
+            _forget_wontfix_note(output_dir, pack_id)
+    return True
+
+
+def _forget_wontfix_note(output_dir: str | Path, pack_id: str) -> None:
+    """Drop *pack_id*'s latest line from the bulk-close log: that close did not happen, so it counts toward no limit."""
+    from auditor.textio import read_text_lenient
+
+    with _wontfix_notes_lock(output_dir):
+        path = packs_dir(output_dir) / _WONTFIX_NOTES
+        rows = read_text_lenient(path, default="").splitlines()
+        for n in range(len(rows) - 1, -1, -1):
+            try:
+                row = json.loads(rows[n])
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("pack") == pack_id:
+                del rows[n]
+                atomic_write_text(path, "".join(f"{r}\n" for r in rows))
+                return
 
 
 # Earlier validate_patch attempts kept on a pack, and how many a full brief shows (#225). Both are

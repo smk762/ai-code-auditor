@@ -51,9 +51,11 @@ def fields(row: dict[str, Any], *names: str) -> dict[str, Any]:
     return {**row, **{k: block(row[k]) for k in names if row.get(k)}}
 
 
-# A stored pack's fields that quote the scanned repo, the scan model's words about it, or an agent's note.
-PACK_TEXT = frozenset({"title", "description", "recommendation", "acceptance_criteria", "file_path", "symbol",
-                       "code_snippet", "evidence", "status_note", "note"})
+# A stored pack's fields that quote the scanned repo, the scan model's words about it, its tests' output or an agent's
+# note. ``intent_markdown`` is the brief as first stored: older ones hold the finding's text in no block at all.
+PACK_TEXT = frozenset({"title", "description", "recommendation", "acceptance_criteria", "missing_evidence", "file_path",
+                       "symbol", "code_snippet", "evidence", "status_note", "note", "reason", "failures", "detail",
+                       "callers", "call_path", "intent_markdown", "suggested_test_commands"})
 
 
 def pack(data: Any, quoted: bool = False) -> Any:
@@ -63,6 +65,12 @@ def pack(data: Any, quoted: bool = False) -> Any:
     if isinstance(data, list):
         return [pack(v, quoted) for v in data]
     return block(data) if quoted and isinstance(data, str) and data else data
+
+
+def bundle(data: dict[str, Any]) -> dict[str, Any]:
+    """A pack bundle (``agent_pack.build_pack_bundle``) as an agent reads it, from the route or the CLI: the whole packs
+    beside the briefs quote the same repo text the briefs wrap."""
+    return {**data, **{k: pack(data[k]) for k in ("world_model", "specialists")}}
 
 
 _ESCAPED_LINE = re.compile(r"^([ \t]*)\\(`{3,}|~{3,})", re.MULTILINE)

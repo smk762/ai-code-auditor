@@ -1380,6 +1380,7 @@ def _collect_pack_decisions(
                 summary=f"Agents refused it ({', '.join(row['reported'])}); waiting {days} day(s) for an answer",
                 fingerprint={"reports": row["reports"], "last_report": row["last"]},
                 metadata={"severity": severity, "age_days": days, "since": row["since"], "reported": row["reported"],
+                          "version": row["version"],
                           "about": untrusted.block(about)},
             )
         )
@@ -1852,7 +1853,8 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         def answer(name: str, label: str, tradeoffs: str, note: str) -> DecisionOption:
             return DecisionOption(
                 id=name, label=label, tradeoffs=tradeoffs,
-                action=shlex.join(["ai-audit", "decide", "answer", pack_id, name, "--note", note]))
+                action=shlex.join(["ai-audit", "decide", "answer", pack_id, name,
+                                   "--version", str(item.metadata.get("version") or ""), "--note", note]))
 
         options = (
             answer("fix", "Fix it, and say which way",
