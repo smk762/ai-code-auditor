@@ -7,7 +7,7 @@ can't resolve before any money is spent:
 * not work (the world model), or not open / unverified, unless it is a **stale claim**: claimed or in progress with
   no status change for ``stale_days`` and no PR. A stale claim is released (back to ``open``, compare-and-set on its
   current status, with a note) just before its session starts.
-* feedback that says another agent can't or shouldn't fix it (:data:`BLOCKING_FEEDBACK`),
+* agents refused it (:func:`auditor.pack_feedback.refused`): it waits for a person's decision,
 * :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs. A pack a lower model failed, raised to HIGH, is
   instead dropped once each model of the HIGH cell, then each ``last_resort`` one, had its one try (:func:`_nobody_left`);
   one pinned to Opus (security) keeps the plain limit,
@@ -333,7 +333,6 @@ EFFORT_VAR = "CLAUDE_CODE_EFFORT_LEVEL"
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
 MAX_CONSECUTIVE_MISSES = 3
-BLOCKING_FEEDBACK = frozenset({"blocked_on_repo", "blocked_by_env", "too_big", "false_positive"})
 CLAIMED = ("claimed", "in_progress")
 FREE = ("open", "unverified")  # nobody holds it: a session may claim it
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
@@ -384,7 +383,9 @@ decide, act, and finish.
 - Work exactly one pack, {pack_id}, by the instructions below. Say who you are as "{agent}".
 - If you can't resolve it (wrong, blocked, too big), record pack feedback with the reason, set the pack back to
   "open" with a note, and stop. Don't commit a partial fix. If its fix lives in another repo and you moved the pack
-  there, the move closed it: leave its status as it is, and stop with RESULT: blocked.
+  there, the move closed it: leave its status as it is, and stop with RESULT: blocked. If what to do is a person's
+  choice (a breaking change, a version bump, a design question), the category is needs_human, and the message has the
+  question, the options and what each costs. Never send "decided": that is a person's answer.
 - If validate_patch resolves it: commit (TZ=UTC, with the pr-summary trailers), push, open the PR into dev ready
   for review (a draft only if it touches auth, secrets, migrations, data deletion or another sensitive area), and
   stop. If it leaves the pack unverified (the fix passes, the evidence is missing) and you can't add the evidence:
@@ -409,6 +410,9 @@ decide, act, and finish.
   not be proven, revert any edit specific to it, record pack feedback with the reason, set that pack back to "open"
   (or "wontfix" if wrong), re-validate the remaining diff if it changed, and open the PR carrying ONLY the resolved
   packs. If NONE of the packs can be resolved, release them all and stop without a PR.
+- If what to do about a pack is a person's choice (a breaking change, a version bump, a design question), its feedback
+  category is needs_human, and the message has the question, the options and what each costs. Never send "decided":
+  that is a person's answer.
 - Don't watch CI or wait for it: the loop checks every PR it opened later and sends a session to fix it if it's
   red.
 - End with one line: RESULT: resolved|unverified|gave_up|blocked, then the PR URL if there is one.
@@ -1536,6 +1540,29 @@ def _stale(entry: Mapping[str, Any], before: datetime) -> bool:
     return str(entry.get("status") or "") in CLAIMED and not pr and at is not None and at <= before
 
 
+def release_refused(output_dir: Path, api: Api, *, stale_days: int = STALE_DAYS, now: datetime | None = None) -> list[str]:
+    """Set back to ``open`` each pack agents refused whose claim went stale. No session starts on a refused pack, so
+    none would release it, and the triage list shows a person only packs nobody holds."""
+    from auditor.agent_pack import load_pack
+
+    before = (now or datetime.now(UTC)) - timedelta(days=stale_days)
+    done = []
+    for e in work.work_entries(output_dir):
+        pid = str(e.get("id") or "")
+        if not _stale(e, before) or not pack_feedback.refused(output_dir, pid, now=now):
+            continue
+        try:
+            held = load_pack(output_dir, pid) or {}
+            if not _stale(held, before):  # claimed again since the index was written
+                continue
+            api.release(pid, str(held["status"]), f"pack-loop: released a stale {held['status']} claim (no change for "
+                                                  f"{stale_days}+ days, no PR): agents refused it")
+            done.append(pid)
+        except Exception as exc:  # one bad pack must not stop the others' release, nor the run
+            logger.warning("pack-loop: couldn't release %s's stale claim: %s", pid, exc, exc_info=True)
+    return done
+
+
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
            severities: list[str] | None = None, repos: list[str] | None = None, ids: list[str] | None = None,
            checkout_map: dict[str, Path] | None = None, interactive: bool = False,
@@ -1612,9 +1639,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if not _validatable(Path(checkout), repo, str(e.get("file_path") or "")):
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
             continue
-        blocking = [f for f in pack_feedback.standing(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
-        if blocking:
-            skip(e, f"feedback says {blocking[-1].get('category')}: {str(blocking[-1].get('message') or '')[:120]}")
+        if refusal := pack_feedback.refused(out, pid):
+            skip(e, f"feedback says {refusal.get('category')}: {str(refusal.get('message') or '')[:120]}")
             continue
         failures = _post_escalation_failures(out, pid, esc) if esc is not None else []
         post_esc_fails = len(failures)
@@ -4544,6 +4570,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             return rep
         if not locked:
             rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
+            if freed := release_refused(out, api, stale_days=stale_days):
+                logger.info("pack-loop: released the stale claim on %d refused pack(s): %s", len(freed), ", ".join(freed))
             if agent_box.wanted() and (swept := agent_box.sweep(
                     agent_box.load_config(), before=lambda b: session_archive.save_transcript(
                         out, agent_box.only_transcript(b)))):  # a killed run never got to keep its own
