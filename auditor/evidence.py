@@ -1761,7 +1761,12 @@ def _is_nontrivial_strategy(node: ast.AST) -> bool:
         if fn_name in _TRIVIAL_HYPOTHESIS_STRATEGIES:
             return False
         if fn_name == "one_of":
-            return any(_is_nontrivial_strategy(a) for a in node.args)
+            candidates = [
+                el
+                for a in node.args
+                for el in (a.elts if isinstance(a, (ast.List, ast.Tuple, ast.Set)) else [a])
+            ]
+            return any(_is_nontrivial_strategy(c) for c in candidates)
         if fn_name == "sampled_from" and node.args and isinstance(node.args[0], (ast.Tuple, ast.List, ast.Set)):
             return len(node.args[0].elts) >= 2
         return True
@@ -1803,6 +1808,28 @@ def _low_max_examples(decorators: list[ast.expr]) -> int | None:
         if low is not None:
             return low
     return None
+
+
+def _has_unconditional_skip(decorators: list[ast.expr]) -> bool:
+    """True when *decorators* carry ``@pytest.mark.skip``, ``@unittest.skip``, or ``@skipif(True, ...)``."""
+    for dec in decorators:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        tail = _attr_tail(target)
+        if tail == "skip":
+            return True
+        if tail in ("skipif", "skipIf") and isinstance(dec, ast.Call):
+            cond = dec.args[0] if dec.args else next((kw.value for kw in dec.keywords if kw.arg == "condition"), None)
+            if cond is None or (isinstance(cond, ast.Constant) and bool(cond.value) is True):
+                return True
+    return False
+
+
+def _is_collected_test_class(cls_node: ast.ClassDef) -> bool:
+    if _has_unconditional_skip(cls_node.decorator_list):
+        return False
+    if cls_node.name.startswith("Test"):
+        return True
+    return any(_attr_tail(b).endswith("TestCase") for b in cls_node.bases)
 
 
 def _state_machine_runners(tree_root: ast.Module, cls_name: str) -> tuple[tuple[str, ...], int | None]:
@@ -1852,7 +1879,7 @@ def _state_machine_runners(tree_root: ast.Module, cls_name: str) -> tuple[tuple[
                 if kw.arg == "settings" and (low := _settings_call_low_max_examples(kw.value)) is not None:
                     low_n = low
 
-    # Locate test functions or methods calling run_state_machine_as_test(cls_name, ...)
+    # Locate active (non-skipped) test functions or methods calling run_state_machine_as_test(cls_name, ...)
     def _calls_runner(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         return any(
             isinstance(sub, ast.Call)
@@ -1867,17 +1894,19 @@ def _state_machine_runners(tree_root: ast.Module, cls_name: str) -> tuple[tuple[
         if (
             isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
             and stmt.name.startswith("test")
+            and not _has_unconditional_skip(stmt.decorator_list)
             and _calls_runner(stmt)
         ):
             if stmt.name not in runners:
                 runners.append(stmt.name)
             if (fn_low := _low_max_examples(stmt.decorator_list)) is not None:
                 low_n = fn_low
-        elif isinstance(stmt, ast.ClassDef) and stmt.name.startswith("Test"):
+        elif isinstance(stmt, ast.ClassDef) and _is_collected_test_class(stmt):
             for m in stmt.body:
                 if (
                     isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
                     and m.name.startswith("test")
+                    and not _has_unconditional_skip(m.decorator_list)
                     and _calls_runner(m)
                 ):
                     sym = f"{stmt.name}::{m.name}"
@@ -1890,7 +1919,7 @@ def _state_machine_runners(tree_root: ast.Module, cls_name: str) -> tuple[tuple[
 
 
 def _python_property_units(source: str) -> tuple[dict[str, tuple[str, tuple[str, ...]]], list[str]]:
-    """Extract ``({unit_name: (ast_dump, pytest_symbols)}, rejections)`` of valid Hypothesis tests."""
+    """Extract ``({unit_name: (ast_dump, pytest_symbols)}, rejections)`` of valid, collected Hypothesis tests."""
     import ast as _ast
 
     try:
@@ -1903,13 +1932,39 @@ def _python_property_units(source: str) -> tuple[dict[str, tuple[str, tuple[str,
         for n in tree_root.body
         if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef))
     }
+    # Collect active pytest-discovered test functions/methods and the helper names they invoke
+    active_test_callers: dict[str, list[tuple[str, ...]]] = {}
+    for stmt in tree_root.body:
+        if (
+            isinstance(stmt, (_ast.FunctionDef, _ast.AsyncFunctionDef))
+            and stmt.name.startswith("test")
+            and not _has_unconditional_skip(stmt.decorator_list)
+        ):
+            for sub in _ast.walk(stmt):
+                if isinstance(sub, _ast.Call) and isinstance(sub.func, _ast.Name):
+                    active_test_callers.setdefault(sub.func.id, []).append((stmt.name,))
+        elif isinstance(stmt, _ast.ClassDef) and _is_collected_test_class(stmt):
+            for m in stmt.body:
+                if (
+                    isinstance(m, (_ast.FunctionDef, _ast.AsyncFunctionDef))
+                    and m.name.startswith("test")
+                    and not _has_unconditional_skip(m.decorator_list)
+                ):
+                    for sub in _ast.walk(m):
+                        if isinstance(sub, _ast.Call) and _attr_tail(sub.func):
+                            active_test_callers.setdefault(_attr_tail(sub.func), []).append(
+                                (f"{stmt.name}::{m.name}", stmt.name)
+                            )
+
     valid: dict[str, tuple[str, tuple[str, ...]]] = {}
     reasons: list[str] = []
 
     def _check_given_fn(
         node: _ast.FunctionDef | _ast.AsyncFunctionDef,
         *,
-        cls_prefix: str = "",
+        qual: str,
+        pytest_syms: tuple[str, ...],
+        extra_decorators: list[_ast.expr] = [],
     ) -> None:
         given_calls = [
             d for d in node.decorator_list
@@ -1917,8 +1972,13 @@ def _python_property_units(source: str) -> tuple[dict[str, tuple[str, tuple[str,
         ]
         if not given_calls:
             return
-        qual = f"{cls_prefix}.{node.name}" if cls_prefix else node.name
-        low_n = _low_max_examples(node.decorator_list)
+        if _has_unconditional_skip([*node.decorator_list, *extra_decorators]):
+            reasons.append(f"{qual} is decorated with skip")
+            return
+        if not pytest_syms:
+            reasons.append(f"{qual} has @given but is not named test* or invoked by an active test* function")
+            return
+        low_n = _low_max_examples([*node.decorator_list, *extra_decorators])
         if low_n is not None:
             reasons.append(f"{qual} sets max_examples={low_n} (< 5)")
             return
@@ -1932,17 +1992,62 @@ def _python_property_units(source: str) -> tuple[dict[str, tuple[str, tuple[str,
         if not _body_has_assertion(node, helpers):
             reasons.append(f"{qual} has @given but no assertion or pytest.raises check")
             return
-        syms = (f"{cls_prefix}::{node.name}", cls_prefix) if cls_prefix else (node.name,)
-        valid[f"given:{qual}"] = (_ast.dump(node), syms)
+        valid[f"given:{qual}"] = (_ast.dump(node), pytest_syms)
+
+    def _check_nested_given(
+        outer: _ast.FunctionDef | _ast.AsyncFunctionDef,
+        *,
+        outer_qual: str,
+        outer_syms: tuple[str, ...],
+        extra_decorators: list[_ast.expr] = [],
+    ) -> None:
+        called_names = {
+            sub.func.id
+            for sub in _ast.walk(outer)
+            if isinstance(sub, _ast.Call) and isinstance(sub.func, _ast.Name)
+        }
+        for inner in outer.body:
+            if isinstance(inner, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                syms = outer_syms if inner.name in called_names else ()
+                _check_given_fn(
+                    inner,
+                    qual=f"{outer_qual}.{inner.name}",
+                    pytest_syms=syms,
+                    extra_decorators=[*outer.decorator_list, *extra_decorators],
+                )
 
     for stmt in tree_root.body:
         if isinstance(stmt, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
-            _check_given_fn(stmt)
+            if stmt.name.startswith("test"):
+                syms: tuple[str, ...] = (stmt.name,)
+            else:
+                caller_syms = [s for tup in active_test_callers.get(stmt.name, ()) for s in tup]
+                syms = tuple(dict.fromkeys(caller_syms))
+            _check_given_fn(stmt, qual=stmt.name, pytest_syms=syms)
+            if stmt.name.startswith("test") and not _has_unconditional_skip(stmt.decorator_list):
+                _check_nested_given(stmt, outer_qual=stmt.name, outer_syms=(stmt.name,))
         elif isinstance(stmt, _ast.ClassDef):
+            collected_cls = _is_collected_test_class(stmt)
             for m in stmt.body:
                 if isinstance(m, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
-                    _check_given_fn(m, cls_prefix=stmt.name)
+                    m_syms = (f"{stmt.name}::{m.name}", stmt.name) if (collected_cls and m.name.startswith("test")) else ()
+                    _check_given_fn(
+                        m,
+                        qual=f"{stmt.name}.{m.name}",
+                        pytest_syms=m_syms,
+                        extra_decorators=stmt.decorator_list,
+                    )
+                    if m_syms and not _has_unconditional_skip(m.decorator_list):
+                        _check_nested_given(
+                            m,
+                            outer_qual=f"{stmt.name}.{m.name}",
+                            outer_syms=m_syms,
+                            extra_decorators=stmt.decorator_list,
+                        )
             if not any(_attr_tail(b) == "RuleBasedStateMachine" for b in stmt.bases):
+                continue
+            if _has_unconditional_skip(stmt.decorator_list):
+                reasons.append(f"{stmt.name} is decorated with skip")
                 continue
             methods = [m for m in stmt.body if isinstance(m, (_ast.FunctionDef, _ast.AsyncFunctionDef))]
             rule_methods = [
@@ -1986,15 +2091,15 @@ def _python_property_units(source: str) -> tuple[dict[str, tuple[str, tuple[str,
     return valid, reasons
 
 
-def _extract_balanced_blocks(
+def _extract_balanced_block_spans(
     text: str,
     header_re: re.Pattern[str],
     *,
     open_ch: str = "{",
     close_ch: str = "}",
-) -> list[str]:
-    """Extract balanced ``open_ch..close_ch`` blocks starting at each match of *header_re* in *text*."""
-    blocks: list[str] = []
+) -> list[tuple[int, int, str]]:
+    """Extract ``(start_idx, end_idx, block_str)`` for balanced ``open_ch..close_ch`` blocks matching *header_re*."""
+    blocks: list[tuple[int, int, str]] = []
     pos = 0
     while (m := header_re.search(text, pos)) is not None:
         open_idx = text.find(open_ch, m.start(), m.end())
@@ -2014,9 +2119,19 @@ def _extract_balanced_blocks(
                     break
         if end_idx == -1:
             break
-        blocks.append(text[m.start():end_idx])
+        blocks.append((m.start(), end_idx, text[m.start():end_idx]))
         pos = end_idx
     return blocks
+
+
+def _extract_balanced_blocks(
+    text: str,
+    header_re: re.Pattern[str],
+    *,
+    open_ch: str = "{",
+    close_ch: str = "}",
+) -> list[str]:
+    return [blk for _s, _e, blk in _extract_balanced_block_spans(text, header_re, open_ch=open_ch, close_ch=close_ch)]
 
 
 _JS_FC_ASSERT_HDR_RE = re.compile(r"\bfc\s*\.\s*assert\s*\(")
@@ -2040,23 +2155,29 @@ def _non_py_property_units(rel_path: str, source: str) -> tuple[str, Counter[str
     suffix = PurePosixPath(rel_path).suffix.lower()
     if suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
         stripped = _JS_COMMENT_STR_RE.sub(" ", source)
-        bound_props: dict[str, str] = {}
+        bound_list: list[tuple[int, str, str]] = []
         for bm in _JS_FC_BOUND_PROP_RE.finditer(stripped):
             ident = bm.group(1)
             prop_blks = _extract_balanced_blocks(
                 stripped[bm.end():], _JS_FC_PROP_CALL_RE, open_ch="(", close_ch=")"
             )
             if prop_blks:
-                bound_props[ident] = " ".join(prop_blks[0].split())
+                bound_list.append((bm.start(), ident, " ".join(prop_blks[0].split())))
         units: Counter[str] = Counter()
-        for blk in _extract_balanced_blocks(stripped, _JS_FC_ASSERT_HDR_RE, open_ch="(", close_ch=")"):
+        for a_start, _a_end, blk in _extract_balanced_block_spans(
+            stripped, _JS_FC_ASSERT_HDR_RE, open_ch="(", close_ch=")"
+        ):
             norm_blk = " ".join(blk.split())
             if _JS_FC_PROP_CALL_RE.search(blk):
                 units[norm_blk] += 1
                 continue
+            nearest_preceding: dict[str, str] = {}
+            for b_pos, ident, defn in bound_list:
+                if b_pos < a_start:
+                    nearest_preceding[ident] = defn
             referenced = sorted(
                 f"{ident}={defn}"
-                for ident, defn in bound_props.items()
+                for ident, defn in nearest_preceding.items()
                 if re.search(rf"\b{re.escape(ident)}\b", blk)
             )
             if referenced:
@@ -2087,7 +2208,7 @@ def _non_py_property_units(rel_path: str, source: str) -> tuple[str, Counter[str
 
 
 def _test_path_matches_cited(clean_rel: str, pack: dict[str, Any]) -> bool:
-    """True when *clean_rel*'s filename tokens name *pack*'s cited module stem (with parent-dir check for short/generic stems)."""
+    """True when *clean_rel*'s filename tokens contain *pack*'s cited module stem tokens as a contiguous subsequence."""
     fp = cited_path(pack)
     if not fp:
         return False
@@ -2097,9 +2218,13 @@ def _test_path_matches_cited(clean_rel: str, pack: dict[str, Any]) -> bool:
         stem, parent = parent, p.parent.parent.name
     if not stem:
         return False
+    stem_words = [w for w in re.split(r"[._-]+", stem.lower()) if w]
+    if not stem_words:
+        return False
     cand_p = PurePosixPath(clean_rel)
-    cand_tokens = {tok for tok in re.split(r"[._-]+", cand_p.stem.lower()) if tok}
-    if stem.lower() not in cand_tokens:
+    cand_words = [w for w in re.split(r"[._-]+", cand_p.stem.lower()) if w]
+    n_st = len(stem_words)
+    if not any(cand_words[i:i + n_st] == stem_words for i in range(len(cand_words) - n_st + 1)):
         return False
     if stem.lower() in GENERIC_STEMS or len(stem) < 4:
         if not parent:

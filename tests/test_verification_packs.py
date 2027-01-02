@@ -550,6 +550,42 @@ def test_property_evidence_bar_rejects_dodges_and_accepts_latent_bug_repro(tmp_p
         ["ledger/transfer_test.go"],
         {"kind": "verification", "location": {"file_path": "ledger/transfer.go"}},
     )["verified"] is True
+    # Multi-word cited stems (`fsm/state_machine.go` -> `fsm/state_machine_test.go`) also match by contiguous token subsequence
+    (go_affinity / "fsm" / "state_machine_test.go").write_text(go_body, encoding="utf-8")
+    assert evidence.judge_property_tests(
+        go_affinity,
+        ["fsm/state_machine_test.go"],
+        {"kind": "verification", "location": {"file_path": "fsm/state_machine.go"}},
+    )["verified"] is True
+
+    # Dead/uncollected or @pytest.mark.skip `@given` rejected; nested fixture `@given` and `st.one_of([...])` accepted!
+    assert check_py("""
+        import pytest
+        from hypothesis import given, strategies as st
+        from wire import codec
+
+        @given(x=st.binary())
+        def uncalled_helper(x: bytes) -> None:
+            assert codec.decode_frame(codec.encode_frame(x)) == x
+
+        @pytest.mark.skip(reason="not actually running")
+        @given(x=st.binary())
+        def test_skipped(x: bytes) -> None:
+            assert codec.decode_frame(codec.encode_frame(x)) == x
+    """)["verified"] is False
+
+    assert check_py("""
+        from pathlib import Path
+        from hypothesis import given, strategies as st
+        from wire import codec
+
+        def test_with_tmp_path(tmp_path: Path) -> None:
+            @given(x=st.one_of([st.binary(min_size=1), st.binary(max_size=16)]))
+            def inner(x: bytes) -> None:
+                assert tmp_path.is_dir() and codec.decode_frame(codec.encode_frame(x)) == x
+
+            inner()
+    """)["verified"] is True
 
     # Prettier multiline `fc.assert(\n  fc.property(...)\n)` extension & dead `fc.property` dodge rejection,
     # plus Rust prepended empty `proptest! {}` index-shift rejection!
@@ -575,6 +611,29 @@ def test_property_evidence_bar_rejects_dodges_and_accepts_latent_bug_repro(tmp_p
     (ts_patched / "src" / "connection.test.ts").write_text(
         prettier_base
         + "\ntest('c2', () => {\n  fc.assert(\n    fc.property(\n      fc.array(fc.integer()),\n      (xs) => xs.length >= 0\n    )\n  );\n});\n",
+        encoding="utf-8",
+    )
+    assert evidence.judge_property_tests(
+        ts_patched, ["src/connection.test.ts"], ts_pack, base_tree=ts_base
+    )["verified"] is True
+
+    # Scoped `const p = fc.property(...)`: appending dead `const p` after `fc.assert(p)` is rejected,
+    # whereas updating the first test's `const p` in a two-test file is accepted!
+    two_bound_base = (
+        "import fc from 'fast-check';\nimport { Connection } from './connection';\n"
+        "test('b1', () => { const p = fc.property(fc.string(), (s) => s.length >= 0); fc.assert(p); });\n"
+        "test('b2', () => { const p = fc.property(fc.integer(), (n) => n === n); fc.assert(p); });\n"
+    )
+    (ts_base / "src" / "connection.test.ts").write_text(two_bound_base, encoding="utf-8")
+    (ts_patched / "src" / "connection.test.ts").write_text(
+        two_bound_base + "const p = fc.property(fc.boolean(), (b) => b === b);\n",
+        encoding="utf-8",
+    )
+    assert evidence.judge_property_tests(
+        ts_patched, ["src/connection.test.ts"], ts_pack, base_tree=ts_base
+    )["verified"] is False
+    (ts_patched / "src" / "connection.test.ts").write_text(
+        two_bound_base.replace("fc.string()", "fc.fullUnicodeString()", 1),
         encoding="utf-8",
     )
     assert evidence.judge_property_tests(

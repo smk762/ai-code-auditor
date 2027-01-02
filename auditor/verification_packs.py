@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from argus_cortex.hashing import sha256_hex
@@ -144,8 +144,8 @@ def target_to_pack(
 
     criteria = [
         (
-            f"Adds or extends a test file naming {PurePosixPath_stem(path)} (or listed in pack_tests) with a genuine "
-            f"{tool_name} property or stateful model test."
+            f"Adds or extends a test file naming {PurePosixPath(path).stem or 'target'} (or listed in pack_tests) "
+            f"with a genuine {tool_name} property or stateful model test."
         ),
         (
             "Generators explore non-trivial inputs/transitions (not constant-only strategies or max_examples <= 1) "
@@ -194,12 +194,6 @@ def target_to_pack(
             "detected_at": stamp,
         },
     )
-
-
-def PurePosixPath_stem(path: str) -> str:
-    base = path.rsplit("/", 1)[-1]
-    stem = base.rsplit(".", 1)[0] if "." in base else base
-    return stem or base or "target"
 
 
 def _material(doc: Mapping[str, Any]) -> Any:
