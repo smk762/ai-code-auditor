@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A burst of pack briefs no longer stalls the audit API:** each brief (`GET /audit/packs/{id}/brief`) built its repo's whole
+  import graph and read every open PR's diff again. On 2027-01-02, 96 at once kept the API from answering anything for about
+  8 minutes. The graph is now kept until the repo's commit changes, and requests at the same moment share one build.
 - **A date the rankings can't read is refused, not ignored:** `ai-audit rankings --since` or `--until` with a typo, and
   `GET /audit/rankings` (422), now say so. Before, the report covered every run ever.
 - **Updating the checkout no longer ends a running pack loop over a new limit:** a key in `config/limits.yaml` that the running

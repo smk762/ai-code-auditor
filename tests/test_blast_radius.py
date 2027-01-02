@@ -7,6 +7,7 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -114,6 +115,120 @@ def test_blast_radius_reads_mirror_without_writing_and_dampens_hubs(tmp_path: Pa
 
     # Mirror remains 100% clean and unwritten
     assert _git(mirror, "status", "--porcelain") == before_status == ""
+
+
+def _with_open_pr(tmp_path: Path) -> Path:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({
+        "https://github.com/o/demo/pull/7": {"repo": "demo", "state": "open", "branch": "fix/open-orders-pr", "pack_id": "p"},
+        "https://github.com/o/demo/pull/6": {"repo": "demo", "state": "open", "branch": "fix/already-merged", "pack_id": "q"},
+    }), encoding="utf-8")
+    return out
+
+
+def _count_git(monkeypatch: pytest.MonkeyPatch, *, build_s: float = 0.0) -> list[str]:
+    """The git commands run from here on. A graph's build is the one ``ls-tree``, which takes *build_s* longer."""
+    git: list[str] = []
+    real = subprocess.run
+
+    def run(args: list[str], **kw: Any) -> Any:
+        git.append(args[3])  # git -C <mirror> <command>
+        if args[3] == "ls-tree":
+            time.sleep(build_s)
+        return real(args, **kw)
+
+    monkeypatch.setattr(blast_radius, "subprocess", SimpleNamespace(run=run, SubprocessError=subprocess.SubprocessError,
+                                                                   CompletedProcess=subprocess.CompletedProcess))
+    return git
+
+
+def _ask(out: Path, mirror: Path) -> tuple[blast_radius.BlastRadius, list[blast_radius.OpenPrEntry]]:
+    """What one brief asks for, from a tracker of its own as every request has."""
+    tracker = blast_radius.BlastRadiusTracker(out, mirror_dirs={"demo": mirror}, hub_importers=3)
+    return tracker.for_pack("demo", "orders.py", line=4), tracker.open_prs_for_repo("demo")
+
+
+def test_a_repo_graph_is_built_once_per_commit_not_once_per_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On 2027-01-02, 96 briefs each built the same graph in the API process, and no other request got an answer for 8 min."""
+    mirror, out = _make_mirror(tmp_path), _with_open_pr(tmp_path)
+    git = _count_git(monkeypatch)
+    first = _ask(out, mirror)
+    assert [e.key for e in first[1]] == ["https://github.com/o/demo/pull/7"]
+    assert git.count("ls-tree") == 1
+    git.clear()
+    assert _ask(out, mirror) == first
+    assert sorted(git) == ["for-each-ref", "rev-parse"]  # which commits are they on? the rest is known
+
+    # A new commit on dev is a new graph, and a branch that has merged since is no open PR any more
+    _git(tmp_path / "upstream", "merge", "-q", "--no-ff", "fix/open-orders-pr", "-m", "merge orders")
+    _git(mirror, "fetch", "-q", "--all")
+    git.clear()
+    assert _ask(out, mirror)[1] == []
+    assert git.count("ls-tree") == 1
+
+
+def test_a_moved_pr_branch_is_read_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mirror, out = _make_mirror(tmp_path), _with_open_pr(tmp_path)
+    git = _count_git(monkeypatch)
+    assert _ask(out, mirror)[1][0].blast_radius.direct_files == {"orders.py"}
+    upstream = tmp_path / "upstream"
+    _git(upstream, "checkout", "-q", "fix/open-orders-pr")
+    (upstream / "leaf_3.py").write_text("X = 1\n", encoding="utf-8")
+    _git(upstream, "commit", "-q", "-am", "one more file")
+    _git(mirror, "fetch", "-q", "--all")
+    assert _ask(out, mirror)[1][0].blast_radius.direct_files == {"orders.py", "leaf_3.py"}
+    assert git.count("ls-tree") == 1
+
+
+def test_requests_at_the_same_moment_share_one_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mirror, out = _make_mirror(tmp_path), _with_open_pr(tmp_path)
+    git = _count_git(monkeypatch, build_s=0.5)
+    start, got = threading.Barrier(8), []
+
+    def request() -> None:
+        start.wait()
+        got.append(_ask(out, mirror))
+
+    threads = [threading.Thread(target=request) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert len(got) == 8 and all(g == got[0] for g in got)
+    assert git.count("ls-tree") == 1
+
+
+def test_a_tracker_adding_a_pr_changes_no_other_trackers_list(tmp_path: Path) -> None:
+    mirror, out = _make_mirror(tmp_path), _with_open_pr(tmp_path)
+    one, two = (blast_radius.BlastRadiusTracker(out, mirror_dirs={"demo": mirror}, hub_importers=3) for _ in range(2))
+    one.record_opened_pr("demo", "https://github.com/o/demo/pull/9", ["x"], one.for_pack("demo", "leaf_1.py", line=3))
+    assert len(one.open_prs_for_repo("demo")) == 2
+    assert len(two.open_prs_for_repo("demo")) == 1
+
+
+def test_what_report_files_say_is_read_once_until_one_changes(tmp_path: Path) -> None:
+    a, b = tmp_path / "a.json", tmp_path / "b.json"  # b isn't there yet
+    a.write_text("1", encoding="utf-8")
+    reads: list[int] = []
+
+    def ask() -> int:
+        return blast_radius.kept_for_files("t", [a, b], lambda: reads.append(1) or len(reads))
+
+    assert [ask(), ask()] == [1, 1]
+    b.write_text("2", encoding="utf-8")
+    assert [ask(), ask()] == [2, 2]
+    a.write_text("longer", encoding="utf-8")
+    assert ask() == 3
+
+
+def test_a_failed_read_reaches_its_caller_and_is_not_kept(tmp_path: Path) -> None:
+    def fail() -> int:
+        raise OSError("disk")
+
+    with pytest.raises(OSError, match="disk"):
+        blast_radius.kept_for_files("t", [tmp_path / "x"], fail)
+    assert blast_radius.kept_for_files("t", [tmp_path / "x"], lambda: 3) == 3
 
 
 def test_newline_in_a_tracked_path_does_not_shift_other_files_imports(tmp_path: Path) -> None:

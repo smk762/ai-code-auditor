@@ -307,7 +307,12 @@ def _read_pack_dict(output_dir: Path, pack_id: str) -> dict[str, Any]:
 
 
 def _load_index_entries(output_dir: Path) -> list[dict[str, Any]]:
+    """INDEX.json's packs, shared by every caller until the file changes: read them, never change them."""
     idx_path = output_dir / "agent_packs" / "INDEX.json"
+    return blast_radius.kept_for_files("index", [idx_path], lambda: _read_index_entries(idx_path))
+
+
+def _read_index_entries(idx_path: Path) -> list[dict[str, Any]]:
     if not idx_path.is_file():
         return []
     try:

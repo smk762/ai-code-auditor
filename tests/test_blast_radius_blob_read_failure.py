@@ -68,7 +68,8 @@ def test_git_blob_read_failure_is_not_an_empty_import_graph(
     out.mkdir()
 
     # Sanity: with git working, the import graph is available and orders.py is coupled to utils.py.
-    healthy = blast_radius.BlastRadiusTracker(out, mirror_dirs={"demo": mirror}, hub_importers=3)
+    # Another hub_importers, so no graph is kept for the tracker below: one read at this commit would stay good.
+    healthy = blast_radius.BlastRadiusTracker(out, mirror_dirs={"demo": mirror}, hub_importers=4)
     assert healthy.has_mirror("demo") is True
     br_ok = healthy.for_pack("demo", "orders.py", line=4)
     assert br_ok.symbol_names or br_ok.non_hub_neighbors
@@ -83,3 +84,7 @@ def test_git_blob_read_failure_is_not_an_empty_import_graph(
     assert br.direct_files == frozenset({"orders.py"})
     # ... and it is the documented file-only fallback, with no import graph invented from the failure.
     assert br == blast_radius.BlastRadius.for_files("demo", ["orders.py"])
+
+    # The failure isn't kept: once git answers again, the same commit gets its graph.
+    monkeypatch.undo()
+    assert blast_radius.BlastRadiusTracker(out, mirror_dirs={"demo": mirror}, hub_importers=3).has_mirror("demo") is True
