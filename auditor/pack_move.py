@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from auditor import finding_match, model_scope, pack_feedback, repo_paths, untrusted
+from auditor import finding_match, model_scope, pack_feedback, repo_paths, rule_hold, untrusted
 from auditor.blocked_packs import MOVABLE
 
 if TYPE_CHECKING:
@@ -27,6 +27,8 @@ NOT_MOVED = frozenset({"world_model", "class_guard", "readiness", "architecture"
 MIN_REASON = 20
 MAX_REASON = 1000
 _REASON_SHOWN = 500
+# Whose titles name the rule that fired, the same on every hit: a suite rule's is its message, a sentence to is_rule_id
+_RULE_TITLED = rule_hold.SCANNER_SOURCES | {"heuristic"}
 
 
 class MoveRefused(ValueError):
@@ -92,8 +94,9 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
         if owner_repo == source_repo:
             raise MoveRefused(f"pack {pack_id} is {owner_repo}'s already")
         if more_readers:
-            answer = _closed_there(output_dir, work.work_entries(Path(output_dir)), owner_repo,
-                                   pack.narrative.get("title"), str(known[owner_repo] / rel) if rel else "")
+            answer = None if pack.provenance.get("source") in _RULE_TITLED else _closed_there(
+                output_dir, work.work_entries(Path(output_dir)), owner_repo, pack.narrative.get("title"),
+                str(known[owner_repo] / rel) if rel else "")
             raise MoveRefused(f"{owner_repo} is, or may be, open to more readers than {source_repo or 'the repo this is in'}, "
                               "and a move copies the finding there. "
                               + (_answered(*answer) if answer else "")
@@ -198,7 +201,8 @@ def _closed_there(output_dir: str | Path, entries: list[dict[str, Any]], owner_r
                   file_path: str) -> tuple[str, dict[str, Any]] | None:
     """*owner_repo*'s ``wontfix`` pack with the same title (its id and the pack), if any: one in *file_path* first, then
     the last closed. Looser than :func:`_same_finding` (a caller may name no file), because it only points: nothing closes
-    on it. A scanner's rule id names a rule, not a finding, so it points at nothing. One closed in bulk is passed over:
+    on it. A rule id names a rule, not a finding, so it points at nothing (as a scanner's pack does: the caller leaves
+    those out, :data:`_RULE_TITLED`). One closed in bulk is passed over:
     nobody judged that code (``agent_pack.bulk_wontfix_others``)."""
     from auditor.agent_pack import BULK_WONTFIX_MAX, bulk_wontfix_others, load_pack, wontfix_closes
 

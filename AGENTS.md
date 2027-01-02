@@ -131,7 +131,7 @@ Once they have said to keep it closed, only newer evidence asks again: send `"ev
 When the finding is real but its fix lives in another suite repo (a copied or generated file, a shared library, another
 service's API), hand it over: `POST /audit/packs/<id>/move` (MCP `pack_move`) with `"owner_repo"`, a `"reason"` and the
 `"path"` there if you know it. It becomes a pack in that repo and this one closes as its duplicate.
-A move to a repo more people can read (a private repo's pack to a public one) is refused, and the refusal says what to do instead.
+A move to a repo with more readers (public, or opened to outside models, when this one isn't) is refused, and the refusal says what to do instead.
 
 ```bash
 curl -X POST "$B/audit/packs/<id>/feedback" -H 'Content-Type: application/json' \

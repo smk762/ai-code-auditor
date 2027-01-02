@@ -468,6 +468,20 @@ def test_a_refused_move_points_at_no_bulk_close(suite, monkeypatch) -> None:
     assert "pack-checked there" in said and "pack-bulk" not in said
 
 
+@pytest.mark.parametrize("source, named", [("suite", False), ("heuristic", False), ("llm", True)])
+def test_another_hit_of_a_scanners_rule_is_no_answer(suite, monkeypatch, source: str, named: bool) -> None:
+    """A suite rule's title is its message, the same sentence on every hit, so an equal one is no sign of the same finding."""
+    out, _ = suite
+    for pid, repo in (("pack-hit", "argus-assay"), ("pack-other-hit", "argus-mint")):
+        pack = _mk_pack(pid, repo=repo, kind="nightly", title="inter-path-join: a path passed from outside is joined")
+        pack.provenance["source"] = source
+        write_pack(pack, out)
+    update_pack_status(out, "pack-other-hit", "wontfix", "the one caller here passes a constant")
+    rebuild_index(out)
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    assert ("pack-other-hit there" in _refusal(suite, pid="pack-hit")) is named
+
+
 def test_a_refused_move_with_no_answer_there_names_none(suite, monkeypatch) -> None:
     monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
     said = _refusal(suite)

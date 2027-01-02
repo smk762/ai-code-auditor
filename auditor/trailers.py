@@ -45,8 +45,8 @@ _PR_OPEN = ("Push the branch and open a PR into dev without asking (never main),
             "not merge the PR and does not change merge trust.")
 # What every text that offers a move says of its limit: without it agents, and the commands they gave their user, asked
 # for a move the server refuses.
-MOVE_LIMIT = ("A move to a repo more people can read (a private repo's pack to a public one) is refused, and the refusal says "
-              "what to do instead.")
+MOVE_LIMIT = ("A move to a repo with more readers (public, or opened to outside models, when this one isn't) is refused, and "
+              "the refusal says what to do instead.")
 PR_STEP = (_PR_OPEN + " Then take it to a result by the house rules at GET /audit/house-rules on the audit API: "
            "watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts "
            "without asking, and once it is green merge only by asking the server (MCP merge_pr, or "
