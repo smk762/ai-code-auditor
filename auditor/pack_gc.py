@@ -66,6 +66,7 @@ Rule                    Closes an open finding pack when
                         packs carry no file: TTL is the only rule that closes them, and only from ``open``.
                         The days a pack is blocked on something elsewhere, or waits for a person's
                         decision, don't count, and it gets the whole time again after (``blocked_packs.expiry_from``).
+                        Nor does the time a dead claim held it (:func:`release_clock`).
 ``rule_excluded``       (semgrep and bandit packs.) The scanner rule the pack records (``provenance``:
                         :func:`static_tools.recorded_rule`, never a rule id quoted in prose) is dropped
                         (:func:`static_tools.dropped_rules`): a semgrep rule in
@@ -403,6 +404,16 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
             "wontfix_considered": sum(n for (_, st), n in considered.items() if st == "wontfix")}
 
 
+EXPIRES_FROM = "expires_from"  # on a status entry; only the nightly release of dead claims writes it (release_stuck)
+
+
+def release_clock(history: list[dict[str, Any]], seen: datetime | None) -> datetime | None:
+    """When the ``expired`` clock of a pack freed from a dead claim started, or None. A release carries the start of the
+    one before it, so releasing a pack again buys no time. One from before the finding was last seen has no say."""
+    at = next((t for h in reversed(history) if (t := _parse_ts(h.get(EXPIRES_FROM)))), None)
+    return at if at and seen and at > seen else None
+
+
 def _file_gone(p: PackView, files: set[str] | None) -> bool:
     """The pack's file is not on the ref. When its path can't be anchored to the repo root, a file on
     the ref that the path ends with may be the one it means, so the pack is kept (#171). A listing
@@ -671,7 +682,7 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason)
 
     def expired() -> Closure | None:
-        start = max(seen, expiry_from) if seen and expiry_from else seen
+        start = max((t for t in (seen, expiry_from, release_clock(p.history, seen)) if t), default=None)
         if p.kind in TTL_KINDS and seen and start and now - start > timedelta(days=ttl_days):
             return close("expired", f"open {(now - seen).days} days since last seen (TTL {ttl_days})")
         return None

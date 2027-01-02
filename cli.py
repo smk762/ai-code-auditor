@@ -527,7 +527,7 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")
     ae.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
-    rs = sub.add_parser("release-stuck", help="Set packs held by a dead claim back to open: stale, no open PR, nobody on "
+    rs = sub.add_parser("release-stuck", help="Free packs held by a dead claim: stale, no open PR, nobody on "
                         "them; the nightly run does it")
     rs.add_argument("--dry-run", action="store_true", help="Say what would be released; write nothing")
     rs.add_argument("--json", action="store_true", help="Print the full report as JSON")
@@ -2349,8 +2349,8 @@ def _run_release_stuck(args: argparse.Namespace) -> None:
         print(json.dumps(rep, indent=2))
         return
     for c in rep["released"]:
-        print(f"{c['pack_id']}  {c['repo']}  {c['status']} by {c['holder'] or 'unknown'} since {c['since'][:16]}"
-              + (f"  feedback: {c['feedback']}" if c["feedback"] else "") + (f"  PR {c['pr_was']}" if c["pr_was"] else ""))
+        print(f"{c['pack_id']}  {c['repo']}  to {c['to']}  {c['status']} by {c['holder'] or 'unknown'} since {c['since'][:16]}"
+              + (f"  feedback: {c['feedback']}" if c["feedback"] else "") + (f"  PR {c['pr_was']}" if c["pr_was"] else "") + (f"  fixed by {c['fix']}" if c["fix"] else ""))
     for k in rep["kept"]:
         print(f"kept {k['pack_id']}  {k['repo']}: {k['why']}")
     print(release_stuck.summary(rep))
