@@ -317,4 +317,4 @@ def test_a_card_failure_never_refuses_a_registration(client, monkeypatch) -> Non
     monkeypatch.setattr(pr_card, "sync_pr", down)
     r = client.post("/audit/prs/opened", json={"repo": REPO, "pr": 8}, headers={"X-API-Token": tok})
     assert r.status_code == 200 and r.json()["recorded"] is True
-    assert r.json()["card"] == {"changed": False, "problem": "OSError: GitHub unreachable"}
+    assert r.json()["card"] == {"changed": False, "problem": "OSError: unreachable or unreadable; see the audit-api log"}

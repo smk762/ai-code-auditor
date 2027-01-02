@@ -213,8 +213,10 @@ from auditor.agent_pack import (
     BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY)
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
+from auditor.git_ops import failure_cause, redact_secrets
 from auditor.locks import release_lock
 from auditor.proc import release, stop
+from auditor.public_errors import CHECKOUT_UNRESOLVED, log_output, public_error, public_tail
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG, person
 from auditor.run_views import run_to_dict as _row_to_dict
@@ -314,7 +316,7 @@ def _db_finish_run_timed_out(run_id: str, cap_h: float, stderr_tail: str) -> Non
                 f"Timed out: stopped at the {cap_h:g} h cap (scan.api_run_max_hours in config/limits.yaml)"
                 + (f" during {stage}." if stage else ".")]
         if stderr_tail:
-            errs.append(f"Pipeline output before the stop: {stderr_tail[-1500:]}")
+            errs.append(f"Pipeline output before the stop: {public_tail(stderr_tail, 1500)}")
         session.execute(
             update(AuditRun)
             .where(AuditRun.run_id == run_id, AuditRun.status == "running")
@@ -335,7 +337,7 @@ def _db_merge_cancelled_stderr(run_id: str, stderr_tail: str) -> None:
             return
         meta = dict(row.metadata_json or {})
         errs = list(meta.get("errors", []))
-        msg = f"Pipeline output after cancel: {stderr_tail[-1500:]}"
+        msg = f"Pipeline output after cancel: {public_tail(stderr_tail, 1500)}"
         if msg not in errs:
             errs.append(msg)
         meta["errors"] = errs
@@ -462,6 +464,8 @@ def _run_pipeline(run_id: str, cap_h: float) -> None:
 
     if rc is None and not timed_out:
         return
+    if rc != 0 and stderr:  # the run's record keeps only its end, without folders
+        logger.error("Audit pipeline %s failed (exit %s); its output:\n%s", run_id, rc, log_output(stderr))
 
     # The outcome decides, not the event alone: a cancel that lands after the pipeline exited
     # cleanly (terminate() on a finished process) stopped nothing, and the run did its work.
@@ -475,7 +479,6 @@ def _run_pipeline(run_id: str, cap_h: float) -> None:
         elif rc == 0:
             _db_update_status(run_id, "completed")
         else:
-            stderr_tail = stderr[-2000:] if stderr else ""
             with db_session() as session:
                 row = session.execute(
                     select(AuditRun).where(AuditRun.run_id == run_id)
@@ -483,7 +486,7 @@ def _run_pipeline(run_id: str, cap_h: float) -> None:
                 if row is not None:
                     meta = dict(row.metadata_json or {})
                     errs = list(meta.get("errors", []))
-                    errs.append(f"Pipeline exit {rc}: {stderr_tail}")
+                    errs.append(f"Pipeline exit {rc}: {public_tail(stderr or '', 2000)}")
                     meta["errors"] = errs
                     row.metadata_json = meta
                     row.status = "failed"
@@ -537,7 +540,7 @@ def start_run() -> JSONResponse:
     try:
         cap_h = limits.number("scan.api_run_max_hours")
     except limits.LimitsError as exc:
-        raise HTTPException(status_code=500, detail=f"the limits config is invalid: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"the limits config is invalid: {public_error(exc)}") from exc
     with _active_run_lock:
         if _active_run_id is not None:
             raise HTTPException(
@@ -1082,7 +1085,7 @@ def get_audit_search(q: str = Query(..., min_length=1, max_length=2000), repo: s
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=public_error(exc)) from exc
 
 
 @router.get("/audit/wiki/refresh")
@@ -1173,7 +1176,7 @@ def _decision_call(fn, candidate_id: str, what: str, path: str):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OSError as exc:  # e.g. rules/ not mounted, or not writable by the API's user
         raise HTTPException(status_code=503, detail=f"Can't write {what} decisions to {path}: "
-                            f"{exc.strerror or exc}. In Docker, ./rules must be mounted (docker-compose.yml).") from exc
+                            f"{public_error(exc)}. In Docker, ./rules must be mounted (docker-compose.yml).") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if out is None:
@@ -1291,7 +1294,7 @@ def post_class_relabel(body: _Relabel) -> JSONResponse:
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"{body.id} is not in the relabel queue") from exc
     except OSError as exc:
-        raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"can't write the review file: {public_error(exc)}") from exc
 
 
 class _GoldLabel(BaseModel):
@@ -1312,7 +1315,7 @@ def post_class_gold(body: _GoldLabel) -> JSONResponse:
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"{body.id} is not in the blind set") from exc
     except OSError as exc:
-        raise HTTPException(status_code=503, detail=f"can't write the gold file: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"can't write the gold file: {public_error(exc)}") from exc
 
 
 @router.post("/audit/class-gold/settle", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
@@ -1328,7 +1331,7 @@ def post_class_gold_settle(body: _GoldLabel) -> JSONResponse:
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"{body.id} is not in the settle queue") from exc
     except OSError as exc:
-        raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"can't write the review file: {public_error(exc)}") from exc
 
 
 @router.post("/audit/class-gold/recheck", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
@@ -1344,7 +1347,7 @@ def post_class_gold_recheck(body: _GoldLabel) -> JSONResponse:
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"{body.id} is not in the re-check queue") from exc
     except OSError as exc:
-        raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"can't write the review file: {public_error(exc)}") from exc
 
 
 @router.get("/audit/findings.json")
@@ -1529,7 +1532,7 @@ def post_outcome_label(body: _OutcomeLabel) -> JSONResponse:
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"{body.pack_id} is not in the labelling queue") from exc
     except OSError as exc:
-        raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"can't write the labels file: {public_error(exc)}") from exc
 
 
 _actions_refresh_lock = threading.Lock()
@@ -1615,7 +1618,7 @@ def post_repro_label(body: _OutcomeLabel) -> JSONResponse:
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"{body.pack_id} is not in the labelling queue") from exc
     except OSError as exc:
-        raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"can't write the labels file: {public_error(exc)}") from exc
 
 
 class _PairLabel(BaseModel):
@@ -1638,7 +1641,7 @@ def post_recurrence_label(body: _PairLabel) -> JSONResponse:
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"{body.pair_id} is not in the labelling queue") from exc
     except OSError as exc:
-        raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"can't write the labels file: {public_error(exc)}") from exc
 
 
 class _IntroducedLabel(BaseModel):
@@ -1660,7 +1663,7 @@ def post_introduced_label(body: _IntroducedLabel) -> JSONResponse:
     except introduced_labels.LabelError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:
-        raise HTTPException(status_code=503, detail=f"can't write the introduced labels: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"can't write the introduced labels: {public_error(exc)}") from exc
 
 
 @router.get("/audit/trust/eval.json")
@@ -1684,9 +1687,9 @@ def get_trust_policy_json() -> JSONResponse:
     try:
         return JSONResponse(trust_policy.build(_output_dir()))
     except ComparisonsError as exc:
-        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {public_error(exc)}") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {public_error(exc)}") from exc
 
 
 _comparisons_refresh_lock = threading.Lock()
@@ -1706,7 +1709,7 @@ def post_trust_comparisons_refresh() -> JSONResponse:
     except TimeoutError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ComparisonsError as exc:
-        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {public_error(exc)}") from exc
     finally:
         _comparisons_refresh_lock.release()
 
@@ -1795,7 +1798,7 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     not failed), and the same request sent again after the batch ends answers from the cache.
     """
     from auditor.diff_auditor import blind_reason, get_diff_from_branch, run_diff_audit
-    from auditor.repo_resolver import resolve_repo_path
+    from auditor.repo_resolver import RESOLVE_ERRORS, resolve_repo_path
 
     cfg = load_ecosystem_config()
     repo = next((r for r in cfg.repos if r.name == request.repo), None)
@@ -1808,9 +1811,13 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     if request.compare_branch:
         try:
             repo_path = resolve_repo_path(repo)
+        except RESOLVE_ERRORS as exc:
+            logger.warning("diff-audit: %s: checkout not resolved: %s", request.repo, exc)
+            raise HTTPException(status_code=400, detail=CHECKOUT_UNRESOLVED) from exc
+        try:
             diff_text = get_diff_from_branch(repo_path, request.compare_branch)
         except RuntimeError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=public_error(exc)) from exc
     elif request.diff:
         diff_text = request.diff
     else:
@@ -1954,13 +1961,14 @@ def repos_status() -> JSONResponse:
         try:
             repo_path = resolve_repo_path(repo)
         except RESOLVE_ERRORS as exc:  # a missing or refused checkout: expected, its row says so
-            entry["diff_error"] = f"path error: {exc}"
+            logger.warning("repos status: %s: checkout not resolved: %s", repo.name, exc)
+            entry["diff_error"] = f"path error: {CHECKOUT_UNRESOLVED}"
             entry["path_missing"] = True
             results.append(entry)
             continue
         except Exception as exc:  # anything else is a bug, still kept to its row, not the whole list
             logger.warning("repos status: %s: path error: %s", repo.name, exc, exc_info=True)
-            entry["diff_error"] = f"path error: {exc}"
+            entry["diff_error"] = f"path error: {CHECKOUT_UNRESOLVED}"
             entry["path_missing"] = True
             results.append(entry)
             continue
@@ -1983,7 +1991,8 @@ def repos_status() -> JSONResponse:
                 if "unknown revision" in stderr or "bad revision" in stderr:
                     entry["diff_error"] = f"base branch {base!r} not found in local refs"
                 else:
-                    entry["diff_error"] = stderr[:200]
+                    logger.warning("repos status: %s: git diff failed: %s", repo.name, redact_secrets(stderr)[:800])
+                    entry["diff_error"] = f"git diff failed: {failure_cause(stderr, 'diff')}"
             else:
                 stat = r.stdout.strip()
                 entry["has_diff"] = bool(stat)
@@ -1998,9 +2007,11 @@ def repos_status() -> JSONResponse:
                     entry["deletions"]     = int(dels.group(1)) if dels else 0
         except subprocess.TimeoutExpired:
             entry["diff_error"] = "git diff timed out"
-        except Exception as exc:  # one repo's git failure goes in its row, not the whole list
+        except RuntimeError as exc:  # a GitError, or a base that is no plain ref
+            entry["diff_error"] = public_error(exc)
+        except Exception as exc:  # one repo's failure goes in its row, not the whole list
             logger.warning("repos status: %s: git failed: %s", repo.name, exc, exc_info=True)
-            entry["diff_error"] = str(exc)[:200]
+            entry["diff_error"] = "the checkout could not be read; see the audit-api log"
 
         results.append(entry)
 
@@ -2048,10 +2059,11 @@ def git_raw_diff(request: _RawDiffRequest) -> JSONResponse:
     try:
         repo_path = resolve_repo_path(repo_cfg)
     except Exception as exc:  # noqa: BLE001 — any resolve failure (clone, auth, name) is the 400 reply
+        logger.warning("git diff: %s: checkout not resolved: %s", request.repo, exc, exc_info=True)
         return JSONResponse({
             "diff": "", "is_empty": True,
             "base_branch": request.compare_branch,
-            "error": f"Cannot resolve repo path: {exc}",
+            "error": CHECKOUT_UNRESOLVED,
             "reason": "path_error",
         }, status_code=400)
 
@@ -2089,7 +2101,8 @@ def git_raw_diff(request: _RawDiffRequest) -> JSONResponse:
             )
         else:
             reason = "git_error"
-            error  = stderr[:400]
+            error  = f"git diff failed: {failure_cause(stderr, 'diff')}"
+            logger.warning("git diff: %s: %s", request.repo, redact_secrets(stderr)[:800])
         return JSONResponse({
             "diff": "", "is_empty": True,
             "base_branch": request.compare_branch,
@@ -2153,6 +2166,17 @@ def _push_args(branch: str, remote: str) -> tuple[str, str]:
     return branch, remote
 
 
+def _git_checkout(repo_cfg: Any) -> Path:
+    """The checkout a git route works in, or a 500 that says it can't be resolved."""
+    from auditor.repo_resolver import RESOLVE_ERRORS, resolve_repo_path
+
+    try:
+        return resolve_repo_path(repo_cfg)
+    except RESOLVE_ERRORS as exc:
+        logger.exception("git: %s: checkout not resolved", repo_cfg.name)
+        raise HTTPException(status_code=500, detail=CHECKOUT_UNRESOLVED) from exc
+
+
 @router.post("/audit/git/branch", dependencies=[Depends(_require_mutating_auth)])
 def git_create_branch(request: _GitBranchRequest) -> JSONResponse:
     """Create (and check out) a ``repair/<slug>`` branch for *repo*.
@@ -2163,22 +2187,21 @@ def git_create_branch(request: _GitBranchRequest) -> JSONResponse:
         is_new:      bool — False if the branch already existed.
     """
     from auditor.git_ops import create_repair_branch, GitError
-    from auditor.repo_resolver import resolve_repo_path
 
     cfg = load_ecosystem_config()
     repo_cfg = next((r for r in cfg.repos if r.name == request.repo), None)
     if repo_cfg is None:
         raise HTTPException(status_code=404, detail=f"Repo {request.repo!r} not found.")
 
+    repo_path = _git_checkout(repo_cfg)
     try:
-        repo_path = resolve_repo_path(repo_cfg)
         result = create_repair_branch(
             repo_path,
             slug=request.slug,
             base_branch=request.base_branch or None,
         )
     except GitError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail=public_error(exc)) from exc
     except Exception as exc:
         logger.exception("git_create_branch failed for %r", request.repo)
         raise HTTPException(
@@ -2205,15 +2228,14 @@ def git_commit(request: _GitCommitRequest) -> JSONResponse:
         skipped:      bool — True when nothing was staged (clean working tree).
     """
     from auditor.git_ops import commit_repair, GitError
-    from auditor.repo_resolver import resolve_repo_path
 
     cfg = load_ecosystem_config()
     repo_cfg = next((r for r in cfg.repos if r.name == request.repo), None)
     if repo_cfg is None:
         raise HTTPException(status_code=404, detail=f"Repo {request.repo!r} not found.")
 
+    repo_path = _git_checkout(repo_cfg)
     try:
-        repo_path = resolve_repo_path(repo_cfg)
         result = commit_repair(
             repo_path,
             message=request.message,
@@ -2222,10 +2244,10 @@ def git_commit(request: _GitCommitRequest) -> JSONResponse:
             author_email=request.author_email,
         )
     except GitError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail=public_error(exc)) from exc
     except Exception as exc:
         logger.exception("git_commit failed for %r", request.repo)
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="Internal error committing the repair; see the audit-api log.") from exc
 
     return JSONResponse({
         "repo":          request.repo,
@@ -2252,7 +2274,6 @@ def git_push(request: _GitPushRequest) -> JSONResponse:
         skipped_reason: str — non-empty when pushed=False
     """
     from auditor.git_ops import push_repair_branch, GitError
-    from auditor.repo_resolver import resolve_repo_path
 
     try:
         branch, remote = _push_args(request.branch, request.remote)
@@ -2264,15 +2285,15 @@ def git_push(request: _GitPushRequest) -> JSONResponse:
     if repo_cfg is None:
         raise HTTPException(status_code=404, detail=f"Repo {request.repo!r} not found.")
 
+    repo_path = _git_checkout(repo_cfg)
     try:
-        repo_path = resolve_repo_path(repo_cfg)
         result = push_repair_branch(
             repo_path,
             branch=branch or None,
             remote=remote,
         )
     except GitError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail=public_error(exc)) from exc
     except Exception as exc:
         logger.exception("git_push failed for %r", request.repo)
         raise HTTPException(
@@ -2725,10 +2746,10 @@ def trigger_ingest() -> JSONResponse:
         raise HTTPException(status_code=504, detail=f"Ingest timed out after {timeout_s}s.") from exc
     if result.returncode != 0:
         # stderr can name internal hosts, paths or credentialed URLs: log it, don't return it
-        logger.error("RAG ingest failed (exit %s): %s", result.returncode, result.stderr[-4000:])
+        logger.error("RAG ingest failed (exit %s): %s", result.returncode, log_output(result.stderr)[-4000:])
         raise HTTPException(
             status_code=500,
             detail=f"Ingest failed (exit {result.returncode}); see the audit-api log.",
         )
-    logger.info("RAG ingest succeeded: %s", result.stdout[-2000:])
+    logger.info("RAG ingest succeeded: %s", log_output(result.stdout)[-2000:])
     return JSONResponse({"status": "ok"})

@@ -25,6 +25,7 @@ from auditor import action_log, limits, validate_slots
 from auditor.api_core import _attribution, _output_dir, _refuse_if_suspended, _require_mutating_auth
 from auditor.api_packs import HOLDING_STATUSES
 from auditor.config import load_ecosystem_config
+from auditor.public_errors import CHECKOUT_UNRESOLVED, public_fetch_error, unexpected_error
 from auditor.textio import LENIENT_TEXT
 
 logger = logging.getLogger(__name__)
@@ -128,7 +129,7 @@ def _base_fields(base: Any, repo: str, output_dir: str | Path) -> dict[str, Any]
         "base_ref": base.ref, "base_sha": base.sha, "base_source": base.source, "base_fresh": base.fresh,
     }
     if base.fetch_error:
-        out["base_fetch_error"] = base.fetch_error
+        out["base_fetch_error"] = public_fetch_error(base.fetch_error)
     try:
         polled = (load_state(merge_poll_state_path(output_dir)).get("repos") or {}).get(repo) or {}
         out.update(staleness(base, str(polled.get("sha") or "")))
@@ -314,7 +315,7 @@ def _resolve_pack_after_validation(
         return {"id": pack_id, "updated": False, "refused": "person_closed", "reason": str(exc)}
     except Exception as exc:  # closure is best-effort; the validation result stands
         logger.warning("could not set pack %s to %s: %s", pack_id, status, exc, exc_info=True)
-        return {"id": pack_id, "updated": False, "reason": str(exc)}
+        return {"id": pack_id, "updated": False, "reason": unexpected_error(exc)}
     if updated is None:  # an expect/status mismatch: nothing changed, nothing to re-send
         return {"id": pack_id, "updated": False, "status": status}
     # The status the writer stored, not the one asked for: a class pack's pass is progress (in_progress), not resolved.
@@ -873,7 +874,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         repo_path = resolve_repo_path(repo_cfg)
     except Exception as exc:
         action_log.refuse("repo_path_unresolved")
-        raise HTTPException(status_code=400, detail=f"Cannot resolve repo path: {exc}") from exc
+        logger.warning("validate_patch: %s: checkout not resolved: %s", request.repo, exc)
+        raise HTTPException(status_code=400, detail=CHECKOUT_UNRESOLVED) from exc
 
     timeout_s = max(10, min(request.timeout_s or test_timeout_s(), test_timeout_s()))
     patch_applied = False
@@ -1224,7 +1226,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         raise
     except Exception as exc:
         logger.exception("validate_patch failed for repo %r", request.repo)
-        raise HTTPException(status_code=500, detail=tripwire.screen(str(exc))) from exc
+        raise HTTPException(status_code=500, detail=f"validate_patch gave no verdict ({type(exc).__name__}); see the "
+                                                    "audit-api log") from exc
     finally:
         if python_token is not None:
             reset_requested_python(python_token)

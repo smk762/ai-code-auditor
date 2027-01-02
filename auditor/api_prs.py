@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from auditor import action_log
 from auditor.api_core import _attribution, _output_dir, _refuse_if_suspended, _require_mutating_auth
+from auditor.public_errors import unexpected_error
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +183,7 @@ def _audit_registered(repo: str, pr: int, saved: dict[str, Any]) -> dict[str, An
                               base_url=agent_api_base())
     except Exception as exc:  # reported in the answer; the registration stands
         logger.warning("pre-merge audit of %s#%s not queued", repo, pr, exc_info=True)
-        return {"state": "error", "problem": f"{type(exc).__name__}: {exc}"[:300]}
+        return {"state": "error", "problem": f"{type(exc).__name__}: {unexpected_error(exc)}"[:300]}
 
 
 def _label_registered(repo: str, pr: int, reads: Any) -> dict[str, Any]:
@@ -198,7 +199,7 @@ def _label_registered(repo: str, pr: int, reads: Any) -> dict[str, Any]:
         r = pr_labeller.label_pr(repo, pr, _output_dir(), **shared)
     except Exception as exc:  # reported in the answer; the nightly sweep labels it
         logger.warning("labels for %s#%s not put on", repo, pr, exc_info=True)
-        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+        return {"error": f"{type(exc).__name__}: {unexpected_error(exc)}"[:300]}
     return {"added": r["added"], "removed": r["removed"], **({"problem": r["problem"]} if r.get("problem") else {})}
 
 
@@ -211,7 +212,7 @@ def _card_registered(repo: str, pr: int) -> dict[str, Any]:
         return pr_card.sync_pr(repo, pr, _output_dir())
     except Exception as exc:  # reported in the answer; the nightly sweep cards it
         logger.warning("status card for %s#%s not put on", repo, pr, exc_info=True)
-        return {"changed": False, "problem": f"{type(exc).__name__}: {exc}"[:300]}
+        return {"changed": False, "problem": f"{type(exc).__name__}: {unexpected_error(exc)}"[:300]}
 
 
 def _unblock_target(route: str, repo: str, pr: int) -> tuple[str, str]:

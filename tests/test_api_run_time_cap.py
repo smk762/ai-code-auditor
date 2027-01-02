@@ -212,3 +212,23 @@ def test_a_bad_cap_starts_no_run(api: Api, value: str) -> None:
 
 def test_the_default_is_eight_hours() -> None:
     assert limits.SPEC["scan.api_run_max_hours"][1] == 8.0
+
+
+def test_a_failed_runs_output_keeps_its_end_without_host_folders(api: Api) -> None:
+    api.pipeline("import sys\nsys.exit('File \"/srv/somewhere/private/step.py\", line 3\\nValueError: bad row at '\n"
+                 "         'https://u:pw@db.internal/x')\n")
+    run = api.finished(api.start())
+    said = run["errors"][0]
+    assert run["status"] == "failed" and said.startswith("Pipeline exit 1: ")
+    assert 'File "step.py", line 3' in said and "ValueError: bad row" in said
+    assert "/srv/" not in said and "db.internal" not in said and "pw" not in said
+
+
+def test_a_failed_runs_whole_output_is_in_the_log(api: Api, caplog) -> None:
+    """The record keeps the last 2000 characters; the first cause of a long traceback is before them."""
+    api.pipeline("import sys\nsys.exit('KeyError: first cause\\n' + 'frame at https://u:s3cret@h/x\\n' * 300 + 'last line')\n")
+    run_id = api.start()
+    said = api.finished(run_id)["errors"][0]
+    assert said.endswith("last line") and 1500 < len(said) < 2100 and "first cause" not in said
+    record = next(r.getMessage() for r in caplog.records if run_id in r.getMessage() and "its output" in r.getMessage())
+    assert "KeyError: first cause" in record and "last line" in record and "s3cret" not in record
