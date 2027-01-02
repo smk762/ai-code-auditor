@@ -176,22 +176,54 @@ def test_the_servers_own_comments_are_the_ones_the_code_posts() -> None:
 
 # ── 1. already done ──────────────────────────────────────────────────────────
 
-def test_a_pr_whose_packs_all_landed_is_closed_naming_the_commit(out: Path, forge: FakeForge) -> None:
-    forge.add(1, packs=[PACK, OTHER_PACK], labels=TOUCHED)
-    got = _night(out, forge, landed=Landed(pack_demo_0123456789="c" * 40, pack_demo_abcdef0123="e" * 40))
-    assert got[1]["result"] == "closed"
-    [(_, _, body), close] = forge.writes  # the reason first, then the close; no label, no pack status
-    assert close == ("close", 1) and "c" * 12 in body and "e" * 12 in body
-    assert len(body.splitlines()) == 2  # the key, then one line
+BOTH = {"pack_demo_0123456789": "c" * 40, "pack_demo_abcdef0123": "e" * 40}
+
+
+def _packs_are(monkeypatch, status: str) -> None:
+    monkeypatch.setattr(pr_labels.PackEvidence, "load",
+                        lambda _o, p: pr_labels.PackEvidence(p, status=status, found=bool(status)))
 
 
 def test_a_pr_that_would_change_nothing_is_closed(out: Path, forge: FakeForge) -> None:
-    forge.add(1, adds_nothing=True)
-    assert _night(out, forge)[1]["result"] == "closed" and forge.did("close") == [1]
-    assert "d" * 12 in forge.writes[0][2]
+    _follow(out, 1)
+    forge.add(1, adds_nothing=True, labels=TOUCHED)
+    assert _night(out, forge)[1]["result"] == "closed"
+    [(_, _, body), close] = forge.writes  # the reason first, then the close; no label, no pack status
+    assert close == ("close", 1) and "d" * 12 in body and len(body.splitlines()) == 2  # the key, then one line
 
 
-def test_a_pr_only_partly_landed_is_told_which_once_and_stays_open(out: Path, forge: FakeForge) -> None:
+@pytest.mark.parametrize("packs, more", [([PACK], ""), ([PACK, OTHER_PACK], ""), ([PACK], "feat: other work dev lacks")])
+def test_a_pr_whose_packs_all_landed_is_told_once_and_stays_open(out: Path, forge: FakeForge, monkeypatch, packs, more) -> None:
+    """Its packs' commits say nothing of what else it holds: a commit for no pack, or a better test."""
+    _packs_are(monkeypatch, "resolved")
+    _follow(out, 1)
+    forge.add(1, packs=packs, mergeable="CONFLICTING")
+    forge.prs[1]["row"]["messages"] += [more] if more else []
+    assert _night(out, forge, landed=Landed(**BOTH))[1]["result"] == "landed"
+    [(what, _, body)] = forge.writes
+    assert what == "comment" and "c" * 12 in body and ("e" * 12 in body) == (len(packs) == 2)
+    got = _night(out, forge, landed=Landed(**BOTH), now=NOW + timedelta(days=1))[1]
+    assert len(forge.writes) == 1 and not stale_grants.active(out, NOW)  # and no session is paid to redo it
+    assert got["result"] == "waits" and "name all its packs" in got["needs"]
+
+
+@pytest.mark.parametrize("why, shows", [
+    ("approved", {"reviews": [{"at": _ago(7).isoformat(), "user": {"login": "o", "type": "User"}, "state": "APPROVED",
+                               "head": "f" * 40}]}),
+    ("a person put", {"labels": ["needs-human"]}), ("agent-cant-fix", {"labels": [*TOUCHED, "agent-cant-fix"]}),
+    ("reopened", {"reopened": _ago(6)}), ("a person may have opened it", {})])
+def test_a_pr_a_person_wants_is_told_once_and_never_closed(out: Path, forge: FakeForge, why: str, shows: dict) -> None:
+    if shows:
+        _follow(out, 1)
+    forge.add(1, adds_nothing=True, **shows)
+    assert _night(out, forge)[1]["result"] == "landed"
+    assert why in forge.writes[0][2]
+    got = _night(out, forge, now=NOW + timedelta(days=30))[1]
+    assert got["result"] == "kept" and got["needs"] and forge.did("comment") == [1] and not forge.did("close")
+
+
+def test_a_pr_only_partly_landed_is_told_which_once_and_stays_open(out: Path, forge: FakeForge, monkeypatch) -> None:
+    _packs_are(monkeypatch, "resolved")
     forge.add(1, packs=[PACK, OTHER_PACK])
     landed = Landed(pack_demo_0123456789="c" * 40)
     assert _night(out, forge, landed=landed)[1]["result"] == "partial"
@@ -202,14 +234,17 @@ def test_a_pr_only_partly_landed_is_told_which_once_and_stays_open(out: Path, fo
     assert forge.did("comment") == [1] and not forge.did("close")
 
 
-@pytest.mark.parametrize("case", ["reopened", "pack_open_again", "prose_only", "commits_cut_off"])
-def test_a_pr_is_not_closed_on_anything_less_certain(out: Path, forge: FakeForge, monkeypatch, case: str) -> None:
+@pytest.mark.parametrize("case", ["prose_only", "commits_cut_off", "unknown_merge", "open", "claimed", "in_progress",
+                                  "unverified", "wontfix", ""])
+def test_a_pr_is_not_told_its_packs_landed_on_anything_less_certain(out: Path, forge: FakeForge, monkeypatch,
+                                                                     case: str) -> None:
+    """The rest are a pack's status: a class pack in progress has commits of many PRs, "" is one that can't be read."""
+    other = case in ("prose_only", "commits_cut_off", "unknown_merge")
+    _packs_are(monkeypatch, "resolved" if other else case)
     forge.add(1, packs=[] if case == "prose_only" else [PACK], body=f"Not in this PR: {PACK}",
-              **({"reopened": _ago(6)} if case == "reopened" else {}),
+              **({"mergeable": "UNKNOWN"} if case == "unknown_merge" else {}),
               **({"all_commits": False} if case == "commits_cut_off" else {}))
-    if case == "pack_open_again":
-        monkeypatch.setattr(pr_labels.PackEvidence, "load", lambda _o, p: pr_labels.PackEvidence(p, status="open"))
-    _night(out, forge, landed=Landed(pack_demo_0123456789="c" * 40))
+    _night(out, forge, landed=Landed(**BOTH))
     assert forge.writes == []
 
 
@@ -281,6 +316,22 @@ def test_a_reverted_fix_is_not_landed(mirror, names: str) -> None:
     assert stale_prs.DevLog(repo, lambda _tip: []).fixed_by(PACK, after=_ago(7), own=frozenset()) == ""
 
 
+@pytest.mark.parametrize("said", [
+    'Revert "fix(mixed): 2 packs [abcdef0123+1]"', "Merge pull request #20 from acme/revert-19-two", "Revert #19",
+    'Revert "fix(mixed): 2 packs as the PR was titled by a pe…"', "chore: update the docs"])
+def test_githubs_own_revert_names_only_the_title_or_the_branch(mirror, said: str) -> None:
+    repo, _sha = mirror
+    _git(repo, "checkout", "-q", "-b", "two")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", f"fix(mixed): 2 packs [abcdef0123+1]\n\nPack: {OTHER_PACK}", at=_ago(3))
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "merge", "-q", "--no-ff", "-m",
+         "Merge pull request #19 from acme/two\n\nfix(mixed): 2 packs as the PR was titled by a person", "two", at=_ago(2.9))
+    _git(repo, "commit", "-q", "--allow-empty", "-m", said, at=_ago(1))
+    _point(repo)
+    found = stale_prs.DevLog(repo, lambda _tip: []).fixed_by(OTHER_PACK, after=_ago(7), own=frozenset())
+    assert bool(found) == said.startswith("chore")
+
+
 # ── 2. two PRs for one pack ──────────────────────────────────────────────────
 
 def test_two_prs_for_one_pack_are_each_told_once_and_neither_is_picked(out: Path, forge: FakeForge) -> None:
@@ -294,6 +345,16 @@ def test_two_prs_for_one_pack_are_each_told_once_and_neither_is_picked(out: Path
     assert _url(1) in [r["url"] for r in rep["needs_a_person"]]
     _night(out, forge, now=NOW + timedelta(days=1))
     assert sorted(forge.did("comment")) == [1, 2] and not forge.did("update")
+
+
+def test_a_pr_just_closed_is_nobodys_duplicate(out: Path, forge: FakeForge) -> None:
+    _follow(out, 1, 2)
+    forge.add(1, packs=[PACK], idle=9, adds_nothing=True)
+    forge.add(2, packs=[PACK], behind=3)
+    got = _night(out, forge, dry_run=True)
+    assert (got[1]["result"], got[2]["result"]) == ("closed", "updated")
+    _night(out, forge)
+    assert forge.did("comment") == forge.did("close") == [1]
 
 
 def test_a_duplicate_in_somebodys_hands_is_not_written_on(out: Path, forge: FakeForge) -> None:
@@ -310,7 +371,7 @@ def test_dev_is_merged_into_a_pr_that_is_behind_pinned_to_its_head(out: Path, fo
     forge.add(1, behind=12, labels=TOUCHED, draft=True, checks=UNREVIEWED)
     got = _night(out, forge)
     assert got[1]["result"] == "updated" and forge.writes == [("update", 1, f"{1:040x}")]
-    assert stale_grants.active(out, NOW) == {_url(1)}  # the review comes after: the crew may take it from here
+    assert stale_grants.active(out, NOW) == {_url(1): True}  # the review comes after: the crew may take it from here
     assert pr_lease.leases(out, now=NOW) == {}  # its own short lease is given back
 
 
@@ -366,7 +427,7 @@ def test_a_pr_a_person_or_a_handoff_holds_gets_no_session(out: Path, forge: Fake
     forge.add(1, labels=labels, labelled=labelled, draft=True, mergeable="CONFLICTING")
     got = _night(out, forge)
     assert got[1]["result"] == "waits" and "conflicts" in got[1]["needs"]
-    assert stale_grants.active(out, NOW) == frozenset()
+    assert stale_grants.active(out, NOW) == {}
 
 
 def test_a_draft_that_waits_on_something_else_gets_no_session(out: Path, forge: FakeForge) -> None:
@@ -375,14 +436,22 @@ def test_a_draft_that_waits_on_something_else_gets_no_session(out: Path, forge: 
     forge.add(2, labels=TOUCHED, draft=True, body="Draft: sensitive, waits for #7", mergeable="CONFLICTING")
     forge.add(3, draft=True, body="Work in progress", mergeable="CONFLICTING")
     assert {o["result"] for o in _night(out, forge).values()} == {"waits"}
-    assert stale_grants.active(out, NOW) == frozenset()
+    assert stale_grants.active(out, NOW) == {}
 
 
 @pytest.mark.parametrize("line, labels, kept", [
     ("Draft: evidence. The run timed out; the dev-blocked tests pass (#12).", (), False),
     ("**Draft:** sensitive (waits for a person, see #12)", (), False),
     ("Draft: merge policy (a protected path).", ("touches-harness",), False), ("", ("touches-harness",), False),
-    ("Draft: merge policy", (), True), ("Draft: blocked, sensitive", ("touches-auth",), True)])
+    ("Draft: merge policy", (), True), ("Draft: blocked, sensitive", ("touches-auth",), True),
+    *((f"Draft: {x}", ("touches-auth",), True) for x in (
+        "sensitive; blocked", "sensitive - blocked by #12", "sensitive (waits for #12)", "sensitive. Blocked on a release.",
+        "sensitive, waits for https://github.com/acme/a-long-repository-name/pull/12", "sensitive. Stacked on PR 12.",
+        "sensitive; the owner's decision", "sensitive. It waits for a decision on the limits.")),
+    *((f"Draft: {x}", ("touches-auth",), False) for x in (
+        "sensitive. The server labels it; it waits for a person to review the change to when GC reopens a decision.",
+        "sensitive (touches `a/b.md` \u2014 waits for pre-merge review and human merge)",
+        "sensitive. This is how agents authenticate, so a person reviews and merges it."))])
 def test_only_the_reasons_of_a_draft_line_are_read(line: str, labels: tuple[str, ...], kept: bool) -> None:
     assert bool(stale_grants.draft_blocks(f"Summary\n{line}\n", set(labels))) == kept
 
@@ -399,6 +468,15 @@ def test_a_hold_put_on_after_the_listing_ends_it(out: Path, forge: FakeForge) ->
     for label in ("human-only", "agent-cant-fix", "approved-to-land"):
         forge.prs[1]["view"]["labels"] = [{"name": x} for x in (*TOUCHED, label)]
         assert unblock.selection(out, view=forge.view, now=NOW, max_age_s=0) == [], label
+
+
+def test_a_needs_human_put_on_after_the_listing_ends_it(out: Path, forge: FakeForge) -> None:
+    _follow(out, 1)
+    forge.add(1, labels=["touches-auth"], draft=True, mergeable="CONFLICTING", body="Draft: sensitive")
+    assert _night(out, forge)[1]["result"] == "listed"
+    assert len(unblock.selection(out, view=forge.view, now=NOW, max_age_s=0)) == 1
+    forge.prs[1]["view"]["labels"].append({"name": "needs-human"})  # beside touches-*, as the server's would be
+    assert unblock.selection(out, view=forge.view, now=NOW, max_age_s=0) == []
 
 
 def test_a_listed_draft_with_nothing_to_fix_is_never_the_merge_bots(out: Path, forge: FakeForge) -> None:
@@ -454,6 +532,14 @@ def test_a_merge_of_dev_is_not_taken_for_progress_but_a_sessions_push_is(out: Pa
     assert got[1]["result"] == "stuck" and got[2]["result"] == "updated"
 
 
+def test_a_push_soon_after_a_listing_is_progress(out: Path, forge: FakeForge) -> None:
+    _follow(out, 1)
+    forge.add(1, mergeable="CONFLICTING")
+    assert _night(out, forge)[1]["result"] == "listed"
+    forge.prs[1]["activity"]["committed"] = NOW + timedelta(minutes=40)
+    assert _night(out, forge, now=NOW + timedelta(days=6))[1]["result"] == "listed"
+
+
 # ── never ────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("label", ["approved-to-land", "human-only", "conflict-in-progress", "ci-fix-in-progress",
@@ -487,6 +573,7 @@ def test_one_prs_failure_leaves_the_rest_to_their_turn(out: Path, forge: FakeFor
 
 
 def test_a_close_that_fails_is_tried_again_without_a_second_comment(out: Path, forge: FakeForge, monkeypatch) -> None:
+    _follow(out, 1)
     forge.add(1, adds_nothing=True)
     monkeypatch.setattr(forge, "close_pr", lambda *_a: (_ for _ in ()).throw(OSError("502")))
     assert _night(out, forge)[1]["result"] == "error"
@@ -542,6 +629,15 @@ def test_the_sweeper_runs_it_first_and_records_it(tmp_path: Path, monkeypatch, s
     got = awaiting_evidence.run_quietly(tmp_path, stale=lambda _out: order.append("stale") or stale)
     assert order == ["stale", "evidence"] and got["stale_prs"] == stale
     assert said in recorded["note"] and recorded["failed"] == failed and "/a/path" not in str(recorded)
+
+
+def test_one_bad_pr_does_not_fail_the_sweepers_run(tmp_path: Path, monkeypatch) -> None:
+    recorded: dict = {}
+    monkeypatch.setattr(stale_prs, "run", lambda *a, **k: {"stale": 9, "counts": {"updated": 5, "error": 1}})
+    monkeypatch.setattr(awaiting_evidence, "run", lambda *a, **k: {"counts": {}, "outcomes": []})
+    monkeypatch.setattr(standing_agents, "record_quietly", lambda *a, **k: recorded.update(k))
+    awaiting_evidence.run_quietly(tmp_path, stale=stale_prs.run_quietly)
+    assert recorded["failed"] == "" and "updated 5, failed_prs 1" in recorded["note"]
 
 
 def test_it_is_off_at_zero(tmp_path: Path, monkeypatch, set_limits) -> None:
