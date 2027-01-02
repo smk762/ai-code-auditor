@@ -65,6 +65,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
@@ -2018,6 +2019,11 @@ def _extract_balanced_blocks(
     return blocks
 
 
+_JS_FC_ASSERT_HDR_RE = re.compile(r"\bfc\s*\.\s*assert\s*\(")
+_JS_FC_PROP_CALL_RE = re.compile(r"\bfc\s*\.\s*(?:asyncProperty|property|modelRun|asyncModelRun|commands)\s*\(")
+_JS_FC_BOUND_PROP_RE = re.compile(
+    r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?=\bfc\s*\.\s*(?:asyncProperty|property|commands)\s*\()"
+)
 _RS_PROPTEST_HDR_RE = re.compile(r"\bproptest!\s*\{")
 _RS_KANI_HDR_RE = re.compile(r"#\[\s*kani\s*::\s*proof\s*\][^{;]*\{")
 _RS_ASSERT_RE = re.compile(r"\bprop_assert(?:_eq|_ne)?!|\bassert(?:_eq|_ne)?!")
@@ -2029,46 +2035,78 @@ _GO_ASSERT_RE = re.compile(
 )
 
 
-def _non_py_property_lines(rel_path: str, source: str) -> tuple[str, set[str]]:
-    """Return ``(framework, normalized_property_lines)`` for TS/JS, Rust, or Go property tests."""
+def _non_py_property_units(rel_path: str, source: str) -> tuple[str, Counter[str]]:
+    """Return ``(framework, Counter(normalized_asserting_blocks))`` for TS/JS, Rust, or Go property tests."""
     suffix = PurePosixPath(rel_path).suffix.lower()
     if suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
         stripped = _JS_COMMENT_STR_RE.sub(" ", source)
-        has_assert = bool(re.search(r"\bfc\s*\.\s*assert\s*\(", stripped))
-        prop_lines = {
-            " ".join(ln.split())
-            for ln in stripped.splitlines()
-            if re.search(r"\bfc\s*\.\s*(?:asyncProperty|property|modelRun|asyncModelRun|commands)\s*\(", ln)
-        }
-        return ("fast-check", prop_lines if has_assert else set())
+        bound_props: dict[str, str] = {}
+        for bm in _JS_FC_BOUND_PROP_RE.finditer(stripped):
+            ident = bm.group(1)
+            prop_blks = _extract_balanced_blocks(
+                stripped[bm.end():], _JS_FC_PROP_CALL_RE, open_ch="(", close_ch=")"
+            )
+            if prop_blks:
+                bound_props[ident] = " ".join(prop_blks[0].split())
+        units: Counter[str] = Counter()
+        for blk in _extract_balanced_blocks(stripped, _JS_FC_ASSERT_HDR_RE, open_ch="(", close_ch=")"):
+            norm_blk = " ".join(blk.split())
+            if _JS_FC_PROP_CALL_RE.search(blk):
+                units[norm_blk] += 1
+                continue
+            referenced = sorted(
+                f"{ident}={defn}"
+                for ident, defn in bound_props.items()
+                if re.search(rf"\b{re.escape(ident)}\b", blk)
+            )
+            if referenced:
+                units[norm_blk + " || " + " ; ".join(referenced)] += 1
+        return ("fast-check", units)
     if suffix == ".rs":
         stripped = _RS_COMMENT_STR_RE.sub(" ", source)
         blocks = [
             *_extract_balanced_blocks(stripped, _RS_PROPTEST_HDR_RE, open_ch="{", close_ch="}"),
             *_extract_balanced_blocks(stripped, _RS_KANI_HDR_RE, open_ch="{", close_ch="}"),
         ]
-        lines: set[str] = set()
-        for idx, blk in enumerate(blocks):
-            if not _RS_ASSERT_RE.search(blk):
-                continue
-            for ln in blk.splitlines():
-                norm = " ".join(ln.split())
-                if norm:
-                    lines.add(f"b{idx}:{norm}")
-        return ("proptest", lines)
+        units = Counter(
+            " ".join(blk.split())
+            for blk in blocks
+            if _RS_ASSERT_RE.search(blk)
+        )
+        return ("proptest", units)
     if rel_path.endswith("_test.go"):
         stripped = _GO_COMMENT_STR_RE.sub(" ", source)
         blocks = _extract_balanced_blocks(stripped, _GO_RAPID_HDR_RE, open_ch="(", close_ch=")")
-        lines = set()
-        for idx, blk in enumerate(blocks):
-            if not _GO_ASSERT_RE.search(blk):
-                continue
-            for ln in blk.splitlines():
-                norm = " ".join(ln.split())
-                if norm:
-                    lines.add(f"b{idx}:{norm}")
-        return ("rapid", lines)
-    return ("", set())
+        units = Counter(
+            " ".join(blk.split())
+            for blk in blocks
+            if _GO_ASSERT_RE.search(blk)
+        )
+        return ("rapid", units)
+    return ("", Counter())
+
+
+def _test_path_matches_cited(clean_rel: str, pack: dict[str, Any]) -> bool:
+    """True when *clean_rel*'s filename tokens name *pack*'s cited module stem (with parent-dir check for short/generic stems)."""
+    fp = cited_path(pack)
+    if not fp:
+        return False
+    p = PurePosixPath(fp)
+    stem, parent = p.stem, p.parent.name
+    if stem == "__init__":
+        stem, parent = parent, p.parent.parent.name
+    if not stem:
+        return False
+    cand_p = PurePosixPath(clean_rel)
+    cand_tokens = {tok for tok in re.split(r"[._-]+", cand_p.stem.lower()) if tok}
+    if stem.lower() not in cand_tokens:
+        return False
+    if stem.lower() in GENERIC_STEMS or len(stem) < 4:
+        if not parent:
+            return False
+        parent_parts = {seg.lower() for seg in cand_p.parent.parts}
+        return parent.lower() in parent_parts
+    return True
 
 
 def property_test_candidates(changed: list[str], sources: frozenset[str] = frozenset()) -> list[str]:
@@ -2156,7 +2194,7 @@ def judge_property_tests(
             else:
                 unscoped_files.append(clean_rel)
         elif pat is not None:
-            if pat.search(src) or pat.search(clean_rel):
+            if pat.search(src) or pat.search(clean_rel) or _test_path_matches_cited(clean_rel, pack):
                 scoped_files.append((clean_rel, src, set()))
             else:
                 unscoped_files.append(clean_rel)
@@ -2218,14 +2256,14 @@ def judge_property_tests(
             else:
                 rejections.extend(f"{clean_rel}: {r}" for r in py_reasons)
         else:
-            fw, new_lines = _non_py_property_lines(clean_rel, src)
-            _, old_lines = _non_py_property_lines(clean_rel, base_src) if base_src else ("", set())
-            added_lines = new_lines - old_lines
-            if fw and added_lines:
+            fw, new_counts = _non_py_property_units(clean_rel, src)
+            _, old_counts = _non_py_property_units(clean_rel, base_src) if base_src else ("", Counter())
+            added_counts = new_counts - old_counts
+            if fw and added_counts:
                 if fw not in frameworks:
                     frameworks.append(fw)
                 matched_targets.append(clean_rel)
-            elif fw and new_lines and old_lines:
+            elif fw and new_counts and old_counts:
                 rejections.append(f"{clean_rel} leaves existing {fw} property tests unchanged")
 
     if matched_targets:

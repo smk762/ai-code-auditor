@@ -526,6 +526,70 @@ def test_property_evidence_bar_rejects_dodges_and_accepts_latent_bug_repro(tmp_p
     go_pack = {"kind": "verification", "location": {"file_path": "ledger/ledger.go"}}
     assert evidence.judge_property_tests(go_raw, ["ledger/ledger_test.go"], go_pack)["verified"] is False
 
+    # Same-package Go `<dir>/<stem>_test.go` (`fsm/fsm.go` -> `fsm/fsm_test.go` & `ledger/transfer.go` -> `ledger/transfer_test.go`)
+    # matches by filename affinity without spelling the sibling filename in imports!
+    go_affinity = tmp_path / "go_affinity"
+    (go_affinity / "fsm").mkdir(parents=True, exist_ok=True)
+    (go_affinity / "ledger").mkdir(parents=True, exist_ok=True)
+    (go_affinity / "other").mkdir(parents=True, exist_ok=True)
+    go_body = (
+        'package p\nimport ("testing"; "pgregory.net/rapid")\n'
+        'func TestProp(t *testing.T) { rapid.Check(t, func(t *rapid.T) { if false { t.Fatalf("x") } }) }\n'
+    )
+    (go_affinity / "fsm" / "fsm_test.go").write_text(go_body, encoding="utf-8")
+    (go_affinity / "other" / "fsm_test.go").write_text(go_body, encoding="utf-8")
+    (go_affinity / "ledger" / "transfer_test.go").write_text(go_body, encoding="utf-8")
+    assert evidence.judge_property_tests(
+        go_affinity, ["fsm/fsm_test.go"], {"kind": "verification", "location": {"file_path": "fsm/fsm.go"}}
+    )["verified"] is True
+    assert evidence.judge_property_tests(
+        go_affinity, ["other/fsm_test.go"], {"kind": "verification", "location": {"file_path": "fsm/fsm.go"}}
+    )["verified"] is False
+    assert evidence.judge_property_tests(
+        go_affinity,
+        ["ledger/transfer_test.go"],
+        {"kind": "verification", "location": {"file_path": "ledger/transfer.go"}},
+    )["verified"] is True
+
+    # Prettier multiline `fc.assert(\n  fc.property(...)\n)` extension & dead `fc.property` dodge rejection,
+    # plus Rust prepended empty `proptest! {}` index-shift rejection!
+    ts_base = tmp_path / "ts_base"
+    ts_patched = tmp_path / "ts_patched"
+    (ts_base / "src").mkdir(parents=True, exist_ok=True)
+    (ts_patched / "src").mkdir(parents=True, exist_ok=True)
+    prettier_base = (
+        "import fc from 'fast-check';\nimport { Connection } from './connection';\n"
+        "test('c1', () => {\n  fc.assert(\n    fc.property(\n      fc.string(),\n      (s) => s.length >= 0\n    )\n  );\n});\n"
+    )
+    (ts_base / "src" / "connection.test.ts").write_text(prettier_base, encoding="utf-8")
+    # Dead fc.property outside fc.assert MUST be rejected
+    (ts_patched / "src" / "connection.test.ts").write_text(
+        prettier_base + "\nconst dead = fc.property(fc.integer(), (n) => n === n);\n",
+        encoding="utf-8",
+    )
+    ts_pack = {"kind": "verification", "location": {"file_path": "src/connection.ts"}}
+    assert evidence.judge_property_tests(
+        ts_patched, ["src/connection.test.ts"], ts_pack, base_tree=ts_base
+    )["verified"] is False
+    # Adding a second Prettier multiline fc.assert(fc.property(...)) MUST be accepted
+    (ts_patched / "src" / "connection.test.ts").write_text(
+        prettier_base
+        + "\ntest('c2', () => {\n  fc.assert(\n    fc.property(\n      fc.array(fc.integer()),\n      (xs) => xs.length >= 0\n    )\n  );\n});\n",
+        encoding="utf-8",
+    )
+    assert evidence.judge_property_tests(
+        ts_patched, ["src/connection.test.ts"], ts_pack, base_tree=ts_base
+    )["verified"] is True
+
+    # Prepending an assertion-less `proptest! {}` above an existing asserting block MUST NOT spoof a new test
+    (rs_patched / "src" / "token_prop.rs").write_text(
+        "proptest! { fn empty_block() {} }\n" + rs_existing,
+        encoding="utf-8",
+    )
+    assert evidence.judge_property_tests(
+        rs_patched, ["src/token_prop.rs"], rs_pack, base_tree=rs_base
+    )["verified"] is False
+
 
 def test_cross_module_contracts_clean_trees_revalidation_direct_autonomy_and_index_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
