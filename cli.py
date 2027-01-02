@@ -2114,6 +2114,8 @@ def _run_verification_targets(args) -> None:
     from auditor import verification_targets as vt
     from auditor.repo_paths import MirrorsUnreadable
 
+    if getattr(args, "dry_run", False) and not getattr(args, "packs", False):
+        raise SystemExit("--dry-run goes with --packs.")
     out = _output_dir_default()
     if args.top < 1:
         raise SystemExit("--top must be at least 1.")

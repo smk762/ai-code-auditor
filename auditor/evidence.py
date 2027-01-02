@@ -1735,8 +1735,11 @@ _TRIVIAL_HYPOTHESIS_STRATEGIES = frozenset({"just", "none", "nothing"})
 _JS_COMMENT_STR_RE = re.compile(
     r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`"
 )
-_RS_GO_COMMENT_STR_RE = re.compile(
-    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\])*\""
+_RS_COMMENT_STR_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|r(#*)\"[\s\S]*?\"\1|\"(?:\\.|[^\"\\])*\""
+)
+_GO_COMMENT_STR_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|`[\s\S]*?`|\"(?:\\.|[^\"\\])*\""
 )
 
 
@@ -1761,7 +1764,7 @@ def _is_nontrivial_strategy(node: ast.AST) -> bool:
         return True
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
         return _is_nontrivial_strategy(node.left) or _is_nontrivial_strategy(node.right)
-    if isinstance(node, ast.Name):
+    if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)):
         return True
     return False
 
@@ -1781,19 +1784,101 @@ def _body_has_assertion(node: ast.AST, helper_funcs: Mapping[str, ast.FunctionDe
     return False
 
 
-def _low_max_examples(decorators: list[ast.expr]) -> int | None:
-    """Return ``max_examples`` if an explicit ``@settings(max_examples=N)`` sets ``N < 5``, else ``None``."""
-    for dec in decorators:
-        if isinstance(dec, ast.Call) and _attr_tail(dec.func) == "settings":
-            for kw in dec.keywords:
-                if kw.arg == "max_examples" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, int):
-                    if not isinstance(kw.value.value, bool) and kw.value.value < 5:
-                        return kw.value.value
+def _settings_call_low_max_examples(call: ast.AST) -> int | None:
+    if isinstance(call, ast.Call) and _attr_tail(call.func) == "settings":
+        for kw in call.keywords:
+            if kw.arg == "max_examples" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, int):
+                if not isinstance(kw.value.value, bool) and kw.value.value < 5:
+                    return kw.value.value
     return None
 
 
-def _python_property_units(source: str) -> tuple[dict[str, str], list[str]]:
-    """Extract ``({unit_name: ast_dump}, rejections)`` of valid Hypothesis ``@given`` / ``RuleBasedStateMachine`` tests."""
+def _low_max_examples(decorators: list[ast.expr]) -> int | None:
+    """Return ``max_examples`` if an explicit ``@settings(max_examples=N)`` sets ``N < 5``, else ``None``."""
+    for dec in decorators:
+        low = _settings_call_low_max_examples(dec)
+        if low is not None:
+            return low
+    return None
+
+
+def _state_machine_runners(tree_root: ast.Module, cls_name: str) -> tuple[tuple[str, ...], int | None]:
+    """Return ``(runner_symbols, low_max_examples)`` specifically wired to *cls_name*."""
+    runners: list[str] = []
+    aliases: set[str] = set()
+    low_n: int | None = None
+
+    for stmt in tree_root.body:
+        # TestMachine = MyMachine.TestCase
+        val = stmt.value if isinstance(stmt, ast.Assign) else (stmt.value if isinstance(stmt, ast.AnnAssign) else None)
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else ([stmt.target] if isinstance(stmt, ast.AnnAssign) else [])
+        if (
+            isinstance(val, ast.Attribute)
+            and val.attr == "TestCase"
+            and isinstance(val.value, ast.Name)
+            and val.value.id == cls_name
+        ):
+            for tgt in targets:
+                if isinstance(tgt, ast.Name) and tgt.id.startswith("Test"):
+                    aliases.add(tgt.id)
+                    if tgt.id not in runners:
+                        runners.append(tgt.id)
+
+    # Check <Alias>.settings = settings(max_examples=...) or <cls_name>.TestCase.settings = settings(...)
+    for sub in ast.walk(tree_root):
+        if isinstance(sub, ast.Assign) and (low := _settings_call_low_max_examples(sub.value)) is not None:
+            for tgt in sub.targets:
+                if isinstance(tgt, ast.Attribute) and tgt.attr == "settings":
+                    owner = tgt.value
+                    if (isinstance(owner, ast.Name) and owner.id in aliases) or (
+                        isinstance(owner, ast.Attribute)
+                        and owner.attr == "TestCase"
+                        and isinstance(owner.value, ast.Name)
+                        and owner.value.id == cls_name
+                    ):
+                        low_n = low
+        if (
+            isinstance(sub, ast.Call)
+            and _attr_tail(sub.func) == "run_state_machine_as_test"
+            and sub.args
+            and isinstance(sub.args[0], ast.Name)
+            and sub.args[0].id == cls_name
+        ):
+            for kw in sub.keywords:
+                if kw.arg == "settings" and (low := _settings_call_low_max_examples(kw.value)) is not None:
+                    low_n = low
+
+    # Locate test functions or methods calling run_state_machine_as_test(cls_name, ...)
+    def _calls_runner(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+        return any(
+            isinstance(sub, ast.Call)
+            and _attr_tail(sub.func) == "run_state_machine_as_test"
+            and sub.args
+            and isinstance(sub.args[0], ast.Name)
+            and sub.args[0].id == cls_name
+            for sub in ast.walk(fn)
+        )
+
+    for stmt in tree_root.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and _calls_runner(stmt):
+            if stmt.name not in runners:
+                runners.append(stmt.name)
+            if (fn_low := _low_max_examples(stmt.decorator_list)) is not None:
+                low_n = fn_low
+        elif isinstance(stmt, ast.ClassDef):
+            for m in stmt.body:
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and _calls_runner(m):
+                    sym = f"{stmt.name}::{m.name}"
+                    if sym not in runners:
+                        runners.append(sym)
+                    if (m_low := _low_max_examples(m.decorator_list)) is not None:
+                        low_n = m_low
+
+    return tuple(runners), low_n
+
+
+def _python_property_units(source: str) -> tuple[dict[str, tuple[str, tuple[str, ...]]], list[str]]:
+    """Extract ``({unit_name: (ast_dump, pytest_symbols)}, rejections)`` of valid Hypothesis tests."""
     import ast as _ast
 
     try:
@@ -1806,72 +1891,131 @@ def _python_property_units(source: str) -> tuple[dict[str, str], list[str]]:
         for n in tree_root.body
         if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef))
     }
-    valid: dict[str, str] = {}
+    valid: dict[str, tuple[str, tuple[str, ...]]] = {}
     reasons: list[str] = []
 
-    has_sm_runner = any(
-        (
-            isinstance(n, _ast.Call)
-            and _attr_tail(n.func) == "run_state_machine_as_test"
-        )
-        or (
-            isinstance(n, _ast.Attribute)
-            and n.attr == "TestCase"
-        )
-        for n in _ast.walk(tree_root)
-    )
+    def _check_given_fn(
+        node: _ast.FunctionDef | _ast.AsyncFunctionDef,
+        *,
+        cls_prefix: str = "",
+    ) -> None:
+        given_calls = [
+            d for d in node.decorator_list
+            if isinstance(d, _ast.Call) and _attr_tail(d.func) == "given"
+        ]
+        if not given_calls:
+            return
+        qual = f"{cls_prefix}.{node.name}" if cls_prefix else node.name
+        low_n = _low_max_examples(node.decorator_list)
+        if low_n is not None:
+            reasons.append(f"{qual} sets max_examples={low_n} (< 5)")
+            return
+        strat_exprs = [
+            *(arg for gc in given_calls for arg in gc.args),
+            *(kw.value for gc in given_calls for kw in gc.keywords if kw.arg is not None),
+        ]
+        if not strat_exprs or not any(_is_nontrivial_strategy(s) for s in strat_exprs):
+            reasons.append(f"{qual} uses only trivial constant strategy arguments in @given")
+            return
+        if not _body_has_assertion(node, helpers):
+            reasons.append(f"{qual} has @given but no assertion or pytest.raises check")
+            return
+        syms = (f"{cls_prefix}::{node.name}", cls_prefix) if cls_prefix else (node.name,)
+        valid[f"given:{qual}"] = (_ast.dump(node), syms)
 
-    for node in _ast.walk(tree_root):
-        if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
-            given_calls = [
-                d for d in node.decorator_list
-                if isinstance(d, _ast.Call) and _attr_tail(d.func) == "given"
-            ]
-            if not given_calls:
+    for stmt in tree_root.body:
+        if isinstance(stmt, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+            _check_given_fn(stmt)
+        elif isinstance(stmt, _ast.ClassDef):
+            for m in stmt.body:
+                if isinstance(m, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    _check_given_fn(m, cls_prefix=stmt.name)
+            if not any(_attr_tail(b) == "RuleBasedStateMachine" for b in stmt.bases):
                 continue
-            low_n = _low_max_examples(node.decorator_list)
-            if low_n is not None:
-                reasons.append(f"{node.name} sets max_examples={low_n} (< 5)")
-                continue
-            strat_exprs = [
-                *(arg for gc in given_calls for arg in gc.args),
-                *(kw.value for gc in given_calls for kw in gc.keywords if kw.arg is not None),
-            ]
-            if not strat_exprs or not any(_is_nontrivial_strategy(s) for s in strat_exprs):
-                reasons.append(f"{node.name} uses only trivial constant strategy arguments in @given")
-                continue
-            if not _body_has_assertion(node, helpers):
-                reasons.append(f"{node.name} has @given but no assertion or pytest.raises check")
-                continue
-            valid[f"given:{node.name}"] = _ast.dump(node)
-        elif isinstance(node, _ast.ClassDef):
-            if not any(_attr_tail(b) == "RuleBasedStateMachine" for b in node.bases):
-                continue
-            methods = [m for m in node.body if isinstance(m, (_ast.FunctionDef, _ast.AsyncFunctionDef))]
+            methods = [m for m in stmt.body if isinstance(m, (_ast.FunctionDef, _ast.AsyncFunctionDef))]
             rule_methods = [
                 m for m in methods
                 if any(
-                    _attr_tail(d.func if isinstance(d, _ast.Call) else d) in ("rule", "precondition")
+                    _attr_tail(d.func if isinstance(d, _ast.Call) else d) == "rule"
                     for d in m.decorator_list
                 )
             ]
-            inv_or_assert = any(
-                any(_attr_tail(d.func if isinstance(d, _ast.Call) else d) == "invariant" for d in m.decorator_list)
-                or _body_has_assertion(m, helpers)
-                for m in methods
-            )
+            inv_methods = [
+                m for m in methods
+                if any(
+                    _attr_tail(d.func if isinstance(d, _ast.Call) else d) == "invariant"
+                    for d in m.decorator_list
+                )
+            ]
             if not rule_methods:
-                reasons.append(f"{node.name} inherits RuleBasedStateMachine without @rule transitions")
+                reasons.append(f"{stmt.name} inherits RuleBasedStateMachine without @rule transitions")
                 continue
-            if not inv_or_assert:
-                reasons.append(f"{node.name} inherits RuleBasedStateMachine without @invariant or assertions")
+            if inv_methods:
+                if not all(_body_has_assertion(m, helpers) for m in inv_methods):
+                    reasons.append(f"{stmt.name} has an @invariant method without assertions")
+                    continue
+            elif not any(_body_has_assertion(m, helpers) for m in rule_methods):
+                reasons.append(f"{stmt.name} inherits RuleBasedStateMachine without @invariant or rule assertions")
                 continue
-            if not has_sm_runner:
-                reasons.append(f"{node.name} defines RuleBasedStateMachine without TestCase or run_state_machine_as_test")
+            runners, sm_low = _state_machine_runners(tree_root, stmt.name)
+            cls_low = _low_max_examples(stmt.decorator_list)
+            low_val = cls_low if cls_low is not None else sm_low
+            if low_val is not None:
+                reasons.append(f"{stmt.name} sets max_examples={low_val} (< 5)")
                 continue
-            valid[f"stateful:{node.name}"] = _ast.dump(node)
+            if not runners:
+                reasons.append(
+                    f"{stmt.name} defines RuleBasedStateMachine without {stmt.name}.TestCase or "
+                    f"run_state_machine_as_test({stmt.name})"
+                )
+                continue
+            valid[f"stateful:{stmt.name}"] = (_ast.dump(stmt), (stmt.name, *runners))
 
     return valid, reasons
+
+
+def _extract_balanced_blocks(
+    text: str,
+    header_re: re.Pattern[str],
+    *,
+    open_ch: str = "{",
+    close_ch: str = "}",
+) -> list[str]:
+    """Extract balanced ``open_ch..close_ch`` blocks starting at each match of *header_re* in *text*."""
+    blocks: list[str] = []
+    pos = 0
+    while (m := header_re.search(text, pos)) is not None:
+        open_idx = text.find(open_ch, m.start(), m.end())
+        if open_idx == -1:
+            pos = m.end()
+            continue
+        depth = 0
+        end_idx = -1
+        for idx in range(open_idx, len(text)):
+            ch = text[idx]
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    end_idx = idx + 1
+                    break
+        if end_idx == -1:
+            break
+        blocks.append(text[m.start():end_idx])
+        pos = end_idx
+    return blocks
+
+
+_RS_PROPTEST_HDR_RE = re.compile(r"\bproptest!\s*\{")
+_RS_KANI_HDR_RE = re.compile(r"#\[\s*kani\s*::\s*proof\s*\][^{;]*\{")
+_RS_ASSERT_RE = re.compile(r"\bprop_assert(?:_eq|_ne)?!|\bassert(?:_eq|_ne)?!")
+_GO_RAPID_HDR_RE = re.compile(r"\brapid\s*\.\s*(?:Check|MakeCheck)\s*\(")
+_GO_ASSERT_RE = re.compile(
+    r"\bt\s*\.\s*(?:Fatal|Fatalf|Error|Errorf|Fail|FailNow)\b"
+    r"|\b(?:require|assert)\s*\.\s*\w+\s*\("
+    r"|\bpanic\s*\("
+)
 
 
 def _non_py_property_lines(rel_path: str, source: str) -> tuple[str, set[str]]:
@@ -1887,26 +2031,44 @@ def _non_py_property_lines(rel_path: str, source: str) -> tuple[str, set[str]]:
         }
         return ("fast-check", prop_lines if has_assert else set())
     if suffix == ".rs":
-        stripped = _RS_GO_COMMENT_STR_RE.sub(" ", source)
-        has_macro = bool(re.search(r"\bproptest!\s*\{|\#\[\s*kani\s*::\s*proof\s*\]", stripped))
-        has_check = bool(re.search(r"\bprop_assert(?:_eq|_ne)?!|\bassert(?:_eq|_ne)?!", stripped))
-        if not (has_macro and has_check):
-            return ("proptest", set())
-        lines = {
-            " ".join(ln.split())
-            for ln in stripped.splitlines()
-            if re.search(r"\bproptest!\s*\{|\#\[\s*kani\s*::\s*proof\s*\]|\bfn\s+\w+", ln)
-        }
+        stripped = _RS_COMMENT_STR_RE.sub(" ", source)
+        blocks = [
+            *_extract_balanced_blocks(stripped, _RS_PROPTEST_HDR_RE, open_ch="{", close_ch="}"),
+            *_extract_balanced_blocks(stripped, _RS_KANI_HDR_RE, open_ch="{", close_ch="}"),
+        ]
+        lines: set[str] = set()
+        for idx, blk in enumerate(blocks):
+            if not _RS_ASSERT_RE.search(blk):
+                continue
+            for ln in blk.splitlines():
+                norm = " ".join(ln.split())
+                if norm:
+                    lines.add(f"b{idx}:{norm}")
         return ("proptest", lines)
     if rel_path.endswith("_test.go"):
-        stripped = _RS_GO_COMMENT_STR_RE.sub(" ", source)
-        lines = {
-            " ".join(ln.split())
-            for ln in stripped.splitlines()
-            if re.search(r"\brapid\s*\.\s*(?:Check|MakeCheck)\s*\(", ln)
-        }
+        stripped = _GO_COMMENT_STR_RE.sub(" ", source)
+        blocks = _extract_balanced_blocks(stripped, _GO_RAPID_HDR_RE, open_ch="(", close_ch=")")
+        lines = set()
+        for idx, blk in enumerate(blocks):
+            if not _GO_ASSERT_RE.search(blk):
+                continue
+            for ln in blk.splitlines():
+                norm = " ".join(ln.split())
+                if norm:
+                    lines.add(f"b{idx}:{norm}")
         return ("rapid", lines)
     return ("", set())
+
+
+def _file_selectors_for(clean_rel: str, raw_wanted: list[str]) -> set[str]:
+    """Normalize ``pack_tests`` entries targeting *clean_rel* while keeping any ``::symbol`` selectors intact."""
+    sels: set[str] = set()
+    for entry in raw_wanted:
+        fpart, sep, rest = entry.partition("::")
+        fpart = fpart.lstrip("/")
+        if clean_rel == fpart or clean_rel.endswith("/" + fpart):
+            sels.add(f"{clean_rel}::{rest}" if sep else clean_rel)
+    return sels
 
 
 def judge_property_tests(
@@ -1926,36 +2088,58 @@ def judge_property_tests(
             "reason": "no test file added or changed: add a property or stateful test (hypothesis, fast-check, proptest, rapid)",
         }
 
-    root = tree.resolve()
-    base_root = base_tree.resolve() if base_tree is not None and base_tree.is_dir() else None
-    wanted = {str(n).strip().split("::", 1)[0] for n in (named or ()) if str(n).strip()}
-    pat = None if wanted else _module_pattern(pack)
+    try:
+        root = tree.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return {
+            "verified": False,
+            "framework": "",
+            "targets": [],
+            "reason": "couldn't check property tests: patched tree path is unreadable",
+        }
 
-    scoped_files: list[tuple[str, str]] = []
+    base_root: Path | None = None
+    if base_tree is not None:
+        try:
+            if base_tree.is_dir():
+                base_root = base_tree.resolve()
+        except (OSError, RuntimeError, ValueError):
+            base_root = None
+
+    raw_wanted = [
+        str(n).strip().replace("\\", "/").removeprefix("./")
+        for n in (named or ())
+        if str(n).strip()
+    ]
+    pat = None if raw_wanted else _module_pattern(pack)
+
+    scoped_files: list[tuple[str, str, set[str]]] = []
     unscoped_files: list[str] = []
     for rel in changed_tests:
-        clean_rel = rel.removeprefix("./").lstrip("/")
-        if not clean_rel or Path(clean_rel).is_absolute() or ".." in Path(clean_rel).parts:
+        raw_rel = str(rel or "").strip().replace("\\", "/").removeprefix("./")
+        if not raw_rel or raw_rel.startswith("/") or Path(raw_rel).is_absolute() or ".." in Path(raw_rel).parts:
             continue
-        cand = (tree / clean_rel).resolve()
-        if not cand.is_relative_to(root) or not cand.is_file():
-            continue
+        clean_rel = raw_rel
         try:
+            cand = (tree / clean_rel).resolve()
+            if not cand.is_relative_to(root) or not cand.is_file():
+                continue
             src = cand.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except (OSError, RuntimeError, ValueError):
             continue
-        if wanted:
-            if clean_rel in wanted or any(clean_rel.endswith("/" + w) for w in wanted):
-                scoped_files.append((clean_rel, src))
+        if raw_wanted:
+            sels = _file_selectors_for(clean_rel, raw_wanted)
+            if sels:
+                scoped_files.append((clean_rel, src, sels))
             else:
                 unscoped_files.append(clean_rel)
         elif pat is not None:
             if pat.search(src) or pat.search(clean_rel):
-                scoped_files.append((clean_rel, src))
+                scoped_files.append((clean_rel, src, set()))
             else:
                 unscoped_files.append(clean_rel)
         else:
-            scoped_files.append((clean_rel, src))
+            scoped_files.append((clean_rel, src, set()))
 
     if not scoped_files:
         cited_mod = PurePosixPath(cited_path(pack)).name or "the cited module"
@@ -1973,28 +2157,40 @@ def judge_property_tests(
     frameworks: list[str] = []
     rejections: list[str] = []
 
-    for clean_rel, src in scoped_files:
+    for clean_rel, src, sels in scoped_files:
         base_src = ""
         if base_root is not None:
-            base_cand = (base_root / clean_rel).resolve()
-            if base_cand.is_relative_to(base_root) and base_cand.is_file():
-                try:
+            try:
+                base_cand = (base_root / clean_rel).resolve()
+                if base_cand.is_relative_to(base_root) and base_cand.is_file():
                     base_src = base_cand.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    base_src = ""
+            except (OSError, RuntimeError, ValueError):
+                base_src = ""
 
         if clean_rel.endswith(".py"):
-            new_units, py_reasons = _python_property_units(src)
+            all_new_units, py_reasons = _python_property_units(src)
             old_units, _ = _python_property_units(base_src) if base_src else ({}, [])
+            if sels:
+                new_units = {
+                    uname: val
+                    for uname, val in all_new_units.items()
+                    if any(names_test(sels, f"{clean_rel}::{sym}") for sym in val[1])
+                }
+            else:
+                new_units = all_new_units
             added_or_changed = [
                 f"{clean_rel}::{uname}"
-                for uname, dump in sorted(new_units.items())
-                if old_units.get(uname) != dump
+                for uname, (dump, _syms) in sorted(new_units.items())
+                if (old_units.get(uname) or ("", ()))[0] != dump
             ]
             if added_or_changed:
                 if "hypothesis" not in frameworks:
                     frameworks.append("hypothesis")
                 matched_targets.extend(added_or_changed)
+            elif sels and all_new_units and not new_units:
+                rejections.append(
+                    f"{clean_rel}: named pack_tests selector(s) do not reference a Hypothesis property or stateful test"
+                )
             elif new_units and old_units:
                 rejections.append(f"{clean_rel} leaves existing Hypothesis property tests unchanged")
             else:
@@ -2078,32 +2274,32 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
             return done("unverified", "none", f"{verdict.get('reason')}, but "
                         + _no_tests(tests, lint_only_why))
     if pack.get("kind") == "verification":
-        if ch["code"] and repro is not None and repro.repro:
-            return _repro_done(done, repro)
+        # Before any waiver or unit-test shortcut: a verification pack's deliverable IS an executable
+        # non-trivial property or stateful test that actually ran (resolving as Evidence: property, or
+        # Evidence: repro when that property test also uncovers and fixes a latent defect on dev).
         p_verdict = property_check or {
             "verified": False,
             "reason": "no property or stateful test check ran for this verification pack",
         }
         ev["property"] = p_verdict
         if not ch["tests"]:
-            if not waiver:
-                return done(
-                    "unverified",
-                    "none",
-                    "verification pack requires an executable property or stateful test "
-                    "(hypothesis, fast-check, proptest, rapid), not code or docs alone",
-                )
-        elif p_verdict.get("verified") is not True:
-            if not waiver:
-                return done(
-                    "unverified",
-                    "none",
-                    str(p_verdict.get("reason") or "no non-trivial property or stateful test found"),
-                )
-        elif tests_ran(tool, tests):
+            return done(
+                "unverified",
+                "none",
+                "verification pack requires an executable property or stateful test "
+                "(hypothesis, fast-check, proptest, rapid), not code or docs alone",
+            )
+        if p_verdict.get("verified") is not True:
+            return done(
+                "unverified",
+                "none",
+                str(p_verdict.get("reason") or "no non-trivial property or stateful test found"),
+            )
+        if ch["code"] and repro is not None and repro.repro:
+            return _repro_done(done, repro)
+        if tests_ran(tool, tests):
             return done("resolved", "property", f"{p_verdict.get('reason')}; tests ran and passed")
-        elif not waiver:
-            return done("unverified", "none", f"{p_verdict.get('reason')}, but " + _no_tests(tests, lint_only_why))
+        return done("unverified", "none", f"{p_verdict.get('reason')}, but " + _no_tests(tests, lint_only_why))
     if waiver:
         # A waiver is the last resort: what the run itself shows is stronger and is what gets recorded. A
         # waiver passed "to be safe", or one waiver over a multi-pack patch, used to label every pack waived,

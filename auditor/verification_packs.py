@@ -28,10 +28,12 @@ from typing import Any
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.timestamps import utc_now_iso
 
-from auditor import agent_pack, verification_targets as vt
+from auditor import agent_pack
+from auditor import verification_targets as vt
 from auditor.textio import read_text_lenient
 
 PACK_KIND = "verification"
+SUPPORTED_PACK_LANGUAGES = frozenset({"python", "typescript", "javascript", "rust", "go"})
 _HIGH_VALUE_TARGET_KINDS = frozenset({vt.STATE_MACHINE, vt.CONCURRENCY, vt.MONEY})
 _SAFE_SLUG_RE = re.compile(r"[^a-z0-9-]+")
 
@@ -141,12 +143,18 @@ def target_to_pack(
     )
 
     criteria = [
-        f"Adds or extends a test file naming {PurePosixPath_stem(path)} (or listed in pack_tests) with a genuine "
-        f"{tool_name} property or stateful model test.",
-        "Generators explore non-trivial inputs/transitions (not constant-only strategies or max_examples <= 1) "
-        "and assert explicit domain invariants.",
-        "The test suite runs and passes in validate_patch (resolving with Evidence: property, or Evidence: repro "
-        "when the patch also fixes a latent bug uncovered on dev).",
+        (
+            f"Adds or extends a test file naming {PurePosixPath_stem(path)} (or listed in pack_tests) with a genuine "
+            f"{tool_name} property or stateful model test."
+        ),
+        (
+            "Generators explore non-trivial inputs/transitions (not constant-only strategies or max_examples <= 1) "
+            "and assert explicit domain invariants."
+        ),
+        (
+            "The test suite runs and passes in validate_patch (resolving with Evidence: property, or Evidence: repro "
+            "when the patch also fixes a latent bug uncovered on dev)."
+        ),
     ]
 
     return agent_pack.AgentCodingPack(
@@ -194,6 +202,91 @@ def PurePosixPath_stem(path: str) -> str:
     return stem or base or "target"
 
 
+def _material(doc: Mapping[str, Any]) -> Any:
+    """Material pack fields compared before rewriting an existing active/closed verification pack."""
+    raw_pri = doc.get("priority")
+    pri: Mapping[str, Any] = raw_pri if isinstance(raw_pri, Mapping) else {}
+    raw_loc = doc.get("location")
+    loc: Mapping[str, Any] = raw_loc if isinstance(raw_loc, Mapping) else {}
+    raw_nar = doc.get("narrative")
+    nar: Mapping[str, Any] = raw_nar if isinstance(raw_nar, Mapping) else {}
+    raw_gov = doc.get("governance")
+    gov: Mapping[str, Any] = raw_gov if isinstance(raw_gov, Mapping) else {}
+    raw_vt = gov.get("verification_target")
+    vt_meta: Mapping[str, Any] = raw_vt if isinstance(raw_vt, Mapping) else {}
+    return (
+        pri.get("severity"),
+        pri.get("score"),
+        loc.get("file_path"),
+        loc.get("line"),
+        loc.get("symbol"),
+        nar.get("title"),
+        nar.get("description"),
+        nar.get("recommendation"),
+        vt_meta.get("score"),
+        vt_meta.get("property"),
+    )
+
+
+def _load_existing_verification_packs(
+    out: Path,
+    wanted_repos: set[str],
+    *,
+    dry_run: bool,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Load existing ``kind='verification'`` packs by ``repo -> id -> dict``, surviving missing or corrupt ``INDEX.json``."""
+    existing_by_repo: dict[str, dict[str, dict[str, Any]]] = {}
+    seen_ids: set[str] = set()
+
+    def _record(doc: dict[str, Any] | None, fallback_id: str = "") -> None:
+        if not isinstance(doc, dict) or doc.get("kind") != PACK_KIND:
+            return
+        pid = str(doc.get("work_item_id") or fallback_id).strip()
+        repo_block = doc.get("repo")
+        rname = str(repo_block.get("name") or "").strip() if isinstance(repo_block, Mapping) else ""
+        if not pid or not rname or pid in seen_ids:
+            return
+        if wanted_repos and rname not in wanted_repos:
+            return
+        seen_ids.add(pid)
+        existing_by_repo.setdefault(rname, {})[pid] = doc
+
+    if not dry_run:
+        # list_packs rebuilds INDEX.json from YAML files if missing or unreadable (caller holds pack_lock).
+        for entry in agent_pack.list_packs(out, kind=PACK_KIND, limit=1_000_000):
+            pid = str(entry.get("id") or "").strip()
+            rname = str(entry.get("repo") or "").strip()
+            if not pid or (wanted_repos and rname not in wanted_repos):
+                continue
+            _record(agent_pack.load_pack(out, pid), fallback_id=pid)
+    else:
+        idx_file = agent_pack.index_path(out)
+        idx_ok = False
+        if idx_file.is_file():
+            try:
+                idx_doc = json.loads(read_text_lenient(idx_file))
+                idx_packs = idx_doc.get("packs") if isinstance(idx_doc, Mapping) else None
+                if isinstance(idx_packs, list):
+                    idx_ok = True
+                    for entry in idx_packs:
+                        if not isinstance(entry, Mapping) or entry.get("kind") != PACK_KIND:
+                            continue
+                        pid = str(entry.get("id") or "").strip()
+                        rname = str(entry.get("repo") or "").strip()
+                        if not pid or (wanted_repos and rname not in wanted_repos):
+                            continue
+                        _record(agent_pack.load_pack(out, pid), fallback_id=pid)
+            except (OSError, ValueError):
+                idx_ok = False
+        if not idx_ok:
+            pdir = agent_pack.packs_dir(out)
+            if pdir.is_dir():
+                for yml in sorted(pdir.glob("pack-verify-*.yaml")):
+                    _record(agent_pack.load_pack(out, yml.stem), fallback_id=yml.stem)
+
+    return existing_by_repo
+
+
 def sync_packs(
     output_dir: str | Path,
     report: Mapping[str, Any] | None = None,
@@ -205,130 +298,131 @@ def sync_packs(
     """Open, refresh, reopen, or mark ``obsolete`` ``kind='verification'`` packs from *report*."""
     out = Path(output_dir)
     rep = dict(report) if isinstance(report, Mapping) else (vt.load_report(out) or {})
-    repos_map = rep.get("repos")
-    if not isinstance(repos_map, Mapping):
+    raw_repos = rep.get("repos")
+    if raw_repos is None:
         raise ValueError("verification-targets report has no 'repos' mapping; run `ai-audit verification-targets` first")
+    if not isinstance(raw_repos, Mapping):
+        raise TypeError("verification-targets report 'repos' entry must be a mapping")
+    repos_map = raw_repos
 
     wanted_repos = {str(r).strip() for r in repos if str(r).strip()} if repos else set()
     generated_at = _one_line(rep.get("generated_at") or "", limit=64) or utc_now_iso()
 
-    # Existing verification packs indexed by repo -> id -> pack dict
-    existing_by_repo: dict[str, dict[str, dict[str, Any]]] = {}
-    idx_file = agent_pack.index_path(out)
-    if idx_file.is_file():
-        try:
-            idx_doc = json.loads(read_text_lenient(idx_file))
-        except ValueError:
-            idx_doc = {}
-        idx_packs = idx_doc.get("packs") if isinstance(idx_doc, Mapping) else None
-        for entry in (idx_packs if isinstance(idx_packs, list) else []):
-            if not isinstance(entry, Mapping) or entry.get("kind") != PACK_KIND:
-                continue
-            pid = str(entry.get("id") or "").strip()
-            rname = str(entry.get("repo") or "").strip()
-            if not pid or not rname:
-                continue
-            if wanted_repos and rname not in wanted_repos:
-                continue
-            loaded = agent_pack.load_pack(out, pid)
-            if isinstance(loaded, dict):
-                existing_by_repo.setdefault(rname, {})[pid] = loaded
+    def _run_sync() -> dict[str, Any]:
+        existing_by_repo = _load_existing_verification_packs(out, wanted_repos, dry_run=dry_run)
+        opened: list[str] = []
+        updated: list[str] = []
+        unchanged: list[str] = []
+        reopened: list[str] = []
+        obsoleted: list[str] = []
+        kept_closed: list[str] = []
+        unread_repos: list[str] = []
+        touched_packs: list[agent_pack.AgentCodingPack] = []
 
-    opened: list[str] = []
-    updated: list[str] = []
-    reopened: list[str] = []
-    obsoleted: list[str] = []
-    kept_closed: list[str] = []
-    unread_repos: list[str] = []
-    touched_packs: list[agent_pack.AgentCodingPack] = []
-
-    for repo_name, repo_data in sorted(repos_map.items()):
-        if wanted_repos and repo_name not in wanted_repos:
-            continue
-        if not isinstance(repo_data, Mapping):
-            continue
-        if repo_data.get("error"):
-            unread_repos.append(str(repo_name))
-            continue
-
-        raw_targets_val = repo_data.get("targets")
-        raw_targets: list[Any] = raw_targets_val if isinstance(raw_targets_val, list) else []
-        active_ids: set[str] = set()
-        repo_existing = existing_by_repo.get(repo_name, {})
-
-        for tgt in raw_targets:
-            if not isinstance(tgt, Mapping):
+        for repo_name, repo_data in sorted(repos_map.items()):
+            if wanted_repos and repo_name not in wanted_repos:
                 continue
-            sc = tgt.get("score")
-            score_val = int(sc) if isinstance(sc, (int, float)) and not isinstance(sc, bool) else 0
-            if score_val < min_score:
+            if not isinstance(repo_data, Mapping):
                 continue
-            pack = target_to_pack(repo_name, tgt, detected_at=generated_at)
-            pid = pack.work_item_id
-            active_ids.add(pid)
-            old = repo_existing.get(pid)
-            old_status = str((old or {}).get("status") or "")
+            if repo_data.get("error"):
+                unread_repos.append(str(repo_name))
+                continue
 
-            if old is None:
-                opened.append(pid)
-                if not dry_run:
-                    agent_pack.write_pack(pack, out, preserve_status=False)
-                    touched_packs.append(pack)
-            elif old_status == "obsolete":
-                reopened.append(pid)
-                if not dry_run:
-                    agent_pack.write_pack(pack, out, preserve_status=True)
-                    agent_pack.update_pack_status(
-                        out,
-                        pid,
-                        "open",
-                        "reported again by verification-targets on origin/dev",
-                    )
-                    refreshed = agent_pack.load_pack(out, pid)
-                    if isinstance(refreshed, dict):
-                        touched_packs.append(agent_pack.AgentCodingPack.from_dict(refreshed, fallback_id=pid))
-            elif old_status in ("resolved", "wontfix"):
-                kept_closed.append(pid)
-                if not dry_run:
-                    agent_pack.write_pack(pack, out, preserve_status=True)
-                    refreshed = agent_pack.load_pack(out, pid)
-                    if isinstance(refreshed, dict):
-                        touched_packs.append(agent_pack.AgentCodingPack.from_dict(refreshed, fallback_id=pid))
+            raw_targets_val = repo_data.get("targets")
+            raw_targets: list[Any] = raw_targets_val if isinstance(raw_targets_val, list) else []
+            active_ids: set[str] = set()
+            repo_existing = existing_by_repo.get(repo_name, {})
+
+            for tgt in raw_targets:
+                if not isinstance(tgt, Mapping):
+                    continue
+                sc = tgt.get("score")
+                score_val = int(sc) if isinstance(sc, (int, float)) and not isinstance(sc, bool) else 0
+                if score_val < min_score:
+                    continue
+                tgt_path = _one_line(tgt.get("path"), limit=400)
+                lang = _one_line(tgt.get("language") or vt.language(tgt_path) or "python", limit=40).lower()
+                if lang not in SUPPORTED_PACK_LANGUAGES:
+                    continue
+                pack = target_to_pack(repo_name, tgt, detected_at=generated_at)
+                pid = pack.work_item_id
+                active_ids.add(pid)
+                old = repo_existing.get(pid)
+                old_status = str((old or {}).get("status") or "")
+
+                if old is None:
+                    opened.append(pid)
+                    if not dry_run:
+                        agent_pack.write_pack(pack, out, preserve_status=False)
+                        touched_packs.append(pack)
+                elif old_status == "obsolete":
+                    reopened.append(pid)
+                    if not dry_run:
+                        # write_pack(..., preserve_status=True) carries over history and reopens 'obsolete' -> 'open'
+                        agent_pack.write_pack(pack, out, preserve_status=True)
+                        refreshed = agent_pack.load_pack(out, pid)
+                        if isinstance(refreshed, dict) and refreshed.get("status") == "obsolete":
+                            refreshed = agent_pack.update_pack_status(
+                                out,
+                                pid,
+                                "open",
+                                "reported again by verification-targets on origin/dev",
+                                expect=("obsolete",),
+                            )
+                        if isinstance(refreshed, dict):
+                            touched_packs.append(agent_pack.AgentCodingPack.from_dict(refreshed, fallback_id=pid))
+                elif old_status in ("resolved", "wontfix"):
+                    kept_closed.append(pid)
+                    if not dry_run and _material(old) != _material(pack.to_dict()):
+                        agent_pack.write_pack(pack, out, preserve_status=True)
+                        refreshed = agent_pack.load_pack(out, pid)
+                        if isinstance(refreshed, dict):
+                            touched_packs.append(agent_pack.AgentCodingPack.from_dict(refreshed, fallback_id=pid))
+                elif _material(old) != _material(pack.to_dict()):
+                    updated.append(pid)
+                    if not dry_run:
+                        agent_pack.write_pack(pack, out, preserve_status=True)
+                        refreshed = agent_pack.load_pack(out, pid)
+                        if isinstance(refreshed, dict):
+                            touched_packs.append(agent_pack.AgentCodingPack.from_dict(refreshed, fallback_id=pid))
+                else:
+                    unchanged.append(pid)
+
+            # Only auto-obsolete untouched 'open' packs (never 'unverified', 'claimed', or 'in_progress')
+            for old_id, old_doc in sorted(repo_existing.items()):
+                if old_id in active_ids:
+                    continue
+                old_st = str(old_doc.get("status") or "open")
+                if old_st == "open":
+                    obsoleted.append(old_id)
+                    if not dry_run:
+                        agent_pack.update_pack_status(
+                            out,
+                            old_id,
+                            "obsolete",
+                            "gc (verification_targets): target no longer in ranked verification targets on origin/dev",
+                            expect=("open",),
+                        )
+
+        if not dry_run and touched_packs:
+            idx_file = agent_pack.index_path(out)
+            if idx_file.is_file():
+                agent_pack.upsert_index_entries(out, touched_packs)
             else:
-                updated.append(pid)
-                if not dry_run:
-                    agent_pack.write_pack(pack, out, preserve_status=True)
-                    refreshed = agent_pack.load_pack(out, pid)
-                    if isinstance(refreshed, dict):
-                        touched_packs.append(agent_pack.AgentCodingPack.from_dict(refreshed, fallback_id=pid))
+                agent_pack.rebuild_index(out)
 
-        # Mark open/unverified verification packs whose target left top-ranked targets on origin/dev as obsolete
-        for old_id, old_doc in sorted(repo_existing.items()):
-            if old_id in active_ids:
-                continue
-            old_st = str(old_doc.get("status") or "open")
-            if old_st in ("open", "unverified"):
-                obsoleted.append(old_id)
-                if not dry_run:
-                    agent_pack.update_pack_status(
-                        out,
-                        old_id,
-                        "obsolete",
-                        "gc (verification_targets): target no longer in ranked verification targets on origin/dev",
-                    )
+        return {
+            "opened": opened,
+            "updated": updated,
+            "unchanged": unchanged,
+            "reopened": reopened,
+            "obsoleted": obsoleted,
+            "kept_closed": kept_closed,
+            "unread_repos": unread_repos,
+            "dry_run": dry_run,
+        }
 
-    if not dry_run and (touched_packs or opened or reopened or obsoleted):
-        if idx_file.is_file() and touched_packs:
-            agent_pack.upsert_index_entries(out, touched_packs)
-        elif not idx_file.is_file():
-            agent_pack.rebuild_index(out)
-
-    return {
-        "opened": opened,
-        "updated": updated,
-        "reopened": reopened,
-        "obsoleted": obsoleted,
-        "kept_closed": kept_closed,
-        "unread_repos": unread_repos,
-        "dry_run": dry_run,
-    }
+    if dry_run:
+        return _run_sync()
+    with agent_pack.pack_lock(out):
+        return _run_sync()

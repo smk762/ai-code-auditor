@@ -15,16 +15,16 @@ from auditor import (
     trailers,
     trust_policy,
     untrusted,
-    verification_packs as vp,
-    verification_targets as vt,
     work,
 )
+from auditor import verification_packs as vp
+from auditor import verification_targets as vt
 from auditor.repo_tree import DictTree
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "verification_targets"
 
 
-def _fixture_files(lang: str) -> dict[str, str]:
+def _fixture_files(lang: str) -> dict[str, str | None]:
     root = FIXTURES / lang
     return {
         p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
@@ -205,7 +205,12 @@ def test_property_evidence_bar_accepts_nontrivial_property_and_stateful_tests_ac
     (multi_tree / "ledger").mkdir(parents=True)
     (multi_tree / "ledger" / "ledger_test.go").write_text(
         'package ledger\nimport ("testing"; "pgregory.net/rapid")\n'
-        "func TestTransferConservation(t *testing.T) { rapid.Check(t, func(t *rapid.T) {}) }\n",
+        'func TestTransferConservation(t *testing.T) {\n'
+        '    rapid.Check(t, func(t *rapid.T) {\n'
+        '        n := rapid.IntRange(0, 100).Draw(t, "n")\n'
+        '        if n < 0 { t.Fatalf("negative: %d", n) }\n'
+        '    })\n'
+        '}\n',
         encoding="utf-8",
     )
     go_pack = {"kind": "verification", "location": {"file_path": "ledger/ledger.go"}}
@@ -326,7 +331,7 @@ def test_property_evidence_bar_rejects_dodges_and_accepts_latent_bug_repro(tmp_p
     )
     assert lint_only_dec.status == "unverified"
 
-    # Latent bug uncovered & fixed on dev: code + repro resolves the verification pack as `repro`!
+    # Latent bug uncovered & fixed on dev: code + repro resolves the verification pack as `repro` ONLY when property_check is verified!
     repro_res = evidence.ReproResult(
         tool="pytest",
         patched={"tests/test_codec.py::test_round_trip": "passed"},
@@ -341,6 +346,280 @@ def test_property_evidence_bar_rejects_dodges_and_accepts_latent_bug_repro(tmp_p
         tests={"passed": 1, "failed": 0, "skipped": 0},
     )
     assert repro_dec.status == "resolved" and repro_dec.kind == "repro"
+    assert repro_dec.evidence["property"]["verified"] is True
+
+    # Dodge 8: Code tweak + plain unit test repro (without any property test) MUST NOT resolve a verification pack!
+    plain_repro_dec = evidence.decide(
+        pack,
+        tool="pytest",
+        changed=["wire/codec.py", "tests/test_codec.py"],
+        repro=repro_res,
+        property_check=d1,
+        tests={"passed": 1, "failed": 0, "skipped": 0},
+    )
+    assert plain_repro_dec.status == "unverified" and plain_repro_dec.kind == "none"
+
+    # Dodge 9: An `evidence_waiver` MUST NOT bypass the property-test requirement on a verification pack!
+    waiver_dec = evidence.decide(
+        pack,
+        tool="pytest",
+        changed=["tests/test_codec.py"],
+        repro=None,
+        waiver="claiming no property test can exercise this deterministic target",
+        property_check=d1,
+        tests={"passed": 1, "failed": 0, "skipped": 0},
+    )
+    assert waiver_dec.status == "unverified" and waiver_dec.kind == "none"
+
+    # Dodge 10: `pack_tests` naming a plain test in a shared file MUST NOT resolve on another pack's `@given` test!
+    shared_src = existing + "\ndef test_plain_only() -> None:\n    assert codec.encode_frame(b'a') != b''\n"
+    patched_shared = tmp_path / "patched_shared"
+    (patched_shared / "tests").mkdir(parents=True, exist_ok=True)
+    (patched_shared / "tests" / "test_codec.py").write_text(shared_src, encoding="utf-8")
+    v_wrong_sel = evidence.judge_property_tests(
+        patched_shared,
+        ["tests/test_codec.py"],
+        pack,
+        named=["tests/test_codec.py::test_plain_only"],
+    )
+    assert v_wrong_sel["verified"] is False and "pack_tests" in v_wrong_sel["reason"]
+    v_right_sel = evidence.judge_property_tests(
+        patched_shared,
+        ["tests/test_codec.py"],
+        pack,
+        named=["tests/test_codec.py::test_existing"],
+    )
+    assert v_right_sel["verified"] is True
+
+    # Dodge 11: RuleBasedStateMachine with empty @invariant, decoy unittest.TestCase, or max_examples=1 rejected;
+    # imported module attribute strategy `@given(mod.STRAT)` accepted!
+    d_empty_inv = check_py("""
+        import unittest
+        from hypothesis import strategies as st
+        from hypothesis.stateful import RuleBasedStateMachine, invariant, rule, run_state_machine_as_test
+        from wire import codec
+
+        class M(RuleBasedStateMachine):
+            @rule(x=st.binary())
+            def step(self, x: bytes) -> None:
+                codec.encode_frame(x)
+
+            @invariant()
+            def noop(self) -> None:
+                pass
+
+        def test_m() -> None:
+            run_state_machine_as_test(M)
+    """)
+    assert d_empty_inv["verified"] is False
+
+    d_decoy_tc = check_py("""
+        import unittest
+        from hypothesis import strategies as st
+        from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
+        from wire import codec
+
+        class Helper(unittest.TestCase):
+            pass
+
+        class M(RuleBasedStateMachine):
+            @rule(x=st.binary())
+            def step(self, x: bytes) -> None:
+                codec.encode_frame(x)
+
+            @invariant()
+            def ok(self) -> None:
+                assert True
+    """)
+    assert d_decoy_tc["verified"] is False
+
+    d_sm_low = check_py("""
+        from hypothesis import settings, strategies as st
+        from hypothesis.stateful import RuleBasedStateMachine, invariant, rule, run_state_machine_as_test
+        from wire import codec
+
+        class M(RuleBasedStateMachine):
+            @rule(x=st.binary())
+            def step(self, x: bytes) -> None:
+                codec.encode_frame(x)
+
+            @invariant()
+            def ok(self) -> None:
+                assert True
+
+        def test_m() -> None:
+            run_state_machine_as_test(M, settings=settings(max_examples=1))
+    """)
+    assert d_sm_low["verified"] is False and "max_examples=1" in d_sm_low["reason"]
+
+    v_attr_strat = check_py("""
+        from hypothesis import given
+        import custom_strategies
+        from wire import codec
+
+        @given(payload=custom_strategies.FRAMES)
+        def test_attr_strategy(payload: bytes) -> None:
+            assert codec.decode_frame(codec.encode_frame(payload)) == payload
+    """)
+    assert v_attr_strat["verified"] is True
+
+    # Dodge 12: Rust plain `fn` added outside pre-existing `proptest!` & Go backtick raw-string `rapid.Check` rejected!
+    rs_base = tmp_path / "rs_base"
+    rs_patched = tmp_path / "rs_patched"
+    (rs_base / "src").mkdir(parents=True, exist_ok=True)
+    (rs_patched / "src").mkdir(parents=True, exist_ok=True)
+    rs_existing = (
+        "use proptest::prelude::*;\nuse crate::token::Version;\n"
+        "proptest! {\n    #[test]\n    fn roundtrip(a in 0u32..10) { prop_assert_eq!(a, a); }\n}\n"
+    )
+    (rs_base / "src" / "token_prop.rs").write_text(rs_existing, encoding="utf-8")
+    (rs_patched / "src" / "token_prop.rs").write_text(
+        rs_existing + "\n#[test]\nfn unrelated_unit() { assert_eq!(1, 1); }\n",
+        encoding="utf-8",
+    )
+    rs_pack = {"kind": "verification", "location": {"file_path": "src/token.rs"}}
+    assert evidence.judge_property_tests(
+        rs_patched, ["src/token_prop.rs"], rs_pack, base_tree=rs_base
+    )["verified"] is False
+
+    go_raw = tmp_path / "go_raw"
+    (go_raw / "ledger").mkdir(parents=True, exist_ok=True)
+    (go_raw / "ledger" / "ledger_test.go").write_text(
+        'package ledger\nimport "testing"\n'
+        'func TestFake(t *testing.T) { _ = `rapid.Check(t, func(t *rapid.T) { t.Fatalf("x") })` }\n',
+        encoding="utf-8",
+    )
+    go_pack = {"kind": "verification", "location": {"file_path": "ledger/ledger.go"}}
+    assert evidence.judge_property_tests(go_raw, ["ledger/ledger_test.go"], go_pack)["verified"] is False
+
+
+def test_cross_module_contracts_clean_trees_revalidation_direct_autonomy_and_index_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor import audit_api, autonomy, merge_trust, pack_move
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+
+    # 1. Corrupt INDEX.json recovery + `unverified` kept active + unsupported `c` targets skipped
+    py_assessment = vt.assess(DictTree(_fixture_files("python")))
+    c_target = {
+        "path": "native/parser.c",
+        "symbol": "parse_packet",
+        "kind": "codec",
+        "language": "c",
+        "score": 6,
+        "start_line": 10,
+        "tool": {"name": "cbmc", "how": "bounded model check"},
+        "property": "no out-of-bounds read",
+        "signals": [{"signal": "pointer_offset", "line": 12}],
+    }
+    rep = {
+        "generated_at": "2027-01-02T01:00:00+00:00",
+        "repos": {"demo": {"targets": [*py_assessment["targets"][:2], c_target], "candidates": 3, "skipped": {}}},
+    }
+    opened = vp.sync_packs(tmp_path, rep)["opened"]
+    assert len(opened) == 2  # C target skipped for agent packs
+    p_resolved, p_unverified = opened
+    agent_pack.update_pack_status(tmp_path, p_resolved, "resolved", override_reason="verified property test on dev")
+    agent_pack.update_pack_status(tmp_path, p_unverified, "unverified", "awaiting hypothesis test")
+
+    # Corrupt INDEX.json, then sync with empty target list -> p_resolved stays resolved AND p_unverified is NOT obsoleted!
+    agent_pack.index_path(tmp_path).write_text("{corrupt json", encoding="utf-8")
+    after_corrupt = vp.sync_packs(
+        tmp_path,
+        {"generated_at": "2027-01-02T02:00:00+00:00", "repos": {"demo": {"targets": [], "candidates": 0}}},
+    )
+    assert after_corrupt["obsoleted"] == []
+    assert (agent_pack.load_pack(tmp_path, p_resolved) or {})["status"] == "resolved"
+    assert (agent_pack.load_pack(tmp_path, p_unverified) or {})["status"] == "unverified"
+
+    # 2. pack_move refuses moving repo-intrinsic `verification` packs
+    with pytest.raises(pack_move.MoveRefused):
+        pack_move.move(
+            tmp_path,
+            p_unverified,
+            owner_repo="other",
+            reason="attempting to move repo-intrinsic verification pack elsewhere",
+            mirrors={"demo": tmp_path, "other": tmp_path},
+        )
+
+    # 3. REVALIDATE_TO includes 'property', and autonomy.decide_direct accepts LOW-tier 'property' evidence!
+    assert "property" in audit_api.REVALIDATE_TO
+    low_pack = agent_pack.AgentCodingPack.from_dict(
+        {
+            "work_item_id": "pack-verify-demo-low",
+            "kind": "verification",
+            "priority": {"severity": "LOW", "score": 0.4},
+            "repo": {"name": "demo", "base_branch": "dev"},
+            "location": {"file_path": "wire/codec.py", "line": 4},
+            "narrative": {"title": "Add hypothesis property test for decode_frame (codec)", "finding_type": "verification"},
+            "verification": {
+                "tool": "pytest",
+                "evidence": {
+                    "kind": "property",
+                    "tool": "pytest",
+                    "tests_from": "matched",
+                    "reason": "1 hypothesis property test verified; tests ran and passed",
+                    "at": "2027-01-02T02:00:00+00:00",
+                },
+            },
+            "status": "resolved",
+            "status_history": [
+                {
+                    "status": "resolved",
+                    "note": "validate_patch passed (repo=demo, tool=pytest, evidence=property)",
+                    "at": "2027-01-02T02:00:00+00:00",
+                }
+            ],
+        }
+    )
+    agent_pack.write_pack(low_pack, tmp_path, preserve_status=False)
+    agent_pack.upsert_index_entries(tmp_path, [low_pack])
+
+    agent_id = "antigravity:gemini-4-carbon"
+    (tmp_path / autonomy.STATE_NAME).write_text(
+        json.dumps({"units": {autonomy.unit_key(agent_id, "LOW"): {"rank": "merge", "earned": "merge", "reason": "ok"}}}),
+        encoding="utf-8",
+    )
+    patch_txt = (
+        "diff --git a/tests/test_codec.py b/tests/test_codec.py\n"
+        "new file mode 100644\n"
+        "index 0000000..1111111\n"
+        "--- /dev/null\n"
+        "+++ b/tests/test_codec.py\n"
+        "@@ -0,0 +1,5 @@\n"
+        "+from hypothesis import given, strategies as st\n"
+        "+from wire import codec\n"
+        "+@given(x=st.binary())\n"
+        "+def test_rt(x: bytes) -> None:\n"
+        "+    assert codec.decode_frame(codec.encode_frame(x)) == x\n"
+    )
+    merge_trust.record(
+        tmp_path,
+        repo="demo",
+        patch=patch_txt,
+        agent=agent_id,
+        base_sha="a" * 40,
+        packs=[{"id": "pack-verify-demo-low", "class": ""}],
+    )
+    cfg = autonomy.load_config()
+    direct_dec = autonomy.decide_direct(
+        "demo",
+        patch_txt,
+        title="test(demo): add property test for decode_frame",
+        message=f"Body.\n\nPack: pack-verify-demo-low\nEvidence: property\nAgent: {agent_id}",
+        output_dir=tmp_path,
+        cfg=autonomy.Config(
+            default="pr",
+            floor="report",
+            ceiling="merge",
+            overrides=(),
+            sensitive_classes=cfg.sensitive_classes,
+            sensitive_paths=cfg.sensitive_paths,
+            sensitive_titles=cfg.sensitive_titles,
+        ),
+    )
+    assert direct_dec.eligible is True, direct_dec.as_dict()
 
 
 def test_cli_verification_targets_packs_and_dry_run(
@@ -352,6 +631,11 @@ def test_cli_verification_targets_packs_and_dry_run(
     }
     (tmp_path / vt.REPORT_NAME).write_text(json.dumps(rep), encoding="utf-8")
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+
+    # --dry-run without --packs refuses before touching anything
+    monkeypatch.setattr("sys.argv", ["ai-audit", "verification-targets", "--cached", "--dry-run"])
+    with pytest.raises(SystemExit, match="--dry-run goes with --packs"):
+        cli.main()
 
     monkeypatch.setattr(
         "sys.argv",
@@ -372,3 +656,7 @@ def test_cli_verification_targets_packs_and_dry_run(
     idx = json.loads(agent_pack.index_path(tmp_path).read_text(encoding="utf-8"))
     assert len(idx["packs"]) == 3
     assert {p["kind"] for p in idx["packs"]} == {"verification"}
+
+    # Re-running sync on identical report marks packs unchanged rather than rewriting every YAML
+    second_sync = vp.sync_packs(tmp_path, rep)
+    assert len(second_sync["unchanged"]) == 3 and second_sync["updated"] == []

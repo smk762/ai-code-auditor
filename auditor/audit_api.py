@@ -3051,14 +3051,27 @@ def _judge_evidence(
         verdict = (shared_helpers.judge(pack, dev_tree, patched_tree) if dev_tree and patched_tree else
                    {"gone": False, "reason": "couldn't check for the copy: no dev or patched tree to scan"})
     elif pack.get("kind") == "verification":
-        base_for_prop = (
-            judge_trees()[0]
-            if judge_trees is not None
-            else (fresh_base() if callable(fresh_base) else (fresh_base if isinstance(fresh_base, Path) else None))
-        )
-        prop_verdict = evidence.judge_property_tests(
-            tree, ch["tests"], pack, named=named, base_tree=base_for_prop
-        )
+        if judge_trees is not None:
+            dev_tree, patched_tree = judge_trees()
+            if dev_tree and patched_tree:
+                prop_verdict = evidence.judge_property_tests(
+                    patched_tree, ch["tests"], pack, named=named, base_tree=dev_tree
+                )
+                matched = not named and evidence.cites_a_file(pack)
+            else:
+                prop_verdict = {
+                    "verified": False,
+                    "framework": "",
+                    "targets": [],
+                    "reason": "couldn't check property tests: no clean dev or patched tree to scan",
+                }
+        else:
+            prop_verdict = {
+                "verified": False,
+                "framework": "",
+                "targets": [],
+                "reason": "couldn't check property tests: no clean dev or patched tree to scan",
+            }
     relands: list[dict[str, Any]] = []
     relands_check = ""
     if reland_scan is not None:
@@ -3085,7 +3098,7 @@ def _judge_evidence(
             # so what ran there is never read as evidence about the request's version
             d.evidence["python_other"] = others
     if d.kind in evidence.TEST_KINDS:
-        d.evidence["tests_from"] = "named" if named else "matched" if d.kind == "repro" and matched else "whole_run"
+        d.evidence["tests_from"] = "named" if named else "matched" if d.kind in ("repro", "property") and matched else "whole_run"
     if d.kind == "repro" and repro is not None:
         # The tests the decision rested on, as patched (#261): a labeller later judges the test the bar ran.
         d.evidence["repro_sources"] = evidence.repro_test_sources(tree, repro.repro, ch["tests"])
@@ -3321,7 +3334,7 @@ def _failed_attempt_reason(response: dict) -> str:
 
 # Packs a revalidation may touch: resolved on a waiver, or left unverified. Evidence it may record.
 REVALIDATE_FROM = frozenset({"resolved", "unverified"})
-REVALIDATE_TO = frozenset({"repro", "tests", "test_only", "non_code", "structure"})
+REVALIDATE_TO = frozenset({"repro", "property", "tests", "test_only", "non_code", "structure"})
 
 
 def _upgrade_evidence(request: "_ValidatePatchRequest", pack: dict[str, Any], d: Any, *, tool: str,
