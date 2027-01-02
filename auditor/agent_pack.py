@@ -63,7 +63,7 @@ _STATUS_HISTORY_MAX = 20
 # obsolete (closed by pack GC, #67) is a target so a re-found issue reopens its own pack instead of a twin.
 _MERGE_INTO_STATUSES: tuple[PackStatus, ...] = ("in_progress", "claimed", "unverified", "wontfix", "open", "obsolete")  # keeper preference order
 _NO_TITLE_MATCH_KINDS = frozenset({"architecture", "extraction", "world_model", "invariants", "class_guard",
-    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe"})
+    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe", "verification"})
 
 # Bundle sizing: token_budget is approximated as chars / CHARS_PER_TOKEN.
 CHARS_PER_TOKEN = 4
@@ -372,6 +372,13 @@ class AgentCodingPack:
             return ("The shared-helper rule must find the copy on `dev` and not with your patch, the patch must not add, "
                     "move, rename or exempt one, and the project's tests must run and pass; otherwise the pack becomes "
                     "`unverified`. `evidence_waiver` can stand in for the tests, never for the copy.")
+        if self.kind == "verification":
+            if short:
+                return "a non-trivial property/stateful test runs and passes (or repro if fixing a latent bug)"
+            return ("Add or extend a non-trivial property-based or stateful model test (`hypothesis` / "
+                    "`RuleBasedStateMachine`, `fast-check`, `proptest`, or `rapid`) covering the cited module with "
+                    "real assertions, and the project's tests must run and pass (`Evidence: property`); if the test "
+                    "uncovers a real bug on `dev` and you fix it in the same patch, `Evidence: repro` also resolves it.")
         repro = needs_repro({"kind": self.kind, "narrative": self.narrative})
         if short:
             return "a test failing on dev, passing with the fix" if repro else "tests pass (lint alone: unverified)"
@@ -433,7 +440,7 @@ class AgentCodingPack:
             f"severity={entry['severity']} repo={entry['repo']}",
             untrusted.NOTE,
             untrusted.block("\n".join(d for d in data if d)),
-            f"Fetch full pack via GET /audit/packs/{self.work_item_id}",
+            f"Its whole brief: GET /audit/packs/{self.work_item_id}/brief",
         ]
         return "\n".join(p for p in parts if p)
 
@@ -1180,6 +1187,10 @@ class PackStatusConflict(Exception):
         self.pack_id, self.current, self.note, self.at = pack_id, current, note, holder_at
 
 
+class PartWritten(OSError):
+    """A status change failed part-way and what it had written could not be taken back: the pack is not as it was."""
+
+
 # A claim succeeds only from these: claiming a claimed or in-progress pack would let two agents
 # fix the same thing, each believing it owns it.
 CLAIMABLE_STATUSES: frozenset[PackStatus] = frozenset({"open", "unverified", "obsolete", "wontfix", "resolved"})
@@ -1413,6 +1424,7 @@ def update_pack_status(
     expect: Any = None,
     via_validate_patch: ValidatedPass | None = None,
     override_reason: str = "",
+    duplicate_of: str | None = None,
 ) -> dict[str, Any] | None:
     """Persist a lifecycle status on the pack YAML and refresh INDEX.json.
 
@@ -1426,6 +1438,11 @@ def update_pack_status(
     of at least :data:`MIN_OVERRIDE_CHARS`, which is written into the note behind :data:`OVERRIDE_PREFIX`.
     Anything else raises ``DirectResolveRefused`` and writes nothing: this is the one writer every route, the
     MCP server and the CLI go through, so the evidence bar holds whichever way a caller comes in.
+
+    *duplicate_of* sets the pack's link to its keeper (``""`` drops it), for taking back a close whose note named one.
+
+    The pack file, INDEX.json and the bulk-close log change together: when a write fails, those before it are taken back
+    and the error is raised, or :class:`PartWritten` when they can't be.
     """
     if status not in PACK_STATUSES:
         raise ValueError(f"invalid pack status {status!r}; expected one of {PACK_STATUSES}")
@@ -1492,15 +1509,102 @@ def update_pack_status(
                 pack.apply_status(status, (note or "")[:2000])
             if keeper:
                 pack.governance["duplicate_of"] = keeper
+            elif duplicate_of is not None:
+                _link(pack, duplicate_of)
             if repair_updates:
                 pack.repair.update(repair_updates)
             if verification_updates:
                 pack.verification.update(verification_updates)
-            write_pack(pack, output_dir, preserve_status=False)
-            _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
-            if bulk_log is not None:
-                atomic_write_text(packs_dir(output_dir) / _WONTFIX_NOTES, "\n".join(bulk_log) + "\n")
+            indexed = False
+            try:
+                write_pack(pack, output_dir, preserve_status=False)
+                _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
+                indexed = True
+                if bulk_log is not None:
+                    atomic_write_text(packs_dir(output_dir) / _WONTFIX_NOTES, "\n".join(bulk_log) + "\n")
+            except BaseException as failed:
+                _take_back_part(output_dir, before=data, pack=pack, indexed=indexed, failed=failed,
+                                public_base_url=public_base_url)
+                raise
     return pack.to_dict()
+
+
+def _take_back_part(output_dir: str | Path, *, before: dict[str, Any], pack: AgentCodingPack, indexed: bool,
+                    failed: BaseException, public_base_url: str) -> None:
+    """Undo what a failed :func:`update_pack_status` wrote of *pack*: the file is *before* again, and INDEX.json when it had
+    the change (*indexed*). The log is written last, so it never has it. :class:`PartWritten` when that fails, or when the
+    file is neither: somebody's later change, which stays."""
+    pid = pack.work_item_id
+
+    def state(p: AgentCodingPack) -> tuple[Any, ...]:
+        return p.status, p.status_updated_at, p.status_history
+
+    def stored() -> tuple[Any, ...]:
+        return state(AgentCodingPack.from_dict(load_pack(output_dir, pid) or {}, fallback_id=pid))
+
+    old = AgentCodingPack.from_dict(before, fallback_id=pid)
+    try:
+        why = "" if stored() in (state(old), state(pack)) else "it changed again meanwhile"
+        if not why:
+            try:
+                write_pack(old, output_dir, preserve_status=False)
+            except OSError:
+                if stored() != state(old):  # else the file is right: it never changed, or only the .md copy failed
+                    raise
+            if indexed:
+                _upsert_index_entry(output_dir, old, public_base_url=public_base_url)
+    except (OSError, ValueError) as exc:
+        why = f"{type(exc).__name__}: {exc}"
+    if why:
+        raise PartWritten(f"{pid} was set to {pack.status}, but not all of it could be saved ({type(failed).__name__}) and "
+                          f"it could not be put back: {why}") from failed
+
+
+def _link(pack: AgentCodingPack, keeper: str) -> None:
+    if keeper:
+        pack.governance["duplicate_of"] = keeper
+    else:
+        pack.governance.pop("duplicate_of", None)
+
+
+def put_back_status(output_dir: str | Path, pack_id: str, *, before: dict[str, Any], changed: dict[str, Any],
+                    public_base_url: str = "") -> bool:
+    """Take back one :func:`update_pack_status` whose caller could not finish: the pack gets the status, note, history and
+    duplicate link of *before* again, as if the change had never been made. Only while the pack is still as *changed*,
+    what that call returned, left it: a later change is somebody's, and stays (False)."""
+    with pack_lock(output_dir):
+        data = load_pack(output_dir, pack_id)
+        if data is None:
+            return False
+        pack, old, new = (AgentCodingPack.from_dict(d, fallback_id=pack_id) for d in (data, before, changed))
+        if (pack.status, pack.status_updated_at, pack.status_history) != (new.status, new.status_updated_at, new.status_history):
+            return False
+        pack.status, pack.status_note = old.status, old.status_note
+        pack.status_updated_at, pack.status_history = old.status_updated_at, old.status_history
+        _link(pack, str(old.governance.get("duplicate_of") or ""))
+        write_pack(pack, output_dir, preserve_status=False)
+        _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
+        if new.status == "wontfix":
+            _forget_wontfix_note(output_dir, pack_id)
+    return True
+
+
+def _forget_wontfix_note(output_dir: str | Path, pack_id: str) -> None:
+    """Drop *pack_id*'s latest line from the bulk-close log: that close did not happen, so it counts toward no limit."""
+    from auditor.textio import read_text_lenient
+
+    with _wontfix_notes_lock(output_dir):
+        path = packs_dir(output_dir) / _WONTFIX_NOTES
+        rows = read_text_lenient(path, default="").splitlines()
+        for n in range(len(rows) - 1, -1, -1):
+            try:
+                row = json.loads(rows[n])
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("pack") == pack_id:
+                del rows[n]
+                atomic_write_text(path, "".join(f"{r}\n" for r in rows))
+                return
 
 
 # Earlier validate_patch attempts kept on a pack, and how many a full brief shows (#225). Both are
@@ -1858,7 +1962,7 @@ def build_pack_bundle(
         "reserved": dict(sorted(held.items())),
         "discovery": discovery,
         "hints": [
-            "Read briefs_markdown first; fetch GET /audit/packs/{id} for full evidence.",
+            "Read briefs_markdown first; GET /audit/packs/{id}/brief has any pack's whole brief.",
             untrusted.NOTE,
             "Claim work: POST /audit/packs/{id}/status {\"status\": \"claimed\"} (mutating auth).",
             "After a fix: POST /audit/validate_patch with pack_id to auto-resolve the pack.",

@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from auditor import ui
+from auditor import pack_decisions, ui
 from auditor.page_section import section
 
 BUDGET_WARN = 0.8  # share of the month's cap from which spend is called out
@@ -180,7 +180,8 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
                held: list[dict[str, Any]] | None = None,
                unread: list[dict[str, str]] | None = None,
                alerts: list[dict[str, Any]] | None = None,
-               unproven: tuple[list[str], str] = ([], "")) -> list[dict[str, str]]:
+               unproven: tuple[list[str], str] = ([], ""),
+               refused: list[dict[str, Any]] | None = None) -> list[dict[str, str]]:
     """What to look at, worst first. Each ``kind`` is a page to go to."""
     out: list[dict[str, str]] = []
 
@@ -212,6 +213,8 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
             f"{_n(high.total(), 'open pack is', 'open packs are')} critical or high")
     if night and night["decisions_needed"]:
         add("decisions", "warn", _n(night["decisions_needed"], "decision waits", "decisions wait") + " for you from the last night")
+    if refused:
+        add("pack_decisions", "warn", _refused_text(refused))
     if unread:
         add("merges_unread", "warn", _unread_text(unread))
     if unproven[0]:
@@ -221,6 +224,14 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
     if packs and (n := packs["status_counts"].get("unverified", 0)):
         add("packs_unverified", "warn", f"{_n(n, 'pack is', 'packs are')} fixed but unverified")
     return sorted(out, key=lambda a: a["level"] != "critical")  # stable: the suspension stays first
+
+
+def _refused_text(rows: list[dict[str, Any]]) -> str:
+    """How many packs wait for a person's decision, and what makes them urgent."""
+    high = sum(r["severity"] in ("CRITICAL", "HIGH") for r in rows)
+    old = sum(r["days"] > pack_decisions.LONG_WAIT_DAYS for r in rows)
+    more = [f"{high} critical or high" if high else "", f"{old} for over {pack_decisions.LONG_WAIT_DAYS} days" if old else ""]
+    return _n(len(rows), "refused pack waits", "refused packs wait") + " for your decision" + "".join(f", {m}" for m in more if m)
 
 
 def overview_data(output_dir: str | Path, *, detail: bool = False) -> dict[str, Any]:
@@ -237,5 +248,6 @@ def overview_data(output_dir: str | Path, *, detail: bool = False) -> dict[str, 
     unread, unproven = section("merge check", lambda: (_merges_unread(out), _merges_unproven(out)), no_merges, errors,
                                page="summary")
     alerts: list[dict[str, Any]] = section("watchdog", lambda: _alerts(out, jobs, detail=detail), [], errors, page="summary")
-    d["attention"] = _attention(d, jobs, high, held, unread, alerts, unproven)
+    refused: list[dict[str, Any]] = section("packs waiting for a decision", lambda: pack_decisions.waiting(out), [], errors, page="summary")
+    d["attention"] = _attention(d, jobs, high, held, unread, alerts, unproven, refused)
     return d

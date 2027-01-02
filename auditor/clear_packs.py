@@ -196,13 +196,15 @@ def gave_up(output_dir: str | Path, pack_id: str, agent: str, *, now: datetime |
                                and _recent(f.get("at"), now) for f in stops)
 
 
-def to_decide(output_dir: str | Path, repo: str = "", *, sampled: Collection[str] | None = None) -> dict[str, list[dict[str, Any]]]:
+def to_decide(output_dir: str | Path, repo: str = "", *, sampled: Collection[str] | None = None,
+              entries: list[dict[str, Any]] | None = None) -> dict[str, list[dict[str, Any]]]:
     """The packs of *repo* (every repo's when empty) that wait for a person's decision, each with the refusals it
     waits on: the ``decide`` tasks, and the ``needs_decision`` count of ``packs_next``. A claimed one isn't among them:
-    somebody holds it, or the pack loop releases the claim once it is stale (``pack_loop.release_refused``)."""
+    somebody holds it, or the nightly step releases the claim once it is dead (:mod:`auditor.release_stuck`). *entries*:
+    index entries already read, to ask about only those."""
     out = Path(output_dir)
     sampled = awaiting_sample(out) if sampled is None else sampled
-    ids = [str(e["id"]) for e in work.work_entries(out)
+    ids = [str(e["id"]) for e in (work.work_entries(out) if entries is None else entries)
            if e.get("id") and (not repo or e["repo"] == repo) and str(e.get("status") or "open") in work.HANDED_OVER]
     return {pid: stops for pid in ids
             if pid not in sampled and pack_feedback.for_person(stops := pack_feedback.pack_refusals(out, pid))}
@@ -265,7 +267,7 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
         return {**res, "none": f"no eligible {res['severity']} pack is left in {repo}"}
     p = eligible[0]
     res["pack"] = {"id": p.id, "severity": p.severity, "title": untrusted.block(p.title) if p.title else "",
-                   "status": p.status, "path": work._rel(repo, p.file_path) if p.file_path else "",
+                   "status": p.status, "path": untrusted.block(work._rel(repo, p.file_path)) if p.file_path else "",
                    "finding_class": p.finding_class}
     return res
 

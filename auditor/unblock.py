@@ -311,7 +311,7 @@ def _waits_for(v: Mapping[str, Any], url: str) -> list[list[Any]]:
             if (slug.lower(), int(n)) != self_key]
 
 
-def _row(v: Mapping[str, Any], *, url: str = "", stale: bool = False) -> dict[str, Any]:
+def _row(v: Mapping[str, Any], *, url: str = "", stale: bool = False, held: bool = False) -> dict[str, Any]:
     """What the selection keeps of one ``gh pr view``: its state, branch, whether it comes from a fork, the
     agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines), and any PRs its body
     says it waits for. A *stale* draft (:mod:`auditor.stale_grants`) shows the block it would have if it were ready; one
@@ -329,8 +329,8 @@ def _row(v: Mapping[str, Any], *, url: str = "", stale: bool = False) -> dict[st
         if isinstance(c, Mapping):
             named += agents(f"{c.get('messageHeadline') or ''}\n\n{c.get('messageBody') or ''}")
     st = state_of(v)
-    if stale and st == "draft" and (ready := stale_grants.worked_as(v)) is not None:
-        st = held if (held := state_of(ready)) in (*STATES, "pending") else st
+    if stale and st == "draft" and (ready := stale_grants.worked_as(v, held=held)) is not None:
+        st = block if (block := state_of(ready)) in (*STATES, "pending") else st
     if st in STATES and not _BRANCH.match(branch):  # never put into a shell line an agent runs
         st = "bad_branch"
     return {"state": st, "branch": branch if _BRANCH.match(branch) else "", "head": str(v.get("headRefOid") or ""),
@@ -412,7 +412,8 @@ def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[st
             _record_done(output_dir, _ended_registered(cached, prs))
             return {u: v for u, v in cached.items() if u != "_meta"}
         stale = stale_grants.active(output_dir, now)
-        rows = {url: _row(v, url=url, stale=url in stale) for url, v in _views(sorted(prs), view).items()}
+        rows = {url: _row(v, url=url, stale=url in stale, held=stale.get(url, False))
+                for url, v in _views(sorted(prs), view).items()}
         # The state log, then DONE, then the cache: a PR in DONE is never read again, so its last state is logged first,
         # and a crash before the cache is written only means the next call reads the forge again.
         pr_fixes.note_states(output_dir, rows, now)

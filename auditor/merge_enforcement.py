@@ -304,7 +304,7 @@ def ref_matches(pattern: str, ref: str) -> bool:
     parts: list[str] = []
     i = 0
     while i < len(pattern):
-        if pattern.startswith("**/", i):
+        if pattern.startswith("**/", i) and (i == 0 or pattern[i - 1] == "/"):
             parts.append("(?:.*/)?")  # zero or more directories: ``**/v*`` also covers a top-level ``v1``
             i += 3
         elif pattern.startswith("**", i):

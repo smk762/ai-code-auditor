@@ -12,8 +12,8 @@ or constant-bound variable), stored under its name, passed to ``add_header``, ``
 ``requests`` / ``httpx`` request, client or session. Reading one (``headers.get("Authorization")``) or naming one in
 text is not a hit.
 
-A comment waives nothing here. The call sites not moved yet, and the few that write the header somewhere that is no
-request, are listed in ``ALLOWED`` with their count and the reason; a stale entry fails, so the list only shrinks.
+A comment waives nothing here. The call sites not moved yet are listed in ``ALLOWED`` with their count and the reason;
+a stale entry fails, so the list only shrinks.
 
 The suite rule recorded on the class pack is argus-ci's ``token-compare`` (a secret compared with ``==``), run over
 this repo by the suite-rules workflow and never copied here; the baseline grandfathers none of its hits.
@@ -58,8 +58,6 @@ _MAX_CONST_COMBINATIONS = 16
 _NOT_MOVED = "a call site not moved to auditor.http_credential yet (#1148)"
 # path → (hits, why). A stale entry fails, so the list only shrinks.
 ALLOWED: dict[str, tuple[int, str]] = {
-    "auditor/agent_box.py": (1, "no request: the boxed session's MCP config file, which names the header its client "
-                                "sends to the audit API"),
     "auditor/bombadil.py": (1, _NOT_MOVED),
     "auditor/fixer_proxy.py": (1, _NOT_MOVED),
     "auditor/llm_client.py": (2, _NOT_MOVED),

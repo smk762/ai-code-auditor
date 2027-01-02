@@ -38,11 +38,12 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit pack-savings` | Estimated token savings from agent packs vs crawling, per repo (tracked over time) |
 | `ai-audit autonomy` | Trust ranks (#546): each (agent, risk tier) rank, its run and why; --refresh recomputes them |
 | `ai-audit harm-label` | Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match/deferred (a person) |
+| `ai-audit decide` | The packs agents refused, which wait for a person (/ui/decisions): list them, answer one, or take an answer back |
 | `ai-audit harm-council` | Harm council: models suggest a harm label for each fix-forward candidate; a person still decides, and the agreement is counted (run --dry-run prices it) |
 | `ai-audit pr-audit` | The pre-merge audit trial (#617): both arms so far, or audit one open PR's added lines now (run --dry-run prices it, free) |
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
 | `ai-audit awaiting-evidence` | The nightly evidence sweeper: re-validate open PRs labelled needs-evidence, clear the labels of a proven one, label one it can't prove sweeper-unblock-failed |
-| `ai-audit release-stuck` | Set packs held by a dead claim back to open: stale, no open PR, nobody on them; the nightly run does it |
+| `ai-audit release-stuck` | Free packs held by a dead claim: stale, no open PR, nobody on them; the nightly run does it |
 | `ai-audit pr-labels` | Label open agent PRs from the facts (#1456): needs-human, needs-evidence and why (house rules §8); the nightly run does every one |
 | `ai-audit pr-card` | Write the status card at the top of open PRs' bodies from the facts (auditor/pr_card.py); the nightly run does every open PR in AI_AUDIT_PR_CARD_REPOS |
 | `ai-audit stale-prs` | The evidence sweeper's other duty: close, update, list for the bots or report each open agent PR idle for nightly.stale_pr_days (auditor/stale_prs.py) |
@@ -119,7 +120,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit readiness` | Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, Documented, Guarded, beside its waived and unverified rates; --packs opens readiness packs (no LLM) |
 | `ai-audit replay` | History replay (#63): re-emit the stored repo-audit runs' findings into a scratch dir with the real lifecycle applied, and compare pack identity, recurrence links and which fixes stuck with what happened (no LLM, no network; never writes the packs or the DB) |
 | `ai-audit prose-rules` | Rules in each repo's AGENTS.md/CLAUDE.md and the check that enforces each, from its mirror's dev (#59): enforced, unenforced, judgment, no check (report-only; model pass opt-in) |
-| `ai-audit verification-targets` | Where each repo would gain from a property test or a formal check (#917): state machines, retries, leases, round trips, money, from its mirror's dev; the tool and the property per language (report-only, no LLM) |
+| `ai-audit verification-targets` | Where each repo would gain from a property test or a formal check (#917): state machines, retries, leases, round trips, money, from its mirror's dev; the tool and the property per language; --packs opens verification packs (no LLM) |
 | `ai-audit guard-check` | Write-time guard rules on one file (the Claude Code PostToolUse hook; advice, never evidence) |
 | `ai-audit eval` | Reliability evals (#63) |
 | `ai-audit eval trust` | Gates for the trust upgrade: what passes, fails, lacks data, or isn't built |
