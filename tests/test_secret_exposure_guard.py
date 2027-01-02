@@ -12,8 +12,8 @@ or constant-bound variable), stored under its name, passed to ``add_header``, ``
 ``requests`` / ``httpx`` request, client or session. Reading one (``headers.get("Authorization")``) or naming one in
 text is not a hit.
 
-A comment waives nothing here. The call sites not moved yet, and the few that write the header somewhere that is no
-request, are listed in ``ALLOWED`` with their count and the reason; a stale entry fails, so the list only shrinks.
+A comment waives nothing here. The call sites not moved yet are listed in ``ALLOWED`` with their count and the reason;
+a stale entry fails, so the list only shrinks.
 
 The suite rule recorded on the class pack is argus-ci's ``token-compare`` (a secret compared with ``==``), run over
 this repo by the suite-rules workflow and never copied here; the baseline grandfathers none of its hits.

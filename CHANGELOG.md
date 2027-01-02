@@ -236,12 +236,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   v0.3.0's `.env.example` set `AI_AUDIT_PUBLIC_BASE_URL=http://<AGENT_HOST>:8765`, so an install that kept that line is
   affected. At an unlisted plain-http address these stop: the merge refreshes `ai-audit merge-poll` and `merge-refresh`
   schedule and the calls of `ai-audit revalidate` (a token set), `ai-audit pack-loop` and `ai-audit compare run` (they
-  refuse to start with a token set), a status webhook with a token (skipped), search and
-  repair with a `RAG_CHAT_API_KEY`, and an LLM or code embedding endpoint on the LAN with an API key. This machine
-  (`localhost`, `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or, if you trust that network, list
-  its `host:port` (comma-separated) in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, in the suite file or `.env`. `merge-poll` now exits
-  1 when it could send none of the merges it found for this reason; it keeps them, and the next poll after the fix
-  sends them.
+  refuse to start with a token set), `ai-audit merge-bot` (it refuses to start), a status webhook with a token
+  (skipped), search and repair with a `RAG_CHAT_API_KEY`, and an LLM or code embedding endpoint on the LAN with an API
+  key. This machine (`localhost`, `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or,
+  if you trust that network, list its `host:port` (comma-separated) in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, in the suite file
+  or `.env`. `merge-poll` now exits 1 when it could send none of the merges it found for this reason; it keeps them,
+  and the next poll after the fix sends them.
 - **OpenRouter may work 80 packs of a severity a night, up from 40:** the 80 sessions left in the `low-openrouter-1`
   sample can fit one night. Its $3 night budget and its month cap are unchanged.
 - **`ai-audit prompt-gate` counts only the waivers given on that run:** one kept in the gate file from an earlier run is
