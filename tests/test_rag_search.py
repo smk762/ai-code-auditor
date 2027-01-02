@@ -116,7 +116,7 @@ def test_cli_search_prints_hits(monkeypatch, capsys) -> None:
 
 def test_search_links_follow_the_current_public_base(monkeypatch) -> None:
     """A hit indexed under an old LAN http:// base must not send an agent there now."""
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     stale = {**HIT, "url": "http://192.0.2.10:8765/ui/wiki/argus-mint/architecture#x"}
     other = {**HIT, "doc_id": "pack", "url": "https://github.com/smk762/argus-mint/blob/dev/app.py"}

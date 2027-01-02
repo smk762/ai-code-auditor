@@ -7,8 +7,9 @@ can't resolve before any money is spent:
 * not work (the world model), or not open / unverified, unless it is a **stale claim**: claimed or in progress with
   no status change for ``stale_days`` and no PR. A stale claim is released (back to ``open``, compare-and-set on its
   current status, with a note) just before its session starts.
-* feedback that says another agent can't or shouldn't fix it (:data:`BLOCKING_FEEDBACK`),
-* :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs. A pack a lower model failed, raised to HIGH, is
+* agents refused it (:func:`auditor.pack_feedback.refused`): it waits for a person's decision,
+* :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs, counted again from a person's answer to fix the
+  pack (``pack_decisions``). A pack a lower model failed, raised to HIGH, is
   instead dropped once each model of the HIGH cell, then each ``last_resort`` one, had its one try (:func:`_nobody_left`);
   one pinned to Opus (security) keeps the plain limit,
 * no working checkout ``~/<repo>`` (never a mirror), or a checkout with nothing ``validate_patch`` can isolate
@@ -190,6 +191,7 @@ from auditor import (
     action_log,
     agent_box,
     agent_tokens,
+    blast_radius,
     check_runs,
     comparisons,
     dev_blocked,
@@ -331,8 +333,8 @@ EFFORT = "medium"
 EFFORT_VAR = "CLAUDE_CODE_EFFORT_LEVEL"
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
+REFUSED_WHY = "feedback says "  # how select's reason for a pack agents refused opens
 MAX_CONSECUTIVE_MISSES = 3
-BLOCKING_FEEDBACK = frozenset({"blocked_on_repo", "blocked_by_env", "too_big", "false_positive"})
 CLAIMED = ("claimed", "in_progress")
 FREE = ("open", "unverified")  # nobody holds it: a session may claim it
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
@@ -354,7 +356,7 @@ COUNTERS = {"red": "fixes", "conflict": "conflicts", "test_missing": "fixes", "r
 MAX_VALIDATES = 3
 CI_WAIT_S = 900
 BRANCH_PREFIX = "fix/pack-loop-"
-CACHE_TTL_VAR, CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL", "1h"  # Claude Code takes "5m" or "1h"
+CACHE_TTL_VAR, CACHE_TTL = agent_box.CACHE_TTL_VAR, "1h"
 
 TEST_RULES = """Tests: run one only when a rule here calls for it, and only that one.
 1. Repro: a test you add or change to show the bug. Run that test alone once before the fix (it must fail) and once
@@ -382,7 +384,10 @@ decide, act, and finish.
   don't create another worktree or switch branch.
 - Work exactly one pack, {pack_id}, by the instructions below. Say who you are as "{agent}".
 - If you can't resolve it (wrong, blocked, too big), record pack feedback with the reason, set the pack back to
-  "open" with a note, and stop. Don't commit a partial fix.
+  "open" with a note, and stop. Don't commit a partial fix. If its fix lives in another repo and you moved the pack
+  there, the move closed it: leave its status as it is, and stop with RESULT: blocked. If what to do is a person's
+  choice (a breaking change, a version bump, a design question), the category is needs_human, and the message has the
+  question, the options and what each costs. Never send "decided": that is a person's answer.
 - If validate_patch resolves it: commit (TZ=UTC, with the pr-summary trailers), push, open the PR into dev ready
   for review (a draft only if it touches auth, secrets, migrations, data deletion or another sensitive area), and
   stop. If it leaves the pack unverified (the fix passes, the evidence is missing) and you can't add the evidence:
@@ -392,6 +397,31 @@ decide, act, and finish.
 - End with one line: RESULT: resolved|unverified|gave_up|blocked, then the PR URL if there is one.
 
 """ + TEST_RULES + "\n\n"
+
+COASSIGN_PREAMBLE = """You are running unattended in the nightly pack loop of the ai-code-auditor. Nobody will answer a question:
+decide, act, and finish.
+
+- Your working directory is a fresh git worktree of {repo}, on branch {branch}, cut from origin/dev. Work only here;
+  don't create another worktree or switch branch.
+- Work this co-assigned bundle of coupled packs ({pack_ids}) on this single branch, by the instructions below. Say who
+  you are as "{agent}".
+- Validate all packs you fixed together in one validate_patch call with "pack_ids": [{pack_ids_json}], naming each
+  pack's repro test in "pack_tests".
+- Unproven-pack quarantine: include in pr-summary (?packs=...) and commit Pack: trailers ONLY the pack ids that
+  validate_patch resolved with evidence on your final diff. For any co-assigned pack that is wrong, blocked, or could
+  not be proven, revert any edit specific to it, record pack feedback with the reason, set that pack back to "open"
+  (or "wontfix" if wrong), re-validate the remaining diff if it changed, and open the PR carrying ONLY the resolved
+  packs. If NONE of the packs can be resolved, release them all and stop without a PR.
+- If what to do about a pack is a person's choice (a breaking change, a version bump, a design question), its feedback
+  category is needs_human, and the message has the question, the options and what each costs. Never send "decided":
+  that is a person's answer.
+- Don't watch CI or wait for it: the loop checks every PR it opened later and sends a session to fix it if it's
+  red.
+- End with one line: RESULT: resolved|unverified|gave_up|blocked, then the PR URL if there is one.
+
+""" + TEST_RULES + "\n\n"
+
+_SOLO_COASSIGN_KINDS = frozenset({"class_guard", "extraction", "module_cycle", "private_import", "readiness", "verification"})
 
 CI_FIX = """You are running unattended in the CI pass of the ai-code-auditor's pack loop. Nobody will answer a question:
 decide, act, and finish.
@@ -415,6 +445,8 @@ only here. This is fix session {attempt} of at most {max_fixes} for this PR. The
 
 Tests: run only the failing test(s) the log names, once after your fix, and the tests of a file you resolved in a
 merge. Never the whole suite or a directory of tests: CI runs it. Never re-run a test with nothing changed.
+
+""" + untrusted.NOTE + """
 
 {detail}
 """
@@ -501,7 +533,9 @@ head before it merges (it touches a sensitive path, the merge policy or the work
   never on the PR): FINDINGS: [{{"file": "<path>", "lines": "<12 or 12-30>", "severity": "<LOW|MEDIUM|HIGH|CRITICAL,
   after your re-check>", "status": "<fixed|open|not_real>", "what": "<the bug in a few words>"}}] (FINDINGS: [] when
   there are none), all on that one line.
-- End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence."""
+- End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence.
+
+""" + untrusted.NOTE
 
 
 
@@ -528,6 +562,7 @@ class Pick:
     # a lower model failed it, so it was raised to HIGH (auditor/pre_escalation.py): each model then gets one try
     raised: bool = False
     tried_since: tuple[str, ...] = ()  # the agents that had theirs, and left it unresolved
+    line: int = 0
 
 
 @dataclass(frozen=True)
@@ -666,6 +701,22 @@ def running_comparisons(comps: list[comparisons.Comparison] | None = None) -> li
     return [c for c in comps if c.sample and c.name in trials]
 
 
+def _normalize_cell_standby(cell_raw: Mapping[str, Any]) -> dict[str, Any]:
+    cell_out = dict(cell_raw)
+    standby_raw = cell_raw.get("standby")
+    if isinstance(standby_raw, list):
+        norm_standby: list[Any] = []
+        for arm in standby_raw:
+            if isinstance(arm, Mapping) and "share_pct" in arm and "weight" not in arm:
+                arm_out = {k: v for k, v in arm.items() if k != "share_pct"}
+                arm_out["weight"] = arm["share_pct"]
+                norm_standby.append(arm_out)
+            else:
+                norm_standby.append(arm)
+        cell_out["standby"] = norm_standby
+    return cell_out
+
+
 def _normalize_routing_raw(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Adapt ``config/routing.yaml`` shorthand (``standby[*].share_pct`` and trials omitting ``task_type``) into
     the strict :func:`task_routing.parse_routing_config` schema without weakening any validation checks."""
@@ -679,22 +730,22 @@ def _normalize_routing_raw(raw: Mapping[str, Any]) -> dict[str, Any]:
                 continue
             tiers_out: dict[str, Any] = {}
             for tier_key, cell_raw in tiers_raw.items():
+                if ttype == "bug_security" and str(tier_key).strip() == "subclasses" and isinstance(cell_raw, Mapping):
+                    subs_out: dict[str, Any] = {}
+                    for sub_key, sub_tiers in cell_raw.items():
+                        if isinstance(sub_tiers, Mapping):
+                            subs_out[sub_key] = {
+                                sk: _normalize_cell_standby(sv) if isinstance(sv, Mapping) else sv
+                                for sk, sv in sub_tiers.items()
+                            }
+                        else:
+                            subs_out[sub_key] = sub_tiers
+                    tiers_out[tier_key] = subs_out
+                    continue
                 if not isinstance(cell_raw, Mapping):
                     tiers_out[tier_key] = cell_raw
                     continue
-                cell_out = dict(cell_raw)
-                standby_raw = cell_raw.get("standby")
-                if isinstance(standby_raw, list):
-                    norm_standby: list[Any] = []
-                    for arm in standby_raw:
-                        if isinstance(arm, Mapping) and "share_pct" in arm and "weight" not in arm:
-                            arm_out = {k: v for k, v in arm.items() if k != "share_pct"}
-                            arm_out["weight"] = arm["share_pct"]
-                            norm_standby.append(arm_out)
-                        else:
-                            norm_standby.append(arm)
-                    cell_out["standby"] = norm_standby
-                tiers_out[tier_key] = cell_out
+                tiers_out[tier_key] = _normalize_cell_standby(cell_raw)
             tasks_out[ttype] = tiers_out
         out["tasks"] = tasks_out
 
@@ -779,11 +830,32 @@ def route_with_task_policy(
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}", deal=pinned_deal)
 
+    loaded = _load_task_routing_config(routing_cfg)
+    day = today or datetime.now(UTC).date()
     esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    stig_meta: dict[str, Any] | None = None
     if esc is not None:
         min_sev = esc.min_severity.upper()
         if min_sev in TIER_MODEL and _TIER_RANK[min_sev] > _TIER_RANK[tier]:
             tier = min_sev
+    elif output_dir is not None and tier in ("LOW", "MEDIUM"):
+        in_trial = any(
+            t.task_type == task_type and t.tier == tier and t.active(day) and pick.id in t.sample_ids
+            for t in loaded.trials
+        )
+        if not in_trial:
+            from auditor import stigmergy
+
+            pressure = stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path)
+            if pressure.pre_escalate:
+                orig_tier = tier
+                tier = "MEDIUM" if tier == "LOW" else "HIGH"
+                stig_meta = {
+                    "from_tier": orig_tier,
+                    "to_tier": tier,
+                    "pressure_score": round(pressure.score, 3),
+                    "pressure_tier": pressure.tier,
+                }
 
     from auditor import model_scope
 
@@ -802,7 +874,6 @@ def route_with_task_policy(
             return False
         return provider_usable is None or bool(provider_usable(model))
 
-    loaded = _load_task_routing_config(routing_cfg)
     tr = task_routing.route_task(
         loaded,
         item_id=pick.id,
@@ -826,6 +897,8 @@ def route_with_task_policy(
         "agent": tr.agent,
         "routing_mode": "task_routing",
     }
+    if stig_meta is not None:
+        deal["stigmergic_pre_escalation"] = stig_meta
     if tr.fallback_from:
         deal["fallback_from"] = tr.fallback_from
 
@@ -840,7 +913,13 @@ def route_with_task_policy(
         route_tier = "standby"
     else:
         route_tier = tier_label(tier) if tr.model == TIER_MODEL[tier] else "regular_share"
-    return Route(tr.model, route_tier, f"{pick.severity}, {tr.why}", comparison=trial_name, deal=deal)
+    stig_note = (
+        f"; stigmergic pre-escalation ({stig_meta['from_tier']}->{stig_meta['to_tier']}, "
+        f"pressure={stig_meta['pressure_score']:.2f})"
+        if stig_meta is not None
+        else ""
+    )
+    return Route(tr.model, route_tier, f"{pick.severity}, {tr.why}{stig_note}", comparison=trial_name, deal=deal)
 
 
 def route(
@@ -874,6 +953,7 @@ def route(
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
     esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    stig_meta: dict[str, Any] | None = None
     if esc is not None:
         min_sev = esc.min_severity.upper()
         if min_sev in OPUS_SEVERITIES:
@@ -889,6 +969,24 @@ def route(
             )
         if min_sev in TIER_MODEL and _TIER_RANK[min_sev] > _TIER_RANK[tier]:
             tier = min_sev
+    elif output_dir is not None and tier in ("LOW", "MEDIUM"):
+        in_sample = any(
+            c.sample and any(pid == pick.id for pid, _ in c.sample_ids)
+            for c in comparisons.load()
+        )
+        if not in_sample:
+            from auditor import stigmergy
+
+            pressure = stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path)
+            if pressure.pre_escalate:
+                orig_tier = tier
+                tier = "MEDIUM" if tier == "LOW" else "HIGH"
+                stig_meta = {
+                    "from_tier": orig_tier,
+                    "to_tier": tier,
+                    "pressure_score": round(pressure.score, 3),
+                    "pressure_tier": pressure.tier,
+                }
     seen: dict[str, tuple[str, str]] = {}  # each arm's model asked once: the hold and every arm's code agree
 
     def held(arm: comparisons.Arm) -> tuple[str, str]:
@@ -907,7 +1005,14 @@ def route(
         deal["escalated_from_agent"] = esc.escalated_from_agent
         deal["escalated_from_model"] = esc.escalated_from_model
         deal["escalated_min_severity"] = esc.min_severity
+    if stig_meta is not None:
+        deal["stigmergic_pre_escalation"] = stig_meta
     holds = "".join(f"; {s.comparison}: {s.why.split(': ', 1)[-1]}" for s in got.steps if s.outcome == "held")
+    if stig_meta is not None:
+        holds += (
+            f"; stigmergic pre-escalation ({stig_meta['from_tier']}->{stig_meta['to_tier']}, "
+            f"pressure={stig_meta['pressure_score']:.2f})"
+        )
     if got.arm is not None and got.comparison is not None:
         dealt = got.steps[-1].why
         return Route(got.arm.model, "compare", f"{pick.severity}, {got.comparison.name}: {dealt}{holds}",
@@ -986,7 +1091,7 @@ def _task_routing_hosted_providers(
     """Providers referenced by active arms (regular_share, standby, or matching trials) in ``task_routing``."""
     loaded = _load_task_routing_config(routing_cfg)
     active_models: set[str] = set()
-    for tiers in loaded.tasks.values():
+    for tiers in (*loaded.tasks.values(), *loaded.bug_security_subclasses.values()):
         for cell in tiers.values():
             for share_arm in cell.regular_share:
                 if not share_arm.stopped(today):
@@ -1020,7 +1125,8 @@ def _task_routing_cell_models(
     loaded = _load_task_routing_config(routing_cfg)
     day = today or datetime.now(UTC).date()
     task_type = task_routing.classify_task_type(kind=pick.kind, finding_class=pick.finding_class)
-    tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
+    raw_tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
+    tier = raw_tier
     escalation = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
     pinned_to_top = not tier
     if escalation is not None and tier and tier != "CRITICAL":
@@ -1029,12 +1135,33 @@ def _task_routing_cell_models(
             pinned_to_top = True
         elif min_sev in TIER_MODEL and _TIER_RANK.get(min_sev, 0) > _TIER_RANK.get(tier, 0):
             tier = min_sev
-    cell = None if pinned_to_top else (loaded.tasks.get(task_type) or {}).get(tier)
+    elif output_dir is not None and tier in ("LOW", "MEDIUM"):
+        in_trial = any(
+            t.task_type == task_type and t.tier == tier and t.active(day) and pick.id in t.sample_ids
+            for t in loaded.trials
+        )
+        if not in_trial:
+            from auditor import stigmergy
+
+            if stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path).pre_escalate:
+                tier = "MEDIUM" if tier == "LOW" else "HIGH"
+    keep_last_resort_out = escalation is not None or raw_tier in ("LOW", "MEDIUM")
+    last_models = {a.model for a in loaded.last_resort} if keep_last_resort_out else set()
+    sub_cls = risk.classify_bug_security_subclass(pick.finding_class) if task_type == "bug_security" else ""
+    cell = (
+        None
+        if pinned_to_top
+        else (
+            (loaded.bug_security_subclasses.get(sub_cls) or {}).get(tier)
+            or (loaded.tasks.get(task_type) or {}).get(tier)
+        )
+    )
     check_tier = "CRITICAL" if pick.severity in OPUS_SEVERITIES or pinned_to_top and escalation is not None else (tier or "HIGH")
     is_public = model_scope.public(pick.repo)
     allow_outside = model_scope.opted_in(pick.repo)
     store = task_routing.CircuitBreakerStore(output_dir) if output_dir is not None else None
     models: list[str] = []
+    fallback_last: list[str] = []
     seen: set[str] = set()
     if cell is None:
         arms: list[tuple[str, str, bool]] = [(session_agent(MODEL), MODEL, False)]
@@ -1062,8 +1189,11 @@ def _task_routing_cell_models(
         if hold is not None and hold(model, pick)[1]:
             continue
         seen.add(model)
-        models.append(model)
-    return models
+        if model in last_models:
+            fallback_last.append(model)
+        else:
+            models.append(model)
+    return models or (fallback_last if escalation is not None else [])
 
 
 # ── the work only one provider may do goes first ─────────────────────────────
@@ -1127,7 +1257,7 @@ def exclusive_first(
                 if routing_cfg is not None
                 else exclusive(p, r, hold, output_dir=output_dir)
             )
-        elif output_dir is not None and pre_escalation.is_pack_escalated(output_dir, p.id):
+        elif output_dir is not None and _needs_escalated_route(output_dir, p):
             r = route(p, cfg=cfg, hold=hold, output_dir=output_dir)
             is_excl = exclusive(p, r, hold, output_dir=output_dir)
         else:
@@ -1194,6 +1324,8 @@ class Outcome:
     served_models: list[str] = field(default_factory=list)  # the models that answered, as the provider names them
     transcript: str = ""      # its kept conversation, in pack_loop/transcripts/ (auditor/session_archive.py)
     preflight: str = ""  # why the pre-flight skipped this pick without a session (pack_preflight); "" when it ran
+    coassigned: list[str] = field(default_factory=list)  # passenger pack ids co-assigned into this session
+    pr_packs: list[str] = field(default_factory=list)    # pack ids actually carried by pr_url (after quarantine)
 
     @property
     def hit(self) -> bool:
@@ -1445,6 +1577,8 @@ def _validatable(checkout: Path, repo: str, file_path: str) -> bool:
             if d == checkout or checkout not in d.parents:
                 return False
             d = d.parent
+    if not checkout.is_dir():
+        return False
     return any((c / m).exists() for c in (checkout, *(x for x in checkout.iterdir() if x.is_dir()))
                for m in PROJECT_MARKERS)
 
@@ -1484,6 +1618,17 @@ def _post_escalation_failures(output_dir: Path, pack_id: str, esc: pre_escalatio
     return agents
 
 
+def _failed_since(output_dir: Path, pack_id: str, since: datetime) -> int:
+    """The failed ``validate_patch`` runs of anyone but the fix loop after *since*. One without a time counts."""
+    from auditor.agent_pack import load_pack
+
+    pack = load_pack(output_dir, pack_id) or {}
+    attempts = (pack.get("verification") or {}).get("attempts") or []
+    late = [a for a in attempts if isinstance(a, dict)
+            and ((at := _parse_iso_utc(str(a.get("at") or a.get("timestamp") or ""))) is None or at > since)]
+    return _attempts_failed({"verification": {"attempts": late}}, outside=False)
+
+
 def _nobody_left(pick: Pick, out: Path, failures: int, routing_cfg: task_routing.RoutingConfig, *, cfg: Any = None,
                  hold: Callable[[str, Pick], tuple[str, str]] | None = None) -> str:
     """Why no model may try the raised *pick* again, or "". Each model of the HIGH cell gets one try, then each
@@ -1495,6 +1640,14 @@ def _nobody_left(pick: Pick, out: Path, failures: int, routing_cfg: task_routing
     if r.deal.get("pool") == "pinned" and failures >= MAX_FAILED_ATTEMPTS:
         return f"{failures} failed validate_patch runs already"
     return ""
+
+
+def _stale(entry: Mapping[str, Any], before: datetime) -> bool:
+    """Whether the claim on *entry* (an index entry, or the pack) is one nobody works any more: held since before
+    *before*, and no PR, the place to finish work in flight. One whose age can't be read is live."""
+    at = work._ts(entry.get("status_updated_at"))
+    pr = entry.get("draft_pr_url") or (entry.get("repair") or {}).get("draft_pr_url")
+    return str(entry.get("status") or "") in CLAIMED and not pr and at is not None and at <= before
 
 
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
@@ -1551,11 +1704,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             continue
         stale = False
         if status in CLAIMED:
-            at = work._ts(e.get("status_updated_at"))
-            if e.get("draft_pr_url"):
-                continue  # work in flight: its PR is the place to finish it
-            if at is None or at > stale_before:
-                continue  # a live claim: another agent holds it
+            if not _stale(e, stale_before):
+                continue
             stale = True
         elif status not in FREE:
             continue
@@ -1576,14 +1726,19 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if not _validatable(Path(checkout), repo, str(e.get("file_path") or "")):
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
             continue
-        blocking = [f for f in pack_feedback.for_pack(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
-        if blocking:
-            skip(e, f"feedback says {blocking[-1].get('category')}: {str(blocking[-1].get('message') or '')[:120]}")
+        if refusal := pack_feedback.refused(out, pid):
+            skip(e, f"{REFUSED_WHY}{refusal.get('category')}: {str(refusal.get('message') or '')[:120]}")
             continue
+        # A person who said to fix it after the tries ran out gives it those tries again, each model's one included.
+        # What was tried stays on record: `worked` below counts it all.
+        told = pack_feedback.told_to_fix(out, pid)
+        if told and esc is not None and ((at := _parse_iso_utc(esc.escalated_at)) is None or told > at):
+            esc = replace(esc, escalated_at=told.isoformat())
         failures = _post_escalation_failures(out, pid, esc) if esc is not None else []
         post_esc_fails = len(failures)
         one_each = esc is not None and (routing_cfg is not None or use_task_routing())
-        if not one_each and (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS:
+        if not one_each and (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS and not (
+                told and _failed_since(out, pid, told) < MAX_FAILED_ATTEMPTS):
             if esc is None or post_esc_fails >= MAX_FAILED_ATTEMPTS:
                 skip(e, f"{n} failed validate_patch runs already")
                 continue
@@ -1597,7 +1752,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
                           outside_failed=outside_failed, outside_agents=tuple(sorted(outside_agents)),
                           worked=history.worked[pid] + tried.total, was_handed=pid in history.handed,
                           raised=one_each,
-                          tried_since=_tried_since(failures, history.paid.get(pid, []), esc) if one_each and esc else ())
+                          tried_since=_tried_since(failures, history.paid.get(pid, []), esc) if one_each and esc else (),
+                          line=int(e.get("line") or 0))
         if one_each and (rules := raised_rules()) and (why := _nobody_left(
                 pick, out, post_esc_fails, rules[0], cfg=rules[1],
                 hold=None if routing_cfg is not None else arm_hold_code)):
@@ -1620,11 +1776,21 @@ class Api:
     def __init__(self, base: str, token: str, timeout: float = 30):
         self.base, self.token, self.timeout = base.rstrip("/"), token, timeout
 
+    def refused(self) -> str:
+        """Why no call of this client would be sent (its token stays off a plain-http network), or "". Asked before a
+        run starts: found call by call, it reads as sessions that failed and ends each provider's night."""
+        try:
+            http_credential.with_header(self.base, "X-API-Token", self.token)
+        except http_credential.CredentialRefused as exc:
+            return str(exc)
+        return ""
+
     def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         data = json.dumps(body).encode() if body is not None else None
-        req = http_credential.request(self.base + path, credential=("X-API-Token", self.token), data=data, method=method,
-                                      headers={"Content-Type": "application/json",
-                                               **action_log.origin_headers("pack-loop")}, what="the audit API token")
+        # over https or to this machine only (http_credential): the token never crosses a network in the clear
+        req = http_credential.request(self.base + path, credential=("X-API-Token", self.token), data=data,
+                                      method=method, headers={"Content-Type": "application/json",
+                                                              **action_log.origin_headers("pack-loop")})
         with http_open.urlopen(req, timeout=self.timeout) as r:
             return json.loads(r.read().decode() or "{}")
 
@@ -1635,7 +1801,7 @@ class Api:
 
     def release(self, pack_id: str, current: str, note: str) -> None:
         """Back to ``open``, only if it is still *current* (compare-and-set)."""
-        self._req("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status",
+        self._req("POST", f"/audit/packs/{urllib.parse.quote(pack_id, safe='')}/status",
                   {"status": "open", "expect_status": [current], "note": note})
 
     def release_stale(self, pick: Pick, stale_days: int) -> None:
@@ -2096,7 +2262,7 @@ def session_env(base: dict[str, str] | None = None, *, billing: str = "api", age
     5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
     On a subscription the default is already 1 hour, so this changes nothing there."""
     env = dict(os.environ if base is None else base)
-    env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
+    env[CACHE_TTL_VAR] = env.get(CACHE_TTL_VAR, "").strip() or CACHE_TTL  # set but blank is not set
     for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), local_models.TOKEN_VAR, EFFORT_VAR):  # effort: --effort's, not the host's
         env.pop(var, None)
     for var in [v for v in env if agent_tokens.is_suite_token_var(v)]:  # a session holds its own token, no other's
@@ -2207,7 +2373,7 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
     host_env = session_env(billing=billing, agent_token=token)
     try:
         cmd, env = agent_box.session_command(box, binary, args, token=token, billing=billing, settings=settings,
-                                             host_env=host_env, extra={CACHE_TTL_VAR: host_env[CACHE_TTL_VAR]})
+                                             host_env=host_env, cache_ttl=host_env[CACHE_TTL_VAR])
     except (agent_box.BoxRefused, OSError, ValueError, yaml.YAMLError) as exc:
         # nothing has started yet, whatever went wrong: the caller may discard the clone
         why = str(exc) if isinstance(exc, agent_box.BoxRefused) else f"{type(exc).__name__}: {exc}"
@@ -2352,7 +2518,7 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
             except Exception as exc:  # one bad pack must not stop the others' recovery
                 logger.warning("pack-loop: couldn't read %s, keeping its worktree: %s", pack_id, exc, exc_info=True)
                 continue
-            if others or pr_for(Path(wt.path), branch, since=since):
+            if others or pr_for(Path(wt.path), branch, since=since) != "":  # None: GitHub couldn't say, so ask next run
                 continue
             # release first, remove after: the worktree is what brings this pack back to the next pass, so it
             # goes only once the claim is freed (a failed release keeps it for a retry)
@@ -2373,7 +2539,7 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
     return done
 
 
-def pr_for(worktree: Path, branch: str, *, since: datetime | None = None) -> str:
+def pr_for(worktree: Path, branch: str, *, since: datetime | None = None) -> str | None:
     """The PR a host session opened from *branch* since *since*: :func:`agent_box.pr_for`, in *worktree*'s repo."""
     return agent_box.pr_for("", branch, since=since, cwd=worktree)
 
@@ -2425,7 +2591,7 @@ def _model_usage(res: dict[str, Any]) -> dict[str, Any]:
 def session_metrics(path: Path | None) -> tuple[dict[str, Any], list[str]]:
     """Counts and minutes of each kind of command the session ran, and each breach of :data:`TEST_RULES`."""
     counts: dict[str, int] = {}
-    minutes: dict[str, float] = {}
+    seconds: dict[str, float] = {}
     if path is None or not path.exists():
         return {}, []
     started: dict[str, tuple[datetime, str]] = {}
@@ -2449,9 +2615,10 @@ def session_metrics(path: Path | None) -> tuple[dict[str, Any], list[str]]:
             elif (c.get("type") == "tool_result" and c.get("tool_use_id")
                   and str(c["tool_use_id"]) in started):
                 t0, kind = started.pop(str(c.get("tool_use_id")))
-                minutes[kind] = round(minutes.get(kind, 0.0) + (ts - t0).total_seconds() / 60, 1)
+                seconds[kind] = seconds.get(kind, 0.0) + (ts - t0).total_seconds()
     counts.pop("other", None)
-    minutes.pop("other", None)
+    seconds.pop("other", None)
+    minutes = {kind: round(s / 60, 1) for kind, s in seconds.items()}  # once: a short command alone rounds to 0
     breaches = []
     if counts.get("full_suite"):
         breaches.append(f"ran the whole suite {counts['full_suite']}x (validate_patch or CI runs it)")
@@ -2469,19 +2636,30 @@ def _result_line(text: str) -> str:
     return ""
 
 
+def _needs_escalated_route(output_dir: str | Path, pick: Pick) -> bool:
+    if pre_escalation.is_pack_escalated(output_dir, pick.id):
+        return True
+    from auditor import stigmergy
+
+    return stigmergy.pack_pressure(output_dir, pick.id, repo=pick.repo, file_path=pick.file_path).pre_escalate
+
+
 def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd: float, stale_days: int,
              model: str | None = None, handed: Route | None = None,
-             routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None) -> Outcome:
-    """Work one pick on *model*, or on the model :func:`route` gives it when *model* is None. *handed*: the route of a
-    pack another model has from one that is down. A plan-billed Claude session with the agent box on raises
-    :class:`NotStarted` before the pack is claimed (#1143)."""
+             routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+             coassigned: Iterable[Pick] = ()) -> Outcome:
+    """Work one pick (plus optional *coassigned* coupled passengers) on *model*, or on the model :func:`route` gives it
+    when *model* is None. *handed*: the route of a pack another model has from one that is down. A plan-billed Claude
+    session with the agent box on raises :class:`NotStarted` before the pack is claimed (#1143)."""
     from auditor.agent_pack import load_pack
+
+    extra_picks = tuple(p for p in coassigned if p.id != pick.id)
 
     if model:
         r = Route(model, "forced", "--model")
     elif handed is not None:
         r = handed
-    elif routing_cfg is not None or use_task_routing() or pre_escalation.is_pack_escalated(output_dir, pick.id):
+    elif routing_cfg is not None or use_task_routing() or _needs_escalated_route(output_dir, pick):
         r = route(pick, routing_cfg=routing_cfg, output_dir=output_dir)
     else:
         r = route(pick)
@@ -2510,15 +2688,28 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     box: agent_box.Box | None = None
     box_ran = False  # the boxed session started: a clone it may have committed to
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
+    pr_unknown = False  # the session ran and GitHub couldn't say whether it opened a PR: one may hold the pack
+    asked = False  # GitHub was asked for that PR: a session that raised never got that far
+    passengers: list[Pick] = []
+    res_pr_packs: list[str] = []
+
+    def find_pr() -> str | None:
+        since = datetime.fromisoformat(o.started_at)
+        return agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+
     try:
         if pick.stale_claim:
             api.release_stale(pick, stale_days)
             o.released_stale = True
-        hand = api.handoff(pick.repo, pick.id)
-        if pick.id not in (hand.get("ids") or []):
+        want_ids = [pick.id, *(p.id for p in extra_picks)]
+        hand = api.handoff(pick.repo, ",".join(want_ids))
+        handed_ids = list(hand.get("ids") or [])
+        if pick.id not in handed_ids:
             o.taken = bool(hand.get("skipped"))
             o.error = "hand-off skipped it: " + "; ".join(s.get("why", "") for s in hand.get("skipped") or [])[:300]
             return o
+        passengers = [p for p in extra_picks if p.id in handed_ids]
+        o.coassigned = [p.id for p in passengers]
         handed = True
         if not outside and agent_box.wanted():
             box = make_box(pick)
@@ -2527,24 +2718,42 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         else:
             wt, branch = make_worktree(pick.checkout, pick.id)
             o.worktree, o.branch = str(wt), branch
-        o.started = True  # also when what follows raises: it may have run
+        o.started = pr_unknown = True  # also when what follows raises: it may have run, and opened a PR
         if outside:
             from auditor import fix_loop
 
-            res = fix_loop.run_pack(repo=pick.repo, pack_id=pick.id, title=pick.title,
-                                    finding_class=pick.finding_class, file_path=pick.file_path, kind=pick.kind,
-                                    worktree=wt, branch=branch, model=o.model,
-                                    agent=o.agent, lane=LANE, harness_paths=HARNESS_PATHS,
-                                    max_validates=MAX_VALIDATES, budget_usd=budget_usd, api_base=api.base,
-                                    output_dir=output_dir, effort=o.effort,
-                                    push_lock=repo_git_lock(Path(pick.checkout)))
+            res = fix_loop.run_pack(
+                repo=pick.repo, pack_id=pick.id, title=pick.title,
+                finding_class=pick.finding_class, file_path=pick.file_path, kind=pick.kind,
+                worktree=wt, branch=branch, model=o.model,
+                agent=o.agent, lane=LANE, harness_paths=HARNESS_PATHS,
+                max_validates=MAX_VALIDATES, budget_usd=budget_usd, api_base=api.base,
+                output_dir=output_dir, effort=o.effort,
+                push_lock=repo_git_lock(Path(pick.checkout)),
+                **({"coassigned": [
+                    {"id": p.id, "title": p.title, "finding_class": p.finding_class,
+                     "file_path": p.file_path, "kind": p.kind}
+                    for p in passengers
+                ]} if passengers else {}),
+            )
         else:
-            prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=o.agent,
-                                     max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s()) + \
-                str(hand.get("prompt") or "")
+            if passengers:
+                bundle_ids = [pick.id, *o.coassigned]
+                pre = COASSIGN_PREAMBLE.format(
+                    repo=pick.repo, branch=branch, pack_id=pick.id,
+                    pack_ids=", ".join(bundle_ids),
+                    pack_ids_json=", ".join(json.dumps(i) for i in bundle_ids),
+                    agent=o.agent, max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s(),
+                )
+                tmpl = COASSIGN_PREAMBLE
+            else:
+                pre = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=o.agent,
+                                      max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s())
+                tmpl = PREAMBLE
+            prompt = pre + str(hand.get("prompt") or "")
             if box is not None:
                 prompt = BOX_NOTE.format(branch=branch) + prompt
-            o.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "", PREAMBLE)
+            o.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "", tmpl)
             # Before the call: a raise after the session starts (the client dies once it has committed)
             # must not discard the clone. box_refused means the session never started.
             box_ran = box is not None
@@ -2554,8 +2763,9 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 box_ran = False
             o.box_refused = bool(res.get("box_fault"))
             o.started = not (res.get("box_refused") or o.box_refused)
-        since = datetime.fromisoformat(o.started_at)
-        o.pr_url = agent_box.pr_for(box.slug, branch, since=since) if box is not None else pr_for(wt, branch, since=since)
+        pr_unknown, asked = o.started, True  # until GitHub answers: a session that started may have opened one
+        found = find_pr()
+        o.pr_url, pr_unknown = found or "", pr_unknown and found is None
         o.limited = o.billing == "plan" and usage_limited(res)
         o.refused = provider_refused(res)
         o.unanswered = bool(res.get("unanswered"))
@@ -2571,6 +2781,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.tokens, o.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
             o.prompt_sha, o.transcript = str(res.get("prompt_sha") or ""), str(res.get("transcript") or "")
             o.served_models = list(res.get("served_models") or [])
+            res_pr_packs = [str(x) for x in (res.get("pr_packs") or []) if str(x)]
         else:
             o.tokens = session_tokens(res)
             path = _session_transcript(box, o.session_id)
@@ -2589,17 +2800,60 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.box_refused = isinstance(exc, agent_box.BoxRefused)
     finally:
         freed = True
+        if pr_unknown and not asked:  # the session raised: what it pushed before that still counts
+            try:
+                found = find_pr()
+                o.pr_url, pr_unknown = found or "", found is None
+            except Exception as exc:  # still unknown: the claim is kept below
+                logger.warning("pack-loop: couldn't look for %s's PR: %s", pick.id, exc, exc_info=True)
         if handed and not o.pr_url:
             # the session stopped (its cap, an error, a crash here) holding the claim: free it for the next agent.
             # Guarded, so a failed release never masks the error that brought us here.
-            try:
-                now_status = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
-                if now_status in CLAIMED:
-                    why = o.subtype or (o.error and "error") or "no result"
-                    api.release(pick.id, now_status, f"pack-loop: session ended without a PR ({why}); claim released")
-            except Exception as exc:  # the worktree stays, so recover() retries it on the next run
-                logger.warning("pack-loop: couldn't release %s: %s", pick.id, exc, exc_info=True)
-                freed = False
+            for rel_id in (pick.id, *o.coassigned):
+                try:
+                    now_status = str((load_pack(output_dir, rel_id) or {}).get("status") or "")
+                    if now_status in CLAIMED and pr_unknown:
+                        # Released, the pack would go to a second agent beside a PR that may be open. recover() asks again
+                        # for an empty worktree; any other claim is taken back once it is stale.
+                        freed = False
+                        if rel_id == pick.id:
+                            o.error = (o.error + "; " if o.error else "") + error_signatures.PR_UNKNOWN
+                            logger.warning("pack-loop: %s: %s", pick.id, o.error)
+                    elif now_status in CLAIMED:
+                        why = o.subtype or (o.error and "error") or "no result"
+                        api.release(rel_id, now_status, f"pack-loop: session ended without a PR ({why}); claim released")
+                except Exception as exc:  # the worktree stays, so recover() retries it on the next run
+                    logger.warning("pack-loop: couldn't release %s: %s", rel_id, exc, exc_info=True)
+                    freed = False
+        elif handed and o.pr_url and o.coassigned:
+            # Determine which co-assigned packs actually entered the PR and release any left merely claimed.
+            bundle_picks = (pick, *passengers)
+            by_id = {bp.id: bp for bp in bundle_picks}
+            statuses = {bp.id: str((load_pack(output_dir, bp.id) or {}).get("status") or "") for bp in bundle_picks}
+            if res_pr_packs:
+                kept = [pid for pid in res_pr_packs if pid in by_id]
+                to_release = [bp.id for bp in bundle_picks if bp.id not in kept and statuses[bp.id] == "claimed"]
+            else:
+                progressed = [
+                    bp.id for bp in bundle_picks if statuses[bp.id] in ("resolved", "in_progress", "unverified")
+                ]
+                if progressed:
+                    kept = progressed
+                    to_release = [bp.id for bp in bundle_picks if statuses[bp.id] == "claimed"]
+                else:
+                    kept = [pick.id]
+                    to_release = [pid for pid in o.coassigned if statuses.get(pid) == "claimed"]
+            for rel_id in to_release:
+                try:
+                    api.release(rel_id, "claimed", "pack-loop: quarantined unclaimed/unproven co-assigned pack")
+                except (urllib.error.URLError, OSError, ValueError) as exc:
+                    logger.warning("pack-loop: couldn't release unused co-assigned pack %s: %s", rel_id, exc)
+            o.pr_packs = kept or [pick.id]
+            if o.pr_packs[0] != pick.id and o.pr_packs[0] in by_id:
+                o.pick = by_id[o.pr_packs[0]]
+                o.coassigned = [bp.id for bp in bundle_picks if bp.id != o.pick.id]
+        elif handed and o.pr_url:
+            o.pr_packs = [pick.id]
         if o.worktree and not o.pr_url and freed:
             remove_if_empty(pick.checkout, Path(o.worktree), o.branch)
         if box is not None and box_ran and not o.pr_url:  # work with no PR: kept for a person, like a worktree
@@ -2608,7 +2862,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 f"agent box kept at {box.dir} (no PR; {agent_box.KEPT_HOW})"
         elif box is not None:  # the PR (if any) is on GitHub; the clone is the session's and never read again
             agent_box.discard(box)
-        o.status_after = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
+        o.status_after = str((load_pack(output_dir, o.pick.id) or {}).get("status") or "")
         o.duration_s = round(time.monotonic() - t0, 1)
         o.ended_at = datetime.now(UTC).isoformat(timespec="seconds")
     return o
@@ -2714,7 +2968,7 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
         url, name = str(c.get("detailsUrl") or c.get("targetUrl") or ""), str(c.get("name") or c.get("context") or "")
         head.append(f"- {name}: {url}")
         if m := _JOB_URL.match(url):
-            jobs.setdefault(m.group(2), (m.group(1), name, outcome not in ("FAILURE", "TIMED_OUT")))
+            jobs.setdefault(m.group(2), (m.group(1), name, outcome == "CANCELLED"))
     seen: dict[str, int] = {}
     ranked = []
     for job, (slug, name, cancelled) in jobs.items():
@@ -2736,13 +2990,39 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
     return untrusted.NOTE + "\n\n" + untrusted.block(text or "(no failed check found)")
 
 
+def _ci_fix_prompt_detail(detail: str) -> str:
+    """Ensure CI failure *detail* interpolated into :data:`CI_FIX` is wrapped in an untrusted fence without
+    duplicating :data:`untrusted.NOTE`."""
+    text = str(detail or "").strip()
+    if not text:
+        return ""
+    if text.startswith(untrusted.NOTE):
+        text = text[len(untrusted.NOTE):].lstrip()
+        if not text:
+            return ""
+    fence_open = f"{untrusted.FENCE}{untrusted.LABEL}\n"
+    if text.startswith(fence_open):
+        return text
+    return untrusted.block(text)
+
+
+class PrsUnreadable(RuntimeError):
+    """``prs.json`` is there but can't be read. Taken for empty, the next save would wipe every PR's attempt counts and
+    ``needs_human``, and paid sessions would start over."""
+
+
 def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
-    """The PRs the loop follows: ``prs.json``, plus any PR on a run's line that isn't in it yet."""
+    """The PRs the loop follows: ``prs.json``, plus any PR on a run's line that isn't in it yet. Raises
+    :class:`PrsUnreadable` for a file that is there and can't be read."""
     d = out / REPORT_DIR
     try:
         prs = json.loads((d / PRS_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         prs = {}
+    except (OSError, ValueError) as exc:
+        raise PrsUnreadable(f"{d / PRS_NAME} can't be read ({exc}): repair it, or restore it from a backup") from exc
+    if not isinstance(prs, dict):
+        raise PrsUnreadable(f"{d / PRS_NAME} holds no PRs by URL: repair it, or restore it from a backup")
     for f in sorted(d.glob("*.jsonl")):
         for line in read_text_lenient(f).splitlines():
             try:
@@ -2752,7 +3032,16 @@ def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
             url = row.get("pr_url")
             if url and url not in prs:
                 pick = row.get("pick") or {}
-                prs[url] = {"pack_id": pick.get("id"), "repo": pick.get("repo"), "checkout": pick.get("checkout"),
+                raw_pr_packs = row.get("pr_packs")
+                pr_packs = (
+                    [str(x).strip() for x in raw_pr_packs if str(x).strip()]
+                    if isinstance(raw_pr_packs, list)
+                    else []
+                )
+                primary_pack = pr_packs[0] if pr_packs else pick.get("id")
+                prs[url] = {"pack_id": primary_pack,
+                            **({"pack_ids": pr_packs} if len(pr_packs) > 1 else {}),
+                            "repo": pick.get("repo"), "checkout": pick.get("checkout"),
                             "branch": row.get("branch"), "model": row.get("model") or "", "fixes": 0, "state": "",
                             "needs_human": False, "box": row.get("box") or "",
                             # its CI fixes run at the effort its session ran at (auditor/effort_trial.py)
@@ -2846,11 +3135,21 @@ def branch_worktree(checkout: str | Path, branch: str, *, detached: bool = False
         return get(Path(checkout), plain_branch(branch))
 
 
+def _forget_missing(checkout: Path, path: Path) -> None:
+    """Drop git's record of a worktree at *path* whose folder is gone: git refuses to add one there again while it is
+    kept. Only this path's record, not ``git worktree prune``, which would drop every other missing one too."""
+    with suppress(subprocess.CalledProcessError):  # no such record: the usual case
+        _git(checkout, "worktree", "remove", "--force", str(path))
+
+
 def _detached_worktree(checkout: Path, branch: str) -> Path:
-    path = checkout.parent / f"{checkout.name}-pr-{safe_name(branch.replace('/', '-'), label='branch')}"
+    # the hash keeps feat/x and feat-x apart: one folder for both would let one's session reset the other's edits
+    name = f"{safe_name(branch.replace('/', '-'), label='branch')}-{hashlib.sha256(branch.encode()).hexdigest()[:8]}"
+    path = checkout.parent / f"{checkout.name}-pr-{name}"
     _git(checkout, "fetch", "-q", "origin", branch)
     tip = f"origin/{branch}"
     if not path.exists():
+        _forget_missing(checkout, path)
         _git(checkout, "worktree", "add", "-q", "--detach", str(path), tip)
         return path
     if _git(path, "rev-parse", "--abbrev-ref", "HEAD").strip() != "HEAD":
@@ -2879,6 +3178,7 @@ def _branch_worktree(checkout: Path, branch: str) -> Path:
     path = checkout.parent / f"{checkout.name}-pl-{branch.removeprefix(BRANCH_PREFIX)}"
     _git(checkout, "fetch", "-q", "origin", branch)
     if not path.exists():
+        _forget_missing(checkout, path)
         # ``-B`` would reset an existing local branch to origin, dropping commits whose
         # worktree is gone. Check the branch out as it is, and refuse when it is ahead.
         try:
@@ -2944,6 +3244,8 @@ def needs_human(url: str, cwd: Path, why: str, *, reason: str = "", must_label: 
             if must_label:
                 raise OSError(f"couldn't label {url} {pr_labels.NEEDS_HUMAN}: {type(exc).__name__}") from exc
             logger.warning("pack-loop: couldn't label %s needs-human", url, exc_info=True)
+    elif must_label:
+        raise OSError(f"couldn't label {url} {pr_labels.NEEDS_HUMAN}: not a GitHub PR URL")
     else:
         logger.warning("pack-loop: %s is not a GitHub PR URL; not labelled", url)
     subprocess.run(["gh", "pr", "comment", url, "--body", body], cwd=cwd, capture_output=True, **LENIENT_TEXT,
@@ -3252,6 +3554,13 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     for url, (state, v) in states.items():
         p = live[url]
         p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
+        pr_pack_ids = list(
+            dict.fromkeys(
+                str(x).strip()
+                for x in [p.get("pack_id"), *(p.get("pack_ids") or ())]
+                if str(x or "").strip()
+            )
+        )
         r = CiResult(url=url, pack_id=str(p.get("pack_id")), repo=str(p.get("repo")), state=state)
         if state != "unknown" and pr_labels.BLOCKED_BY_DEV not in {str((lb or {}).get("name") or "").lower()
                                                                    for lb in v.get("labels") or []}:
@@ -3343,7 +3652,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     reason=why,
                     author=author,
                     model=recorded,
-                    pack_ids=[r.pack_id] if r.pack_id else [],
+                    pack_ids=pr_pack_ids,
                     labels=pr_label_names,
                     diff_excerpt=diag_diff,
                     failure_detail=diag_detail,
@@ -3384,8 +3693,15 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 p["needs_human"] = True
             elif not want:
                 r.action, r.error = "left", left[:500]
-            elif sus := next((s for a in dict.fromkeys((author, session_agent(want))) if (
-                    s := suspension.covering(r.repo, classes.get(r.pack_id) or UNCLASSIFIED, a, output_dir=out))), None):
+            elif sus := next(
+                (
+                    s
+                    for pid_chk in (pr_pack_ids or [r.pack_id])
+                    for a in dict.fromkeys((author, session_agent(want)))
+                    if (s := suspension.covering(r.repo, classes.get(pid_chk) or UNCLASSIFIED, a, output_dir=out))
+                ),
+                None,
+            ):
                 # the agent fix_pr would run as, in its repo and its pack's class: a suspension there starts nothing
                 r.action, r.error = "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}"[:500]
             elif box_down and _boxable(want, r.pack_id):
@@ -3594,15 +3910,21 @@ def _worktree_head(wt: Path) -> str:
 
 def boxed_head(wt: Path, branch: str) -> str:
     """The commit *branch* is at in a box's clone, read as a file and never by git; "" when that file holds no
-    commit id. No symlink is followed, and a pipe doesn't block."""
+    commit id. No symlink is followed at any level of the path (``O_NOFOLLOW`` alone guards only the last: a session
+    could point ``.git/refs`` elsewhere), and a pipe doesn't block."""
+    *dirs, name = (".git", "refs", "heads", *branch.split("/"))
+    fds: list[int] = []
     try:
-        fd = os.open(wt / ".git" / "refs" / "heads" / branch, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            got = os.read(fd, 100).strip()
-        finally:
-            os.close(fd)
+        fds.append(os.open(wt, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY))
+        for part in dirs:
+            fds.append(os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=fds[-1]))
+        fds.append(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fds[-1]))
+        got = os.read(fds[-1], 100).strip()
     except OSError:
         return ""
+    finally:
+        for fd in fds:
+            os.close(fd)
     return got.decode("ascii") if re.fullmatch(rb"[0-9a-f]{40}", got) else ""
 
 
@@ -3687,7 +4009,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             counter = COUNTERS.get(r.state, "fixes")
             prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
                                    attempt=p.get(counter) or 1,
-                                   max_fixes=MAX_CONFLICTS if counter == "conflicts" else max_fixes, problem=problem, detail=detail)
+                                   max_fixes=MAX_CONFLICTS if counter == "conflicts" else max_fixes, problem=problem,
+                                   detail=_ci_fix_prompt_detail(detail))
         if output_dir is not None and r.state in pre_escalation.IN_FAMILY_RETRYABLE_STATES:
             consult = pre_escalation.get_consult(output_dir, r.url)
             if consult is not None and consult.verdict == "retry_in_family" and (consult.diagnosis or consult.fix_hint):
@@ -4122,7 +4445,7 @@ def reserving(worker: Callable[..., Any], hold: Callable[[float], Any] | None = 
         elif (
             kw.get("routing_cfg") is not None
             or use_task_routing()
-            or (kw.get("output_dir") is not None and pre_escalation.is_pack_escalated(kw.get("output_dir"), pick.id))
+            or (kw.get("output_dir") is not None and _needs_escalated_route(kw["output_dir"], pick))
         ):
             routed_model = route(pick, routing_cfg=kw.get("routing_cfg"), output_dir=kw.get("output_dir")).model
         else:
@@ -4178,6 +4501,8 @@ class _Flight:
     usd: float
     room: bool = False  # it is one of the provider's *hand_over_room* packs, not of its per-severity cap's
     below: bool = False  # paid from *below_high_usd*, not from the provider's night budget
+    coassigned: tuple[Pick, ...] = ()
+    blast_radius: blast_radius.BlastRadius | None = None
 
 
 _SKIP, _STOP = "skip", "stop"
@@ -4234,7 +4559,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         below_high_usd: float = 0.0, below_high_session_usd: float | None = None,
         assign: dict[str, str] | None = None, by_lane: bool = False,
         hold: Callable[[float], Any] | None = None,
-        routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None) -> Report:
+        routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+        mirror_dirs: Mapping[str, Path] | None = None,
+        max_coassigned: int | None = None,
+        coassign_extra_usd_pct: int | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -4303,7 +4631,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         return model or assign.get(pick.id)
 
     def _route_pick(pick: Pick) -> Route:
-        if routing_cfg is not None or use_task_routing() or pre_escalation.is_pack_escalated(out, pick.id):
+        if routing_cfg is not None or use_task_routing() or _needs_escalated_route(out, pick):
             return route(pick, routing_cfg=routing_cfg, output_dir=out)
         return route(pick)
 
@@ -4328,7 +4656,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         try:
             if routing_cfg is not None or use_task_routing():
                 rep.picks = exclusive_first(rep.picks, routing_cfg=routing_cfg, output_dir=out)
-            elif any(pre_escalation.is_pack_escalated(out, p.id) for p in rep.picks):
+            elif any(_needs_escalated_route(out, p) for p in rep.picks):
                 rep.picks = exclusive_first(rep.picks, output_dir=out)
             else:
                 rep.picks = exclusive_first(rep.picks)
@@ -4397,11 +4725,23 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         spare: list[Pick] = []            # packs whose model is down, for the others once they have done their own
         handing: dict[str, Route] = {}    # those, with their own route
         secure: list[Pick] | None = None  # the run's own security packs, once a handed-over one could go before them
-        early: set[str] = set()           # those of them worked ahead of their place
+        early: set[str] = set()           # every pick pull() handed out: a security pack ahead of its place, once
         main_out = ""                     # why Claude's night budget has no room, once *below_high_usd* goes on alone
         plan_limited = False
         night = rep.started_at[:10]  # rule holds (auditor/rule_hold.py) last this night
         check = holds if holds is not None else pack_preflight.Preflight(out, night=night)
+        hub_cap = getattr(limits, "blast_radius_hub_importers", lambda: blast_radius.DEFAULT_HUB_IMPORTERS)()
+        coassign_cap = (
+            max_coassigned
+            if max_coassigned is not None
+            else getattr(limits, "max_coassigned_packs", lambda: blast_radius.DEFAULT_MAX_COASSIGNED_PACKS)()
+        )
+        extra_pct = (
+            coassign_extra_usd_pct
+            if coassign_extra_usd_pct is not None
+            else getattr(limits, "coassign_extra_pack_usd_pct", lambda: blast_radius.DEFAULT_COASSIGN_EXTRA_PACK_USD_PCT)()
+        )
+        br_tracker = blast_radius.BlastRadiusTracker(out, mirror_dirs=mirror_dirs, hub_importers=hub_cap)
         ours: Counter[str] = Counter()    # and how many of the misses were our own budget's
         worked: Counter[tuple[str, str]] = Counter()  # sessions per (provider, severity), under per_severity
         roomed: Counter[tuple[str, str]] = Counter()  # and those under hand_over_room
@@ -4631,7 +4971,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             mine = in_flight(provider)
             if len(mine) >= (1 if provider == providers.LOCAL else per_provider) or any(
                     pick.file_path and f.pick.repo == pick.repo  # a stored path is absolute or repo-relative
-                    and work._rel(f.pick.repo, f.pick.file_path) == work._rel(pick.repo, pick.file_path)
+                    and any(
+                        fp.file_path and work._rel(f.pick.repo, fp.file_path) == work._rel(pick.repo, pick.file_path)
+                        for fp in (f.pick, *f.coassigned)
+                    )
                     for f in flying.values()):
                 return _Wait(provider)  # two sessions on one file would conflict with each other's PR
             room, held_back = place
@@ -4678,6 +5021,17 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 return _SKIP  # nothing spent: not a session, not a miss
             if over():  # again: a repo's first fetch can take minutes
                 return _STOP
+            pick_br = br_tracker.for_pack(pick.repo, pick.file_path, pick.line)
+            if any(
+                f.pick.repo == pick.repo
+                and f.blast_radius is not None
+                and blast_radius.overlaps_open_pr(pick_br, f.blast_radius)
+                for f in flying.values()
+            ):
+                return _Wait(provider)  # semantic/1-hop blast-radius overlap with a running session
+            if not ids and (pr_why := br_tracker.open_pr_overlap(pick.repo, pick.id, pick_br)):
+                skip_preflight(out, rep, pick, f"open_pr_blast_radius: {pr_why}", feedback=False)
+                return _SKIP  # deferred while an open unmerged dev PR touches this blast radius
             if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
                 # the rest of the plan's would be refused too (not a miss)
                 return _No("plan_limited", "the plan refused a session tonight")
@@ -4695,7 +5049,136 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 return _SKIP  # nothing spent: not a session, not a miss
             if stopping and stopping() and over():  # asked during the pre-flight
                 return _STOP
-            return _Flight(pick, r, slot, agent, session_usd, room, below)
+
+            passengers, bundle_br, final_usd = _bundle_coassigned(
+                pick, r, on=on, agent=agent, provider=provider, pick_br=pick_br,
+                base_usd=session_usd, below=below, boxed=boxed, held=held, spent=spent,
+            )
+            return _Flight(pick, r, slot, agent, final_usd, room, below, passengers, bundle_br)
+
+        def _eligible_for_coassign(p: Pick, r_p: Route | None, *, cfg_sec: Any) -> bool:
+            """Guardrails 1 & 2: non-RCT/non-trial/non-standby, non-raised, non-CRITICAL, non-sensitive, standard fix kind."""
+            if p.severity == "CRITICAL" or p.kind in _SOLO_COASSIGN_KINDS:
+                return False
+            if p.raised or _needs_escalated_route(out, p):
+                return False
+            if r_p is not None and (
+                r_p.comparison
+                or r_p.handed
+                or r_p.deal.get("pool") in ("trial", "standby")
+                or r_p.deal.get("stigmergic_pre_escalation")
+            ):
+                return False
+            if security_reason(p, cfg=cfg_sec):
+                return False
+            return True
+
+        def _bundle_coassigned(
+            anchor: Pick,
+            r_anchor: Route | None,
+            *,
+            on: str,
+            agent: str,
+            provider: str,
+            pick_br: blast_radius.BlastRadius,
+            base_usd: float,
+            below: bool,
+            boxed: bool,
+            held: float,
+            spent: float,
+        ) -> tuple[tuple[Pick, ...], blast_radius.BlastRadius, float]:
+            """Greedily attach up to ``coassign_cap - 1`` coupled same-tier passengers in *anchor.repo*."""
+            nonlocal ahead
+            if (
+                coassign_cap <= 1
+                or abreast
+                or ids
+                or forced(anchor)
+                or not pick_br.direct_files
+                or not br_tracker.has_mirror(anchor.repo)
+                or provider == providers.LOCAL
+            ):
+                return (), pick_br, base_usd
+            cfg_sec = security_cfg()
+            if not _eligible_for_coassign(anchor, r_anchor, cfg_sec=cfg_sec):
+                return (), pick_br, base_usd
+
+            waiting_ids = {wp.id for wp, _ in waiting}
+            held_below = sum(f.usd for f in in_flight(provider) if f.below) if below else 0.0
+            chosen: list[Pick] = []
+            bundle_br = pick_br
+            cur_usd = base_usd
+
+            for cand in picks:
+                if len(chosen) >= coassign_cap - 1:
+                    break
+                if (
+                    cand.repo != anchor.repo
+                    or cand.id == anchor.id
+                    or cand.id in reached
+                    or cand.id in early
+                    or cand.id in waiting_ids
+                    or cand.id in handing
+                    or cand.status != "open"
+                    or cand.stale_claim
+                    or cand.severity != anchor.severity
+                ):
+                    continue
+                if forced(cand):
+                    continue
+                r_cand = _route_pick(cand)
+                if r_cand.model != on or r_cand.deal.get("no_model_left"):
+                    continue
+                if not _eligible_for_coassign(cand, r_cand, cfg_sec=cfg_sec):
+                    continue
+                if ended_no(on, cand) is not None:
+                    continue
+                if suspension.covering(cand.repo, cand.finding_class or UNCLASSIFIED, agent, output_dir=out):
+                    continue
+                if provider == ANTHROPIC and billing_for(cand.id) != billing_for(anchor.id):
+                    continue
+
+                cand_br = br_tracker.for_pack(cand.repo, cand.file_path, cand.line)
+                if not blast_radius.couples_for_coassign(bundle_br, cand_br):
+                    continue
+                if any(
+                    f.pick.repo == cand.repo
+                    and f.blast_radius is not None
+                    and blast_radius.overlaps_open_pr(cand_br, f.blast_radius)
+                    for f in flying.values()
+                ):
+                    continue
+                if br_tracker.open_pr_overlap(cand.repo, cand.id, cand_br):
+                    continue
+                if _attempt_closed(out, cand.id) and clear_closed_attempt(cand.checkout, cand.id, boxed=boxed):
+                    continue
+                if not boxed and worktree_left(cand.checkout, cand.id):
+                    continue
+                if check(cand.id, cand.status):
+                    continue
+
+                next_k = len(chosen) + 1
+                next_usd = round(base_usd * (1.0 + (extra_pct / 100.0) * next_k), 2)
+                if below:
+                    if below_left() - held_below < next_usd or month_left() < next_usd:
+                        break
+                elif provider == ANTHROPIC:
+                    if spent + held + next_usd > budgets[provider] or month_left() < next_usd:
+                        break
+                else:
+                    avail = left(provider) - held
+                    if avail < next_usd:
+                        break
+
+                chosen.append(cand)
+                bundle_br = bundle_br.union(cand_br)
+                cur_usd = next_usd
+                reached.add(cand.id)
+                early.add(cand.id)
+                if ahead is not None and ahead.id == cand.id:
+                    ahead = None
+
+            return tuple(chosen), bundle_br, cur_usd
 
         def settle(f: _Flight, result: Callable[[], Outcome]) -> None:
             """Book a session that ended: its outcome, its provider's spend and misses."""
@@ -4707,9 +5190,13 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 if no.code == "month_budget" and flying:
                     # only what the running sessions hold of the month's lane is missing, and that can come back
                     # (consider() may have read the lane before the last session held its cap)
-                    waiting.insert(0, (pick, provider))
+                    for wp in reversed((pick, *f.coassigned)):
+                        waiting.insert(0, (wp, provider))
                     return
                 end(provider, _No(no.code, no.why))
+                for cp in f.coassigned:
+                    reached.discard(cp.id)
+                    early.discard(cp.id)
                 if pick.id in handing:  # a taker that can't start it: on to the next
                     spare.insert(0, pick)
                 else:
@@ -4735,6 +5222,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if stop and (stop[0] not in ended or stop[1].down and not ended[stop[0]].down):
                 o.ended_night = stop[1].code
             rep.outcomes.append(o)
+            if o.pr_url and f.blast_radius is not None:
+                recorded_pids = tuple(o.pr_packs) if o.pr_packs else (o.pick.id, *o.coassigned)
+                br_tracker.record_opened_pr(o.pick.repo, o.pr_url, recorded_pids, f.blast_radius)
             if not o.taken:
                 (roomed if f.room else worked)[f.slot] += 1
             _append(out, o)
@@ -4748,6 +5238,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 handing[pick.id] = own
                 # as the session left it: a stale claim it released is not released again
                 insort(spare, replace(pick, status=o.status_after, stale_claim=False), key=lambda p: rank[p.id])
+                for cp in f.coassigned:
+                    handing[cp.id] = _route_pick(cp)
+                    insort(spare, cp, key=lambda p: rank[p.id])
 
         def book(o: Outcome, provider: str) -> tuple[str, _No] | None:
             """Count what *o* says of its provider and its model: the one whose night it ends, and why, or None."""
@@ -4822,6 +5315,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                         if secure is None:
                             cfg = security_cfg()
                             secure = [p for p in picks if p.id not in reached and security_reason(p, cfg=cfg)]
+                        secure = [p for p in secure if p.id not in early]  # one may have come up in its place since
                         if secure:
                             early.add(secure[0].id)
                             ahead = None if ahead.id == secure[0].id else ahead
@@ -4829,6 +5323,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     spare.remove(due)
                     return due
             pick, ahead = ahead, None
+            if pick is not None:
+                early.add(pick.id)
             return pick
 
         def start_next(pool: ThreadPoolExecutor | None) -> bool:
@@ -4881,11 +5377,18 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     del waiting[i]
                 if not isinstance(got, _Flight):
                     continue
-                logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
+                logger.info(
+                    "pack-loop: %s %s %s%s",
+                    pick.severity,
+                    pick.repo,
+                    pick.id,
+                    f" (+coassigned: {','.join(p.id for p in got.coassigned)})" if got.coassigned else "",
+                )
                 start = partial(session, pick, api=api, output_dir=out, binary=binary, budget_usd=got.usd,
                                 stale_days=stale_days, model=forced(pick),
                                 **({"handed": got.route} if got.route and got.route.handed else {}),
-                                **({"routing_cfg": routing_cfg} if routing_cfg is not None else {}))
+                                **({"routing_cfg": routing_cfg} if routing_cfg is not None else {}),
+                                **({"coassigned": got.coassigned} if got.coassigned else {}))
                 if pool is None:
                     settle(got, start)
                 else:

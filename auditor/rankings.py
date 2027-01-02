@@ -34,8 +34,10 @@ from auditor.contracts import utc_now_iso
 logger = logging.getLogger(__name__)
 
 TASK_TYPES: tuple[str, ...] = ("bug_security", "architecture", "module_cycle", "cortex_dedupe")
+BUG_SECURITY_SUBCLASSES: tuple[str, ...] = risk.BUG_SECURITY_SUBCLASSES
+classify_bug_security_subclass = risk.classify_bug_security_subclass
 SEVERITY_TIERS: tuple[str, ...] = ("LOW", "MEDIUM", "HIGH")
-GROUP_BY_MODES: tuple[str, ...] = ("task_severity", "task", "severity")
+GROUP_BY_MODES: tuple[str, ...] = ("task_severity", "task", "severity", "subclass_severity")
 
 MIN_CONFIDENT_N = 30
 SHORT_SAMPLE_N = 10
@@ -52,6 +54,7 @@ _AUTONOMY_RANK_ORDER: dict[str, int] = {
     "pr": 1,
     "merge": 2,
 }
+_AUTONOMY_TIER_RE = re.compile(r"^(?:LOW|MEDIUM|HIGH|CRITICAL|INFO|S\d+)$", re.IGNORECASE)
 
 _CYCLE_STRUCTURED = frozenset({"module_cycle", "private_import", "structure"})
 _DEDUPE_KINDS = frozenset({"extraction", "cortex_dedupe", "dedupe"})
@@ -78,6 +81,8 @@ class LifecycleRecord:
     pr_url: str = ""
     plan_usd_estimate: float = 0.0
     has_plan_billing: bool = False
+    finding_class: str = ""
+    subclass: str = ""
 
     @property
     def total_lifecycle_usd(self) -> float:
@@ -232,13 +237,26 @@ def _normalize_lifecycle_item(item: dict[str, Any], index: dict[str, dict[str, A
     if not model:
         model = agent
 
+    fc = str(
+        item.get("finding_class")
+        or item.get("class")
+        or idx.get("finding_class")
+        or idx.get("class")
+        or ""
+    ).strip()
     task_type = classify_task_type(
         task_type=str(item.get("task_type") or ""),
         kind=str(item.get("kind") or idx.get("kind") or ""),
-        finding_class=str(item.get("finding_class") or item.get("class") or idx.get("class") or ""),
+        finding_class=fc,
         rule=str(item.get("rule") or idx.get("rule") or ""),
         title=str(item.get("title") or idx.get("title") or ""),
         pack_id=pack_id,
+    )
+    explicit_sub = str(item.get("subclass") or "").strip().lower()
+    subclass = (
+        (explicit_sub if explicit_sub in BUG_SECURITY_SUBCLASSES else classify_bug_security_subclass(fc))
+        if task_type == "bug_security"
+        else ""
     )
     raw_sev = item.get("severity_tier") or item.get("severity") or item.get("tier") or item.get("raw_severity") or idx.get("severity") or ""
     severity = classify_severity(raw_sev)
@@ -287,6 +305,8 @@ def _normalize_lifecycle_item(item: dict[str, Any], index: dict[str, dict[str, A
         pr_url=str(item.get("pr_url") or ""),
         plan_usd_estimate=round(plan_usd_estimate, 6),
         has_plan_billing=has_plan_billing,
+        finding_class=fc,
+        subclass=subclass,
     )
 
 
@@ -355,10 +375,10 @@ def _load_via_lifecycle_cost(
 
     joiner = getattr(lifecycle_cost, "join_lifecycle_records", None)
     if callable(joiner):
-        loop_rows, ci_rows = _load_pack_loop_logs(output_dir)
-        sample_loader = getattr(lifecycle_cost, "load_sample_comparisons", None)
-        sample_comps = sample_loader() if callable(sample_loader) else ()
         try:
+            loop_rows, ci_rows = _load_pack_loop_logs(output_dir)
+            sample_loader = getattr(lifecycle_cost, "load_sample_comparisons", None)
+            sample_comps = sample_loader() if callable(sample_loader) else ()
             raw_joined = joiner(loop_rows, ci_rows, index=index, sample_comparisons=sample_comps, since=since, until=until)
         except (OSError, ValueError, TypeError) as exc:
             logger.warning("rankings: lifecycle_cost.join_lifecycle_records failed, using fallback: %s", exc)
@@ -421,7 +441,11 @@ def _load_fallback_lifecycles(
 
     Joins initial fix sessions with follow-up sessions and CI cleanup sessions on the same
     ``pack_id`` or ``pr_url`` so models pay full lifecycle cost (initial + cleanup).
+
+    The index's status is the pack's, not an attempt's: it counts as a row's resolve only when the index names that
+    row's PR, or the server credits that row's agent with resolving the pack.
     """
+    from auditor.comparison_report import load_credits
     from auditor.pack_loop import turned_away
 
     raw_loop, raw_ci = _load_pack_loop_logs(output_dir)
@@ -430,9 +454,11 @@ def _load_fallback_lifecycles(
     initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r) and not turned_away(r)]
     ci_rows = [r for r in raw_ci if not _is_untried(r) and not turned_away(r)]
 
+    credits = load_credits(output_dir)
+
     # Group initial + follow-up sessions per (pack_id, agent, model), preserving chronological order.
     lifecycles: dict[tuple[str, str, str], dict[str, Any]] = {}
-    by_pack_latest: dict[str, tuple[str, str, str]] = {}
+    by_pack_keys: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
     by_pr_owner: dict[str, tuple[str, str, str]] = {}
 
     def _row_sort_key(row: dict[str, Any]) -> str:
@@ -441,8 +467,6 @@ def _load_fallback_lifecycles(
     initial_rows.sort(key=_row_sort_key)
     for seq, row in enumerate(initial_rows):
         started_at = str(row.get("started_at") or row.get("at") or "")
-        if started_at and not _within_window(started_at, since=since, until=until):
-            continue
         raw_pick = row.get("pick")
         pick: dict[str, Any] = raw_pick if isinstance(raw_pick, dict) else {}
         pack_id = str(pick.get("id") or row.get("pack_id") or "").strip()
@@ -455,6 +479,12 @@ def _load_fallback_lifecycles(
 
         key_pack = pack_id or str(row.get("session_id") or f"anon-{seq}")
         lc_key = (key_pack, agent, model)
+        # Track all known lifecycles per pack (even outside the date window) so filtered views
+        # never mistake a multi-model pack for a single-model pack on pack_id-only CI rows.
+        if pack_id:
+            by_pack_keys[pack_id].add(lc_key)
+        if started_at and not _within_window(started_at, since=since, until=until):
+            continue
         idx = index.get(pack_id) or {}
         cost = _safe_float(row.get("cost_usd"))
         is_plan = str(row.get("billing") or "api").strip().lower() == "plan"
@@ -462,12 +492,16 @@ def _load_fallback_lifecycles(
         word = _result_word(row)
         pr_url = str(row.get("pr_url") or "").strip()
         now_status = str(idx.get("status") or "").strip().lower()
+        index_pr = str(idx.get("draft_pr_url") or "").strip()
+        own_pr = bool(pr_url) and (
+            pr_url.rstrip("/") == index_pr.rstrip("/") or any(by == agent for _, by in credits.get(pack_id, []))
+        )
 
         row_resolved = bool(
             row.get("resolved") is True
             or status_after == "resolved"
             or word == "resolved"
-            or (pr_url and now_status in _STOOD_RESOLVED)
+            or (own_pr and now_status in _STOOD_RESOLVED)
         )
         row_success = bool(
             row.get("success") is True
@@ -478,16 +512,18 @@ def _load_fallback_lifecycles(
 
         if lc_key not in lifecycles:
             raw_sev = pick.get("severity") or row.get("severity") or row.get("tier") or idx.get("severity") or ""
+            fc = str(
+                pick.get("class")
+                or pick.get("finding_class")
+                or row.get("finding_class")
+                or idx.get("finding_class")
+                or idx.get("class")
+                or ""
+            ).strip()
             task_type = classify_task_type(
                 task_type=str(pick.get("task_type") or row.get("task_type") or ""),
                 kind=str(pick.get("kind") or row.get("kind") or idx.get("kind") or ""),
-                finding_class=str(
-                    pick.get("class")
-                    or pick.get("finding_class")
-                    or row.get("finding_class")
-                    or idx.get("class")
-                    or ""
-                ),
+                finding_class=fc,
                 rule=str(pick.get("rule") or row.get("rule") or idx.get("rule") or ""),
                 title=str(pick.get("title") or row.get("title") or idx.get("title") or ""),
                 pack_id=pack_id,
@@ -497,6 +533,8 @@ def _load_fallback_lifecycles(
                 "agent": agent,
                 "model": model,
                 "task_type": task_type,
+                "finding_class": fc,
+                "subclass": classify_bug_security_subclass(fc) if task_type == "bug_security" else "",
                 "severity": classify_severity(raw_sev),
                 "initial_usd": 0.0 if is_plan else cost,
                 "cleanup_usd": 0.0,
@@ -520,12 +558,12 @@ def _load_fallback_lifecycles(
             if pr_url and not entry["pr_url"]:
                 entry["pr_url"] = pr_url
 
-        if pack_id:
-            by_pack_latest[pack_id] = lc_key
         if pr_url:
             by_pr_owner[pr_url] = lc_key
 
-    # Join CI / follow-up cleanup sessions onto the owning initial lifecycle by pr_url or pack_id.
+    # Join CI / follow-up cleanup sessions onto the owning initial lifecycle by pr_url, or by
+    # pack_id only when exactly one lifecycle exists for that pack (never guess across models)
+    # and the PR URLs do not conflict.
     ci_rows.sort(key=_row_sort_key)
     for row in ci_rows:
         started_at = str(row.get("started_at") or row.get("at") or "")
@@ -535,7 +573,27 @@ def _load_fallback_lifecycles(
         pack_id = str(row.get("pack_id") or "").strip()
         owner = by_pr_owner.get(pr_url) if pr_url else None
         if owner is None and pack_id:
-            owner = by_pack_latest.get(pack_id)
+            candidates = by_pack_keys.get(pack_id)
+            if candidates and len(candidates) == 1:
+                candidate = next(iter(candidates))
+                if candidate in lifecycles:
+                    owner_pr = lifecycles[candidate]["pr_url"]
+                    if not pr_url or not owner_pr or owner_pr == pr_url:
+                        owner = candidate
+                    else:
+                        logger.debug(
+                            "rankings: skipping conflicting pr_url CI cleanup attribution for %s (%r != %r)",
+                            pack_id,
+                            pr_url,
+                            owner_pr,
+                        )
+            elif candidates:
+                logger.debug(
+                    "rankings: skipping ambiguous pack_id CI cleanup attribution for %s (%d lifecycles, pr_url=%r)",
+                    pack_id,
+                    len(candidates),
+                    pr_url,
+                )
         if owner is not None:
             ci_cost = _safe_float(row.get("cost_usd"))
             if str(row.get("billing") or "api").strip().lower() == "plan":
@@ -559,6 +617,8 @@ def _load_fallback_lifecycles(
             pr_url=e["pr_url"],
             plan_usd_estimate=round(e["plan_usd_estimate"], 6),
             has_plan_billing=bool(e["has_plan_billing"]),
+            finding_class=str(e.get("finding_class") or ""),
+            subclass=str(e.get("subclass") or ""),
         )
         for e in lifecycles.values()
     ]
@@ -599,6 +659,33 @@ def _extract_harm_count(unit: dict[str, Any]) -> int:
     return 0
 
 
+def _declared_autonomy_ids(unit: dict[str, Any]) -> set[str]:
+    agent = str(unit.get("agent") or "").strip()
+    if agent:
+        return {agent}
+    model = str(unit.get("model") or "").strip()
+    return {model} if model else set()
+
+
+def _autonomy_unit_matches(key: str, unit: dict[str, Any], candidates: set[str]) -> bool:
+    """Return True when *unit* belongs to one of *candidates* by declared agent/model or exact key identity."""
+    declared_ids = _declared_autonomy_ids(unit)
+    if declared_ids:
+        return bool(declared_ids & candidates)
+    if key in candidates:
+        return True
+    sep_idx = max(key.rfind("/"), key.rfind("|"))
+    if sep_idx <= 0 or sep_idx == len(key) - 1:
+        return False
+    ident, tier = key[:sep_idx], key[sep_idx + 1 :]
+    if ident not in candidates:
+        return False
+    declared_tier = str(unit.get("tier") or "").strip()
+    return (bool(declared_tier) and tier.upper() == declared_tier.upper()) or bool(
+        _AUTONOMY_TIER_RE.match(tier)
+    )
+
+
 def _lookup_autonomy(
     units: dict[str, dict[str, Any]],
     *,
@@ -610,30 +697,28 @@ def _lookup_autonomy(
     if not units:
         return "unknown", 0
 
-    candidates = [agent, model]
+    candidates = list(dict.fromkeys(c for c in (str(agent or "").strip(), str(model or "").strip()) if c))
+    if not candidates:
+        return "unknown", 0
+    candidate_set = set(candidates)
     if severity:
         severity = severity.upper()
         for ident in candidates:
-            if not ident:
-                continue
             for sep in ("/", "|"):
                 direct = units.get(f"{ident}{sep}{severity}")
                 if isinstance(direct, dict):
-                    return str(direct.get("rank") or "unknown"), _extract_harm_count(direct)
-        for unit in units.values():
-            if str(unit.get("agent") or "") in candidates and str(unit.get("tier") or "").upper() == severity:
-                return str(unit.get("rank") or "unknown"), _extract_harm_count(unit)
+                    declared_ids = _declared_autonomy_ids(direct)
+                    declared_tier = str(direct.get("tier") or "").strip().upper()
+                    if (not declared_ids or ident in declared_ids) and (
+                        not declared_tier or declared_tier == severity
+                    ):
+                        return str(direct.get("rank") or "unknown"), _extract_harm_count(direct)
+            for unit in units.values():
+                if ident in _declared_autonomy_ids(unit) and str(unit.get("tier") or "").strip().upper() == severity:
+                    return str(unit.get("rank") or "unknown"), _extract_harm_count(unit)
 
     # Aggregate across tiers when severity is pooled (by="task") or no tier-specific match exists.
-    matched = [
-        unit
-        for key, unit in units.items()
-        if str(unit.get("agent") or "") in candidates
-        or any(
-            ident and (key == ident or key.startswith(f"{ident}/") or key.startswith(f"{ident}|"))
-            for ident in candidates
-        )
-    ]
+    matched = [unit for key, unit in units.items() if _autonomy_unit_matches(key, unit, candidate_set)]
     if not matched:
         return "unknown", 0
     ranks = [str(u.get("rank") or "unknown") for u in matched]
@@ -816,6 +901,7 @@ def compute_rankings(
     by: str = "task_severity",
     task_type: str = "",
     severity: str = "",
+    subclass: str = "",
     min_sample: int = 1,
     since: str = "",
     until: str = "",
@@ -845,40 +931,51 @@ def compute_rankings(
 
     want_task = str(task_type or "").strip().lower()
     want_sev = str(severity or "").strip().upper()
+    want_sub = str(subclass or "").strip().lower()
     if want_sev and want_sev not in SEVERITY_TIERS:
         want_sev = classify_severity(want_sev)
 
     filtered = [
         r
         for r in records
-        if (not want_task or r.task_type == want_task) and (not want_sev or r.severity == want_sev)
+        if (not want_task or r.task_type == want_task)
+        and (not want_sev or r.severity == want_sev)
+        and (by != "subclass_severity" or r.task_type == "bug_security")
+        and (not want_sub or r.subclass == want_sub)
     ]
 
     autonomy_units = load_autonomy_context(out_path)
     tripped_entries = load_routing_circuit(out_path)
 
-    grouped: dict[tuple[str | None, str | None], dict[tuple[str, str], list[LifecycleRecord]]] = defaultdict(
+    grouped: dict[tuple[str | None, str | None, str | None], dict[tuple[str, str], list[LifecycleRecord]]] = defaultdict(
         lambda: defaultdict(list)
     )
     for rec in filtered:
         if by == "task_severity":
-            gkey: tuple[str | None, str | None] = (rec.task_type, rec.severity)
+            gkey: tuple[str | None, str | None, str | None] = (rec.task_type, rec.severity, None)
+        elif by == "subclass_severity":
+            gkey = (rec.task_type, rec.severity, rec.subclass or "general")
         elif by == "task":
-            gkey = (rec.task_type, None)
+            gkey = (rec.task_type, None, None)
         else:
-            gkey = (None, rec.severity)
+            gkey = (None, rec.severity, None)
         grouped[gkey][(rec.agent, rec.model)].append(rec)
 
     task_order = {t: i for i, t in enumerate(TASK_TYPES)}
     sev_order = {s: i for i, s in enumerate(SEVERITY_TIERS)}
+    sub_order = {sub: i for i, sub in enumerate(BUG_SECURITY_SUBCLASSES)}
 
     groups: list[dict[str, Any]] = []
     confident_cells = 0
     tripped_models: set[str] = set()
 
-    for (g_task, g_sev), by_candidate in sorted(
+    for (g_task, g_sev, g_sub), by_candidate in sorted(
         grouped.items(),
-        key=lambda kv: (task_order.get(kv[0][0] or "", 99), sev_order.get(kv[0][1] or "", 99)),
+        key=lambda kv: (
+            task_order.get(kv[0][0] or "", 99),
+            sub_order.get(kv[0][2] or "", 99),
+            sev_order.get(kv[0][1] or "", 99),
+        ),
     ):
         ranked_models: list[dict[str, Any]] = []
         for (agent, model), recs in by_candidate.items():
@@ -994,34 +1091,40 @@ def compute_rankings(
 
         if by == "task_severity":
             group_key = f"{g_task}|{g_sev}"
+        elif by == "subclass_severity":
+            group_key = f"{g_task}:{g_sub}|{g_sev}"
         elif by == "task":
             group_key = str(g_task)
         else:
             group_key = str(g_sev)
 
-        groups.append(
-            {
-                "key": group_key,
-                "task_type": g_task,
-                "severity": g_sev,
-                "ranked_models": ranked_models,
-                "recommended_primary": _brief_recommendation(primary_row) if primary_row else None,
-                "recommended_standby": _brief_recommendation(standby_row) if standby_row else None,
-            }
-        )
+        group_row: dict[str, Any] = {
+            "key": group_key,
+            "task_type": g_task,
+            "severity": g_sev,
+            **({"subclass": g_sub} if g_sub is not None else {}),
+            "ranked_models": ranked_models,
+            "recommended_primary": _brief_recommendation(primary_row) if primary_row else None,
+            "recommended_standby": _brief_recommendation(standby_row) if standby_row else None,
+        }
+        groups.append(group_row)
+
+    filters_out: dict[str, Any] = {
+        "task_type": want_task or None,
+        "severity": want_sev or None,
+        "min_sample": min_sample,
+        "min_confident_n": min_confident_n,
+        "since": since or None,
+        "until": until or None,
+    }
+    if by == "subclass_severity" or want_sub:
+        filters_out["subclass"] = want_sub or None
 
     return {
         "generated_at": utc_now_iso(),
         "source": source,
         "by": by,
-        "filters": {
-            "task_type": want_task or None,
-            "severity": want_sev or None,
-            "min_sample": min_sample,
-            "min_confident_n": min_confident_n,
-            "since": since or None,
-            "until": until or None,
-        },
+        "filters": filters_out,
         "groups": groups,
         "summary": {
             "total_groups": len(groups),

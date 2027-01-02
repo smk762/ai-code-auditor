@@ -9,7 +9,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api
+from auditor import api_app, api_core, api_evidence, api_hooks, audit_api
+from tests.api_config import patch_api_config
 
 
 # ── auth: secrets are compared in constant time ──────────────────────────────
@@ -24,10 +25,10 @@ def test_api_token_is_compared_in_constant_time(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret")
     monkeypatch.setattr(hmac, "compare_digest", spy)
-    audit_api._check_mutating_auth(authorization=None, x_auth_code=None, x_api_token="s3cret")
+    api_core._check_mutating_auth(authorization=None, x_auth_code=None, x_api_token="s3cret")
     assert calls == [(b"s3cret", b"s3cret")]
     with pytest.raises(audit_api.HTTPException) as exc:
-        audit_api._check_mutating_auth(authorization=None, x_auth_code=None, x_api_token="s3creX")
+        api_core._check_mutating_auth(authorization=None, x_auth_code=None, x_api_token="s3creX")
     assert exc.value.status_code == 401
 
 
@@ -42,10 +43,10 @@ def test_auth_code_is_compared_in_constant_time(monkeypatch: pytest.MonkeyPatch)
     cfg = audit_api.load_ecosystem_config()
     cfg.auth_mode = True
     cfg.auth_code_env = "TEST_AUDIT_AUTH_CODE"
-    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
+    patch_api_config(monkeypatch, lambda: cfg)
     monkeypatch.setenv("TEST_AUDIT_AUTH_CODE", "code-1")
     monkeypatch.setattr(hmac, "compare_digest", spy)
-    audit_api._check_mutating_auth(authorization=None, x_auth_code="code-1", x_api_token=None)
+    api_core._check_mutating_auth(authorization=None, x_auth_code="code-1", x_api_token=None)
     assert (b"code-1", b"code-1") in calls
 
 
@@ -198,7 +199,7 @@ def test_failed_pending_insert_frees_the_run_slot(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(audit_api, "_db_insert_pending", boom)
     monkeypatch.setattr(audit_api, "_active_run_id", None)
-    client = TestClient(audit_api.app, raise_server_exceptions=False)
+    client = TestClient(api_app.app, raise_server_exceptions=False)
     assert client.post("/audit/run").status_code == 500
     assert audit_api._active_run_id is None
 
@@ -208,7 +209,7 @@ def test_list_runs_never_exceeds_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(audit_api, "_db_list_runs", lambda limit: rows[:limit])
     monkeypatch.setattr(audit_api, "_db_get_run", lambda rid: {"run_id": rid, "status": "running"})
     monkeypatch.setattr(audit_api, "_active_run_id", "live")
-    out = TestClient(audit_api.app).get("/audit/runs?limit=3").json()
+    out = TestClient(api_app.app).get("/audit/runs?limit=3").json()
     assert len(out) == 3 and out[0]["run_id"] == "live"
 
 
@@ -253,7 +254,7 @@ def test_stream_ends_after_its_maximum_duration(monkeypatch: pytest.MonkeyPatch)
 def test_push_refuses_refspecs_options_and_urls(monkeypatch: pytest.MonkeyPatch, tmp_path, body: dict) -> None:
     # A configured repo, so only the branch/remote check can refuse; the push itself is a spy.
     pushes = _push_spy(monkeypatch, tmp_path)
-    r = TestClient(audit_api.app).post("/audit/git/push", json={"repo": "r1", **body})
+    r = TestClient(api_app.app).post("/audit/git/push", json={"repo": "r1", **body})
     assert r.status_code == 400
     (value,) = body.values()
     assert repr(value) in r.json()["detail"]  # refused for this value, not for something else
@@ -262,7 +263,7 @@ def test_push_refuses_refspecs_options_and_urls(monkeypatch: pytest.MonkeyPatch,
 
 def test_push_accepts_plain_branch_and_remote(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     pushes = _push_spy(monkeypatch, tmp_path)
-    r = TestClient(audit_api.app).post("/audit/git/push",
+    r = TestClient(api_app.app).post("/audit/git/push",
                                        json={"repo": "r1", "branch": "repair/fix-1", "remote": "origin"})
     assert r.status_code == 200, r.text
     assert pushes == [{"branch": "repair/fix-1", "remote": "origin"}]
@@ -290,7 +291,7 @@ def _one_repo_config(monkeypatch: pytest.MonkeyPatch, repo_path) -> None:
     from auditor import repo_resolver
 
     cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], auth_mode=False)
-    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
+    patch_api_config(monkeypatch, lambda: cfg)
     monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: repo_path)
 
 
@@ -303,7 +304,7 @@ def test_repos_status_reports_a_broken_repo_instead_of_failing(monkeypatch: pyte
         raise git_ops.GitError("not a git repository")
 
     monkeypatch.setattr(git_ops, "get_current_branch", broken)
-    r = TestClient(audit_api.app, raise_server_exceptions=False).get("/audit/repos/status")
+    r = TestClient(api_app.app, raise_server_exceptions=False).get("/audit/repos/status")
     assert r.status_code == 200
     assert "not a git repository" in r.json()[0]["diff_error"]
 
@@ -326,7 +327,7 @@ def test_repos_status_never_passes_an_option_as_the_base(monkeypatch: pytest.Mon
     monkeypatch.setattr(git_ops, "is_in_conflict_state", lambda p: False)
     target = tmp_path / "clobbered"
     monkeypatch.setattr(repo_resolver, "select_branch", lambda repo, path: f"--output={target}")
-    r = TestClient(audit_api.app, raise_server_exceptions=False).get("/audit/repos/status")
+    r = TestClient(api_app.app, raise_server_exceptions=False).get("/audit/repos/status")
     assert not target.exists()
     assert r.status_code == 200 and "invalid git ref" in r.json()[0]["diff_error"]
 
@@ -344,14 +345,14 @@ def test_patch_paths_returns_real_names(tmp_path) -> None:
     subprocess.run(["git", "-C", str(tmp_path), "add", "-N", "."], check=True)
     patch = tmp_path.parent / f"{tmp_path.name}.patch"
     patch.write_bytes(subprocess.run(["git", "-C", str(tmp_path), "diff"], capture_output=True, check=True).stdout)
-    assert sorted(audit_api._patch_paths(patch, tmp_path)) == sorted(names)
+    assert sorted(api_evidence._patch_paths(patch, tmp_path)) == sorted(names)
 
 
 def test_patch_paths_raises_when_git_fails(tmp_path) -> None:
     bad = tmp_path / "bad.patch"
     bad.write_text("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\nthis is not a hunk line\n")
     with pytest.raises(RuntimeError):
-        audit_api._patch_paths(bad, tmp_path)
+        api_evidence._patch_paths(bad, tmp_path)
 
 
 # ── endpoint hardening: webhook, merge switch, diff runs, discovery, ingest, reports ──
@@ -364,7 +365,7 @@ def test_webhook_with_non_utf8_body_is_a_400(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", "s3cret")
     monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
     body = b"\xff\xfe{"
-    r = TestClient(audit_api.app, raise_server_exceptions=False).post(
+    r = TestClient(api_app.app, raise_server_exceptions=False).post(
         "/audit/hooks/github", content=body,
         headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _signed(body, "s3cret")})
     assert r.status_code == 400
@@ -388,7 +389,7 @@ def test_webhook_without_a_secret_refuses_everything_even_with_auth_open(monkeyp
     monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
     monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
     body = json.dumps({"ref": "refs/heads/dev", "repository": {"name": "x"}, "after": "a" * 40}).encode()
-    r = TestClient(audit_api.app).post("/audit/hooks/github", content=body,
+    r = TestClient(api_app.app).post("/audit/hooks/github", content=body,
                                        headers={"X-GitHub-Event": "push", **headers})
     assert r.status_code == 401 and "webhook disabled" in r.text and queued == []
 
@@ -396,7 +397,7 @@ def test_webhook_without_a_secret_refuses_everything_even_with_auth_open(monkeyp
 def test_webhook_with_a_bad_signature_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", "s3cret")
     monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
-    r = TestClient(audit_api.app).post("/audit/hooks/github", content=b"{}",
+    r = TestClient(api_app.app).post("/audit/hooks/github", content=b"{}",
                                        headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _signed(b"{}", "x")})
     assert r.status_code == 401
 
@@ -407,21 +408,21 @@ def test_webhook_body_over_the_cap_is_a_413_before_it_is_all_read(monkeypatch: p
     # Correctly signed, so only the cap can refuse it: without one the route reads it all and answers 400 (not JSON).
     monkeypatch.setenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", "s3cret")
     monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
-    monkeypatch.setattr(audit_api, "GITHUB_WEBHOOK_MAX_BYTES", 1024, raising=False)
+    monkeypatch.setattr(api_hooks, "GITHUB_WEBHOOK_MAX_BYTES", 1024, raising=False)
     body = b"x" * 4096
 
     def chunks():
         for i in range(0, len(body), 512):
             yield body[i:i + 512]
 
-    r = TestClient(audit_api.app).post(
+    r = TestClient(api_app.app).post(
         "/audit/hooks/github", content=chunks() if chunked else body,
         headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _signed(body, "s3cret")})
     assert r.status_code == 413 and "1024 bytes" in r.text
 
 
 def test_webhook_cap_lets_through_the_largest_payload_github_sends() -> None:
-    assert audit_api.GITHUB_WEBHOOK_MAX_BYTES >= 25 * 1024 * 1024
+    assert api_hooks.GITHUB_WEBHOOK_MAX_BYTES >= 25 * 1024 * 1024
 
 
 def test_force_does_not_override_the_merge_hook_kill_switch(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -436,7 +437,7 @@ def test_force_does_not_override_the_merge_hook_kill_switch(monkeypatch: pytest.
 
     monkeypatch.setattr(merge_hook, "get_scheduler", lambda: _Sched())
     monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "0")
-    r = TestClient(audit_api.app).post("/audit/merge", json={"repo": "x", "force": True})
+    r = TestClient(api_app.app).post("/audit/merge", json={"repo": "x", "force": True})
     assert r.status_code == 503 and queued == []
 
 
@@ -446,7 +447,7 @@ def test_each_diff_audit_gets_its_own_run_id(monkeypatch: pytest.MonkeyPatch, tm
     from auditor import agent_pack, diff_auditor, repo_resolver
 
     cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
-    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
+    patch_api_config(monkeypatch, lambda: cfg)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
     impact = SimpleNamespace(directly_changed=set(), transitively_affected=set())
@@ -459,7 +460,7 @@ def test_each_diff_audit_gets_its_own_run_id(monkeypatch: pytest.MonkeyPatch, tm
         return []
 
     monkeypatch.setattr(agent_pack, "emit_packs_from_findings", emit)
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     a = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x b/x\n"}).json()
     b = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/y b/y\n"}).json()
     assert len(set(seen)) == 2 and [a["run_id"], b["run_id"]] == seen
@@ -473,7 +474,7 @@ def test_a_diff_the_model_could_not_review_is_not_audited(monkeypatch: pytest.Mo
     from auditor import agent_pack, diff_auditor, repo_resolver
 
     cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
-    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
+    patch_api_config(monkeypatch, lambda: cfg)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
     changed = str(tmp_path / "x.py")
@@ -483,14 +484,21 @@ def test_a_diff_the_model_could_not_review_is_not_audited(monkeypatch: pytest.Mo
     monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff, **_kw: result)
     emitted: list[object] = []
     monkeypatch.setattr(agent_pack, "emit_packs_from_findings", lambda findings, **kw: emitted.append(1) or [])
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     out = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}).json()
     assert out["audited"] is False and out["unreviewed_files"] == [changed]
     assert "not audited" in out["message"] and emitted == []
 
     result.unreviewed_files = set()  # reviewed: an ordinary audit, packs emitted
     out = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}).json()
-    assert out["audited"] is True and "message" not in out and emitted == [1]
+    assert out["audited"] is True and "message" not in out and emitted == [1] and "packs_error" not in out
+
+    def full(findings, **kw):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(agent_pack, "emit_packs_from_findings", full)  # reviewed, and its packs are lost: said
+    out = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}).json()
+    assert out["audited"] is True and out["agent_packs"] == [] and "couldn't all be written" in out["packs_error"]
 
 
 def test_a_mirror_missing_after_the_review_is_not_a_500(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -500,7 +508,7 @@ def test_a_mirror_missing_after_the_review_is_not_a_500(monkeypatch: pytest.Monk
     from auditor import diff_auditor, repo_resolver
 
     cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
-    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
+    patch_api_config(monkeypatch, lambda: cfg)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
 
     def gone(repo):
@@ -511,7 +519,7 @@ def test_a_mirror_missing_after_the_review_is_not_a_500(monkeypatch: pytest.Monk
     monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff, **_kw: SimpleNamespace(
         repo="r1", findings=[], impact=impact, units_analyzed=[], unreviewed_files=set(), generated_at="now"))
     try:
-        r = TestClient(audit_api.app).post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"})
+        r = TestClient(api_app.app).post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"})
     except RuntimeError:
         pytest.fail("the review's result was lost to an exception")
     # its coverage couldn't be checked without the mirror: not reported as a clean audit
@@ -535,7 +543,7 @@ def test_ingest_has_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
         raise subprocess.TimeoutExpired(args, kw.get("timeout") or 0)
 
     monkeypatch.setattr(audit_api.subprocess, "run", run)
-    r = TestClient(audit_api.app, raise_server_exceptions=False).post("/audit/ingest")
+    r = TestClient(api_app.app, raise_server_exceptions=False).post("/audit/ingest")
     assert seen.get("timeout") and r.status_code == 504
 
 
@@ -545,7 +553,7 @@ def test_ingest_failure_does_not_return_stderr(monkeypatch: pytest.MonkeyPatch) 
     leak = "httpx.ConnectError: http://admin:hunter2@10.0.0.7:6333/ /home/smk/secret"
     monkeypatch.setattr(audit_api.subprocess, "run",
                         lambda args, **kw: subprocess.CompletedProcess(args, 1, stdout="", stderr=leak))
-    r = TestClient(audit_api.app, raise_server_exceptions=False).post("/audit/ingest")
+    r = TestClient(api_app.app, raise_server_exceptions=False).post("/audit/ingest")
     assert r.status_code == 500 and "hunter2" not in r.text and "/home/smk" not in r.text
 
 
@@ -590,3 +598,137 @@ def test_report_reads_only_the_runs_known_report_files(client: TestClient, tmp_p
     (tmp_path / "run_eco-new.json").write_text("{}")
     r = client.get("/audit/reports/eco-new")
     assert r.status_code == 200 and "# Eco" in r.text and "not a report" not in r.text
+
+
+def test_action_summary_empty_group_by_uses_documented_default(client: TestClient, tmp_path) -> None:
+    from auditor import usage_store
+
+    usage_store.refresh(tmp_path)
+    r = client.get("/audit/actions/summary.json?group_by=")
+    assert r.status_code == 200
+    assert r.json()["group_by"] == ["action_type", "model", "tier"]
+
+
+def test_cancel_run_concurrent_delete_returns_404(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import contextmanager
+
+    from auditor import db
+    from auditor.db import AuditRun, db_session, utcnow
+
+    with db_session() as s:
+        s.add(AuditRun(run_id="eco-race", pipeline="ecosystem-audit", status="cancelled",
+                       started_at=utcnow(), finished_at=utcnow(), metadata_json={}))
+
+    real_session = db.db_session
+    calls = {"n": 0}
+
+    @contextmanager
+    def deleting_session():
+        calls["n"] += 1
+        if calls["n"] == 2:
+            from sqlalchemy import select
+
+            with real_session() as s:
+                row = s.execute(select(AuditRun).where(AuditRun.run_id == "eco-race")).scalar_one_or_none()
+                if row is not None:
+                    s.delete(row)
+        with real_session() as s:
+            yield s
+
+    monkeypatch.setattr(audit_api, "db_session", deleting_session)
+    r = TestClient(api_app.app, raise_server_exceptions=False).post("/audit/runs/eco-race/cancel")
+    assert r.status_code == 404
+
+
+def test_report_discards_file_rewritten_during_read(client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import time
+    from datetime import timedelta
+    from pathlib import Path
+
+    from auditor.db import AuditRun, db_session, utcnow
+
+    with db_session() as s:
+        s.add(AuditRun(run_id="eco-mix", pipeline="ecosystem-audit", status="completed",
+                       started_at=utcnow() - timedelta(hours=2),
+                       finished_at=utcnow() - timedelta(hours=2) + timedelta(minutes=5),
+                       metadata_json={}))
+    old_t = time.time() - 2 * 3600 + 240
+    report = tmp_path / "ecosystem_report.md"
+    sentinel = tmp_path / "run_eco-mix.json"
+    report.write_text("# old run report")
+    sentinel.write_text("{}")
+    os.utime(report, (old_t, old_t))
+    os.utime(sentinel, (old_t + 10, old_t + 10))
+
+    real_read_text = Path.read_text
+
+    def racing_read_text(self: Path, *args, **kwargs):
+        if self == report:
+            self.write_text("# newer run report")
+            now = time.time()
+            os.utime(self, (now, now))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", racing_read_text)
+    r = client.get("/audit/reports/eco-mix")
+    assert r.status_code == 410
+
+
+def test_audit_diff_empty_diff_returns_standard_shape(client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor.config import EcosystemConfig, RepoConfig
+
+    cfg = EcosystemConfig(output_dir=str(tmp_path), repos=[RepoConfig(name="demo", path=str(tmp_path))])
+    patch_api_config(monkeypatch, lambda *a, **kw: cfg)
+    r = client.post("/audit/diff", json={"repo": "demo", "diff": "   \n"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "audited"
+    assert body["audited"] is True
+    assert body["run_id"].startswith("diff-demo-")
+    assert body["unreviewed_files"] == []
+    assert body["directly_changed"] == []
+    assert body["transitively_affected"] == []
+    assert body["agent_packs"] == []
+    assert "generated_at" in body
+
+
+def test_validate_patch_rejects_combined_pack_id_and_pack_ids_over_cap(client: TestClient) -> None:
+    cap = api_evidence.MAX_PACKS_PER_VALIDATION
+    r = client.post(
+        "/audit/validate_patch",
+        json={
+            "repo": "demo",
+            "patch": "diff",
+            "pack_id": "pack-0",
+            "pack_ids": [f"pack-{i}" for i in range(1, cap + 1)],
+        },
+    )
+    assert r.status_code == 422
+
+
+def test_validate_patch_rejects_non_positive_timeout_s(client: TestClient) -> None:
+    for bad in (0, -5):
+        r = client.post("/audit/validate_patch", json={"repo": "demo", "patch": "diff", "timeout_s": bad})
+        assert r.status_code == 422
+
+
+def test_validate_patch_cleans_temp_dir_when_netns_set_scope_fails(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    from auditor import netns
+    from auditor.config import EcosystemConfig, RepoConfig
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    cfg = EcosystemConfig(output_dir=str(tmp_path), repos=[RepoConfig(name="demo", path=str(tmp_path))])
+    patch_api_config(monkeypatch, lambda *a, **kw: cfg)
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    monkeypatch.setattr(netns, "set_scope", lambda repo, root: (_ for _ in ()).throw(RuntimeError("netns boom")))
+    r = TestClient(api_app.app, raise_server_exceptions=False).post(
+        "/audit/validate_patch", json={"repo": "demo", "patch": "diff"}
+    )
+    assert r.status_code == 500
+    assert list(scratch.iterdir()) == []

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, audit_api
+from auditor import action_log, agent_tokens, api_app, validate_client
 from auditor.agent_pack import (
     load_pack,
     rebuild_index,
@@ -29,7 +29,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     rebuild_index(tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", TOKEN)
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def _fill(path: str) -> str:
@@ -48,14 +48,14 @@ def test_every_non_get_route_writes_one_line_refused_ones_included(api: TestClie
         row = rows[-1]
         assert (row["method"], row["route"], row["status"]) == (method, path, r.status_code)
         assert row["id"] and r.headers.get("X-Request-Id") == row["id"]
-        if path != "/mcp":  # the MCP endpoint and the GitHub hook authenticate their own way
+        if path != "/mcp":  # the MCP endpoint authenticates each tool call itself
             assert r.status_code in (401, 422) and row["caller"] == "none", (method, path, r.status_code)
         if 400 <= r.status_code < 500:
             assert action_log.label(row["detail"]["refusal"]), (method, path)
 
 
 def test_reads_are_not_logged(api: TestClient) -> None:
-    api.get("/audit/packs/pack-a")
+    assert api.get("/audit/packs/pack-a").status_code == 200
     assert action_log.read() == []
 
 
@@ -134,6 +134,26 @@ def test_a_note_keeps_labels_and_numbers_never_free_text() -> None:
         pass
 
 
+def test_repeated_fast_steps_add_up_instead_of_rounding_to_zero(monkeypatch) -> None:
+    """A 0.4 ms step run 100 times is about 40 ms; rounding the running total to whole ms recorded 0."""
+    clock = [0.0]
+
+    def tick() -> float:  # every reading is 0.4 ms after the last, so each step takes 0.4 ms
+        clock[0] += 0.0004
+        return clock[0]
+
+    monkeypatch.setattr(action_log.time, "perf_counter", tick)
+    _, token = action_log.new_request()
+    try:
+        for _ in range(100):
+            with action_log.phase("loop"):
+                pass
+        detail = dict((action_log.current() or {})["detail"])
+    finally:
+        action_log.end_request(token)
+    assert detail["ms_loop"] == pytest.approx(40.0, abs=0.01)
+
+
 def test_a_note_never_grows_past_its_cap() -> None:
     rid, token = action_log.new_request()
     try:
@@ -149,12 +169,18 @@ def test_a_note_never_grows_past_its_cap() -> None:
 def test_this_repos_clients_name_their_origin() -> None:
     """Each job that calls the API says which it is, with a label the log keeps."""
     root = Path(action_log.__file__).resolve().parents[1]
-    for rel, origin in (("auditor/pack_loop.py", "pack-loop"), ("auditor/revalidate.py", "revalidate"),
-                        ("auditor/awaiting_evidence.py", "awaiting-evidence"), ("cli.py", "cli"),
-                        ("auditor/mcp_server.py", "mcp")):
+    for rel, origin, call in (
+            ("auditor/pack_loop.py", "pack-loop", r'origin_headers\("pack-loop"'),
+            ("auditor/revalidate.py", "revalidate", r"api_poster\("),  # its own name is the default, checked below
+            ("auditor/awaiting_evidence.py", "awaiting-evidence", r'api_poster\([^\n]*origin="awaiting-evidence"'),
+            ("cli.py", "cli", r'origin_headers\("cli"'),
+            ("auditor/mcp_server.py", "mcp", r'setdefault\("x-audit-origin", "mcp"\)')):
         assert origin in action_log.ORIGINS and action_log.label(origin) == origin
         src = (root / rel).read_text(encoding="utf-8")
-        assert f'origin_headers("{origin}"' in src or f"origin_headers('{origin}'" in src or f'origin="{origin}"' in src or f"origin='{origin}'" in src or f'api_poster(' in src or 'x-audit-origin' in src.lower(), f"{rel} does not call origin_headers, api_poster, specify origin, or set x-audit-origin for {origin}"
+        assert re.search(call, src), f"{rel} does not name {origin} as its origin"
+        others = {o for o in re.findall(r'(?:api_poster\([^\n]*origin=|origin_headers\()"([^"]+)"', src)} - {origin}
+        assert not others, f"{rel} also calls the API as {others}"
+    assert inspect.signature(validate_client.api_poster).parameters["origin"].default == "revalidate"
     assert action_log.origin_headers("cli", "run 1") == {"X-Audit-Origin": "cli"}
     assert action_log.origin_headers("cli", "run-1") == {"X-Audit-Origin": "cli", "X-Audit-Session": "run-1"}
 
@@ -335,10 +361,9 @@ def test_mcp_gives_the_pick_another_pack_advice_once() -> None:
 
 
 def test_a_busy_validator_is_logged_as_busy(api: TestClient, monkeypatch) -> None:
-    import threading
+    from auditor import validate_slots
 
-    monkeypatch.setattr(audit_api, "_validate_slots", threading.BoundedSemaphore(1))
-    audit_api._validate_slots.acquire()
+    monkeypatch.setattr(validate_slots.Slots, "take", lambda self, repo: False)
     r = api.post("/audit/validate_patch", headers={"X-API-Token": TOKEN},
                  json={"repo": "r", "patch": "x", "pack_id": "pack-a"})
     assert r.status_code == 429
@@ -382,3 +407,11 @@ def test_rejected_feedback_does_not_note_the_category(api: TestClient) -> None:
     ok = api.post("/audit/packs/pack-a/feedback", headers={"X-API-Token": TOKEN}, json=body)
     assert ok.status_code == 200, ok.text
     assert action_log.read()[-1]["detail"]["category"] == "false_positive"
+
+
+def test_an_entry_json_cant_write_is_logged_not_raised(tmp_path: Path, monkeypatch, caplog) -> None:
+    monkeypatch.setenv("AI_AUDIT_ACTION_LOG", str(tmp_path / "log.jsonl"))
+    action_log.append({"detail": {1: "a", "b": 2}})  # keys of two types can't be sorted
+    assert "could not append" in caplog.text
+    action_log.append({"id": "next"})
+    assert json.loads((tmp_path / "log.jsonl").read_text()) == {"id": "next"}

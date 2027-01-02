@@ -10,6 +10,16 @@ export function safeUrl(url: string | null | undefined): string | null {
   }
 }
 
+/** Whether `url` is a path on this site, read as a browser reads it: "//host" and "/\host" both name another site,
+ *  also with a tab or a line break between the slashes. */
+export function isSitePath(url: string): boolean {
+  try {
+    return url.startsWith("/") && new URL(url, "http://here.invalid").origin === "http://here.invalid";
+  } catch {
+    return false;
+  }
+}
+
 /** Whether the app can open `href` without a page load: one of its own pages, with no id in the path. A detail page
  *  is one placeholder file served for any id, so it loads afresh (its data is what takes the time either way). */
 export function isAppPage(href: string): boolean {
@@ -26,6 +36,8 @@ export const packsUrl = (query: Record<string, string>) => `/ui/work?${new URLSe
 /** The open packs a count stands for. */
 export const openPacksUrl = (query: Record<string, string>) => packsUrl({ ...query, show: "todo" });
 export const packUrl = (id: string) => `/ui/packs/${encodeURIComponent(id)}`;
+/** A pack on the page where a person decides what to do with it. */
+export const decisionUrl = (id: string) => `/ui/decisions?item=${encodeURIComponent(id)}`;
 export const findingUrl = (id: number | string) => `/ui/findings/${encodeURIComponent(id)}`;
 /** The findings list's `pack_status` for every finding but the wontfix ones: what the trend counts. */
 export const NOT_WONTFIX = "in_progress,claimed,unverified,open,resolved,obsolete,none";

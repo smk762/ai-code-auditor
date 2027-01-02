@@ -15,7 +15,7 @@ The checked-in `config/` describes the author's deployment. Before running your 
 ## Environment
 
 ```bash
-cp .env.example .env      # replace every <PLACEHOLDER>
+cp .env.example .env      # uncomment the lines you need, and replace their <PLACEHOLDER>s
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"   # extras: semantic (FAISS), conductor (LiteLLM), rules (the pinned semgrep)
 alembic upgrade head
@@ -29,7 +29,8 @@ alembic upgrade head
 | `GITHUB_TOKEN` | private mirrors, PR intel, merge polling, agent PR metrics | those steps are skipped or use a cache |
 | A RAG service (`AI_AUDIT_RAG_INGEST_URL`, `RAG_CHAT_URL`) | `search`, `repair`, sending packs and wiki text | set `AI_AUDIT_PACK_RAG_INGEST=0` |
 
-`.env.example` sets `REDIS_LOCK_REQUIRED=true`.
+`.env.example` sets `REDIS_LOCK_REQUIRED=true` but leaves `REDIS_URL` commented out: set `REDIS_URL` there or in the suite
+file, or set `REDIS_LOCK_REQUIRED=false`. Otherwise every pipeline run stops at the lock.
 
 For SQLite in Docker, set `DATABASE_URL=sqlite:///./index/audit.db`: the default, `./audit.db`, is in the image's own
 folder, which the container's user can't write. `index/` is mounted there, so the containers and the host (run from the
@@ -74,6 +75,7 @@ with a unique local commit is never reset.
 ## Docker
 
 ```bash
+mkdir -p ~/.config/ai-code-auditor/limits     # first: compose mounts it, and docker would make it owned by root
 docker compose up -d --build audit-api        # HTTP API on port 8765
 docker compose up -d --build audit-web        # web app on port 8766, the API behind it on the same address
 docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then exit
@@ -123,7 +125,7 @@ Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's 
 |---|---|---|
 | `ai-audit-rest` | daily 00:30 | `rest-run`: mirror sync, then the night conductor's missions until the window closes |
 | `ai-audit-batch-review` | daily 00:45, after the 00:30 rest session (a few minutes); the two units have no systemd ordering, so nothing makes the batch review wait if a rest session runs long | `repo-run --batch`: the nightly repo audit of changed code (Batch APIs, on the model or mix of `jobs.batch_review` in `config/models.yaml`; an outside model only sees opted-in repos and needs `XAI_API_KEY` or `GEMINI_API_KEY` in the unit's environment), then GC, the ingest of the repos' nightly Bombadil runs (`auditor/bombadil_nightly.py`: at most 15 minutes, no model) and the pack stages, then starts the pack loop and runs revalidate, merge reconciliation, trust and gates beside it |
-| `ai-audit-pack-loop` | once the batch review's packs are ready (it runs its tail beside the loop), else when the batch review ends, succeeded or failed; only the night's first start runs (`auditor/night_start.py`) | first `ai-audit compare run` on a comparison's fixed sample for `pack_loop.compare_window_minutes` (a lane per provider, or per arm of OpenRouter's, `pack_loop.night_sessions` at once in all), then `ai-audit pack-loop` (`auditor/pack_loop.py`): one session per resolvable pack, most severe first, `pack_loop.night_sessions` at once and at most `pack_loop.night_sessions_per_provider` of them one provider's, under the night budget, session cap and each provider's per-severity pack count in `config/limits.yaml` (`spend.pack_loop_night_usd` per model provider, `spend.pack_loop_session_usd`, `pack_loop.night_packs_per_severity`), or 08:00. Claude's own MEDIUM and LOW packs have a budget of their own on top (`spend.pack_loop_below_high_night_usd`). Skipped while Anthropic's night budget is null. Grok and Gemini take the share of MEDIUM and LOW packs their hash-split comparisons in `config/comparisons.yaml` give them, in the fix loop (`auditor/fix_loop.py`: file tools, no shell), each under its own provider's night budget; a model that is really down for the night (credit spent, key refused, its provider failing; not our own budgets) hands its packs to the tier's others, once those have done their own, and each may then work `pack_loop.hand_over_packs_per_severity` of them past its cap; they need `XAI_API_KEY` and `GEMINI_API_KEY` in the unit's environment, and the CI and review sessions of PRs that OpenRouter's models opened need `OPENROUTER_API_KEY` there. With a provider's key missing or its month cap spent, its PRs wait and lose no fix attempt. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
+| `ai-audit-pack-loop` | once the batch review's packs are ready (it runs its tail beside the loop), else when the batch review ends, succeeded or failed; only the night's first start runs (`auditor/night_start.py`) | first `ai-audit compare run` on a comparison's fixed sample for `pack_loop.compare_window_minutes` (a lane per provider, or per arm of OpenRouter's, `pack_loop.night_sessions` at once in all), then `ai-audit pack-loop` (`auditor/pack_loop.py`): one session per resolvable pack, most severe first, `pack_loop.night_sessions` at once and at most `pack_loop.night_sessions_per_provider` of them one provider's, under the night budget and session cap in the host's own limits file ([cost control](cost-control.md): `spend.pack_loop_night_usd` per model provider, `spend.pack_loop_session_usd`) and each provider's per-severity pack count in `config/limits.yaml` (`pack_loop.night_packs_per_severity`), or 08:00. Claude's own MEDIUM and LOW packs have a budget of their own on top (`spend.pack_loop_below_high_night_usd`). Skipped while Anthropic's night budget is null. Grok and Gemini take the share of MEDIUM and LOW packs their hash-split comparisons in `config/comparisons.yaml` give them, in the fix loop (`auditor/fix_loop.py`: file tools, no shell), each under its own provider's night budget; a model that is really down for the night (credit spent, key refused, its provider failing; not our own budgets) hands its packs to the tier's others, once those have done their own, and each may then work `pack_loop.hand_over_packs_per_severity` of them past its cap; they need `XAI_API_KEY` and `GEMINI_API_KEY` in the unit's environment, and the CI and review sessions of PRs that OpenRouter's models opened need `OPENROUTER_API_KEY` there. With a provider's key missing or its month cap spent, its PRs wait and lose no fix attempt. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
 | `ai-audit-pack-loop-day` | daily 15:00, opt-in (`install_overnight_timers.sh --day-pack-loop`; the default install leaves it out) | `ai-audit pack-loop --budget-usd 5 --per-pack-usd 3 --limit 10 --claude-only --until 16:00`: the same loop by day, on Claude alone, under its own $5. `--claude-only` gives Grok and Gemini no budget, so the packs their comparisons deal wait for the night; it never claims a night (`auditor/night_start.py`), and `pack_loop.run_lock` keeps it off a running night loop. Its spend is in the same `pack_loop` lane as the night's, so the month's lane cap covers both. Change the budget or time with `systemctl --user edit`. Until a host enables it, `/ui/timers` shows it paused, not off |
 | `ai-audit-docker-ecosystem` | daily 02:00 | the ecosystem run, in Docker |
 | `ai-audit-merge-poll` | hourly | the merge refresh of packs and RAG |
@@ -190,6 +192,8 @@ sources. When `ARGUS_TALLY_URL` is unset or `off`, those views show `null` (neve
      `ARGUS_TALLY_TRUSTED_HOSTS`.
    - `ARGUS_TALLY_API_TOKEN=<token>` (for `POST /v1/sync` and `POST /v1/windows/readings`). It is not sent over plain
      `http://` to another host unless `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists that host.
+   - `ARGUS_PLAIN_HTTP_KEY_HOSTS=<tally host>:8410`, when the URL above is `http://` to another machine (add it to the
+     list if the variable is already set). Not needed for an `https://` URL.
 
 What the figures mean:
 
@@ -260,7 +264,7 @@ In a profile:
   Activation points `AI_AUDIT_AUTONOMY_CONFIG` at that file; outside a profile the variable is honoured only when it
   names the checkout's `config/autonomy.yaml`, and any other path refuses every merge, tag and trust recompute.
 - Spend is tagged with the profile in the shared ledger. Its lanes are its own, it stops at `budget_usd`, and it
-  still counts toward `spend.total_usd` in `config/limits.yaml`. `ai-audit --profile <name> budget` shows it, and the default
+  still counts toward the host's `spend.total_usd` ([cost control](cost-control.md)). `ai-audit --profile <name> budget` shows it, and the default
   `ai-audit budget` lists every profile's total.
 
 A nightly timer per profile runs `repo-run --sync-mirrors --batch` from the template units
@@ -304,7 +308,12 @@ why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
      write), and a person merges it.
   2. Generate a private key, and keep it as a file under your home, mode 0600, e.g.
      `~/.config/ai-code-auditor/merge-app.pem`. Never under `/etc`, `/opt` or `/usr`: a confined validate_patch run
-     can read those, and the route refuses a key there (`key_exposed`).
+     can read those, and the route refuses a key there (`key_exposed`). Any process running as your Unix user can still
+     read a `0600` file under your home, so the merge guarantee depends on running interactive agent sessions as a
+     separate Unix user ([A separate user for interactive agents](#a-separate-user-for-interactive-agents)) and
+     unattended sessions in the agent box (`config/agent_box.yaml`), never as the account holding this key. The fix
+     loop (`auditor/fix_loop.py`: Grok, Gemini) is the exception: it runs on the host as that account, and what keeps
+     the key from its model is that it gets file tools confined to its worktree and no shell.
   3. Install the App on the suite repos only ("Only select repositories").
   4. In this checkout's `.env` (not the suite file, which compose doesn't interpolate), with `AI_AUDIT_MERGE_TOKEN`
      unset:
@@ -321,7 +330,9 @@ why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
      (`<app-slug>[bot]`) and `OK`, or each repo's reason, and never the token.
 - **Machine account with a fine-grained token**: a separate GitHub user, added as a collaborator on each suite repo,
   with a fine-grained personal access token limited to those repos and the permissions above, as
-  `AI_AUDIT_MERGE_TOKEN`. Rotate it before it expires, as with the agent tokens.
+  `AI_AUDIT_MERGE_TOKEN`. Rotate it before it expires, as with the agent tokens. It sits in this checkout's `.env`, which
+  any process running as your Unix user can read, so the same separation of agent sessions as for the App's key
+  (step 2 above) applies.
 
 **2. A rule on `dev` that only that identity and the owner can merge into it.** In each suite repo, a branch ruleset
 (Settings → Rules → Rulesets) targeting `dev`:
@@ -398,9 +409,9 @@ services check reports it as down. The same holds for `RAG_CHAT_API_KEY` and rag
 repair are refused before anything is sent. It holds for `AI_AUDIT_PUBLIC_BASE_URL` too: at an unlisted plain-http
 address of another host, `ai-audit revalidate` is refused, and `ai-audit merge-poll` exits 1 when it could send none of
 the merges it found, which the watchdog's jobs check reports. The merges are kept, and sent by the next poll after the
-address is https or listed. The pack loop, `compare run`, the PR scanner and the merge bot
-refuse to start at such an address. Clients of other services (GitHub, model providers, the embedder) don't all use
-this check yet (#1148), and an agent you start yourself sends its token wherever it is told, so give addresses as https.
+address is https or listed. `ai-audit merge-bot`, `pack-loop`, `compare run` and `pr-scanner` refuse to start there.
+Some clients of other services (GitHub, model providers) don't check the address yet (#1148), and an agent you start
+yourself sends its token wherever it is told, so give addresses as https.
 
 Merge-triggered refreshes are in [the webhook notes](../contrib/github/merge-refresh-webhook.md), and the repair loop in
 [the repair quick start](repair-quickstart.md).

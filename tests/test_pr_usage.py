@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api, pr_usage, profile, session_usage
+from auditor import api_app, pr_usage, profile, session_usage
 from auditor.spend_ledger import SpendLedger
 from tests.test_session_usage import LOOP, NOW, OPUS, A, B, Host, M, ran, said
 
@@ -245,7 +245,7 @@ def test_the_stored_and_served_reports_name_no_outside_repo(rec: Records, monkey
     assert "hush" not in stored.read_text() and "other/demo" not in stored.read_text()
     for name in (pr_usage.REPORT_NAME, pr_usage.FACTS_NAME):
         assert (rec.out / name).stat().st_mode & 0o777 == 0o600
-    api = TestClient(audit_api.app)
+    api = TestClient(api_app.app)
     body = api.get("/audit/cost/prs.json").json()
     assert (body["prs_total"], body["outside"]["prs"]) == (1, 2)
     monkeypatch.setattr(pr_usage, "covered_repos", lambda: set())  # disabled since the night
@@ -339,6 +339,18 @@ def test_single_pr_refresh_caps_newest_numbers_first(rec: Records, monkeypatch: 
     assert "/repos/me/demo/pulls/99" not in hub.asked
 
 
+def test_a_broken_repos_pr_does_not_use_up_the_single_pr_budget(rec: Records, monkeypatch: pytest.MonkeyPatch) -> None:
+    rec.ran_loop(pr_url="https://github.com/me/shut/pull/1000")  # its listing fails, and it is the newest number
+    rec.ran_loop(pr_url="https://github.com/me/demo/pull/5")
+    monkeypatch.setattr(pr_usage, "MAX_SINGLE", 1)
+    hub = Hub({_list("me/demo"): (200, []), "/repos/me/demo/pulls/5": (200, _pr(5, state="open"))})
+
+    pr_usage.refresh_facts(rec.out, hub=hub, now=NOW, store=rec.db)
+
+    assert "/repos/me/demo/pulls/5" in hub.asked
+    assert "/repos/me/shut/pulls/1000" not in hub.asked
+
+
 def test_facts_stop_when_github_refuses(rec: Records) -> None:
     rec.write(A, said("m1", o=1), *made(1))
     rec.collect()
@@ -354,7 +366,7 @@ def test_the_api_serves_the_stored_report(rec: Records, monkeypatch: pytest.Monk
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(rec.out))
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(rec.ledger))
     monkeypatch.setenv("AI_AUDIT_SESSION_USAGE_DB", str(rec.db))
-    api = TestClient(audit_api.app)
+    api = TestClient(api_app.app)
     assert api.get("/audit/cost/prs.json").status_code == 404
     now = datetime.now(UTC) - timedelta(hours=2)
     at = now.isoformat()

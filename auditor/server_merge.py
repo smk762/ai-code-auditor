@@ -820,13 +820,24 @@ def repo_credential(o: Outcome, repo: str) -> tuple[Any, str] | None:
     return cred, slug
 
 
-def _signal(o: Outcome, repo: str, output_dir: str | Path | None, now: datetime) -> None:
-    """Step 7: the repo's CI counts as a merge signal (a local readiness report: no GitHub read)."""
+def merge_signal(
+    repo: str,
+    output_dir: str | Path | None = None,
+    *,
+    now: datetime | None = None,
+) -> tuple[bool, str]:
+    """Step 7 check shared by the merge route and Stage 2 direct landing: ``(ok, reason)`` from ``repo_readiness``."""
     from auditor import repo_readiness
 
     signal = repo_readiness.ci_merge_signal(repo, output_dir, now=now)
-    if not signal:
-        o.refuse("no_merge_signal", f"{repo}'s CI doesn't count as a merge signal: {signal.reason}")
+    return bool(signal), str(signal.reason)
+
+
+def _signal(o: Outcome, repo: str, output_dir: str | Path | None, now: datetime) -> None:
+    """Step 7: the repo's CI counts as a merge signal (a local readiness report: no GitHub read)."""
+    ok, reason = merge_signal(repo, output_dir, now=now)
+    if not ok:
+        o.refuse("no_merge_signal", f"{repo}'s CI doesn't count as a merge signal: {reason}")
 
 
 def cached_fetch(fetch: Callable[[str, int], dict[str, Any]] | None) -> Callable[[str, int], dict[str, Any]]:
@@ -1053,7 +1064,9 @@ def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
     for line in lines:
         try:
             row = json.loads(line)
-        except ValueError:
+        # a pathologically nested row raises RecursionError, which is not a ValueError: one such line must not
+        # abort every other row's load.
+        except (ValueError, RecursionError):
             continue
         if isinstance(row, dict):
             out.append(row)

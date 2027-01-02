@@ -249,10 +249,10 @@ def test_pr_intel_surfaces_structured_draft_reason() -> None:
 def test_api_pr_body_and_issue_body_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
 
     r_pr = client.post(
         "/audit/pr-body",
@@ -411,10 +411,10 @@ def test_max_chars_enforced_when_tail_sections_exceed_budget() -> None:
 def test_invalid_pack_ids_rejected_by_api_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     r = client.post("/audit/pr-body", json={"summary": "x", "packs": ["foo` | `bar\n## Injected"]})
     assert r.status_code == 422
 
@@ -510,11 +510,11 @@ def test_post_pr_body_and_issue_body_require_auth_when_token_configured(
 ) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret-test-token")
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
 
     assert client.post("/audit/pr-body", json={"summary": "x"}).status_code == 401
     assert client.post("/audit/issue-body", json={"problem": "x"}).status_code == 401
@@ -563,7 +563,7 @@ def test_tab_indented_fake_closing_fence_cannot_end_a_block() -> None:
     assert not parsed.has_draft_line  # a fake Draft: line inside the block stays hidden
     assert "Risks & Follow-ups" not in parsed.sections  # and so does a fake heading inside it
     assert "Verification" in parsed.sections  # the trailing real section is not swallowed by the early close
-    assert "After the block." in parsed.sections["Summary"][0]
+    assert any("After the block." in section for section in parsed.sections["Summary"])
 
 
 def test_parse_sections_accumulates_duplicate_headings() -> None:
@@ -583,3 +583,18 @@ def test_tab_indented_fence_does_not_close_block():
     body = "## Summary\n```\n\t```\n## Injected\n```\n"
     parsed = gs.parse_pr_body(body)
     assert "Injected" not in parsed.sections
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~", "```markdown"])
+def test_a_fence_line_inside_a_comment_does_not_hide_the_text_after_it(fence: str) -> None:
+    body = f"before\n<!--\nexample:\n{fence}\n- [ ] hidden\n-->\n- [ ] #12 shown"
+    assert gs.strip_comments_and_fences(body).split() == "before - [ ] #12 shown".split()
+
+
+@pytest.mark.parametrize(("body", "shown"), [
+    ("```\n<!--\n```\nshown\n<!-- gone -->", "shown"),  # a comment opened inside a fence is code
+    ("<!-- never closed\n```\ncode\n```\nshown", "<!-- never closed shown"),
+    ("<!-- one line -->\n```\ncode\n```\nshown", "shown"),
+])
+def test_comments_and_fences_are_read_in_one_pass(body: str, shown: str) -> None:
+    assert gs.strip_comments_and_fences(body).split() == shown.split()

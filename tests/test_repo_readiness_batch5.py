@@ -101,3 +101,21 @@ def test_a_post_processing_error_is_an_error_row_and_keeps_the_raw_result(
     assert "| argus-bad | ERROR: ValueError: bad review shape |" in summary
     assert "| argus-good |" in summary
     assert (run / "argus-bad.json").is_file()  # the paid raw result survives the formatting failure
+
+
+def test_a_review_cut_at_the_token_limit_says_so(monkeypatch, tmp_path: Path) -> None:
+    """pack-ai-code-auditor-94aea06d5b: a reply cut short was reported as one that couldn't be parsed."""
+    mod = _load(monkeypatch)
+    usage = SimpleNamespace(input_tokens=1, output_tokens=1, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    for stop, error in (("max_tokens", "truncated"), ("end_turn", "parse")):
+        msg = SimpleNamespace(content=[SimpleNamespace(type="text", text='{"findings": [')], usage=usage, stop_reason=stop)
+        monkeypatch.setattr(mod, "anthropic_stream", lambda *a, m=msg, **kw: (m, 0.5))
+        assert mod.llm_review(object(), tmp_path, {k: [] for k in (
+            "undocumented_env", "undocumented_routes", "undocumented_entry_points", "undocumented_subcommands")}) == {
+            "error": error, "cost": 0.5}
+
+
+def test_lines_are_numbered_as_an_editor_numbers_them(monkeypatch) -> None:
+    mod = _load(monkeypatch)
+    assert mod.numbered("a\n\x0cb\u2028c\n\nd\n").split("\n") == ["    1| a", "    2| \x0cb\u2028c", "    3| ", "    4| d"]
+    assert mod.numbered("") == ""

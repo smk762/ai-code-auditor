@@ -366,6 +366,20 @@ def test_decision_endpoints_need_auth_and_write_the_pack(client: TestClient, arc
     assert client.delete(url, headers=auth).status_code == 404
 
 
+def test_an_approval_names_its_target_and_a_dismissal_needs_none(client: TestClient, arch: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-d95dfebaa6: an approval without a target was filed against argus-cortex."""
+    monkeypatch.setenv("AI_AUDIT_EXTRACTION_DECISIONS_PATH", str(arch / "rules" / "extraction_decisions.json"))
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(arch))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret")
+    auth = {"X-API-Token": "s3cret"}
+    url = "/audit/extraction/ext-retr-001/decision"
+    r = client.post(url, json={"status": "approved"}, headers=auth)
+    assert r.status_code == 422 and "target_repo" in r.text
+    assert not (arch / "rules" / "extraction_decisions.json").exists()
+    assert client.post(url, json={"status": "dismissed"}, headers=auth).status_code == 200
+
+
 def test_an_unwritable_decisions_file_is_a_503(client: TestClient, arch: Path, monkeypatch) -> None:
     # The 500 of 2026-11-21: the rules folder wasn't writable in the container.
     monkeypatch.setenv("AI_AUDIT_EXTRACTION_DECISIONS_PATH", "/proc/nope/extraction_decisions.json")

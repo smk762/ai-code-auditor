@@ -7,10 +7,11 @@ test.describe("Overview", () => {
   test("leads with what needs attention, and each line goes to its page", async ({ page }) => {
     await page.goto("/");
     const links = page.locator(".attention a");
-    await expect(links).toHaveCount(6);
+    await expect(links).toHaveCount(7);
     await expect(links.first()).toContainText("3 pull requests or issues are P0: other work waits on them");
     await expect(page.getByRole("link", { name: "2 pull requests are blocked" })).toHaveAttribute("href", "/ui/prs?state=blocked");
-    await expect(page.getByRole("link", { name: /critical or high/ })).toHaveAttribute("href", "/ui/work?severity=CRITICAL%2CHIGH&show=todo");
+    await expect(page.getByRole("link", { name: /^4 refused packs wait for your decision/ })).toHaveAttribute("href", "/ui/decisions");
+    await expect(page.getByRole("link", { name: "3 open packs are critical or high" })).toHaveAttribute("href", "/ui/work?severity=CRITICAL%2CHIGH&show=todo");
     await expect(page.getByRole("group", { name: "Headline numbers" })).toContainText("83% of $50.00 cap");
     await expect(page.getByRole("img", { name: /^Critical 1, High 2/ })).toBeVisible();
   });
@@ -519,7 +520,7 @@ test.describe("Wiki", () => {
 
   test("asking keeps the answer, and a bug in it is filed with the exchange", async ({ page, api }) => {
     api.answer("/audit/wiki/forge/ask", { json: {
-      repo: "forge", question: "q", answer_md: "It **queues**.", dropped_claims: [{ claim: "x" }], citations: {}, model: "a-model",
+      status: "answered", repo: "forge", question: "q", answer_md: "It **queues**.", dropped_claims: [{ claim: "x" }], citations: {}, model: "a-model",
       cost_usd: 0.004, truncated: false, source_sha: "1a2b", answer_html: '<p>It <strong>queues</strong>.</p><ul><li>First <a href="https://example.org/a">a.py:L1</a> then</li></ul>',
     } });
     api.answer("/audit/wiki/forge/report", { json: { id: "pack-forge-9", status: "open", created: true, url: "/ui/packs/pack-forge-9" } });
@@ -550,7 +551,7 @@ test.describe("Wiki", () => {
   });
 
   test("a question the model declined shows why", async ({ page, api }) => {
-    api.answer("/audit/wiki/forge/ask", { json: { repo: "forge", question: "q", answer_md: "", model: "a-model", cost_usd: 0, error: "try rephrasing the question", source_sha: null, answer_html: "" } });
+    api.answer("/audit/wiki/forge/ask", { json: { status: "refused", repo: "forge", question: "q", answer_md: "", model: "a-model", cost_usd: 0, error: "try rephrasing the question", source_sha: null, answer_html: "" } });
     await page.goto("/ui/wiki/forge/overview");
     await page.getByRole("button", { name: "Ask this repo…" }).click();
     await page.getByLabel("Question").fill("?");

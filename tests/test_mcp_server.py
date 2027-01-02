@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, mcp_server, untrusted
+from auditor import agent_tokens, api_app, mcp_server, untrusted
 from auditor.agent_pack import load_pack, rebuild_index, write_pack
 from tests.test_agent_pack import _client, _mk_pack, _seed_world
 
@@ -22,7 +22,7 @@ def mcp(tmp_path: Path, monkeypatch):
     write_pack(_mk_pack("pack-two"), tmp_path)
     rebuild_index(tmp_path)
     _client(tmp_path, monkeypatch)  # points the API at tmp_path, auth open, no RAG
-    with TestClient(audit_api.app) as client:  # runs the lifespan, which starts the MCP session manager
+    with TestClient(api_app.app) as client:  # runs the lifespan, which starts the MCP session manager
         yield client
 
 
@@ -47,6 +47,13 @@ def test_every_tool_is_listed_with_annotations_from_its_risk(mcp) -> None:
         assert ann["readOnlyHint"] is (risk == "read"), name
         assert ann["destructiveHint"] is False, name
         assert "ctx" not in tools[name]["inputSchema"].get("properties", {}), name
+
+
+def test_claude_codes_models_are_listed_before_it_cuts_the_instructions() -> None:
+    """Claude Code keeps the first 4096 characters: a model whose line falls past them reads that it isn't listed."""
+    kept = mcp_server.INSTRUCTIONS[:4096]
+    ours = [(aid, var) for _, aid, var in agent_tokens.LISTED_MODELS if aid.startswith("claude-code:")]
+    assert ours and all(f"({aid}): {var};" in kept for aid, var in ours)
 
 
 def test_a_read_tool_needs_no_token(mcp, monkeypatch) -> None:
@@ -130,6 +137,7 @@ def test_this_module_never_imports_the_api() -> None:
     ("pack_set_status", {"pack_id": "pack-one", "status": "claimed"}),
     ("validate_patch", {"repo": "argus-cortex", "patch": "diff --git a/x b/x\n", "pack_id": "pack-one"}),
     ("pack_feedback", {"pack_id": "pack-one", "category": "other", "message": "a reason long enough"}),
+    ("pack_move", {"pack_id": "pack-one", "owner_repo": "argus-mint", "reason": "the fix lives in that repo"}),
     ("merge_pr", {"repo": "argus-cortex", "pr": 7}),
     ("tag_repo", {"repo": "argus-cortex", "level": "nightly"}),
     ("pr_opened", {"repo": "argus-cortex", "pr": 7}),
@@ -330,7 +338,7 @@ def test_a_planted_title_and_path_stay_inside_the_bundles_untrusted_block(mcp, t
     write_pack(pack, tmp_path)
     rebuild_index(tmp_path)
     _, got = _bundle(mcp)
-    lines = got["titles"].split("\n")
+    lines = got["titles"].splitlines()  # a lone \r ends a line in markdown too
     assert lines[0] == f"```{untrusted.LABEL}" and lines[-1] == "```"
     assert not [ln for ln in lines[1:-1] if ln.lstrip().startswith(("```", "~~~"))]
     assert got["titles"].count(said) == 2
@@ -356,3 +364,11 @@ def test_the_doc_says_merge_decide_is_a_no_token_read_that_grants_nothing() -> N
     section = doc.split("### `merge_decide(repo, pr)`", 1)[1].split("### ", 1)[0]
     assert "takes no token" in " ".join(section.split()) and "grants nothing" in " ".join(section.split())
     assert "takes no token" in " ".join(mcp_server.merge_decide.__doc__.split())
+
+
+def test_the_client_setup_line_leaves_the_token_out_of_the_command() -> None:
+    """In double quotes the shell would put the token itself into the command line and the client's config file."""
+    from scripts import gen_mcp_docs
+
+    setup = gen_mcp_docs.DOC.read_text(encoding="utf-8").split("claude mcp add", 1)[1].split("```", 1)[0]
+    assert "--header 'X-API-Token: ${AI_AUDIT_AGENT_TOKEN}'" in setup

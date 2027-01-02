@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import update
 
-from auditor import audit_api, limits, locks, proc
+from auditor import api_app, audit_api, limits, locks, proc
 from auditor.db import AuditRun, db_session
 from tests.test_locks_packs import FakeRedis
 from tests.test_proc import _alive
@@ -41,7 +41,7 @@ def _wait(what, timeout: float = 20.0) -> None:
 class Api:
     def __init__(self, tmp: Path, monkeypatch: pytest.MonkeyPatch):
         self.tmp, self.pids, self.redis = tmp, tmp / "pids", FakeRedis()
-        self.client = TestClient(audit_api.app)
+        self.client = TestClient(api_app.app)
         self.spawned: list[subprocess.Popen] = []
         self.records = ""  # a status written to the run's row while the pipeline still runs
         real = subprocess.Popen
@@ -192,6 +192,13 @@ def test_a_pipeline_that_ended_is_judged_by_its_exit_code_not_by_a_child_it_left
 def test_a_result_recorded_before_the_stop_is_kept(api: Api, status: str) -> None:
     api.records = status
     assert api.finished(api.start())["status"] == status
+
+
+def test_a_started_run_answers_202(api: Api) -> None:
+    api.pipeline("raise SystemExit(0)\n")
+    r = api.client.post("/audit/run")
+    assert r.status_code == 202, r.text
+    api.finished(r.json()["run_id"])
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "8h", "null", ".inf"])

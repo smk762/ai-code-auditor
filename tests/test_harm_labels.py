@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, harm_context, harm_labels, untrusted
+from auditor import agent_tokens, api_app, audit_api, harm_context, harm_labels, untrusted
 
 SHARED = "shared-" + "t" * 25
 PR = "https://github.com/o/demo/pull/7"
@@ -28,11 +28,12 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
             {"url": PR, "repo": "demo", "number": 7, "merged_at": "2026-11-20T00:00:00+00:00",
              "attribution": "verified",
              "fix_commits": [{"sha": "f00dfeed", "at": "2026-11-22T00:00:00+00:00", "subject": HOSTILE}]}]}}}))
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 @pytest.mark.parametrize("scope", ["work", "admin", "read"])
-def test_no_agent_token_may_label_harm(api: TestClient, tmp_path: Path, scope: str) -> None:
+def test_no_agent_token_may_label_harm(api: TestClient, tmp_path: Path, set_limits, scope: str) -> None:
+    set_limits({"tokens.max_scope_by_model": {"claude-opus-5.5": "admin"}})  # an unlisted model gets no admin token
     tok = agent_tokens.add("claude-code:claude-opus-5.5", scope)
     r = api.post("/audit/trust/harm-labels", headers={"X-API-Token": tok}, json={"id": CAND, "label": "false_match"})
     assert r.status_code in (401, 403), r.text
@@ -98,7 +99,7 @@ def test_the_labels_are_merge_policy() -> None:
 def test_the_security_classes_and_person_routes_are_merge_policy() -> None:
     from auditor import autonomy
 
-    assert autonomy.policy_reason(["auditor/risk.py"]) and autonomy.policy_reason(["auditor/audit_api.py"])
+    assert autonomy.policy_reason(["auditor/risk.py"]) and autonomy.policy_reason(["auditor/api_core.py"])
 
 
 def test_the_cli_labels_as_the_person_and_refuses_an_agent_session(api: TestClient, tmp_path: Path, monkeypatch,

@@ -312,7 +312,7 @@ def _post(client: TestClient, tok: str, pack: str, patch: str = FIX + NEW_TEST) 
 def test_the_same_caller_resending_a_passed_patch_reuses_its_suite_run_and_says_so(mono, recorded_envs,
                                                                                    monkeypatch) -> None:
     from auditor.agent_pack import load_pack
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     trees = _spy(monkeypatch)
     tok = agent_tokens.add("cursor", "work")
@@ -338,7 +338,7 @@ def test_the_same_caller_resending_a_passed_patch_reuses_its_suite_run_and_says_
 
 
 def test_another_caller_sending_the_same_patch_runs_its_own_suite(mono, recorded_envs, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     trees = _spy(monkeypatch)
     client = TestClient(app)
@@ -351,7 +351,7 @@ def test_another_caller_sending_the_same_patch_runs_its_own_suite(mono, recorded
 
 
 def test_a_failed_patch_is_run_again_when_resent(mono, recorded_envs, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     trees = _spy(monkeypatch)
     client = TestClient(app)
@@ -364,9 +364,28 @@ def test_a_failed_patch_is_run_again_when_resent(mono, recorded_envs, monkeypatc
 
 
 def test_the_route_keeps_nothing_when_switched_off(mono, recorded_envs, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_VALIDATE_REUSE_RESULTS", "0")
     tok = agent_tokens.add("cursor", "work")
     assert _post(TestClient(app), tok, mono["pack"])["passed"]
     assert not (Path(mono["out"]) / validate_result_cache.DIR_NAME).exists()
+
+
+def test_keepable_rejects_multi_project_run_with_base_failures(tmp_path: Path, monkeypatch) -> None:
+    from auditor.validator import ValidationResult
+
+    env_a = tmp_path / "env_a"
+    env_b = tmp_path / "env_b"
+    monkeypatch.setattr(validate_result_cache, "env_identity", lambda p: f"id-{p.name}")
+    res = ValidationResult(
+        passed=True,
+        tool="pytest",
+        duration_ms=10,
+        errors=[],
+        raw_output="",
+        tests={"passed": 5, "failed": 1, "errors": 0},
+        base_failures={"proj_a": {"failed": ["tests/test_a.py::test_old"], "errored": []}},
+    )
+    assert validate_result_cache.keepable(res, [env_a]) is True
+    assert validate_result_cache.keepable(res, [env_a, env_b]) is False

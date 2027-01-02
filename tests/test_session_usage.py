@@ -613,23 +613,30 @@ def test_a_store_never_created_fails_once_transcripts_have_waited(host: Host) ->
         assert host.health()["status"] == status and "never collected" in host.health()["detail"]
 
 
-def test_the_command_collects_and_exits_1_on_an_unreadable_transcript(
+def test_the_command_exits_1_on_an_unreadable_transcript(
         host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     import cli
 
     host.write(A, said("m1", o=M))
+    bad = host.write(B, said("m2", o=M))
+    real = Path.open
+
+    def refuse(self: Path, *a: Any, **k: Any) -> Any:
+        if self == bad:
+            raise PermissionError(13, "denied")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "open", refuse)
     monkeypatch.setattr(su, "transcripts_root", lambda: host.root)
     monkeypatch.setenv("AI_AUDIT_SESSION_USAGE_DB", str(host.db))
     monkeypatch.setattr(sys, "argv", ["ai-audit", "session-usage", "collect", "--dry-run"])
-    cli.main()
-    out = capsys.readouterr().out
-    assert "Dry run" in out and "$20.00" in out and not host.db.exists()
-    rep = {**host.collect(), "ok": False}
-    monkeypatch.setattr(su, "collect", lambda *_a, **_k: rep)
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 1 and not host.db.exists()
+    assert f"UNREADABLE -home-me-demo/{B}.jsonl" in capsys.readouterr().out
     monkeypatch.setattr(sys, "argv", ["ai-audit", "session-usage", "collect"])
     with pytest.raises(SystemExit) as exc:
         cli.main()
-    assert exc.value.code == 1
+    assert exc.value.code == 1 and "1 transcript(s) unreadable" in host.health()["detail"]
 
 
 def test_messages_after_cutoff_are_not_counted(host: Host) -> None:
@@ -649,3 +656,28 @@ def test_messages_after_cutoff_are_not_counted(host: Host) -> None:
     host.collect(now=NOW)
     assert host.usage() == [(A, "2026-12-21", "main", 2, 30), (A, "2026-12-22", "main", 1, 30)]
 
+
+@pytest.mark.parametrize(("worktree", "where"), [("..", "parent"), (".", "root")])
+def test_a_cut_short_line_whose_worktree_is_a_dot_folder_names_no_session_outside_its_folder(
+        host: Host, monkeypatch: pytest.MonkeyPatch, worktree: str, where: str) -> None:
+    """A worktree of ``..`` is the transcripts root's parent and ``.`` the root itself: one transcript in either is
+    not the cut-short session's."""
+    monkeypatch.setattr(su, "transcripts_root", lambda: host.root)
+    host.root.mkdir(parents=True, exist_ok=True)
+    folder = host.root.parent if where == "parent" else host.root
+    (folder / f"{LOOP}.jsonl").write_text(json.dumps(said("l1", o=9)) + "\n", encoding="utf-8")
+    (host.out / "pack_loop").mkdir(parents=True)
+    (host.out / "pack_loop" / "2026-12-20.jsonl").write_text(
+        '{"worktree": "' + worktree + '", "session_id": "cu', encoding="utf-8")
+    with pytest.raises(su.CollectError, match="cut short"):  # the line names no session it can trust: say so
+        su.own_sessions(host.out, host.ledger)
+
+
+def test_an_existing_store_an_older_version_left_looser_is_tightened_to_0600(host: Host) -> None:
+    """The mode in os.open applies only on creation: a store left 0644 must be made private on the next collection."""
+    host.write(A, said("m1", o=1))
+    host.db.parent.mkdir(parents=True, exist_ok=True)
+    host.db.touch()
+    os.chmod(host.db, 0o644)
+    assert host.collect()["ok"]
+    assert os.stat(host.db).st_mode & 0o777 == 0o600

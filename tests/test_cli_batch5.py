@@ -162,6 +162,8 @@ PERSON_ONLY_ARGV = {
     "agent-token revoke": ["agent-token", "revoke", "--agent", "claude-code:claude-opus-5.5"],
     "agent-token rotate": ["agent-token", "rotate", "--sha", "abcdef12"],
     "harm-label add": ["harm-label", "add", "https://github.com/o/r/pull/1@abc", "harmful"],
+    "decide answer": ["decide", "answer", "pack-a", "fix", "--version", "0123456789abcdef", "--note", "a note of ten characters"],
+    "decide undo": ["decide", "undo", "pack-a"],
     "autonomy resume": ["autonomy", "resume", "--id", "sus-1", "--reason", "a reason of twenty characters"],
     "validate-circuit --clear": ["validate-circuit", "--clear", "r"],
     "credit set": ["credit", "set", "xai", "42.5"],
@@ -173,7 +175,7 @@ PERSON_ONLY_ARGV = {
 }
 # The rest of each person-only command group: reads, `autonomy suspend` (stopping is the safe direction), and a
 # Chancellor snooze, which an agent may also set over MCP (`chancellor_defer`).
-OPEN_ACTIONS = {"merge-grant": {"list"}, "tag-grant": {"list"}, "agent-token": {"list"}, "harm-label": {"list"},
+OPEN_ACTIONS = {"merge-grant": {"list"}, "tag-grant": {"list"}, "agent-token": {"list"}, "harm-label": {"list"}, "decide": {"list"},
                 "autonomy": {"suspend", "suspensions"}, "credit": {"show"}, "chancellor": {"digest", "defer", "undefer"}}
 # What an open action can't be typed without.
 OPEN_ARGS = {("chancellor", "defer"): ["eval:ep-1"], ("chancellor", "undefer"): ["eval:ep-1"]}
@@ -182,6 +184,7 @@ PERSON_ONLY_WRITES = {("merge_grants", "add"): "merge-grant", ("merge_grants", "
                       ("tag_grants", "add"): "tag-grant", ("tag_grants", "revoke"): "tag-grant",
                       ("agent_tokens", "add"): "agent-token", ("agent_tokens", "revoke_matching"): "agent-token",
                       ("agent_tokens", "rotate"): "agent-token", ("harm_labels", "add"): "harm-label",
+                      ("pack_decisions", "answer"): "decide", ("pack_decisions", "undo"): "decide",
                       ("suspension", "resume"): "autonomy", ("validate_circuit", "clear"): "validate-circuit",
                       ("provider_credit", "record"): "credit", ("extraction", "decide"): "approve-extraction"}
 # Person-only actions whose effect is a call this list can't name as a write (a waiver, a spend past a pause):
@@ -360,9 +363,29 @@ def _person_only_write_owners(tree: ast.AST, handlers: dict[str, str]) -> list[t
         owner = _enclosing_handler(fn, parents, handlers)
         for call in _calls_in_own_body(fn):
             f = call.func
-            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
-                owned.append((owner, fn.name, (f.value.id, f.attr)))
+            if isinstance(f, ast.Attribute) and isinstance(f.value, (ast.Name, ast.Attribute)):
+                mod = f.value.id if isinstance(f.value, ast.Name) else f.value.attr  # auditor.merge_grants.add() too
+                owned.append((owner, fn.name, (mod, f.attr)))
     return owned
+
+
+def _hidden_write_imports(tree: ast.AST) -> list[str]:
+    """Imports that would let a person-only write be called under a name :func:`_person_only_write_owners` doesn't
+    know: the write itself by name, everything in its module, or its module under another name."""
+    modules = {mod for mod, _fn in PERSON_ONLY_WRITES}
+    hidden = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            mod = (node.module or "").rpartition(".")[2]
+            bad = any((mod, a.name) in PERSON_ONLY_WRITES or (mod in modules and a.name == "*")
+                      or (a.name in modules and a.asname not in (None, a.name)) for a in node.names)
+        elif isinstance(node, ast.Import):
+            bad = any(a.asname and a.name.rpartition(".")[2] in modules - {a.asname} for a in node.names)
+        else:
+            continue
+        if bad:
+            hidden.append(ast.unparse(node))
+    return hidden
 
 
 def test_every_cli_call_to_a_person_only_write_is_behind_the_gate() -> None:
@@ -370,7 +393,7 @@ def test_every_cli_call_to_a_person_only_write_is_behind_the_gate() -> None:
     handlers = {"_run_merge_grant": "merge-grant", "_run_tag_grant": "tag-grant", "_run_agent_token": "agent-token",
                 "_run_harm_label": "harm-label", "_run_autonomy_switch": "autonomy",
                 "_run_validate_circuit": "validate-circuit", "_credit": "credit",
-                "_run_approve_extraction": "approve-extraction"}
+                "_run_approve_extraction": "approve-extraction", "_run_decide": "decide"}
     found = set()
     for owner, _fn, key in _person_only_write_owners(tree, handlers):
         if key in PERSON_ONLY_WRITES:
@@ -379,10 +402,23 @@ def test_every_cli_call_to_a_person_only_write_is_behind_the_gate() -> None:
             assert PERSON_ONLY_WRITES[key] in {c for c, *_ in cli.PERSON_ONLY}
             found.add(key)
     assert found == set(PERSON_ONLY_WRITES)  # the list above names writes the CLI really makes
-    # A write imported by name (`from auditor.merge_grants import add`) would slip past the check above.
-    for node in (n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)):
-        mod = (node.module or "").removeprefix("auditor.")
-        assert not [a.name for a in node.names if (mod, a.name) in PERSON_ONLY_WRITES], ast.unparse(node)
+    assert _hidden_write_imports(tree) == []  # one of these would slip past the check above
+
+
+@pytest.mark.parametrize("line", [
+    "from auditor.merge_grants import add", "from auditor.merge_grants import add as grant",
+    "from auditor.merge_grants import *", "from auditor import merge_grants as mg", "from . import merge_grants as mg",
+    "import auditor.merge_grants as mg"])
+def test_a_person_only_write_can_not_be_imported_under_another_name(line: str) -> None:
+    assert _hidden_write_imports(ast.parse(line)) == [line]
+
+
+def test_a_person_only_write_is_known_by_its_modules_own_name() -> None:
+    for line in ("from auditor import merge_grants", "import auditor.merge_grants",
+                 "from auditor.agent_tokens import job_token", "from auditor import pack_loop as pl"):
+        assert _hidden_write_imports(ast.parse(line)) == [], line
+    tree = ast.parse("def other():\n    auditor.merge_grants.add()\n")
+    assert _person_only_write_owners(tree, {}) == [(None, "other", ("merge_grants", "add"))]
 
 
 def test_a_nested_helper_write_is_attributed_to_its_enclosing_handler_only() -> None:
@@ -500,7 +536,7 @@ def test_schedule_sends_the_api_the_credentials_the_cli_accepted(monkeypatch, tm
     from fastapi.testclient import TestClient
 
     import auditor.merge_poll
-    from auditor import audit_api, http_open
+    from auditor import api_app, api_hooks, http_open
     from auditor.merge_hook import MergeEvent
     from auditor.settings import get_settings
 
@@ -520,11 +556,11 @@ def test_schedule_sends_the_api_the_credentials_the_cli_accepted(monkeypatch, tm
     monkeypatch.setenv("AI_AUDIT_AUTH_CODE_INPUT", "the-code")
 
     queued: list = []
-    monkeypatch.setattr(audit_api, "merge_scheduler", lambda: SimpleNamespace(
+    monkeypatch.setattr(api_hooks, "merge_scheduler", lambda: SimpleNamespace(
         enqueue=lambda event: queued.append(event.repo) or {"accepted": True}))
     monkeypatch.setattr(auditor.merge_poll, "poll_dev_tips", lambda **kw: SimpleNamespace(
         queued=[], retried=[], refused=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
-    api = TestClient(audit_api.app)
+    api = TestClient(api_app.app)
     sent: list = []
 
     def urlopen(req, *, timeout):
@@ -556,7 +592,7 @@ def test_schedule_keeps_the_api_token_off_a_redirect(monkeypatch, tmp_path: Path
     from fastapi.testclient import TestClient
 
     import auditor.merge_poll
-    from auditor import audit_api, http_open
+    from auditor import api_app, api_hooks, http_open
     from auditor.merge_hook import MergeEvent
     from auditor.settings import get_settings
 
@@ -577,11 +613,11 @@ def test_schedule_keeps_the_api_token_off_a_redirect(monkeypatch, tmp_path: Path
     monkeypatch.setenv(token_env, token_value)
 
     queued: list = []
-    monkeypatch.setattr(audit_api, "merge_scheduler", lambda: SimpleNamespace(
+    monkeypatch.setattr(api_hooks, "merge_scheduler", lambda: SimpleNamespace(
         enqueue=lambda event: queued.append(event.repo) or {"accepted": True}))
     monkeypatch.setattr(auditor.merge_poll, "poll_dev_tips", lambda **kw: SimpleNamespace(
         queued=[], retried=[], refused=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
-    api = TestClient(audit_api.app)
+    api = TestClient(api_app.app)
     sent: list = []
 
     def urlopen(req, *, timeout):

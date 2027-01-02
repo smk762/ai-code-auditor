@@ -344,7 +344,7 @@ def test_future_dated_watchdog_is_the_first_alert(tmp_path: Path) -> None:
 
 
 def test_future_dated_watchdog_timestamp_alerts(tmp_path: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
 
     future = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
     (tmp_path / "watchdog.json").write_text(json.dumps({
@@ -352,7 +352,7 @@ def test_future_dated_watchdog_timestamp_alerts(tmp_path: Path, monkeypatch) -> 
         "checks": [{"name": "services", "status": "ok"}, {"name": "jobs", "status": "ok"}]
     }))
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     body = client.get("/audit/alerts.json").json()
     assert [a["kind"] for a in body["alerts"]] == ["watchdog"]
     assert body["alerts"][0]["level"] == "critical"
@@ -364,7 +364,7 @@ def test_a_few_seconds_of_publisher_clock_skew_is_not_a_stopped_watchdog(tmp_pat
     ``GET /audit/alerts.json`` reads that ``watchdog.json``. ``_stopped`` used to require ``now >= ran_at``, so any
     future timestamp became a critical watchdog-stopped alert.
     """
-    from auditor import audit_api
+    from auditor import api_app
 
     now = datetime(2026, 12, 19, 12, tzinfo=UTC)
     skewed = now + timedelta(seconds=5)
@@ -380,7 +380,7 @@ def test_a_few_seconds_of_publisher_clock_skew_is_not_a_stopped_watchdog(tmp_pat
         "ran_at": skewed.isoformat(),
         "checks": [{"name": "services", "status": "ok"}, {"name": "jobs", "status": "ok"}],
     }))
-    body = TestClient(audit_api.app).get("/audit/alerts.json").json()
+    body = TestClient(api_app.app).get("/audit/alerts.json").json()
     assert body["ran_at"] == skewed.isoformat()
     assert body["alerts"] == []
     # exactly the bound is fresh; one second further ahead is not a running watchdog
@@ -390,10 +390,10 @@ def test_a_few_seconds_of_publisher_clock_skew_is_not_a_stopped_watchdog(tmp_pat
 
 
 def test_the_route_never_reads_a_broken_report_as_all_clear(tmp_path: Path, monkeypatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     assert client.get("/audit/alerts.json").json() == {"ran_at": None, "alerts": []}
     (tmp_path / "watchdog.json").write_text("{half")
     assert client.get("/audit/alerts.json").status_code == 500
@@ -486,6 +486,29 @@ def test_database_probe_returns_a_status_for_a_bad_url(monkeypatch):
     assert out and "hunter2" not in out
 
 
+def test_database_probe_does_not_echo_a_url_its_error_quotes(monkeypatch):
+    """The real dialect error does not quote the URL, so the test above could not fail on an echo. Here the error does
+    quote it, password included, and the probe must still answer without the password."""
+    import dataclasses
+
+    import sqlalchemy
+    from sqlalchemy.exc import ArgumentError
+
+    from auditor import settings
+
+    real = settings.get_settings()
+    monkeypatch.setattr(settings, "get_settings",
+                        lambda: dataclasses.replace(real, database_url="postgresql://user:hunter2@host/db"))
+
+    def quoting_error(url, **_kwargs):
+        raise ArgumentError(f"could not parse {url}")
+
+    monkeypatch.setattr(sqlalchemy, "create_engine", quoting_error)
+    probe = next(d for d in service_checks.dependencies() if d.id == "database").probe
+    out = probe()
+    assert "not usable" in out and "hunter2" not in out
+
+
 def test_database_probe_returns_a_status_when_the_driver_is_not_installed(monkeypatch):
     """create_engine imports the URL's DBAPI driver (psycopg for a postgres URL): a missing one raises
     ModuleNotFoundError, which is not a SQLAlchemyError, so the probe has to report it instead of raising."""
@@ -501,3 +524,18 @@ def test_database_probe_returns_a_status_when_the_driver_is_not_installed(monkey
     probe = next(d for d in service_checks.dependencies() if d.id == "database").probe
     out = probe()
     assert "driver" in out and "hunter2" not in out
+
+
+def test_empty_only_is_a_full_run_and_one_check_only_is_partial(tmp_path, monkeypatch) -> None:
+    import cli
+    from auditor import timers, watchdog
+
+    partial: dict[str, bool] = {}
+    monkeypatch.setattr(watchdog, "run_checks", lambda only, **_k: [])
+    monkeypatch.setattr(watchdog, "write_report", lambda checks, out, **kw: partial.update(kw))
+    monkeypatch.setattr(watchdog, "alert", lambda *_a, **_k: None)
+    monkeypatch.setattr(timers, "write", lambda *_a, **_k: None)
+    for only, expected in ((",", False), (" ", False), (watchdog.CHECKS[0], True)):
+        monkeypatch.setattr("sys.argv", ["ai-audit", "watchdog", "--only", only, "--no-container"])
+        cli.main()
+        assert partial["partial"] is expected, only

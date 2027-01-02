@@ -187,6 +187,8 @@ def test_issue_form_is_valid_and_its_answers_parse() -> None:
     form = yaml.safe_load(pa.render_issue_form())
     ids = [b["id"] for b in form["body"]]
     assert ids == ["pack", "location", "class", "evidence", "what"]
+    # GitHub renders a description as Markdown and drops what reads as an unknown tag, so the shape is a code span
+    assert "`pack-<repo>-<hash>`" in form["body"][0]["attributes"]["description"]
     assert "ssrf" in next(b for b in form["body"] if b["id"] == "class")["attributes"]["options"]
     body = "### Pack id\n\npack-l-1\n\n### Location\n\na.py:3\n\n### Finding class\n\nssrf\n\n" \
            "### Evidence\n\n_No response_\n\n### What is wrong\n\nIt fetches\nany URL."
@@ -245,7 +247,7 @@ def test_pr_bound_text_never_carries_the_api_host(tmp_path: Path, monkeypatch) -
     """#128: PR bodies are public; the audit API's base URL is a private host."""
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
     from conductor.draft_pr import finding_to_pr_body
 
     host = "http://10.9.8.7:8765"
