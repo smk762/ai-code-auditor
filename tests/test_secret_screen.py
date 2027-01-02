@@ -361,7 +361,10 @@ def test_the_same_text_is_screened_the_same_way_so_cached_prefixes_stay_identica
     first = c.request_params(c.build_prompt_blocks(_unit(), "/m/demo"))["messages"][0]["content"]
     other = c.request_params(c.build_prompt_blocks(_unit(ORDINARY), "/m/demo"))["messages"][0]["content"]
     assert _leaks(first) == [] and _leaks(other) == []
-    assert [b for b in first if "cache_control" in b] == [b for b in other if "cache_control" in b]
+    # the whole prefix up to the last cache breakpoint is the cached part: every block in it must match, not only the
+    # marked ones
+    stop = max(i for i, b in enumerate(first) if "cache_control" in b) + 1
+    assert first[:stop] == other[:stop] and len(first[:stop]) >= 2
     assert "<secret:url-password>" in other[1]["text"]
 
 
