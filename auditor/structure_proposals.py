@@ -114,15 +114,18 @@ def handoff(base_url: str, cycle: dict[str, Any], agent: str) -> dict[str, Any]:
         "This is an investigation. Change no code, and open no branch or PR: a person reads your proposal and approves, "
         "edits or dismisses it.",
         "", untrusted.NOTE, "",
-        "The imports that make the cycle:", untrusted.block("\n".join(imports)), "",
+        "The imports that make the cycle (at most five places are listed for each):", untrusted.block("\n".join(imports)), "",
         "The fewest imports whose removal clears it. A hint only: it counts imports and is often the wrong place to cut.",
         untrusted.block("\n".join(cuts) or "none found"), "",
-        "1. Run `git fetch origin`, then read the modules as they are on origin/dev (`git show origin/dev:<path>`).",
+        "1. Run `git fetch origin`, then read the modules as they are on origin/dev (`git show origin/dev:<path>`). "
+        "If those imports are no longer there, stop and tell the user the scan is out of date.",
         "2. Work out which import is the real dependency and which names sit in the wrong module. Prefer moving names to "
         "the module they belong in, or to a new one that imports nothing from the cycle. Moving an import inside a "
         "function is no fix: it still counts. Check who else imports what you would move, tests included.",
         "3. Simulate it: taking `remove` away from the imports above and adding `add` must leave no circle. List in "
-        "`add` every new import between modules, those of a new module included. The server checks this.",
+        "`add` every new import between modules, those of a new module included. Importing any module of a package "
+        "also runs the `__init__.py` of each package above it, so count an import of those too. The server checks only the "
+        "imports you list: one you leave out can keep the cycle in place.",
         f"4. Write the proposal to a file outside the repo, as JSON. `note` is {cycle['note_min']} to {NOTE_MAX} "
         "characters: which names move to which module, and which import stays. It becomes the instruction to the agent "
         "that does the work. `high` confidence fills the approver's box with it, so use it only if you read every module "
@@ -138,7 +141,7 @@ def handoff(base_url: str, cycle: dict[str, Any], agent: str) -> dict[str, Any]:
         "```", "",
         "A 422 says what to correct: fix it and post again. If it says the proposal was written for other imports, the "
         f"cycle changed: fetch this again (curl -s \"{url}&format=text\") and check your answer. A 404 means the cycle "
-        "is gone: stop and say so. A 401 or 403: " + agent_tokens.TOKEN_ASK,
+        "is gone: stop and say so. A 423 means you are suspended: stop and tell the user. A 401 or 403: " + agent_tokens.TOKEN_ASK,
         "", "Then tell the user your verdict, your confidence and what you would move, in a few lines.",
     ])
     return {"id": cid, "repo": cycle["repo"], "agent": agent, "prompt": prompt, "url": url,

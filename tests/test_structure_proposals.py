@@ -167,6 +167,7 @@ def test_the_hand_off_asks_one_listed_agent_and_writes_nothing(out: Path, monkey
         # its own token line and name, and what a proposal must be written for
         assert agent_tokens.suite_token_command(var) in text and f"{agent_tokens.AGENT_HEADER}: {aid}" in text
         assert _row(out)["edges_key"] in text
+        assert "__init__.py" in text and "A 423 means you are suspended" in text
     assert client.get(url, params={"agent": "cursor:composer"}).status_code == 422
     assert client.get(url).status_code == 422
     assert client.get("/audit/cycles/cyc-nope/handoff", params={"agent": offered[0]["id"]}).status_code == 404
