@@ -73,6 +73,16 @@ def test_a_dependency_table_of_another_shape_is_read_as_none(tmp_path: Path, key
     assert got["deps"] == {"js:react"}
 
 
+@pytest.mark.parametrize("rel", ["app/route.ts", "src/app/route.ts"])
+def test_a_root_app_router_handler_is_a_route(tmp_path: Path, rel: str) -> None:
+    """Next.js App Router allows app/route.ts at the root; file handlers use `export function GET`, so no
+    routes pattern catches them and the route file itself has to."""
+    path, sha = _committed(tmp_path, {rel: "export function GET() { return new Response('ok') }\n"})
+    got = critical.surface(RepoConfig("svc", path), sha)
+    assert got is not None
+    assert f"file:{rel}" in got["routes"]
+
+
 def test_non_ascii_paths_are_read_unquoted_from_ls_tree(tmp_path: Path) -> None:
     """ls-tree without -z C-quotes "pkg/café/helper.py" as "pkg/caf\303\251/helper.py", so the module dir and
     the route file stop matching; the paths must arrive raw."""
