@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_record, audit_api, limits, pack_loop, usage_store
+from auditor import action_record, api_app, limits, pack_loop, usage_store
 from auditor.action_record import ActionRecord, build, risk_tier
 from auditor.agent_pack import load_pack, rebuild_index, write_pack
 from auditor.spend_ledger import SpendLedger
@@ -68,7 +68,7 @@ def _fixture(t0: datetime = NOW - timedelta(hours=3)) -> dict:
              "model": "claude-sonnet-5-5", "tier": "sonnet", "billing": "api", "cost_usd": 0.9, "duration_s": 600,
              "status_after": "open", "pr_url": "", "result_line": "RESULT: gave_up", "session_id": SID,
              "token_sha": SHA, "tokens": {"in": 10, "out": 2000, "cache_read": 400_000, "cache_write": 30_000}}]
-    for a in actions[:5]:  # the session ran on Sonnet: its requests carry Sonnet's agent id
+    for a in actions[:5]:  # the session ran on Sonnet; r-human too, so only its token keeps it out of the session
         a["caller"] = "agent:claude-code:claude-sonnet-5.5"
     ledger = [{"rowid": 7, "ts": (t0 + timedelta(minutes=10, seconds=5)).timestamp(), "lane": "pack_loop",
                "model": "claude-sonnet-5-5", "input_tokens": 10, "output_tokens": 2000, "cache_write": 30_000,
@@ -289,7 +289,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", TOKEN)
     monkeypatch.setattr(usage_store, "refresh_isolated", lambda out: usage_store.refresh(out))
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def _refresh(api: TestClient) -> None:

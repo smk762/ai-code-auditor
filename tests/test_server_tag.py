@@ -17,7 +17,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_grants, merge_trust,
+from auditor import (agent_tokens, api_app, autonomy, merge_app, merge_enforcement, merge_grants, merge_trust,
                      profile, server_merge, server_tag, tag_grants, trust_status)
 
 SHARED = "shared-" + "s" * 30
@@ -147,7 +147,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: w["cfg"])
     _trust(tmp_path, [_pr(1, "2026-12-01T10:00:00Z")])
     w["token"] = agent_tokens.add("claude-code:claude-opus-5.5", "work", note="test")
-    w["client"] = TestClient(audit_api.app)
+    w["client"] = TestClient(api_app.app)
     return w
 
 
@@ -510,7 +510,8 @@ def test_version_not_next(world) -> None:
 
 def test_no_aged_nightly(world) -> None:
     _grant(world)
-    world["hub"].refs.pop("nightly-2026-12-05")
+    del world["hub"].refs["nightly-2026-12-05"]
+    assert "nightly-2026-12-08" in world["hub"].refs  # one night old: there is a nightly, and it is too young
     _refused(world, "rc", "no_aged_nightly")
 
 
@@ -832,7 +833,7 @@ def test_a_tag_is_never_created_without_a_live_grant_at_that_level(world) -> Non
                            expires=NOW + timedelta(days=3), output_dir=out, now=NOW)
             o = server_tag.tag("demo", level, output_dir=out, now=NOW)
             assert o.codes == ["no_grant"], o.as_dict()
-    assert world["hub"].created == []
+    assert world["hub"].created == [] and world["hub"].calls == []
     assert tag_grants.covering("demo", "rc", output_dir=world["out"], now=NOW) is None
 
 
@@ -1043,6 +1044,8 @@ def test_only_a_person_can_add_or_revoke_a_tag_grant_never_an_agent_token(world)
     for tok in (world["token"], admin):
         assert c.post("/audit/autonomy/tag-grants", json=body, headers={"X-API-Token": tok}).status_code == 403
     assert c.post("/audit/autonomy/tag-grants", json=body).status_code == 401
+    late = {**body, "expires": (datetime.now(UTC) + timedelta(days=31)).isoformat()}
+    assert c.post("/audit/autonomy/tag-grants", json=late, headers={"X-API-Token": SHARED}).status_code == 422
     assert tag_grants.live(out) == []
     r = c.post("/audit/autonomy/tag-grants", json=body, headers={"X-API-Token": SHARED})
     assert r.status_code == 200, r.text
@@ -1358,7 +1361,10 @@ def test_the_nightly_step_fails_only_on_a_tag_error(world) -> None:
     _grant(world, "nightly")
     world["hub"].create_error = RuntimeError("connection reset")
     rep = server_tag.nightly(world["out"], now=NOW, cfg=world["cfg"])
-    assert rep["calls"][0]["outcome"] == "error" and rep["failed"]
+    assert rep["calls"][0]["outcome"] == "error" and rep["failed"] is True
+    world["hub"].create_error = None
+    rep = server_tag.nightly(world["out"], now=NOW, cfg=world["cfg"])
+    assert rep["calls"][0]["outcome"] == "tagged" and rep["failed"] is False
 
 
 def test_the_nightly_dry_run_decides_only(world) -> None:

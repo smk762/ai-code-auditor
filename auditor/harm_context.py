@@ -196,11 +196,16 @@ def _json(path: Path) -> dict[str, Any]:
 
 
 def _pr_facts(output_dir: Path, url: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The PR as GitHub listed it (title, merge commit) and its row in the trust report (packs, what came back)."""
-    from auditor.trust_metrics import PRS_CACHE_NAME
+    """The PR or Stage 2 landed commit (title, merge commit) and its row in the trust report (packs, what came back)."""
+    from auditor.trust_metrics import PRS_CACHE_NAME, load_landed_commits
 
     listed: dict[str, Any] = next((p for p in _json(output_dir / PRS_CACHE_NAME).get("prs") or []
                    if isinstance(p, dict) and p.get("url") == url), {})
+    if not listed and url:
+        try:
+            listed = next((c for c in load_landed_commits(output_dir) if c.get("url") == url), {})
+        except (OSError, ValueError):
+            listed = {}
     row: dict[str, Any] = next((p for u in (_json(output_dir / "trust.json").get("by_unit") or {}).values()
                 for p in u.get("prs") or [] if p.get("url") == url), {})
     return listed, row
@@ -220,8 +225,8 @@ def pr_commits(candidate: dict[str, Any], output_dir: str | Path, *,
     from auditor.repo_paths import mirror_paths
 
     out = Path(output_dir)
-    listed, _ = _pr_facts(out, str(candidate.get("pr") or ""))
-    merge_sha = str(listed.get("merge_sha") or "").lower()
+    listed, row = _pr_facts(out, str(candidate.get("pr") or ""))
+    merge_sha = str(listed.get("merge_sha") or row.get("commit_sha") or "").lower()
     path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
     if not path or not _SHA_RE.fullmatch(merge_sha):
         return []
@@ -262,7 +267,7 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
     out = Path(output_dir)
     url, sha = str(candidate.get("pr") or ""), str(candidate.get("sha") or "").lower()
     listed, row = _pr_facts(out, url)
-    merge_sha = str(listed.get("merge_sha") or "").lower()
+    merge_sha = str(listed.get("merge_sha") or row.get("commit_sha") or "").lower()
     path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
     message, later, pr = "", None, None
     if path and _SHA_RE.fullmatch(sha):

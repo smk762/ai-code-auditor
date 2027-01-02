@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from auditor import audit_api, standing_agents
+from auditor import api_app, standing_agents
 from tests.test_standing_agents import JOB, _cfg
 
 
@@ -16,7 +16,7 @@ def test_the_handoff_url_ignores_the_request_host(tmp_path: Path, monkeypatch) -
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(standing_agents, "CONFIG_PATH", _cfg(tmp_path, JOB))
 
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     body = client.get("/audit/standing-agents/job/handoff", headers={"Host": "attacker.example"}).json()
     assert "attacker.example" not in body["instruction"]
     assert "testserver" not in body["instruction"]
@@ -38,7 +38,7 @@ def test_an_unreadable_alerts_report_does_not_leak_its_error(tmp_path: Path, mon
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     (tmp_path / REPORT_NAME).write_text('{"checks": [{"name": "services:api"}]}', encoding="utf-8")
 
-    res = TestClient(audit_api.app).get("/audit/alerts.json")
+    res = TestClient(api_app.app).get("/audit/alerts.json")
     assert res.status_code == 500
     assert res.json()["detail"] == "the watchdog's report can't be read"
     assert "status" not in res.text

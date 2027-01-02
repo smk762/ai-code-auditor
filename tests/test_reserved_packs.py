@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, clear_packs, comparisons
+from auditor import agent_tokens, api_app, clear_packs, comparisons
 from auditor.agent_pack import rebuild_index, write_pack
 from tests.test_agent_pack import _mk_pack
 
@@ -48,11 +48,11 @@ def _repo(out: Path) -> str:
 
 
 def _handoff(**params) -> dict:
-    return TestClient(audit_api.app).get("/audit/work/handoff", params=params).json()
+    return TestClient(api_app.app).get("/audit/work/handoff", params=params).json()
 
 
 def _claim(agent: str, pid: str, status: str = "claimed", **body):
-    api = TestClient(audit_api.app, raise_server_exceptions=False)
+    api = TestClient(api_app.app, raise_server_exceptions=False)
     token = _claim.tokens.setdefault(agent, None) or agent_tokens.add(agent, "work")
     _claim.tokens[agent] = token
     return api.post(f"/audit/packs/{pid}/status", headers={"X-API-Token": token}, json={"status": status, **body})
@@ -64,7 +64,7 @@ def _fresh_tokens() -> None:
 
 
 def test_the_bundle_leaves_a_reserved_pack_out_and_says_so(tmp_path, held) -> None:
-    got = TestClient(audit_api.app).get("/audit/packs/bundle", params={"repo": _repo(tmp_path)}).json()
+    got = TestClient(api_app.app).get("/audit/packs/bundle", params={"repo": _repo(tmp_path)}).json()
     assert [p["work_item_id"] for p in got["specialists"]] == [held["free"]]
     assert set(got["reserved"]) == {held[HAIKU], held[SONNET]} and HAIKU in got["reserved"][held[HAIKU]]
 

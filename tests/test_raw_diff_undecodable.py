@@ -5,7 +5,7 @@ import subprocess
 
 from fastapi.testclient import TestClient
 
-from auditor import audit_api
+from auditor import api_app
 from tests.test_audit_api_batch4 import _one_repo
 
 
@@ -20,7 +20,7 @@ def test_a_latin1_file_in_the_diff_is_returned_not_a_500(monkeypatch, tmp_path) 
     git("add", "legacy.py")
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "latin-1 file")
     _one_repo(monkeypatch, tmp_path)
-    r = TestClient(audit_api.app, raise_server_exceptions=False).post(
+    r = TestClient(api_app.app, raise_server_exceptions=False).post(
         "/audit/git/diff", json={"repo": "r1", "compare_branch": "base"})
     assert r.status_code == 200
     body = r.json()

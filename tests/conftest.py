@@ -195,6 +195,7 @@ def _no_real_llm_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_pr_audit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Registering a PR queues no pre-merge audit (a forge read, a fetch and model calls); its own tests turn it on."""
     monkeypatch.setenv("AI_AUDIT_PR_AUDIT", "0")
+    monkeypatch.setenv("AI_AUDIT_VALIDATION_LABEL", "0")  # validate_patch would look for the PR on GitHub
 
 
 @pytest.fixture(autouse=True)
@@ -438,7 +439,7 @@ def _hold_ui_answers_to_their_models():
 
     def request(self, method, url, *args, **kwargs):
         response = real(self, method, url, *args, **kwargs)
-        app = getattr(sys.modules.get("auditor.audit_api"), "app", None)
+        app = getattr(sys.modules.get("auditor.api_app"), "app", None)
         if app is not None and not routes:
             routes.update(id(r) for r in ui_contract.ui_routes(app))
         if app is not None and self.app is app and response.status_code == 200 and "json" in response.headers.get("content-type", ""):
@@ -458,7 +459,7 @@ def client(tmp_path, monkeypatch: pytest.MonkeyPatch):
     """API test client with output_dir pointed at tmp_path."""
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     return TestClient(app)

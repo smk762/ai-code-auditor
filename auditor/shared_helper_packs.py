@@ -35,14 +35,14 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
 from argus_cortex.fs import PathRefused, safe_join
 
-from auditor import agent_pack, shared_helpers, yamlio
+from auditor import agent_pack, person_close, shared_helpers, yamlio
 from auditor.contracts import utc_now_iso
 from auditor.textio import read_text_lenient
 from auditor.validator import suggest_test_commands
@@ -516,8 +516,10 @@ def emit_packs(
     public_base_url: str = "",
     run_id: str = "",
     rebuild: bool = True,
+    read_at: datetime | None = None,
 ) -> dict[str, Any]:
-    """Emit and reconcile ``cortex_dedupe`` packs from *report_data* into *output_dir*."""
+    """Emit and reconcile ``cortex_dedupe`` packs from *report_data* into *output_dir*. *read_at* is when the report was made
+    (now when not given): a pack a person reopened since is not closed by it."""
     out = Path(output_dir)
     reg: Mapping[str, Mapping[str, Any]] = load_registry() if registry is None else registry
     grouped, scanned_pairs = _group_copies(report_data, reg)
@@ -561,7 +563,7 @@ def emit_packs(
                 continue
             if str(prev.get("status") or "open") == "obsolete":
                 agent_pack.write_pack(pack, out, preserve_status=True)
-                reopened += 1
+                reopened += pack.status == "open"  # one a person closed stays closed
                 continue
             if prev.get("status") == "resolved" and not str(prev.get("status_note") or "").startswith(
                     agent_pack.OVERRIDE_PREFIX):
@@ -594,7 +596,9 @@ def emit_packs(
             if (repo, rule) not in scanned_pairs:
                 continue
             status = str(prev.get("status") or "open")
-            if status == "open":
+            if status == "open" and person_close.reopened_after(prev.get("status_history"), read_at or datetime.now(UTC)):
+                held_kept += 1
+            elif status == "open":
                 _validate_pack_paths(out, pid)
                 pack = agent_pack.AgentCodingPack.from_dict(prev, fallback_id=pid)
                 pack.apply_status(
@@ -637,6 +641,8 @@ def sync_from_report(
     if report_data is None:
         return {"skipped": "no shared_helpers report"}
     registry = load_registry(registry_path)
+    made_in = Path(report_path) if report_path is not None else Path(output_dir) / REPORT_NAME
+    made = datetime.fromtimestamp(made_in.stat().st_mtime, UTC)  # the report holds no time of its own
     return emit_packs(
         report_data,
         output_dir,
@@ -645,4 +651,5 @@ def sync_from_report(
         public_base_url=public_base_url,
         run_id=run_id,
         rebuild=rebuild,
+        read_at=made,
     )

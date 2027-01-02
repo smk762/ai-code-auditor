@@ -255,6 +255,11 @@ def test_type_check_and_coverage_need_code_to_guard_and_a_ci_step_that_runs() ->
     zero = {"a.py": "", "pyproject.toml": "[tool.coverage.report]\nfail_under = 0\n",
             ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: pytest --cov\n"}
     assert run("coverage_threshold", zero).status == FAIL
+    for other, status in (("coverage: { thresholds: { lines: 80 }, enabled: true }", PASS),
+                          ("coverage: { thresholds: { lines: 80 } }, typecheck: { enabled: true }", FAIL)):
+        vitest = {"a.ts": "", "vitest.config.ts": f"export default {{ test: {{ {other} }} }}\n",
+                  ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: npx vitest run\n"}
+        assert run("coverage_threshold", vitest).status == status, other
     # an unreadable config or workflow with no hit is unknown
     assert run("coverage_threshold", {"a.py": "", "pyproject.toml": None,
                                       ".github/workflows/ci.yml": PY_CI}).status == UNKNOWN
@@ -437,7 +442,7 @@ def _has_readiness_get(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
             continue
         func = dec.func
         if (dec.args[0].value == "/audit/readiness.json" and isinstance(func, ast.Attribute)
-                and func.attr == "get" and isinstance(func.value, ast.Name) and func.value.id == "app"):
+                and func.attr == "get" and isinstance(func.value, ast.Name) and func.value.id in ("app", "router")):
             return True
     return False
 
@@ -1085,3 +1090,15 @@ def test_an_infinite_level_counts_as_unknown_instead_of_raising() -> None:
     unknown = next(g for g in cmp["by_level"] if g["level"] == "unknown")
     assert unknown["repos"] == ["a", "b"] and unknown["name"] == "unknown"
     assert next(g for g in cmp["by_level"] if g["level"] == "2")["repos"] == ["c"]
+
+
+@pytest.mark.parametrize(("cmd", "runs"), [
+    ("uv run --python 3.12 python suite-rules/check.py", True),
+    ("uv run --extra dev --frozen suite-rules/check.py", True),
+    ("poetry run -C sub python suite-rules/check.py", True),
+    ("uv run --with=pyyaml python suite-rules/check.py", True),
+    ("uv run --python 3.12 echo suite-rules/check.py", False),
+])
+def test_a_runners_option_values_are_not_the_command_it_runs(cmd: str, runs: bool) -> None:
+    files = {".github/workflows/ci.yml": f"on: [push]\njobs:\n  j:\n    steps:\n      - run: {cmd}\n"}
+    assert rr.check_suite_rules_ci(DictTree(files), ctx()).status == (rr.PASS if runs else rr.FAIL)

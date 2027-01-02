@@ -9,7 +9,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from auditor import audit_api, dropped_findings, suite_rules
+from auditor import api_app, dropped_findings, suite_rules
 from auditor.aggregator import dedupe_findings
 from auditor.config import ModelProviderConfig
 from auditor.contracts import CodeUnit, Finding
@@ -136,7 +136,7 @@ def test_records_are_bounded_and_kept_out_of_git(tmp_path: Path) -> None:
 
 def test_the_endpoint_serves_the_newest_record(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     assert client.get("/audit/dropped-findings.json").status_code == 404
     rec = dropped_findings.Record(run_id="run-9")
     rec.drop("parse", "not_an_object", repo="r", example={"item": "1"})

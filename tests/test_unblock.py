@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, opened_prs, pack_loop, pr_lease, pre_merge_review, unblock
+from auditor import agent_tokens, api_app, opened_prs, pack_loop, pr_lease, pre_merge_review, unblock
 from tests.test_agent_pack import _client
 from tests.test_mcp_server import _call
 
@@ -375,7 +375,7 @@ def _api(prs: Path, monkeypatch) -> TestClient:
     _client(prs, monkeypatch)
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")
     monkeypatch.setattr(unblock, "gh_view", _view())
-    return TestClient(audit_api.app)
+    return TestClient(api_app.app)
 
 
 def test_the_route_filters_to_the_callers_agent_and_serves_one_text(prs: Path, monkeypatch) -> None:
@@ -720,7 +720,7 @@ def test_corrupt_or_unreadable_lease_file_is_not_overwritten_on_claim_or_release
 
     _client(prs, monkeypatch)
     monkeypatch.setattr(unblock, "gh_view", _view())
-    with TestClient(audit_api.app, raise_server_exceptions=False) as c:
+    with TestClient(api_app.app, raise_server_exceptions=False) as c:
         r = c.post("/audit/work/unblock/demo/2/claim", headers={"X-API-Token": grok})
         assert r.status_code == 500
     assert lease_file.read_text(encoding="utf-8") == corrupt

@@ -51,6 +51,8 @@ CIRCUIT_STATE_NAME = "routing_circuit.json"
 MIN_HUMAN_RESET_REASON_LEN = 10
 
 TASK_TYPES: tuple[str, ...] = ("bug_security", "architecture", "module_cycle", "cortex_dedupe")
+BUG_SECURITY_SUBCLASSES: tuple[str, ...] = risk.BUG_SECURITY_SUBCLASSES
+classify_bug_security_subclass = risk.classify_bug_security_subclass
 ROUTING_TIERS: tuple[str, ...] = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
 _FALLBACK_TIER_ORDER: tuple[str, ...] = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 
@@ -127,6 +129,7 @@ class TaskCell:
     standby_pct: float
     regular_share: tuple[ShareArm, ...]
     standby: tuple[StandbyArm, ...] = ()
+    subclass: str = ""
 
 
 @dataclass(frozen=True)
@@ -166,6 +169,7 @@ class RoutingConfig:
     source: str = CONFIG_PATH
     # HIGH work only, and the packs a lower model failed once no other model of their cell may have them, in this order
     last_resort: tuple[ShareArm, ...] = ()
+    bug_security_subclasses: dict[str, dict[str, TaskCell]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -392,13 +396,16 @@ def _parse_cell(
     raw: Any,
     default_standby_pct: Mapping[str, float],
     where: str,
+    *,
+    subclass: str = "",
 ) -> TaskCell:
     if not isinstance(raw, Mapping):
         raise RoutingConfigError(f"{where}: must be a mapping")
     allowed = {"salt", "standby_pct", "regular_share", "standby"}
     if extra := set(raw) - allowed:
         raise RoutingConfigError(f"{where}: unknown key(s): {', '.join(sorted(map(str, extra)))}")
-    salt = str(raw.get("salt") or "").strip() or f"{task_type}-{tier.lower()}-v1"
+    default_salt = f"{task_type}-{subclass}-{tier.lower()}-v1" if subclass else f"{task_type}-{tier.lower()}-v1"
+    salt = str(raw.get("salt") or "").strip() or default_salt
     raw_spct = raw.get("standby_pct", default_standby_pct.get(tier, 0.0))
     standby_pct = _parse_number(raw_spct, f"{where}.standby_pct", lo=0.0, hi=100.0)
     if tier == "CRITICAL" and standby_pct != 0.0:
@@ -421,6 +428,7 @@ def _parse_cell(
         standby_pct=standby_pct,
         regular_share=regular_share,
         standby=standby,
+        subclass=subclass,
     )
 
 
@@ -522,18 +530,66 @@ def parse_routing_config(
     if not isinstance(tasks_raw, Mapping) or not tasks_raw:
         raise RoutingConfigError(f"{source}: tasks must be a non-empty mapping")
     tasks: dict[str, dict[str, TaskCell]] = {}
+    bug_security_subclasses: dict[str, dict[str, TaskCell]] = {}
     for ttype_raw, tiers_raw in tasks_raw.items():
         ttype = str(ttype_raw).strip()
         if ttype not in TASK_TYPES:
             raise RoutingConfigError(f"{source}: unknown task_type {ttype!r} (expected one of {TASK_TYPES})")
+        if ttype in tasks:
+            raise RoutingConfigError(f"{source}: tasks.{ttype} is given twice (again as {ttype_raw!r})")
         if not isinstance(tiers_raw, Mapping) or not tiers_raw:
             raise RoutingConfigError(f"{source}: tasks.{ttype} must be a non-empty mapping")
         cells: dict[str, TaskCell] = {}
         for tier_raw, cell_raw in tiers_raw.items():
+            if ttype == "bug_security" and str(tier_raw).strip() == "subclasses":
+                if cell_raw is None:
+                    continue
+                if not isinstance(cell_raw, Mapping):
+                    raise RoutingConfigError(f"{source}: tasks.bug_security.subclasses must be a mapping")
+                for sub_raw, sub_tiers_raw in cell_raw.items():
+                    sub = str(sub_raw).strip()
+                    if sub not in BUG_SECURITY_SUBCLASSES:
+                        raise RoutingConfigError(
+                            f"{source}: tasks.bug_security.subclasses: unknown subclass {sub_raw!r} "
+                            f"(expected one of {BUG_SECURITY_SUBCLASSES})"
+                        )
+                    if sub in bug_security_subclasses:
+                        raise RoutingConfigError(
+                            f"{source}: tasks.bug_security.subclasses.{sub} is given twice"
+                        )
+                    if not isinstance(sub_tiers_raw, Mapping) or not sub_tiers_raw:
+                        raise RoutingConfigError(
+                            f"{source}: tasks.bug_security.subclasses.{sub} must be a non-empty mapping"
+                        )
+                    sub_cells: dict[str, TaskCell] = {}
+                    for stier_raw, scell_raw in sub_tiers_raw.items():
+                        stier = str(stier_raw).strip().upper()
+                        if stier not in ROUTING_TIERS:
+                            raise RoutingConfigError(
+                                f"{source}: tasks.bug_security.subclasses.{sub}: unknown tier {stier_raw!r}"
+                            )
+                        if stier in sub_cells:
+                            raise RoutingConfigError(
+                                f"{source}: tasks.bug_security.subclasses.{sub}.{stier} is given twice"
+                            )
+                        sub_cells[stier] = _parse_cell(
+                            "bug_security",
+                            stier,
+                            scell_raw,
+                            default_standby_pct,
+                            f"{source}: tasks.bug_security.subclasses.{sub}.{stier}",
+                            subclass=sub,
+                        )
+                    bug_security_subclasses[sub] = sub_cells
+                continue
             tier = str(tier_raw).strip().upper()
             if tier not in ROUTING_TIERS:
                 raise RoutingConfigError(f"{source}: tasks.{ttype}: unknown tier {tier_raw!r}")
+            if tier in cells:
+                raise RoutingConfigError(f"{source}: tasks.{ttype}.{tier} is given twice (again as {tier_raw!r})")
             cells[tier] = _parse_cell(ttype, tier, cell_raw, default_standby_pct, f"{source}: tasks.{ttype}.{tier}")
+        if not cells:
+            raise RoutingConfigError(f"{source}: tasks.{ttype} must declare at least one tier")
         tasks[ttype] = cells
 
     trials_raw = raw.get("trials") or []
@@ -549,6 +605,9 @@ def parse_routing_config(
     top = {a.model for a in last_resort}
     arms = [(f"tasks.{t}.{c.tier}", m) for t, cells in tasks.items() for c in cells.values()
             if c.tier in BELOW_HIGH_TIERS for m in [*(r.model for r in c.regular_share), *(b.model for b in c.standby)]]
+    arms += [(f"tasks.bug_security.subclasses.{sub}.{c.tier}", m)
+             for sub, scells in bug_security_subclasses.items() for c in scells.values()
+             if c.tier in BELOW_HIGH_TIERS for m in [*(r.model for r in c.regular_share), *(b.model for b in c.standby)]]
     arms += [(f"trial {t.name}", a.model) for t in trials if t.tier in BELOW_HIGH_TIERS for a in t.arms]
     if bad := [f"{model} in {where}" for where, model in arms if model in top]:
         raise RoutingConfigError(f"{source}: last_resort models work HIGH packs only: {', '.join(bad)}")
@@ -561,6 +620,7 @@ def parse_routing_config(
         pinned=pinned,
         source=source,
         last_resort=last_resort,
+        bug_security_subclasses=bug_security_subclasses,
     )
 
 
@@ -940,7 +1000,14 @@ def _pick_weighted_index(weights: Sequence[float], pct_point: float) -> int:
     return (len(weights) - 1) if idx is None else idx
 
 
-def _resolve_cell(cfg: RoutingConfig, task_type: str, requested_tier: str) -> TaskCell:
+def _resolve_cell(cfg: RoutingConfig, task_type: str, requested_tier: str, *, subclass: str = "") -> TaskCell:
+    if task_type == "bug_security" and subclass:
+        sub_cells = cfg.bug_security_subclasses.get(subclass)
+        if sub_cells:
+            if requested_tier in sub_cells:
+                return sub_cells[requested_tier]
+            if requested_tier == "CRITICAL" and "HIGH" in sub_cells:
+                return sub_cells["HIGH"]
     cells = cfg.tasks.get(task_type)
     if not cells:
         raise RoutingConfigError(f"no routing configuration for task_type {task_type!r}")
@@ -1043,6 +1110,7 @@ def route_task(
     task_type: str = "",
     kind: str = "",
     finding_class: str = "",
+    subclass: str = "",
     tier: str = "",
     raw_severity: str = "",
     sensitive: bool = False,
@@ -1062,6 +1130,15 @@ def route_task(
     resolved_task_type = str(task_type or "").strip() or classify_task_type(kind=kind, finding_class=finding_class)
     if resolved_task_type not in TASK_TYPES:
         raise RoutingConfigError(f"unknown task_type {resolved_task_type!r} (expected one of {TASK_TYPES})")
+    explicit_subclass = str(subclass or "").strip().lower()
+    if resolved_task_type == "bug_security":
+        if explicit_subclass and explicit_subclass not in BUG_SECURITY_SUBCLASSES:
+            raise RoutingConfigError(
+                f"unknown bug_security subclass {subclass!r} (expected one of {BUG_SECURITY_SUBCLASSES})"
+            )
+        resolved_subclass = explicit_subclass or classify_bug_security_subclass(finding_class)
+    else:
+        resolved_subclass = ""
 
     raw_sev = str(raw_severity or "").strip().upper()
     explicit_tier = str(tier or "").strip().upper()
@@ -1096,9 +1173,10 @@ def route_task(
 
         effective_provider_usable = _excluding_escalated
 
-    # The last-resort models are kept from a pack below HIGH, and from one a lower model failed (which comes here raised
-    # to HIGH, its own severity too) until no other model of its cell may have it.
-    kept = escalation is not None or requested_tier in BELOW_HIGH_TIERS
+    # The last-resort models are kept from a pack below HIGH (including one stigmergically raised from LOW/MEDIUM),
+    # and from one a lower model failed (Option A escalation) until no other model of its cell may have it.
+    raw_tier = risk.tier_of(raw_sev) if raw_sev else requested_tier
+    kept = escalation is not None or requested_tier in BELOW_HIGH_TIERS or raw_tier in BELOW_HIGH_TIERS
     last_models = {a.model for a in cfg.last_resort} if kept else set()
     may_have = effective_provider_usable
     if last_models:
@@ -1109,7 +1187,7 @@ def route_task(
 
     is_critical = raw_sev == "CRITICAL" or requested_tier == "CRITICAL"
     guarded = is_critical or bool(sensitive)
-    cell = _resolve_cell(cfg, resolved_task_type, requested_tier)
+    cell = _resolve_cell(cfg, resolved_task_type, requested_tier, subclass=resolved_subclass)
     tiers_to_check = tuple(dict.fromkeys((cell.tier, requested_tier)))
 
     # Step A — Sensitive / CRITICAL guard forces standby_pct to 0 and bypasses trials.
@@ -1125,6 +1203,9 @@ def route_task(
         "standby_pct": effective_standby_pct,
         "configured_standby_pct": cell.standby_pct,
     }
+    if resolved_subclass:
+        deal_meta["subclass"] = resolved_subclass
+        deal_meta["subclass_override"] = bool(cell.subclass)
     if escalation is not None:
         deal_meta["escalated_from_agent"] = escalation.escalated_from_agent
         deal_meta["escalated_from_model"] = escalation.escalated_from_model

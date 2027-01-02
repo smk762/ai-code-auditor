@@ -87,7 +87,7 @@ def test_class_coverage_counts_repos_open_baseline_and_weekly_new(tmp_path: Path
 
 def test_class_coverage_route_handles_empty_output_dir(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     client = TestClient(app)
     resp = client.get("/audit/night/class-coverage.json")

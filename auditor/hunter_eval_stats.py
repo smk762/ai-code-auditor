@@ -129,7 +129,8 @@ def _accumulate(rows: list[dict[str, Any]], verdict_of: dict[tuple[str, str, int
         c["turns"] += int(tr.get("turns_used") or 0)
         c["tool_calls"] += int(tr.get("tool_calls") or 0)
         c["budget_hits"] += 1 if tr.get("budget_hit") else 0
-        ran[(mission, arm)].add(tid)
+        if r.get("status") != "SKIPPED":
+            ran[(mission, arm)].add(tid)
         for i, _ in enumerate(r.get("findings") or []):
             c["findings"] += 1
             v = verdict_of.get((tid, arm, i))
@@ -182,9 +183,11 @@ def summarize(rows: list[dict[str, Any]], judgements: dict[str, dict[str, Any]])
     comparisons: dict[str, dict[str, Any]] = {}
     for mission in sorted({m for m, _ in cells}):
         paired = ran[(mission, "single")] & ran[(mission, "loop")]
+        mission_tasks = {r["task_id"] for r in rows if r.get("mission") == mission}
+        skipped_pairs = len(mission_tasks - paired)
         loop_only = sum(len(real_keys[(t, "loop")] - real_keys[(t, "single")]) for t in paired)
         single_only = sum(len(real_keys[(t, "single")] - real_keys[(t, "loop")]) for t in paired)
-        comp: dict[str, Any] = {"paired_tasks": len(paired), "min_tasks": MIN_TASKS,
+        comp: dict[str, Any] = {"paired_tasks": len(paired), "skipped_pairs": skipped_pairs, "min_tasks": MIN_TASKS,
                                 "loop_only_real": loop_only, "single_only_real": single_only}
         if len(paired) < MIN_TASKS:
             comp["verdict"] = "insufficient"

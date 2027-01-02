@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, authority_log, autonomy, suspension
+from auditor import agent_tokens, api_app, authority_log, autonomy, suspension
 from auditor.agent_pack import rebuild_index, write_pack
 from tests.test_agent_pack import _mk_pack
 
@@ -64,7 +64,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     rebuild_index(tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def test_a_suspended_agent_writes_nothing_but_reads_and_a_person_still_work(api: TestClient, tmp_path: Path) -> None:

@@ -36,9 +36,11 @@ def _pack_loop_run(monkeypatch) -> dict:
 def dst_tonight(monkeypatch):
     """The host's clocks change 12 hours from now, by an hour forward ("spring") or back ("autumn")."""
     def set_zone(change: str) -> None:
-        at = datetime.now().astimezone() + timedelta(hours=12)
-        this, other = (f"{(at + timedelta(days=d)).timetuple().tm_yday - 1}/{at.hour}" for d in (0, 120))
-        start, end = (this, other) if change == "spring" else (other, this)
+        at = datetime.now().astimezone() + timedelta(hours=12)  # in UTC, which XST is too
+        later = at + timedelta(days=120)
+        start, end = (at, later) if change == "spring" else (later, at)
+        end += timedelta(hours=1)  # a rule's time is on the clock it ends: summer time's, an hour ahead
+        start, end = (f"{t.timetuple().tm_yday - 1}/{t:%H:%M:%S}" for t in (start, end))
         monkeypatch.setenv("TZ", f"XST0XDT,{start},{end}")
         time.tzset()
 
@@ -47,6 +49,14 @@ def dst_tonight(monkeypatch):
     yield set_zone
     monkeypatch.undo()
     time.tzset()
+
+
+@pytest.mark.parametrize(("change", "by"), [("spring", 3600), ("autumn", -3600)])
+def test_the_clocks_change_twelve_hours_from_now(dst_tonight, change, by) -> None:
+    now = time.time()
+    dst_tonight(change)
+    before, after = (time.localtime(now + 12 * 3600 + s).tm_gmtoff for s in (-60, 60))
+    assert after - before == by
 
 
 @pytest.mark.parametrize("change", ["spring", "autumn"])

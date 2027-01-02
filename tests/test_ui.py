@@ -22,7 +22,7 @@ def test_the_api_serves_no_page_and_needs_no_ui_file() -> None:
     from fastapi.routing import APIRoute
     from starlette.staticfiles import StaticFiles
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     moved = [r.path for r in app.routes if getattr(r, "endpoint", None) is moved_routes.get_page]
     assert sorted(moved) == sorted(moved_routes.PAGES)
@@ -71,7 +71,7 @@ def test_without_the_apps_address_an_old_link_says_where_the_pages_are(client: T
 def test_issuing_a_token_still_reaches_its_own_route() -> None:
     """It is a POST to the address the tokens page had, so only a GET of it may be redirected."""
     from auditor import ui_contract
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     assert all(r.methods <= {"GET", "HEAD"} for r in moved_routes.router.routes)
     route = ui_contract.route_for(app, "POST", "/audit/agents/tokens")

@@ -101,7 +101,8 @@ def test_campaign_lanes_and_lanes_active_on_too_few_days_are_not_flagged(tmp_pat
     monkeypatch.setenv("AI_AUDIT_WATCHDOG_QUIET_IGNORE", "eval")
     rows = [(T0 + d * DAY, "eval") for d in range(5)] + [(T0 + d * DAY, "ask") for d in (0, 1)]
     db = _ledger(tmp_path, rows)
-    assert [c.status for c in watchdog.check_lanes(ledger_path=db, now=T0 + 8 * DAY)] == ["ok"]
+    (ok,) = watchdog.check_lanes(ledger_path=db, now=T0 + 7.5 * DAY)
+    assert ok.status == "ok" and ok.detail.startswith("1 lane(s) spent")  # eval isn't watched, so isn't counted
 
 
 def test_a_cleanup_crew_lane_with_nothing_to_do_is_not_flagged(tmp_path: Path, monkeypatch) -> None:
@@ -430,10 +431,10 @@ def test_a_crashing_check_is_reported_and_the_rest_still_run(monkeypatch) -> Non
 def test_the_report_route_serves_the_last_run(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     assert client.get("/audit/watchdog.json").status_code == 404
     watchdog.write_report([watchdog.Check("poll", "ok", "fine")], tmp_path)
     body = client.get("/audit/watchdog.json").json()
@@ -567,6 +568,20 @@ def test_a_provider_heading_for_its_cap_fails_and_one_well_under_it_does_not(tmp
     assert "spend:gemini:cap" not in _fails(watchdog.check_spend(ledger_path=db, now=NOW))
     over = _spend(tmp_path, [(_at(20), "council", "gemini/gemini-3.8-flash", 120.0)], "over.db")
     assert _fails(watchdog.check_spend(ledger_path=over, now=NOW))["spend:gemini:cap"].alert_key == "over"
+
+
+def test_the_cap_forecast_does_not_count_today_twice(tmp_path: Path, lim) -> None:
+    """At noon the month holds today's spend already: half a day and six whole ones are left to the Dec 1 reset."""
+    rows = [(_at(d), "council", "gemini/gemini-3.8-flash", 1.0) for d in range(1, 25)]
+    db = _spend(tmp_path, rows)
+    noon = _at(24) + 60
+    left = (datetime(2026, 12, 1).timestamp() - noon) / 86400
+    assert 6 < left < 7
+    lim(gemini_usd=24 + 7, cap_margin_pct=0)  # $24 and a full day for the 24th again would reach it
+    assert "spend:gemini:cap" not in _fails(watchdog.check_spend(ledger_path=db, now=noon))
+    lim(gemini_usd=24 + 6, cap_margin_pct=0)
+    cap = _fails(watchdog.check_spend(ledger_path=db, now=noon))["spend:gemini:cap"]
+    assert f"it heads for ${24 + left:.2f} by the 2026-12-01 reset" in cap.detail
 
 
 def test_recorded_credit_that_runs_out_before_the_reset_fails(tmp_path: Path, lim) -> None:

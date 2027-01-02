@@ -10,8 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from auditor import evidence, validator
-from auditor.audit_api import app
+from auditor.api_app import app
 from auditor.contracts import ValidationResult
+from tests.api_config import patch_api_config
 
 # argus-handbook's shape: the only project is web/, the root holds docs and workflows
 WEB_REPO = {
@@ -138,7 +139,7 @@ def web(tmp_path: Path, monkeypatch):
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(_Cfg.output_dir))
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")

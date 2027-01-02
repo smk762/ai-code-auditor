@@ -14,7 +14,7 @@ Trailers survive squash merges, show in ``git log``, and parse with ``git interp
 * ``Evidence``: the kind ``validate_patch`` reported (repro, tests, test_only, non_code, waiver).
 * ``Class``: the packs' finding class (#53), when they have one.
 * ``Waiver``: the reason, when the fix went through on an ``evidence_waiver``.
-* ``Agent``: who says they made the fix, as ``<tool>:<model>`` (``antigravity:gemini-3.1-pro``) or just
+* ``Agent``: who says they made the fix, as ``<tool>:<model>`` (``antigravity:gemini-4-neon``) or just
   ``<tool>``. A commit without one is read from a ``Co-Authored-By:`` line a known agent writes
   (:data:`CO_AUTHOR_AGENTS`). Display only: trust is credited to the agent whose own token validated the
   PR's diff (``merge_trust``, ``trust_metrics.attribute``), never to what a commit says (#546).
@@ -72,13 +72,16 @@ LOOP_PR_STEP = (_PR_OPEN + " Then stop: don't watch CI or wait for it. The pack 
                 "conflicts itself and sends a session to fix it if it's red.")
 
 KEYS = ("Pack", "Evidence", "Class", "Waiver", "Agent", "Co-Authored-By")
-EVIDENCE_KINDS = ("repro", "tests", "test_only", "non_code", "structure", "waiver")
+EVIDENCE_KINDS = ("repro", "property", "tests", "test_only", "non_code", "structure", "waiver")
 # What each kind needs before validate_patch resolves a pack on it, in a line (the full rules: auditor/evidence.py).
 # Shown on the trust policy page; test_trust_policy checks every kind has one.
 EVIDENCE_NEEDS = {
     "repro": "A test in the patch that fails on dev and passes with the fix (not one that only fails for a name the "
              "patch adds). Bug and security packs that change code need it; it proves any other pack too, a docs or "
              "config fix included, where a touched project got lint alone.",
+    "property": "Verification-target packs (#917): the patch adds or extends a non-trivial property-based or stateful "
+                "model test (hypothesis / RuleBasedStateMachine, fast-check, proptest, rapid) covering the cited module "
+                "with real assertions, and the test suite ran and passed.",
     "tests": "Other packs that change code: the project's tests ran and passed (lint alone, or all skipped, is not "
              "enough).",
     "test_only": "The patch changes only tests, and they ran and passed. Not for a bug or security pack that cites "
@@ -261,7 +264,7 @@ def render(output_dir: str | Path, ids: list[str], *, evidence: str = "", waiver
     if agent.strip():
         aid = parse_agent(agent)
         if not aid:
-            raise ValueError(f"not an agent id: {agent[:60]!r} (want <tool>[:<model>], e.g. antigravity:gemini-3.1-pro)")
+            raise ValueError(f"not an agent id: {agent[:60]!r} (want <tool>[:<model>], e.g. antigravity:gemini-4-neon)")
         lines.append(f"Agent: {aid}")
     return "\n".join(lines)
 

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, untrusted
+from auditor import agent_tokens, api_app, api_core, audit_api, untrusted
 from auditor import introduced_labels as il
 
 SHARED = "shared-" + "t" * 25
@@ -70,7 +70,7 @@ def world(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": m})
     il._origin_cache.clear()
-    return out, TestClient(audit_api.app, raise_server_exceptions=False)
+    return out, TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def test_the_population_is_open_introduced_medium_plus_diff_audit_packs(world) -> None:
@@ -96,6 +96,9 @@ def test_a_file_with_no_repo_path_shows_relative_to_its_repo_never_the_host_path
     assert il.shown_file(host, "demo", "") == "pkg/app.py"
     assert il.shown_file(host, "demo", "/srv/home/op/mirrors/demo") == "pkg/app.py"  # the repo path, as before
     assert il.shown_file("/elsewhere/app.py", "demo", "") == "app.py"
+    # a repo whose name starts with this one's is another repo: the page showed "-tools/pkg/app.py"
+    assert il.shown_file("/srv/mirrors/demo-tools/pkg/app.py", "demo", "/srv/mirrors/demo") == "app.py"
+    assert il.shown_file(host, "demo", "/srv/home/op/mirrors/demo/") == "pkg/app.py"
     assert all("/srv" not in il.shown_file(host, r, "") for r in ("demo", "other", ""))
 
 
@@ -173,7 +176,7 @@ def test_the_routes_are_in_the_api_docstring_and_the_write_is_person_only() -> N
     doc = audit_api.__doc__ or ""
     assert "GET  /audit/introduced-labels.json " in doc
     assert "POST /audit/introduced-labels" in doc
-    assert ("POST", "/audit/introduced-labels") in audit_api.PERSON_ROUTES
+    assert ("POST", "/audit/introduced-labels") in api_core.PERSON_ROUTES
     assert action_record.ROUTE_TYPES["POST /audit/introduced-labels"] == "label"
 
 
@@ -240,7 +243,7 @@ def test_a_form_feed_in_the_merge_file_does_not_shift_the_excerpt(tmp_path: Path
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": m})
-    items = {c["id"]: c for c in TestClient(audit_api.app).get("/audit/introduced-labels.json").json()["items"]}
+    items = {c["id"]: c for c in TestClient(api_app.app).get("/audit/introduced-labels.json").json()["items"]}
     marked = items["pack-demo-0000000001"]["code"]
     assert f"     2| form{breaks}feed = 2" in marked
     assert ">    4| flagged = eval(input())" in marked
@@ -290,7 +293,7 @@ def test_a_later_commit_ending_with_the_pr_number_does_not_overwrite_the_squash_
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": m})
-    (c,) = TestClient(audit_api.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
+    (c,) = TestClient(api_app.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
     assert (c["pr_number"], c["pr_title"]) == (8, "the real squash title (#8)")
 
 
@@ -394,6 +397,27 @@ def test_a_failed_git_prefix_is_not_an_empty_offset(tmp_path: Path, monkeypatch)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": mirror})
-    (c,) = TestClient(audit_api.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
+    (c,) = TestClient(api_app.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
     assert "WRONG" not in c["code"] and snippet in c["code"]
     assert c["code_from"] == "the pack (read at detection)" and c["pr_number"] is None
+
+
+def test_the_page_hides_a_host_directory_named_like_the_repo(world) -> None:
+    """A host directory above the mirror with the repo's name: the page used to show the path from there on. The
+    repo's last directory counts, so a package named after its repo loses that part rather than leak the host's."""
+    out, api = world
+    index = out / "agent_packs" / "INDEX.json"
+    d = json.loads(index.read_text())
+    d["packs"][0]["file_path"] = "/srv/demo/mirrors/demo/src/a.py"
+    index.write_text(json.dumps(d))  # not under the pack's own repo path, so only the repo's name places it
+    (c,) = api.get("/audit/introduced-labels.json").json()["items"]
+    assert c["file"] == "src/a.py"
+    assert il.shown_file("/srv/mirrors/demo/demo/a.py", "demo", "") == "a.py"
+    # a sibling directory that only starts like the repo path isn't under it
+    assert il.shown_file("/srv/mirrors/demo-host/a.py", "demo", "/srv/mirrors/demo") == "a.py"
+
+
+@pytest.mark.parametrize("repo_root", ["/", "//"])
+def test_shown_file_ignores_root_slash_repo_root(repo_root: str) -> None:
+    assert il.shown_file("/srv/mirrors/demo/a/b.py", "demo", repo_root) == "a/b.py"
+    assert il.shown_file("/srv/other/b.py", "demo", repo_root) == "b.py"

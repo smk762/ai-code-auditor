@@ -89,9 +89,9 @@ def test_on_the_first_day_on_record_nothing_is_called_new(tmp_path: Path) -> Non
 
 
 def test_the_route_answers_with_no_pack_loop_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    r = TestClient(audit_api.app).get("/audit/night/provider-errors.json")
+    r = TestClient(api_app.app).get("/audit/night/provider-errors.json")
     assert r.status_code == 200 and r.json() == {"days": 30, "latest": None, "providers": [], "signatures": [],
                                                  "total": 0}

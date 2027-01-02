@@ -249,14 +249,14 @@ def test_http_chancellor_defer_refuses_to_overwrite_corrupt_or_unreadable_store(
 ) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
 
     store = tmp_path / STORE_NAME
-    with TestClient(audit_api.app, raise_server_exceptions=False) as client:
+    with TestClient(api_app.app, raise_server_exceptions=False) as client:
         seed = client.post(
             "/audit/chancellor/defer",
             json={"item_id": "pr:repo#1", "duration": "7d", "note": "existing", "fingerprint": {}},

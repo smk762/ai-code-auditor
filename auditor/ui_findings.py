@@ -122,9 +122,8 @@ def findings_wontfix(run_id: str = "", *, output_dir: str | Path) -> dict[str, A
         pack_id = f["pack"]["id"]
         data = load_pack(output_dir, pack_id) or {}
         note, at = str(data.get("status_note") or "").strip(), str(data.get("status_updated_at") or "")
-        said = pack_feedback.verdicts(pack_feedback.for_pack(output_dir, pack_id)) \
-            if not note or _SEE_FEEDBACK.search(note) else []
-        feedback = said[-1] if said else None
+        feedback = pack_feedback.last_verdict(pack_feedback.for_pack(output_dir, pack_id)) \
+            if not note or _SEE_FEEDBACK.search(note) else None
         rows.append({
             **{k: f[k] for k in ("id", "repo", "path", "line", "severity", "title", "source")},
             "pack_id": pack_id, "decided_at": at or None, "note": note,

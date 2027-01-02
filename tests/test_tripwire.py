@@ -158,7 +158,7 @@ def test_credential_names_beyond_token_key_and_password_are_host_secrets() -> No
     # would fail every run whose output shows one
     benign = ["PATH", "PYTHONPATH", "SSH_AUTH_SOCK", "XAUTHORITY", "AI_AUDIT_AUTH_MODE", "XDG_SESSION_ID",
               "DBUS_SESSION_BUS_ADDRESS", "LORA_API_AUTH_HEADER", "PWD", "OLDPWD", "GPG_KEY"]
-    assert tripwire.host_secrets({n: "/run/user/1000/" + n.lower() for n in benign}) == {}
+    assert tripwire.host_secrets({n: val + n for n in benign}) == {}
 
 
 def test_every_models_work_token_is_a_host_secret() -> None:

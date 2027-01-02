@@ -85,7 +85,7 @@ def _line(value: object) -> int:
     can't throw away the rest of the run's findings."""
     try:
         return int(value or 0)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # Infinity, which json.loads accepts
         return 0
 
 
@@ -244,7 +244,7 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
 # The bandit rules the finding classes map (config/finding_classes.yaml), less those :data:`BANDIT_LEFT_OUT` lists.
 # Measured on the 33 mirrors (tests excluded): about 130 findings, against about 6,400 in ai-code-auditor alone with
 # bandit's defaults.
-DEFAULT_BANDIT_TESTS = "B106,B108,B113,B602"
+DEFAULT_BANDIT_TESTS = "B106,B108,B113,B602,B614"
 # Each mapped bandit test the scans leave out, with why: bandit's counterpart of config/semgrep_exclude.yaml. Pack GC
 # closes open packs from a test listed here that isn't run (``rule_excluded``), and the pack loop skips them, so a test
 # goes in here only with its packs' record, never to quieten a scan. Changing it is a guard change: record it with
@@ -400,7 +400,8 @@ def semgrep_rule_paths(path: Path | None = None) -> dict[str, tuple[str, ...]]:
         rule, globs = _exclude_entry_name(entry, "id", warn=False), _dict(entry).get("globs")
         kept = tuple(g.strip() for g in globs if isinstance(g, str) and g.strip()) if isinstance(globs, list) else ()
         if rule and kept:
-            scopes[rule] = kept
+            # one entry per reason, so a rule may have several
+            scopes[rule] = tuple(dict.fromkeys((*scopes.get(rule, ()), *kept)))
     return scopes
 
 

@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api, pr_usage, profile, session_usage
+from auditor import api_app, pr_usage, profile, session_usage
 from auditor.spend_ledger import SpendLedger
 from tests.test_session_usage import LOOP, NOW, OPUS, A, B, Host, M, ran, said
 
@@ -245,7 +245,7 @@ def test_the_stored_and_served_reports_name_no_outside_repo(rec: Records, monkey
     assert "hush" not in stored.read_text() and "other/demo" not in stored.read_text()
     for name in (pr_usage.REPORT_NAME, pr_usage.FACTS_NAME):
         assert (rec.out / name).stat().st_mode & 0o777 == 0o600
-    api = TestClient(audit_api.app)
+    api = TestClient(api_app.app)
     body = api.get("/audit/cost/prs.json").json()
     assert (body["prs_total"], body["outside"]["prs"]) == (1, 2)
     monkeypatch.setattr(pr_usage, "covered_repos", lambda: set())  # disabled since the night
@@ -366,7 +366,7 @@ def test_the_api_serves_the_stored_report(rec: Records, monkeypatch: pytest.Monk
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(rec.out))
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(rec.ledger))
     monkeypatch.setenv("AI_AUDIT_SESSION_USAGE_DB", str(rec.db))
-    api = TestClient(audit_api.app)
+    api = TestClient(api_app.app)
     assert api.get("/audit/cost/prs.json").status_code == 404
     now = datetime.now(UTC) - timedelta(hours=2)
     at = now.isoformat()

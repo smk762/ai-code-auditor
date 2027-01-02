@@ -564,7 +564,7 @@ def test_forecast_ok_is_withheld_when_inputs_or_lanes_already_warned(tmp_path: P
 def test_the_watchdog_runs_it_and_the_route_serves_it(tmp_path: Path, lim, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     assert "forecast" in watchdog.CHECKS and watchdog.RUNNERS["forecast"] is watchdog.check_forecast
     db = _ledger(tmp_path, [(_t(5, 18), "classes", "claude-sonnet-5-5", 4.0)])
@@ -572,5 +572,5 @@ def test_the_watchdog_runs_it_and_the_route_serves_it(tmp_path: Path, lim, monke
     (tmp_path / "timers.json").write_text(json.dumps(_snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
                                                                at=datetime.now(UTC).timestamp())))
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
-    body = TestClient(audit_api.app).get("/audit/usage/forecast.json").json()
+    body = TestClient(api_app.app).get("/audit/usage/forecast.json").json()
     assert body["problems"] == [] and "caps" in body and body["warn_hours_before"] == 36

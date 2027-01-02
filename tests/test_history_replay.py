@@ -241,6 +241,71 @@ def test_a_pack_born_outside_the_replayed_runs_is_seeded_with_its_lifecycle(worl
     assert rep["recurrence"]["same_link"] == 1 and rep["recurrence"]["linked_real"] == 1
 
 
+def test_a_merge_pack_later_absorbed_by_a_nightly_run_is_still_seeded(world: World) -> None:
+    """When an open merge-refresh pack (with ``merge-<repo>-<epoch>-<hex8>`` run id) absorbs multiple later nightly
+    repeats, ``emit_packs_from_findings`` overwrites its ``provenance.run_id`` and ``kind='nightly'`` while keeping
+    ``first_run_id`` / ``first_detected_at``. The replay must seed it at its true birth time before the first
+    absorbing nightly scan, merge both repeats into the same id without leaving ``replay_only`` duplicates, and link
+    downstream recurrences cleanly."""
+    world.scan(0, [(CODE, "Unrelated finding elsewhere", 90)])
+    merge_packs = emit_packs_from_findings(
+        [hr.finding_from_row({"repo": "x", "file_path": CODE, "line": 10, "finding_type": "bug", "severity": "HIGH",
+                              "title": "Pickle loaded with weights_only=False", "source": "llm",
+                              "created_at": day(0.5)})],
+        output_dir=world.out, kind="diff_audit", run_id=f"merge-x-{int(day(0.5).timestamp())}-a1b2c3d4",
+    )
+    merge_id = merge_packs[0].work_item_id
+    # Nightly scans 1 and 2 both repeat the open merge-refresh pack and absorb into merge_id.
+    world.scan(1, [(CODE, "Pickle loaded with weights_only=False", 11)])
+    world.scan(2, [(CODE, "Pickle loaded with weights_only=False", 12)])
+    stored = load_pack(world.out, merge_id)
+    assert stored is not None
+    assert stored["kind"] == "nightly" and stored["provenance"]["run_id"] == run_id(2)
+    assert stored["provenance"]["first_run_id"].endswith("-a1b2c3d4")
+    # Resolve the absorbed pack, then have scan 3 report a comeback so recurrence_of must link to merge_id.
+    world.status(merge_id, "resolved", "validate_patch passed (repo=x, tool=pytest, evidence=repro)", day(2.3))
+    world.scan(3, [(CODE, "Pickle loaded with weights_only=False again", 13)])
+    rep = world.replay()
+    assert rep["seeded_packs"] == 1
+    assert rep["identity"]["real"] == rep["identity"]["replay"] == rep["identity"]["same_id"] == 3
+    assert rep["identity"]["real_only"] == rep["identity"]["replay_only"] == 0
+    assert rep["identity"]["rate"] == 1.0
+    assert rep["recurrence"]["same_link"] == 1 and rep["recurrence"]["agreement"] == 1.0
+
+
+def test_an_unabsorbed_outside_seed_is_not_counted_as_same_id(world: World) -> None:
+    """An absorbed outside-born seed placed into scratch that no replayed nightly finding actually merges into stays
+    ``kind='diff_audit'`` and must not be counted in ``identity.same_id`` or compared in ``recurrence``."""
+    exact_title = "Pickle loaded with weights_only=False in model loader"
+    world.scan(0, [(CODE, exact_title, 10)])
+    # In reality run 0's pack was closed by a class guard (a system note not replayed) and run 1 absorbed into a
+    # partial-title merge pack instead; during replay, run 0's pack stays open with a higher reworded_score (1.0), so
+    # run 1 merges into run 0's pack and leaves the merge seed unabsorbed in scratch.
+    p0 = world.pid(exact_title)
+    world.status(p0, "claimed", "agent working", day(0.3))
+    world.status(p0, "resolved", "class_guard (rule: S301)", day(0.4))
+    merge_packs = emit_packs_from_findings(
+        [hr.finding_from_row({"repo": "x", "file_path": CODE, "line": 15, "finding_type": "bug", "severity": "HIGH",
+                              "title": "Pickle loaded with weights_only=False", "source": "llm",
+                              "created_at": day(0.5)})],
+        output_dir=world.out, kind="diff_audit", run_id="bombadil-x-9876543210",
+    )
+    merge_id = merge_packs[0].work_item_id
+    assert merge_id != p0
+    world.scan(1, [(CODE, exact_title, 10)])
+    rep = world.replay()
+    assert rep["seeded_packs"] == 1
+    # Replay kept p0 open and merged scan 1 into p0 (rep_set=[p0]), whereas real has real_set=[p0, merge_id];
+    # merge_id remained unabsorbed in scratch and must NOT be counted in same_id!
+    assert rep["identity"]["real"] == 2
+    assert rep["identity"]["replay"] == 1
+    assert rep["identity"]["same_id"] == 1
+    assert rep["identity"]["real_only"] == 1
+    assert rep["identity"]["real_only_examples"][0]["id"] == merge_id
+    assert rep["identity"]["real_only_examples"][0]["reason"] == "different_merge_target"
+    assert rep["recurrence"]["packs_compared"] == 1
+
+
 def test_a_miss_names_its_reason(world: World) -> None:
     world.scan(0, [(CODE, "Pickle loaded with weights_only=False", 10), ("/m/x/b.py", "Unrelated bug", 3)])
     world.scan(1, [(CODE, "Pickle loaded with weights_only=False again", 11)])
@@ -342,3 +407,24 @@ def test_recurrence_counts_each_gc_reopen_event() -> None:
     report = hr.recurrence([run], real, replayed)
 
     assert report["gc_reopens_real"] == 2
+
+
+def test_replay_does_not_apply_event_to_seed_born_after_event(tmp_path: Path) -> None:
+    # Event at t1 (10:00) on a seed born at t2 (11:00), both before run.at (12:00):
+    # the seed must not be written before the t1 event runs.
+    seed_pack = {
+        "work_item_id": "pack-demo-seed1",
+        "kind": "nightly",
+        "status": "open",
+        "repo": {"name": "demo"},
+        "provenance": {"run_id": "repo-audit-20261201110000000000", "detected_at": "2026-12-01T11:00:00+00:00"},
+        "status_history": [
+            {"status": "wontfix", "at": "2026-12-01T10:00:00+00:00", "note": "manual"},
+        ],
+        "problem": {"title": "t", "summary": "s", "files": ["a.py"]},
+        "priority": {"severity": "MEDIUM"},
+        "governance": {},
+    }
+    run = hr.ReplayRun("run-2", datetime(2026, 12, 1, 12, 0, tzinfo=UTC), ["demo"], [])
+    res = hr.replay([run], [seed_pack], tmp_path)
+    assert res["events"].get("applied", 0) == 0

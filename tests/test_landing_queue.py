@@ -14,8 +14,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from auditor import (
-    agent_tokens,
-    audit_api,
+    agent_tokens, api_app,
     github_auth,
     http_open,
     landing_queue,
@@ -662,6 +661,7 @@ def test_an_answer_github_owes_us_for_a_moment_keeps_the_tested_batch(world) -> 
     ("/a/ @o", "a/b/c.py", True), ("/a/ @o", "b/a/c.py", False), ("/a.py @o", "a.py", True), ("/a.py @o", "a.pyi", False),
     ("x.yaml @o", "config/x.yaml", True), ("/a/ @o\n/a/b.py", "a/b.py", False), ("# /a.py @o", "a.py", False),
     ("*.js @o", "a.py", True), ("docs/ @o", "a.py", True), ("/src/ @team\n*.py", "src/x.py", False), ("", "a.py", False),
+    ("/a.py @o\n*.lock", "a.py", True), ("/a.py @o\ndocs/", "a.py", True), ("/a.py @o\n/b/*.py", "a.py", True),
 ])
 def test_code_owners_are_read_as_github_reads_them_and_an_unknown_pattern_owns(rules: str, path: str, want: bool) -> None:
     assert landing_queue.owned(rules, path) is want
@@ -738,7 +738,7 @@ def test_the_summary_answers_the_trials_bar(world) -> None:
 def test_only_the_hosts_jobs_and_people_may_start_a_pass_and_anyone_may_read_it(world, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)
     monkeypatch.setattr(landing_queue, "run", lambda out: {"stopped": "", "repos": {}})
-    client = TestClient(audit_api.app, raise_server_exceptions=False)
+    client = TestClient(api_app.app, raise_server_exceptions=False)
     agent = agent_tokens.add("claude-code:claude-opus-5.6", "work", note="test")
     job = agent_tokens.add(agent_tokens.JOB_AGENT, "work")
     assert client.post("/audit/landing/run").status_code == 401

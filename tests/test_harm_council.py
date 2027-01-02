@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api, harm_context, harm_council, harm_labels, profile, untrusted
+from auditor import api_app, harm_context, harm_council, harm_labels, profile, untrusted
 from auditor.spend_ledger import BudgetExceeded, get_ledger
 
 PR = "https://github.com/o/demo/pull/7"
@@ -186,6 +186,10 @@ def test_a_reply_is_read_only_when_it_holds_a_known_label() -> None:
     assert harm_council.parse('{"label": "meh"}') is None and harm_council.parse("harmful, I think") is None
 
 
+def test_a_reply_nested_too_deep_to_decode_holds_no_answer() -> None:
+    assert harm_council.parse('{"a":' * 200_000) is None
+
+
 def test_a_run_asks_each_empty_seat_once_and_says_no_answer(out: Path) -> None:
     asked: list[tuple[str, str]] = []
 
@@ -330,7 +334,7 @@ def test_the_score_is_against_the_first_label_with_missed_harm_apart(out: Path) 
 
 def test_the_page_hides_the_council_until_a_person_has_labelled(out: Path) -> None:
     _answers(out, A, {"m1": "incomplete", "m2": "incomplete", "m3": "harmful"})
-    api = TestClient(audit_api.app, raise_server_exceptions=False)
+    api = TestClient(api_app.app, raise_server_exceptions=False)
     path = "/audit/trust/harm-candidates.json"
     for params in ({}, {"all": "1"}, {"id": A}, {"index": "1"}):
         resp = api.get(path, params=params)
@@ -384,6 +388,21 @@ def test_every_unseated_model_is_in_left_out_and_refusal_stops_once_seats_fill()
     for m in overflow:
         assert got["left_out"][m] == "seats full"
     assert asked == got["seats"]
+
+
+def test_plan_does_not_match_missing_pr_to_missing_cache_url(out: Path, monkeypatch) -> None:
+    from auditor import trust_metrics
+
+    monkeypatch.setattr(harm_labels, "candidates", lambda output_dir: [_cand(agent="unknown") | {"pr": None}])
+    monkeypatch.setattr(trust_metrics, "load_prs_cache",
+                        lambda output_dir: [{"claimed_agents": ["claude-code:claude-opus-5.6"]}])
+    seen = []
+    monkeypatch.setattr(harm_council, "seats", lambda candidate, message, *, claimed=(), **kwargs:
+                        (seen.append(tuple(claimed)) or {"seats": ["m1"], "left_out": {}}))
+
+    harm_council.plan(out)
+
+    assert seen == [()]
 
 
 def test_a_deferred_item_is_not_counted_against_the_council(tmp_path: Path) -> None:

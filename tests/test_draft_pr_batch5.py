@@ -117,6 +117,16 @@ def test_the_workers_other_findings_are_listed() -> None:
     assert "@everyone" not in section and "and 2 more" in section and ROOT not in body
 
 
+@pytest.mark.parametrize("said, shown", [
+    ("high", "HIGH"), (" Medium ", "MEDIUM"), ("INFO", "INFO"), (None, "?"), (3, "?"), ("a](//x.io)", "?"), ("`LOW", "?")])
+def test_another_findings_severity_is_a_known_one_or_a_question_mark(said: object, shown: str) -> None:
+    # pack-ai-code-auditor-8bc94dd0dd: it stands in the list as plain text, so only our own words may
+    from conductor.draft_pr import finding_to_pr_body
+
+    body = finding_to_pr_body({"title": "t"}, "s", repo_path=ROOT, others=[{"title": "n", "severity": said}])
+    assert body.split("### Other findings in this pass (no PR)\n")[1].startswith(f"- [{shown}] `n`\n")
+
+
 def test_titles_are_cut_at_a_word() -> None:
     from conductor.draft_pr import shorten
 

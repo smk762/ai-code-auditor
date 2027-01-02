@@ -502,7 +502,7 @@ def fetch_pr(repo: str, number: int) -> dict[str, Any]:
 
 @dataclass
 class Derived:
-    """What the server could establish about a PR. ``paths`` is None when GitHub couldn't be read."""
+    """What the server could establish about a PR or submitted patch. ``paths`` is None when unreadable."""
     pr: int
     paths: list[str] | None = None
     title: str = ""
@@ -514,6 +514,9 @@ class Derived:
     problem: str = ""
     claimed_packs: list[str] = field(default_factory=list)  # Pack: trailers, display only
     claimed_agents: list[str] = field(default_factory=list)  # Agent: trailers, display only
+    validated_at: str = ""
+    fingerprint: str = ""
+    context_fingerprint: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {"pr": self.pr, "paths": self.paths, "title": self.title, "draft": self.draft, "head": self.head,
@@ -566,6 +569,51 @@ def derive(repo: str, number: int, output_dir: str | Path | None = None,
                 classes.setdefault(str(p["id"]), set()).add(str(p.get("class") or ""))
     d.packs = list(classes)
     d.classes = sorted({c for got in classes.values() for c in (got - {""} or got)})
+    d.validated_at = max((str(r.get("at") or "") for r in runs), default="")
+    d.fingerprint, d.context_fingerprint = fp, cfp
+    d.agent, problem = credited_agent(runs)
+    if not d.agent:
+        d.problem = problem
+    return d
+
+
+def derive_patch(repo: str, patch: str, output_dir: str | Path | None = None,
+                 *, title: str = "", message: str = "") -> Derived:
+    """Establish server-verified facts about a submitted unified *patch* (no GitHub PR) from ``validated_changes.jsonl``."""
+    from auditor import trailers
+
+    d = Derived(pr=0, title=title)
+    try:
+        paths, fp, bfp = diff_paths(patch), fingerprint(patch), binary_fingerprint(patch)
+        cfp = context_fingerprint(patch)
+        blobs = binary_blobs(patch) if bfp else None
+    except DiffError as exc:
+        d.problem = f"the patch can't be read: {exc}"
+        return d
+    if not paths:
+        d.problem = "the patch changes no files"
+        return d
+    d.paths, d.fingerprint, d.context_fingerprint = paths, fp, cfp
+    subj = " ".join((title or "").strip().splitlines()[:1]).strip()
+    msg = f"{subj or 'fix'}\n\n{message.strip()}" if message.strip() else title
+    d.claimed_packs = list(dict.fromkeys(trailers.pack_ids(msg)))
+    d.claimed_agents = list(dict.fromkeys(trailers.agents(msg)))
+    if bfp and not blobs:
+        d.problem = "the patch changes a binary file without full index blob SHAs, so no run can be matched to it"
+        return d
+    runs = matching(output_dir, repo, fp, cfp, bfp, blobs)
+    if not runs:
+        d.problem = ("no validate_patch run resolved a pack on this exact diff (its fingerprint or surrounding "
+                     "context lines match no resolving run; validate the exact diff against current dev)")
+        return d
+    classes: dict[str, set[str]] = {}
+    for run in runs:
+        for p in run.get("packs") or []:
+            if isinstance(p, dict) and p.get("id"):
+                classes.setdefault(str(p["id"]), set()).add(str(p.get("class") or ""))
+    d.packs = list(classes)
+    d.classes = sorted({c for got in classes.values() for c in (got - {""} or got)})
+    d.validated_at = max((str(r.get("at") or "") for r in runs), default="")
     d.agent, problem = credited_agent(runs)
     if not d.agent:
         d.problem = problem

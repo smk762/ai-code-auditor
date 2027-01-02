@@ -236,7 +236,7 @@ def _build_parser() -> argparse.ArgumentParser:
                             help="Push even where trust-gated autonomy (#61) keeps the pack's scope at `report`; "
                                  "the reason is logged")
     repair_cmd.add_argument("--agent", default=os.getenv("AI_AUDIT_AGENT", ""), metavar="TOOL[:MODEL]",
-                            help="Who is making the fix, for the autonomy gate (#61), e.g. antigravity:gemini-3.1-pro "
+                            help="Who is making the fix, for the autonomy gate (#61), e.g. antigravity:gemini-4-neon "
                                  "(default $AI_AUDIT_AGENT; none answers for the never-promoted `unknown` scope)")
     repair_cmd.add_argument("--base-branch", default="", help="Base branch for the repair branch (default: repo default)")
     repair_cmd.add_argument("--remote", default="origin", help="Remote name for push (default: origin)")
@@ -461,6 +461,20 @@ def _build_parser() -> argparse.ArgumentParser:
     hl.add_argument("--diff", action="store_true", help="list: each commit's diff from the repo's mirror")
     hl.add_argument("--json", action="store_true", help="list: print JSON")
 
+    dec = sub.add_parser(
+        "decide",
+        help="The packs that wait for a person (/ui/decisions), refused by agents or closed and asked about again: list them, "
+             "answer one, or take an answer back",
+    )
+    dec.add_argument("action", choices=["list", "answer", "undo"],
+                     help="list: what waits, most severe first; answer: record your answer (a person); undo: take it back (a person)")
+    dec.add_argument("id", nargs="?", default="", help="answer, undo: the pack id, from list")
+    dec.add_argument("answer", nargs="?", default="", help="answer: fix, not_a_defect or leave; for a pack you closed, reopen or keep_closed")
+    dec.add_argument("--note", default="", help="answer: which way to fix it, or why not to; what to do differently, or why it stays closed (10+ characters)")
+    dec.add_argument("--version", default="", help="answer: the pack's version as list showed it; refused when the pack changed since")
+    dec.add_argument("--repo", default="", help="list: only this repo")
+    dec.add_argument("--json", action="store_true", help="list: print JSON")
+
     hco = sub.add_parser(
         "harm-council",
         help="Harm council: models suggest a harm label for each fix-forward candidate; a person still decides, and "
@@ -513,6 +527,11 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")
     ae.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    rs = sub.add_parser("release-stuck", help="Free packs held by a dead claim: stale, no open PR, nobody on "
+                        "them; the nightly run does it")
+    rs.add_argument("--dry-run", action="store_true", help="Say what would be released; write nothing")
+    rs.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
     pl = sub.add_parser("pr-labels", help="Label open agent PRs from the facts (#1456): needs-human, needs-evidence "
                         "and why (house rules §8); the nightly run does every one")
     pl.add_argument("--repo", default="", help="Only this repo's PR (with --pr)")
@@ -527,6 +546,13 @@ def _build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--dry-run", action="store_true", help="Say which bodies would change; change no PR")
     pc.add_argument("--json", action="store_true", help="Print the full report as JSON (a dry run of one PR "
                     "includes the body it would write)")
+
+    sp = sub.add_parser("stale-prs", help="The evidence sweeper's other duty: close, update, list for the bots or report "
+                        "each open agent PR idle for nightly.stale_pr_days (auditor/stale_prs.py)")
+    sp.add_argument("--dry-run", action="store_true", help="Say what a night would do; write, push and post nothing")
+    sp.add_argument("--limit", type=int, default=None, help="PRs acted on at most (default: nightly.stale_prs)")
+    sp.add_argument("--days", type=float, default=None, help="Days idle that count (default: nightly.stale_pr_days)")
+    sp.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
     ps = sub.add_parser("pr-state", help="Refresh the labels and status card of each open PR whose state changed since "
                         "the last pass (auditor/pr_state.py); a timer runs it every five minutes")
@@ -1044,11 +1070,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     vt = sub.add_parser("verification-targets", help="Where each repo would gain from a property test or a formal "
                         "check (#917): state machines, retries, leases, round trips, money, from its mirror's dev; "
-                        "the tool and the property per language (report-only, no LLM)")
+                        "the tool and the property per language; --packs opens verification packs (no LLM)")
     vt.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
     vt.add_argument("--top", type=int, default=3, help="Targets per repo (default 3)")
     vt.add_argument("--json", action="store_true", help="Print the full report as JSON")
     vt.add_argument("--cached", action="store_true", help="Show the last report instead of re-reading the mirrors")
+    vt.add_argument("--packs", action="store_true",
+                    help="Then open, refresh or mark obsolete verification packs (kind=verification) from the report")
+    vt.add_argument("--dry-run", action="store_true", help="With --packs: say what would change, write no pack")
 
     gh = sub.add_parser("guard-check", help="Write-time guard rules on one file (the Claude Code PostToolUse hook; "
                         "advice, never evidence)")
@@ -1801,6 +1830,8 @@ def _work_packs(args, out: str) -> str:
     from auditor.agent_tokens import job_token
 
     api = pack_loop.Api(base, job_token())  # the loop's own calls: the host jobs' token (#310), never a session's
+    if not args.dry_run and (why := api.refused()):  # --ci-only too: its sessions send their agent token there
+        raise SystemExit(f"pack-loop: AI_AUDIT_PUBLIC_BASE_URL: {why}")
     binary = args.claude or pack_loop.default_binary()
     if not args.dry_run:
         try:
@@ -2097,6 +2128,8 @@ def _run_verification_targets(args) -> None:
     from auditor import verification_targets as vt
     from auditor.repo_paths import MirrorsUnreadable
 
+    if getattr(args, "dry_run", False) and not getattr(args, "packs", False):
+        raise SystemExit("--dry-run goes with --packs.")
     out = _output_dir_default()
     if args.top < 1:
         raise SystemExit("--top must be at least 1.")
@@ -2108,12 +2141,26 @@ def _run_verification_targets(args) -> None:
         raise SystemExit(str(exc)) from exc
     if rep is None:
         raise SystemExit("No verification-targets report yet; run `ai-audit verification-targets` first.")
+    pack_sync = None
+    if getattr(args, "packs", False):
+        from auditor import verification_packs as vp
+
+        pack_sync = vp.sync_packs(out, rep, repos=args.repo or None, dry_run=bool(getattr(args, "dry_run", False)))
     if args.json:
         repos = rep.get("repos") or {}
-        print(json.dumps({**rep, "repos": {n: r for n, r in repos.items() if not args.repo or n in args.repo}},
-                         indent=2, default=str))
+        payload = {**rep, "repos": {n: r for n, r in repos.items() if not args.repo or n in args.repo}}
+        if pack_sync is not None:
+            payload["packs"] = pack_sync
+        print(json.dumps(payload, indent=2, default=str))
         return
     print(vt.render(rep, args.repo))
+    if pack_sync is not None:
+        tag = " [dry-run]" if pack_sync["dry_run"] else ""
+        print(
+            f"verification packs{tag}: {len(pack_sync['opened'])} opened · {len(pack_sync['updated'])} updated · "
+            f"{len(pack_sync['reopened'])} reopened · {len(pack_sync['obsoleted'])} obsoleted · "
+            f"{len(pack_sync['kept_closed'])} kept closed"
+        )
 
 
 def _run_prose_rules(args) -> None:
@@ -2311,6 +2358,23 @@ def _run_replay(args: argparse.Namespace) -> None:
         print(f"{what}: {why}")
 
 
+def _run_release_stuck(args: argparse.Namespace) -> None:
+    from auditor import release_stuck
+    from auditor.config import load_ecosystem_config
+    from conductor.publish import public_base_url
+
+    rep = release_stuck.run(load_ecosystem_config().output_dir, dry_run=args.dry_run, public_base_url=public_base_url())
+    if args.json or "skipped" in rep:
+        print(json.dumps(rep, indent=2))
+        return
+    for c in rep["released"]:
+        print(f"{c['pack_id']}  {c['repo']}  to {c['to']}  {c['status']} by {c['holder'] or 'unknown'} since {c['since'][:16]}"
+              + (f"  feedback: {c['feedback']}" if c["feedback"] else "") + (f"  PR {c['pr_was']}" if c["pr_was"] else "") + (f"  fixed by {c['fix']}" if c["fix"] else ""))
+    for k in rep["kept"]:
+        print(f"kept {k['pack_id']}  {k['repo']}: {k['why']}")
+    print(release_stuck.summary(rep))
+
+
 def _run_awaiting_evidence(args: argparse.Namespace) -> None:
     from auditor import awaiting_evidence, pr_labeller
 
@@ -2381,6 +2445,16 @@ def _run_pr_card(args: argparse.Namespace) -> None:
         elif r.get("changed"):
             print(f"  {verb}  {r['url']}")
     print(f"{sum(1 for r in rep['prs'] if r.get('changed'))} of {len(rep['prs'])} PR bodies {verb}")
+
+
+def _run_stale_prs(args: argparse.Namespace) -> None:
+    from auditor import stale_prs
+
+    rep = stale_prs.run(os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", limit=args.limit, days=args.days,
+                        dry_run=args.dry_run)
+    print(json.dumps(rep, indent=2) if args.json else stale_prs.render(rep))
+    if rep.get("skipped"):
+        raise SystemExit(1)
 
 
 def _run_pr_state(args: argparse.Namespace) -> None:
@@ -2548,6 +2622,54 @@ def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
             print(untrusted.block(_clean(c["diff"], multiline=True)))
 
 
+def _run_decide(args: argparse.Namespace, output_dir: str) -> None:
+    """``ai-audit decide``: the CLI side of /ui/decisions. Only a person answers: main() refuses ``answer`` and ``undo``
+    in an agent session (``PERSON_ONLY``), and with auth on they need an admin login."""
+    import getpass
+
+    from auditor import pack_decisions, untrusted
+    from auditor.agent_pack import PackStatusConflict, load_pack, refresh_pack_rag
+    from conductor.publish import public_base_url
+
+    try:
+        if args.action == "list":
+            rows = pack_decisions.waiting(output_dir, args.repo)
+            if args.json:
+                print(json.dumps([untrusted.fields(r, "title", "path", "asked", "closed_note") for r in rows], indent=2))
+                return
+            print(f"{len(rows)} waiting for a decision. {untrusted.NOTE}")
+            for r in rows:
+                print(f"\n{r['id']} | {r['repo']} | {r['severity'] or 'n/a'} | waiting {r['days']} days | "
+                      + (f"closed {r['closed']}, {r['who']} asks to reconsider (reopen, keep_closed)"
+                         if r["kind"] == pack_decisions.RECONSIDER else f"refused as {', '.join(r['reported'])}")
+                      + f" | version {r['version']}")
+                print(untrusted.block(" | ".join(" ".join(r[k].split()) for k in ("path", "title", "closed_note", "asked") if k in r)))
+            return
+        if not args.id or (args.action == "answer" and not args.answer):
+            raise SystemExit("ai-audit decide answer <id> <fix|not_a_defect|leave|reopen|keep_closed> --version <version> --note \"…\", or "
+                             "decide undo <id> (ids and versions: ai-audit decide list)")
+        if args.action == "answer" and not args.version:
+            raise SystemExit("ai-audit decide answer: --version is missing. It is the pack's version as you read it "
+                             "(ai-audit decide list shows it), so an answer never lands on a pack that changed since")
+        by, base = f"cli:{getpass.getuser()}", public_base_url()
+        if args.action == "undo":
+            got = pack_decisions.undo(output_dir, args.id, by=by, public_base_url=base)
+            print(f"{got['id']}: answer taken back; it is {got['status']} and waits for a decision again")
+        else:
+            got = pack_decisions.answer(output_dir, args.id, answer=args.answer, note=args.note, by=by,
+                                        version=args.version, public_base_url=base)
+            print(f"{got['id']}: {got['answer']} (by {got['by']}); it is {got['status']} now"
+                  + (f". No agent will be offered it yet: {got['kept_off']}" if got["kept_off"] else ""))
+    except (LookupError, ValueError, pack_decisions.NotWaiting, pack_decisions.Unreadable, PackStatusConflict) as exc:
+        raise SystemExit(f"ai-audit decide {args.action}: {exc}") from exc
+    except pack_decisions.HalfSaved as exc:
+        raise SystemExit(f"ai-audit decide {args.action}: {exc}") from exc
+    except OSError as exc:
+        raise SystemExit(f"ai-audit decide {args.action}: nothing was saved, the reports folder can't be read or written "
+                         f"({type(exc).__name__}: {exc})") from exc
+    refresh_pack_rag(output_dir, load_pack(output_dir, args.id))
+
+
 AGENT_SESSION_BY = "cli:agent-session"
 
 
@@ -2617,15 +2739,15 @@ def _run_agent_token(args: argparse.Namespace) -> None:
             print(f"replacement {new['sha256']} for {new['agent']} saved as a hash; {new['old_sha256']} stops "
                   f"working at {new['old_revoked_at']}. This is the only time the new token is shown", file=sys.stderr)
             return
+        rows, old = agent_tokens.listing(), agent_tokens.unlisted_holders()
     except ValueError as exc:
         raise SystemExit(f"agent-token: {exc}") from exc
-    rows = agent_tokens.listing()
     if args.json:
         print(json.dumps(rows, indent=1))
         return
     for row in rows:
         print("  ".join(f"{k}={v}" for k, v in row.items()))
-    if old := agent_tokens.unlisted_holders():
+    if old:
         held = ", ".join(f"{agent} ({sha})" for agent, sha in old)
         print(f"warning: work tokens held by models not in LISTED_MODELS, which may not work packs: {held}. "
               "They still work; revoke one with `agent-token revoke --sha <sha256>`", file=sys.stderr)
@@ -2812,13 +2934,16 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
     base = public_base_url()
     if not base:
         sys.exit("ai-audit compare run: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
+    api = pack_loop.Api(base, agent_tokens.job_token())
+    if why := api.refused():
+        sys.exit(f"ai-audit compare run: AI_AUDIT_PUBLIC_BASE_URL: {why}")
     binary = pack_loop.default_binary()
     try:
         print(f"Claude Code: {pack_loop.preflight(binary)}")
     except RuntimeError as exc:
         sys.exit(str(exc))
     got = comparison_sample.run(out, c.name, budget_usd=args.budget_usd, deadline=deadline,
-                                api=pack_loop.Api(base, agent_tokens.job_token()), binary=binary)
+                                api=api, binary=binary)
     print(json.dumps(got, indent=2, default=str) if args.json else comparison_sample.render_plan(got))
     if got.get("sessions"):
         print(f"comparisons: {comparison_report.refresh_quietly(out)}", file=sys.stderr)
@@ -2835,13 +2960,14 @@ def _refuse_agent_session(what: str) -> None:
 # Person-only actions, each (command, the args attribute naming its action or None, the actions only a person takes
 # or None, a flag that makes it a person's or None). main() refuses them in an agent session before the command runs
 # and, with auth on, asks for an admin login, as the API's person-only routes refuse every agent token
-# (audit_api.PERSON_ROUTES). The rest of each command (list, show, decide) stays open. `autonomy suspend` is left
+# (api_core.PERSON_ROUTES). The rest of each command (list, show, decide) stays open. `autonomy suspend` is left
 # open on purpose: stopping autonomous work is the safe direction, and lifting a suspension (resume) is a person's.
 PERSON_ONLY: tuple[tuple[str, str | None, frozenset[str] | None, str | None], ...] = (
     ("merge-grant", "mg_command", frozenset({"add", "revoke"}), None),
     ("tag-grant", "tg_command", frozenset({"add", "revoke"}), None),
     ("agent-token", "at_command", frozenset({"add", "revoke", "rotate"}), None),
     ("harm-label", "action", frozenset({"add"}), None),
+    ("decide", "action", frozenset({"answer", "undo"}), None),  # a refused pack's answer
     ("autonomy", "action", frozenset({"resume"}), None),
     ("validate-circuit", None, None, "clear"),  # reopening validation a repo's tests timed out
     ("credit", "credit_command", frozenset({"set"}), None),  # a person's reading of a provider balance
@@ -4082,6 +4208,18 @@ def _run_profile(args: argparse.Namespace) -> None:
     print(json.dumps(profile.describe(p), indent=2))
 
 
+def _person_here() -> str:
+    """Who runs this command, as a person's close or reopening names them: "" in an agent's session."""
+    import getpass
+
+    if os.getenv("AI_AUDIT_AGENT_TOKEN"):
+        return ""
+    try:
+        return f"cli:{getpass.getuser()}"
+    except (OSError, KeyError, ImportError):  # a container's user with no account entry
+        return "cli:unknown"
+
+
 def _run_approve_extraction(args: argparse.Namespace, cfg) -> None:
     from auditor import extraction
     from auditor.repo_resolver import resolve_repo_path
@@ -4090,7 +4228,7 @@ def _run_approve_extraction(args: argparse.Namespace, cfg) -> None:
     out = extraction.decide(cfg.output_dir, args.candidate_id, "dismissed" if args.dismiss else "approved",
                             target_repo=args.target_repo, target_module=args.target_module, units=args.unit,
                             note=args.note, repo_paths={r.name: resolve_repo_path(r) for r in cfg.repos},
-                            public_base_url=public_base_url())
+                            public_base_url=public_base_url(), person=_person_here())
     if out is None:
         raise SystemExit(f"Candidate id not found: {args.candidate_id}")
     print(json.dumps(out, indent=2))
@@ -4211,7 +4349,7 @@ def main() -> None:
                 args.link_duplicates and args.apply):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
         if args.bundle:
-            from auditor import clear_packs
+            from auditor import clear_packs, pack_feedback, untrusted
             from auditor.agent_pack import BUNDLE_STATUSES, build_pack_bundle
 
             if not args.repo:
@@ -4224,16 +4362,17 @@ def main() -> None:
                 limit_specialists=args.limit_specialists,
                 status=args.status or ",".join(BUNDLE_STATUSES),
                 public_base_url=public_base_url(),
+                refused=lambda pid: pack_feedback.refused(out, pid) is not None,
                 reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
             )
             if args.json:
-                print(json.dumps(bundle, indent=2))
+                print(json.dumps(untrusted.bundle(bundle), indent=2))
             else:
                 print(bundle["briefs_markdown"])
                 print(
                     f"\n--- bundle repo={bundle['repo']} specialists={len(bundle['specialists'])} "
                     f"~{bundle['approx_tokens']}/{bundle['token_budget']} tokens "
-                    f"truncated={bundle['truncated']} — GET {bundle['discovery']['bundle']}"
+                    f"truncated={bundle['truncated']} refused={bundle['refused']} — GET {bundle['discovery']['bundle']}"
                 )
         elif args.guard:
             from auditor import class_packs
@@ -4342,7 +4481,8 @@ def main() -> None:
                 verb = "would close" if args.dry_run else "closed"
                 print(f"{verb} {len(dupes)} duplicate pack(s) as wontfix")
         elif args.set_status:
-            from auditor.agent_pack import refresh_pack_rag, update_pack_status
+            from auditor.agent_pack import refresh_pack_rag
+            from auditor.proposal_approval import NotApproved, set_status
 
             if not args.pack_id:
                 raise SystemExit("--set-status requires --id PACK_ID")
@@ -4350,18 +4490,20 @@ def main() -> None:
                 BulkWontfixRefused,
                 DirectResolveRefused,
                 DuplicateKeeperRefused,
+                PersonClosed,
             )
 
             try:
-                updated = update_pack_status(
+                updated = set_status(
                     out,
                     args.pack_id,
                     args.set_status,
                     args.note,
                     public_base_url=public_base_url(),
                     override_reason=args.override_reason,
+                    person=_person_here(),
                 )
-            except (DirectResolveRefused, BulkWontfixRefused, DuplicateKeeperRefused) as exc:
+            except (PersonClosed, NotApproved, DirectResolveRefused, BulkWontfixRefused, DuplicateKeeperRefused) as exc:
                 raise SystemExit(str(exc)) from exc
             if updated is None:
                 raise SystemExit(f"Pack not found: {args.pack_id}")
@@ -4712,6 +4854,8 @@ def main() -> None:
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
     elif args.command == "harm-label":
         _run_harm_label(args, cfg.output_dir)
+    elif args.command == "decide":
+        _run_decide(args, cfg.output_dir)
     elif args.command == "pr-audit":
         _run_pr_audit(args, cfg.output_dir)
     elif args.command == "harm-council":
@@ -4751,10 +4895,14 @@ def main() -> None:
         _run_revalidate(args)
     elif args.command == "awaiting-evidence":
         _run_awaiting_evidence(args)
+    elif args.command == "release-stuck":
+        _run_release_stuck(args)
     elif args.command == "pr-labels":
         _run_pr_labels(args)
     elif args.command == "pr-card":
         _run_pr_card(args)
+    elif args.command == "stale-prs":
+        _run_stale_prs(args)
     elif args.command == "pr-state":
         _run_pr_state(args)
     elif args.command == "validate-circuit":

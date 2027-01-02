@@ -35,7 +35,8 @@ MERGE_POLICY: tuple[str, ...] = (
     # the server-side merge (#546 task 5): the route's gate and the grants it honours
     "auditor/server_merge.py", "auditor/merge_grants.py", "auditor/authority_log.py",
     # the landing queue (#2660): it merges what a person labelled, and its config says whose label counts
-    "auditor/landing_queue.py", "auditor/landing_entries.py", "config/landing_queue.yaml",
+    "auditor/landing_queue.py", "auditor/landing_entries.py", "auditor/landing_submissions.py",
+    "config/landing_queue.yaml",
     "auditor/fsutil.py",  # append_line: every row of the suspension and grant logs is written by it
     # the server-side tags (#608): the tag route's gate and the tag grants it honours
     "auditor/server_tag.py", "auditor/tag_grants.py",
@@ -47,6 +48,7 @@ MERGE_POLICY: tuple[str, ...] = (
     # whether CI is green on a head, and the one check in that rollup this repo decides itself, with how it counts a PR's
     # size (the floor it compares with is in config/limits.yaml, held below)
     "auditor/check_runs.py", "auditor/pre_merge_review.py", "auditor/diff_size.py",
+    "auditor/review_carry.py",  # when a review of an earlier commit still counts for that check
     # which host the merge credential is sent to, first and after a redirect; pr_intel's github_graphql sends it to read
     # the CI rollup and a person's holds
     "auditor/http_credential.py", "auditor/http_open.py", "auditor/pr_intel.py",
@@ -94,15 +96,23 @@ MERGE_POLICY: tuple[str, ...] = (
     "auditor/change_kinds.py", "auditor/finding_match.py",
     # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
     "config/models.yaml", "auditor/model_registry.py",
+    # which model gets which packs, and so whose record they count in: an agent could deal itself more work
+    "config/comparisons.yaml",
     # the highest token scope each model may hold (tokens.max_scope_by_model). A host's spend caps are not in it
     "config/limits.yaml",
     # centralized agent registry & germline routing policy (#2265, Weismann Barrier) and its loader
     "agents.yaml", "*/agents.yaml", "routing.yaml", "*/routing.yaml", "auditor/agents_config.py",
     # a person's harm labels move ranks (#546): the module and its store
     "auditor/harm_labels.py", "harm_labels.jsonl", "*/harm_labels.jsonl",
-    # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop), and
-    # the routes that refuse agent tokens a person's grants and labels (PERSON_ROUTES, WORK_ROUTES' enforcement)
-    "auditor/risk.py", "auditor/audit_api.py",
+    # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop)
+    "auditor/risk.py",
+    # the API: who a request is and what it may call, refusing agent tokens a person's grants and labels (PERSON_ROUTES,
+    # WORK_ROUTES' enforcement); the file that puts every route on the app; and the routes that merge, tag, grant, issue
+    # tokens, label harm, resolve or take a pack, or check their caller themselves. The ordinary routes (audit_api.py) are
+    # not held: the test below fails when one is served without its auth or in another's place, or reaches a decider
+    "auditor/api_core.py", "auditor/api_app.py", "auditor/api_merge.py", "auditor/api_tokens.py", "auditor/api_harm.py",
+    "auditor/api_evidence.py", "auditor/api_packs.py", "auditor/api_prs.py", "auditor/api_hooks.py",
+    "tests/test_api_authority.py",
 )
 
 JUDGES: tuple[str, ...] = (
@@ -127,6 +137,7 @@ AGENT_TEXT: tuple[str, ...] = (
     "config/agent_box.yaml",
     "auditor/pack_awareness.py", "auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py",
     "auditor/pr_state.py",  # applies them to every open PR whose state changed
+    "auditor/validation_progress.py",  # makes a PR a draft while a validation runs, and ready again
     "claude.md", "*/claude.md", "agents.md", "*/agents.md",
     ".claude/*", ".cursor/rules/*", "suite.md", "*/suite.md",
 )
