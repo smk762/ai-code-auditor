@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from auditor import (
     agent_tokens,
-    audit_api,
+    api_app,
     clear_packs,
     comparisons,
     pack_decisions,
@@ -58,7 +58,7 @@ def out(tmp_path: Path, monkeypatch) -> Path:
 
 @pytest.fixture
 def api(out: Path) -> TestClient:
-    return TestClient(audit_api.app)
+    return TestClient(api_app.app)
 
 
 def refuse(out: Path, pid: str, category: str = "needs_human", message: str = ASK, days: int = 0, **kw) -> None:

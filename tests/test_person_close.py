@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 from auditor import (
     agent_pack,
     agent_tokens,
-    audit_api,
+    action_log,
+    api_app,
     chancellor,
     history_replay,
     pack_decisions,
@@ -126,7 +127,7 @@ def test_a_validation_pass_is_no_persons_close(out: Path) -> None:
 def test_the_jobs_token_releases_nothing_a_person_closed(out: Path, api: TestClient, monkeypatch) -> None:
     close(out)
     before = stored(out)
-    monkeypatch.setattr(audit_api.action_log, "caller", lambda: "job:pack-loop")
+    monkeypatch.setattr(action_log, "caller", lambda: "job:pack-loop")
     for expect in (["claimed"], ["wontfix"]):
         got = api.post("/audit/packs/med/status", headers={"X-API-Token": page.SHARED},
                        json={"status": "open", "expect_status": expect})
@@ -456,7 +457,7 @@ def test_the_routes_and_the_cli_say_who_decides(world: dict, monkeypatch, set_li
     for mod in (extraction, structure_packs):
         for name in ("decide", "withdraw"):
             monkeypatch.setattr(mod, name, lambda *_a, person, _n=f"{mod.__name__}.{name}", **_k: seen.append((_n, person)))  # None: unknown
-    client, agent = TestClient(audit_api.app), agent_tokens.add(AGENT, "admin")
+    client, agent = TestClient(api_app.app), agent_tokens.add(AGENT, "admin")
     for token, who in ((page.SHARED, "token"), (agent, "")):
         for path, mod in (("extraction", extraction), ("cycles", structure_packs)):
             if path == "extraction" and not who:

@@ -2960,7 +2960,7 @@ def _refuse_agent_session(what: str) -> None:
 # Person-only actions, each (command, the args attribute naming its action or None, the actions only a person takes
 # or None, a flag that makes it a person's or None). main() refuses them in an agent session before the command runs
 # and, with auth on, asks for an admin login, as the API's person-only routes refuse every agent token
-# (audit_api.PERSON_ROUTES). The rest of each command (list, show, decide) stays open. `autonomy suspend` is left
+# (api_core.PERSON_ROUTES). The rest of each command (list, show, decide) stays open. `autonomy suspend` is left
 # open on purpose: stopping autonomous work is the safe direction, and lifting a suspension (resume) is a person's.
 PERSON_ONLY: tuple[tuple[str, str | None, frozenset[str] | None, str | None], ...] = (
     ("merge-grant", "mg_command", frozenset({"add", "revoke"}), None),

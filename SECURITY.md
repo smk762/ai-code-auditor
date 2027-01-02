@@ -18,7 +18,7 @@ The parts that handle untrusted input are the most useful places to look:
   from a submitted patch. A way out of its network or file isolation is in scope.
 - **Scanned repository content**: code, file names, comments and commit text from a scanned repo reach model prompts
   and agent briefs. They should arrive marked as untrusted data, so a repo can't steer an agent or a reviewer.
-- **The audit API** (`auditor/audit_api.py`): routes that change state need a token. A way to change state without
+- **The audit API** (`auditor/api_app.py`, its access checks in `auditor/api_core.py`): routes that change state need a token. A way to change state without
   one, or to read another profile's repos, is in scope.
 - **Profiles** (`auditor/profile.py`): a profile must not see or publish another profile's repos.
 

@@ -568,7 +568,7 @@ def test_emit_links_a_comeback_to_its_resolved_pack(tmp_path: Path, monkeypatch)
 def test_api_serves_report_and_history(tmp_path: Path, memdb, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)
@@ -586,7 +586,7 @@ def test_api_serves_report_and_history(tmp_path: Path, memdb, monkeypatch) -> No
 def test_refresh_endpoint_requires_auth(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret")
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))

@@ -422,7 +422,7 @@ def test_wrapup_cache_respects_kill_switch(tmp_path: Path, monkeypatch: pytest.M
 
 
 def test_the_api_serves_the_stored_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)

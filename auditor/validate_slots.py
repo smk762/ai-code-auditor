@@ -3,7 +3,7 @@
 A validation starts while fewer than ``validate.max_concurrent`` run. Past that, only one for a repo that has none
 running starts, up to ``validate.repo_floor_slots`` more, so one repo's burst can't keep every other repo waiting.
 ``max_concurrent + repo_floor_slots`` is therefore the most that ever run. Nothing queues: the route answers 429
-(``audit_api._validation_slot``), since a queued request still holds a thread.
+(``api_evidence._validation_slot``), since a queued request still holds a thread.
 
 Two validations of one repo may run together: each has its own copy of the tree and its own scratch HOME and TMPDIR,
 and they lock what they share (the base fetch, an env's build, a lockfile's install).

@@ -13,7 +13,7 @@ because exception text can carry paths, hosts or DSNs.
 Every tool is listed in ``TOOLS`` with its risk (``read`` or ``write``), which sets its MCP annotations.
 ``docs/mcp.md``'s tool reference is generated from it (``scripts/gen_mcp_docs.py``), and a test fails on drift.
 
-The app is handed in by ``mount`` rather than imported, so this module never imports ``audit_api``.
+The app is handed in by ``mount`` rather than imported, so this module never imports the API's modules.
 """
 
 from __future__ import annotations

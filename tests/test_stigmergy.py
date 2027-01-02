@@ -11,7 +11,8 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from auditor import agent_pack, audit_api, comparisons, pack_loop, stigmergy, trailers, untrusted, work
+from auditor import agent_pack, api_app, comparisons, pack_loop, stigmergy, trailers, untrusted, work
+from tests.api_config import patch_api_config
 
 NOW = datetime(2027, 1, 2, 12, 0, 0, tzinfo=UTC)
 
@@ -330,11 +331,11 @@ def test_bundle_brief_and_handoff_include_environment_and_never_write_files(
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos: list[Any] = []
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     brief_resp = client.get("/audit/packs/pack-env-1/brief")
     assert brief_resp.status_code == 200
     assert "## Environment (server-derived)" in brief_resp.text

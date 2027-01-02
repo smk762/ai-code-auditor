@@ -1,7 +1,7 @@
 """Decisions: the packs agents refused, which wait for a person (``auditor/pack_decisions.py``, ``/ui/decisions``).
 
-The reads are open, as every pack's are. The two writes are a person's alone: ``audit_api`` passes its person check in
-and lists both in ``PERSON_ROUTES``.
+The reads are open, as every pack's are. The two writes are a person's alone: ``api_app`` passes the person check in
+and ``api_core.PERSON_ROUTES`` lists both.
 """
 from __future__ import annotations
 

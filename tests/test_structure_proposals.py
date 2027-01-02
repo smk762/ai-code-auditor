@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from auditor import agent_tokens, model_scope, structure, untrusted
 from auditor import structure_packs as sp
 from auditor.agent_pack import list_packs, load_pack
-from auditor.audit_api import app
+from auditor.api_app import app
 from auditor.structure_proposals import edges_key, handoff, proposals_path
 
 BASE = {"app/__init__.py": "", "app/a.py": "from app.b import go\nLIMIT = 1\n",

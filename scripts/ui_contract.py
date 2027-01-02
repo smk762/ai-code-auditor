@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import requests
 
 from auditor import ui_contract
-from auditor.audit_api import app
+from auditor.api_app import app
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "web" / "openapi.json"

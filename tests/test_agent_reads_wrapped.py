@@ -12,11 +12,11 @@ import pytest
 from fastapi.routing import APIRoute
 from starlette.routing import Match
 
-from auditor import audit_api, comparisons, pack_feedback, untrusted
+from auditor import api_app, comparisons, pack_feedback, untrusted
 from auditor.agent_pack import rebuild_index, record_validation_attempt, update_pack_status, write_pack
 from tests.test_agent_pack import _client, _mk_pack
 
-ROOT = Path(audit_api.__file__).resolve().parents[1]
+ROOT = Path(api_app.__file__).resolve().parents[1]
 # What agents read before they call anything: each names routes as /audit/...
 AGENT_TEXTS = ("AGENTS.md", "auditor/house_rules.md", "auditor/pack_awareness.py", "auditor/work.py",
                "auditor/clear_packs.py", "auditor/unblock.py", "auditor/triage.py", "auditor/agent_pack.py",
@@ -63,7 +63,7 @@ EXEMPT: dict[str, str] = {
 def _get_route(path: str) -> str:
     """The GET route that answers *path*, as its template, or ""."""
     scope = {"type": "http", "method": "GET", "path": path}
-    return next((r.path for r in audit_api.app.routes if isinstance(r, APIRoute) and "GET" in r.methods
+    return next((r.path for r in api_app.app.routes if isinstance(r, APIRoute) and "GET" in r.methods
                  and r.matches(scope)[0] == Match.FULL), "")
 
 

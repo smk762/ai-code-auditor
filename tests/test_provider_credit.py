@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, provider_credit
+from auditor import agent_tokens, api_app, provider_credit
 from auditor.spend_ledger import SpendLedger, get_ledger
 from auditor.usage_dashboard import usage_data, usage_status
 
@@ -136,7 +136,7 @@ SHARED = "shared-" + "t" * 25
 def api(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.delenv("AI_AUDIT_AUTH_OPEN", raising=False)
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def test_the_route_refuses_without_a_person(api: TestClient) -> None:

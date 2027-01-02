@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from auditor import (
     agent_pack,
     agent_tokens,
-    audit_api,
+    api_app,
     class_packs,
     pack_decisions,
     pack_feedback,
@@ -206,7 +206,7 @@ def test_a_pack_whose_proposal_was_never_approved_points_to_the_approval(world: 
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", page.SHARED)
     monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "0")
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(p.out))
-    got = TestClient(audit_api.app).post(f"/audit/packs/{p.pid}/status", headers={"X-API-Token": page.SHARED}, json={"status": "open"})
+    got = TestClient(api_app.app).post(f"/audit/packs/{p.pid}/status", headers={"X-API-Token": page.SHARED}, json={"status": "open"})
     assert got.status_code == 422 and "/ui/architecture" in got.json()["detail"]
     assert (p.file.read_text(), load_pack(p.out, p.pid)) == before
 
@@ -225,7 +225,7 @@ def test_the_status_route_and_the_cli_approve_it_again_too(world: dict, monkeypa
     p.end("withdrawn")
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", page.SHARED)
     monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "0")
-    got = TestClient(audit_api.app).post(f"/audit/packs/{p.pid}/status", headers={"X-API-Token": page.SHARED}, json={"status": "open"})
+    got = TestClient(api_app.app).post(f"/audit/packs/{p.pid}/status", headers={"X-API-Token": page.SHARED}, json={"status": "open"})
     p.sync()
     assert got.status_code == 200 and status(p.out, p.pid) == "open"
 

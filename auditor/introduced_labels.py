@@ -24,7 +24,7 @@ range's PRs). A PR is an agent's when :func:`trust_metrics.is_agent_pr` says so 
 
 The labels are ``<output_dir>/introduced_labels.jsonl``: append-only, the latest line for a pack is its label.
 Each line keeps the pack's severity and the PR's agent side at labelling time, so the summary reads no git. Only
-a person labels: the API route refuses every agent token (``audit_api._require_person_auth``).
+a person labels: the API route refuses every agent token (``api_core._require_person_auth``).
 
 This is a measurement. Nothing here changes a pack, a metric, a gate or a rank.
 """

@@ -19,7 +19,8 @@ from auditor.agent_pack import PACK_STATUSES
 from auditor.agent_tokens import WORK_ROUTES
 from auditor.api_models import Shape, answers
 from auditor.api_models.search import SearchAnswer, SearchHit
-from auditor.audit_api import PERSON_ROUTES, app
+from auditor.api_core import PERSON_ROUTES
+from auditor.api_app import app
 from auditor.merge_grants import MAX_DAYS
 from auditor.providers import BY_ID
 from scripts import ui_contract as script
