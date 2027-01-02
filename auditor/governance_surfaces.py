@@ -122,7 +122,7 @@ def _load_optional_module(module_name: str) -> Any | None:
     try:
         return importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
-        if exc.name == module_name:
+        if exc.name == module_name or (exc.name and module_name.startswith(exc.name + ".")):
             return None
         raise
 
@@ -1061,7 +1061,13 @@ def get_rankings(
     since: str = "",
     until: str = "",
 ) -> dict[str, Any]:
-    """Compute rankings via ``auditor.rankings.compute_rankings`` when installed, else standalone fallback."""
+    """Compute rankings via ``auditor.rankings.compute_rankings`` when installed, else standalone fallback.
+
+    A *since* or *until* that can't be read is refused here (``ValueError``), for both: each ignores one, which would
+    rank every record as if it were in the window."""
+    for bound, given in (("since", since), ("until", until)):
+        if given and _parse_ts(given) is None:
+            raise ValueError(f"{bound} must be an ISO date or time, such as 2026-12-01, got {given!r}")
     mod = _load_optional_module("auditor.rankings")
     fn = getattr(mod, "compute_rankings", None) if mod is not None else None
     if callable(fn):

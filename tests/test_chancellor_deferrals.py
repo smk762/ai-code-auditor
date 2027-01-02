@@ -304,3 +304,14 @@ def test_until_change_without_a_fingerprint_is_refused_and_a_stored_one_wakes(tm
         defer_item(tmp_path, item_id="pr:repo#9", duration="until-change")
     old = DeferralRecord(item_id="pr:repo#9", duration="until-change", deferred_at="2026-12-01T00:00:00+00:00")
     assert evaluate_deferral(old, current_fingerprint={"head_sha": "a"}) == (False, "no_fingerprint")
+
+
+def test_int_val_handles_infinite_float_without_overflow() -> None:
+    rec = DeferralRecord(
+        item_id="pr:repo#9",
+        duration="until-change",
+        deferred_at="2026-12-01T00:00:00+00:00",
+        fingerprint={"blocks_count": 1},
+    )
+    assert evaluate_deferral(rec, current_fingerprint={"blocks_count": float("inf")})[0] is False
+    assert evaluate_deferral(rec, current_fingerprint={"blocks_count": float("-inf")})[0] is False

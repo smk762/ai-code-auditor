@@ -267,7 +267,7 @@ def _int_val(mapping: Mapping[str, Any], key: str) -> int:
         return 0
     try:
         return int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 

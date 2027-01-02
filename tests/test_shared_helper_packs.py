@@ -561,3 +561,22 @@ def test_cortex_dedupe_is_excluded_from_finding_pipelines(tmp_path: Path) -> Non
     assert gc_plan["open_considered"] == 0
     assert gc_plan["closures"] == []
 
+
+def test_group_copies_missing_since_in_registry_falls_back_not_literal_none(tmp_path: Path) -> None:
+    report = {
+        "rules": {
+            "cortex-copy": {
+                "since": "2026-12-01",
+                "repos": [
+                    {"repo": "argus-mint", "copies": ["app/a.py:10"]},
+                ],
+            }
+        }
+    }
+    shp.emit_packs(report, tmp_path, registry={"cortex-copy": {"helpers": ["argus_cortex.fs"]}})
+    pid = shp.pack_id("argus-mint", "cortex-copy", "app/a.py")
+    pack = agent_pack.load_pack(tmp_path, pid)
+    assert pack is not None
+    assert "None" not in (pack.get("problem", {}).get("summary") or "")
+    assert "2026-12-01" in json.dumps(pack)
+

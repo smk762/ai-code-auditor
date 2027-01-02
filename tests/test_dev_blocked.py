@@ -405,3 +405,10 @@ def test_parking_labels_and_comments_and_never_hands_over(tmp_path: Path, monkey
         raise subprocess.CalledProcessError(1, "gh")
 
     assert dev_blocked.park(URL, tmp_path, "x", label=fails) is False
+
+
+def test_labelled_at_matches_mixed_case_label_argument() -> None:
+    ts = "2026-12-20T12:00:00Z"
+    api = lambda _ep, _jq: [{"name": "Blocked-By-Dev", "at": ts}, {"n": 1}]
+    got = dev_blocked.labelled_at("smk762/demo", 1, "Blocked-By-Dev", api)
+    assert got == datetime(2026, 12, 20, 12, 0, tzinfo=UTC)

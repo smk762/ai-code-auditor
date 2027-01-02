@@ -455,7 +455,7 @@ def _group_copies(
         if not helpers_raw:
             helpers_raw = rule_body.get("helpers")
         helpers = [str(h) for h in helpers_raw] if isinstance(helpers_raw, list) else []
-        since = str((reg_entry or {}).get("since") if isinstance(reg_entry, Mapping) else "") or str(
+        since = str((reg_entry.get("since") or "") if isinstance(reg_entry, Mapping) else "") or str(
             rule_body.get("since") or ""
         )
 

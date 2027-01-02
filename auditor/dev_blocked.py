@@ -182,12 +182,13 @@ def _labelled_at_info(slug: str, number: int, label: str, api: Api) -> tuple[dat
     # Labeled rows, then the raw page length. The filter drops the rest, so the reply's own length is not
     # the page's; an api that already paginates returns every page's length in one reply, short last page included.
     jq = ('(.[] | select(.event == "labeled") | {name: .label.name, at: .created_at}), {n: length}')
+    want = label.lower()
     known = False
     for page in range(1, _EVENT_PAGES + 1):
         rows = api(f"repos/{slug}/issues/{number}/events?per_page=100&page={page}", jq)
         counts = [n for r in rows if isinstance(n := r.get("n"), int) and "at" not in r]
         known |= bool(counts)
-        on += [when(r.get("at")) for r in rows if str(r.get("name") or "").lower() == label]
+        on += [when(r.get("at")) for r in rows if str(r.get("name") or "").lower() == want]
         if not counts or any(n < 100 for n in counts):
             break
     else:
