@@ -499,6 +499,111 @@ def test_rankings_delegates_to_lifecycle_cost_when_available(
     assert row["cleanup_overhead_ratio"] == pytest.approx(0.25)
 
 
+def test_lifecycle_report_excludes_undated_records_when_window_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When since or until is set, lifecycle records with empty started_at are excluded."""
+    fake_mod = types.ModuleType("auditor.lifecycle_cost")
+
+    def build_lifecycle_report(output_dir: Path, since: str = "", until: str = "") -> dict[str, Any]:
+        assert Path(output_dir) == tmp_path
+        return {
+            "lifecycles": [
+                {
+                    "pack_id": "dated-in-window",
+                    "agent": "fix-loop:gemini-4-neon",
+                    "model": "gemini-4-neon",
+                    "task_type": "cortex_dedupe",
+                    "severity": "HIGH",
+                    "resolved": True,
+                    "success": True,
+                    "initial_usd": 0.15,
+                    "cleanup_usd": 0.05,
+                    "started_at": "2026-12-25T00:00:00+00:00",
+                },
+                {
+                    "pack_id": "undated",
+                    "agent": "fix-loop:gemini-4-neon",
+                    "model": "gemini-4-neon",
+                    "task_type": "cortex_dedupe",
+                    "severity": "HIGH",
+                    "resolved": False,
+                    "success": False,
+                    "initial_usd": 1.00,
+                    "cleanup_usd": 0.0,
+                    "started_at": "",
+                },
+            ]
+        }
+
+    setattr(fake_mod, "build_lifecycle_report", build_lifecycle_report)
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", fake_mod)
+    import auditor
+
+    monkeypatch.setattr(auditor, "lifecycle_cost", fake_mod, raising=False)
+
+    rep_bounded = rankings.compute_rankings(tmp_path, by="task_severity", since="2026-12-01", until="2026-12-31")
+    (group_bounded,) = rep_bounded["groups"]
+    assert group_bounded["ranked_models"][0]["n_total"] == 1
+
+    rep_unbounded = rankings.compute_rankings(tmp_path, by="task_severity")
+    (group_unbounded,) = rep_unbounded["groups"]
+    assert group_unbounded["ranked_models"][0]["n_total"] == 2
+
+
+def test_fallback_lifecycles_excludes_undated_rows_when_window_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When since or until is set, the fallback reader excludes undated initial and CI rows."""
+    _write_jsonl(
+        tmp_path / "pack_loop" / "2026-12-25.jsonl",
+        [
+            _session_row(
+                "dated",
+                agent="fix-loop:gemini-4-neon",
+                model="gemini-4-neon",
+                severity="HIGH",
+                kind="cortex_dedupe",
+                cost_usd=0.15,
+                resolved=True,
+                started_at="2026-12-25T00:00:00+00:00",
+            ),
+            _session_row(
+                "undated",
+                agent="fix-loop:gemini-4-neon",
+                model="gemini-4-neon",
+                severity="HIGH",
+                kind="cortex_dedupe",
+                cost_usd=1.00,
+                resolved=False,
+                started_at="",
+            ),
+        ],
+    )
+    _write_jsonl(
+        tmp_path / "pack_loop" / "ci-2026-12-25.jsonl",
+        [
+            _ci_row("dated", cost_usd=0.05, started_at="2026-12-25T01:00:00+00:00", model="gemini-4-neon"),
+            _ci_row("dated", cost_usd=0.50, started_at="", model="gemini-4-neon"),
+        ],
+    )
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
+
+    rep_bounded = rankings.compute_rankings(tmp_path, by="task_severity", since="2026-12-01", until="2026-12-31")
+    assert rep_bounded["source"] == "pack_loop_fallback"
+    (group_bounded,) = rep_bounded["groups"]
+    bounded_row = group_bounded["ranked_models"][0]
+    assert bounded_row["n_total"] == 1
+    assert bounded_row["cleanup_usd"] == pytest.approx(0.05)
+
+    rep_unbounded = rankings.compute_rankings(tmp_path, by="task_severity")
+    assert rep_unbounded["source"] == "pack_loop_fallback"
+    (group_unbounded,) = rep_unbounded["groups"]
+    unbounded_row = group_unbounded["ranked_models"][0]
+    assert unbounded_row["n_total"] == 2
+    assert unbounded_row["cleanup_usd"] == pytest.approx(0.55)
+
+
 def test_autonomy_and_trust_modules_never_import_rankings_or_eval_bot() -> None:
     """Spend never moves rank: autonomy and trust modules must never import rankings or eval_bot."""
     auditor_dir = REPO_ROOT / "auditor"

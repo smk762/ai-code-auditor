@@ -339,7 +339,7 @@ def _records_from_lifecycle_report(
         rec = _normalize_lifecycle_item(row, index)
         if rec is None:
             continue
-        if rec.started_at and not _within_window(rec.started_at, since=since, until=until):
+        if not _within_window(rec.started_at, since=since, until=until):
             continue
         records.append(rec)
     return records
@@ -483,7 +483,7 @@ def _load_fallback_lifecycles(
         # never mistake a multi-model pack for a single-model pack on pack_id-only CI rows.
         if pack_id:
             by_pack_keys[pack_id].add(lc_key)
-        if started_at and not _within_window(started_at, since=since, until=until):
+        if not _within_window(started_at, since=since, until=until):
             continue
         idx = index.get(pack_id) or {}
         cost = _safe_float(row.get("cost_usd"))
@@ -567,7 +567,7 @@ def _load_fallback_lifecycles(
     ci_rows.sort(key=_row_sort_key)
     for row in ci_rows:
         started_at = str(row.get("started_at") or row.get("at") or "")
-        if started_at and not _within_window(started_at, since=since, until=until):
+        if not _within_window(started_at, since=since, until=until):
             continue
         pr_url = str(row.get("url") or row.get("pr_url") or "").strip()
         pack_id = str(row.get("pack_id") or "").strip()
