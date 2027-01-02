@@ -369,40 +369,38 @@ def test_publish_publishes_validated_bytes_when_a_file_is_swapped_for_a_symlink(
         wiki: Path, tmp_path: Path, monkeypatch) -> None:
     """Replacing a checked file with a symlink before the copy must not publish the link target.
 
-    The pre-copy scan and the copy are separate passes. The swap is injected inside the copy of
-    that file, after the scan has already accepted it — the window a later check cannot close.
+    publish() verifies a private snapshot of the bundle and copies from that same snapshot. The swap is made in that
+    snapshot after verification, so the checks that run before the copy must refuse it. (A swap in the caller's tree
+    never reaches the copy, so it proved nothing.) The copy's own O_NOFOLLOW open is not reached from here.
     """
     from wiki import publish as pub
 
     deny = wiki.parent / "deny.txt"
     public.export(wiki, denylist_path=deny, visibility=VIS.get)
     bundle = wiki / "wiki_public"
-    victim = bundle / "argus-good" / "overview.html"
-    original = victim.read_bytes()
     secret = tmp_path / "host-secret.txt"
     secret.write_bytes(b"super-secret-key-material\n")
 
     swapped = False
-    real_git = pub._git
+    real_verify = pub.verify_bundle
 
-    def swap_after_validation(cwd, *args, **kwargs):
+    def swap_after_validation(staged, **kwargs):
         nonlocal swapped
-        result = real_git(cwd, *args, **kwargs)
-        if not swapped and victim.exists() and not victim.is_symlink():
-            victim.unlink()
-            victim.symlink_to(secret)
+        manifest = real_verify(staged, **kwargs)
+        staged_file = Path(staged) / "argus-good" / "overview.html"
+        if staged_file.exists() and not staged_file.is_symlink():
+            staged_file.unlink()
+            staged_file.symlink_to(secret)
             swapped = True
-        return result
+        return manifest
 
-    monkeypatch.setattr(pub, "_git", swap_after_validation)
+    monkeypatch.setattr(pub, "verify_bundle", swap_after_validation)
 
     co = tmp_path / "co"
-    pub.publish(bundle, repo=_bare(tmp_path), checkout=co, push=False, denylist_path=deny, visibility=VIS.get)
+    with pytest.raises(RuntimeError, match="symlink"):  # the pre-copy symlink refusal raises; the copy's O_NOFOLLOW open is not reached
+        pub.publish(bundle, repo=_bare(tmp_path), checkout=co, push=False, denylist_path=deny, visibility=VIS.get)
     assert swapped
-    published = co / "argus-good" / "overview.html"
-    assert published.is_file() and not published.is_symlink()
-    assert published.read_bytes() == original
-    assert b"super-secret-key-material" not in published.read_bytes()
+    assert not any(b"super-secret-key-material" in p.read_bytes() for p in co.rglob("*") if p.is_file())
 
 
 def test_publish_refuses_tampered_or_leaky_bundles(wiki: Path, tmp_path: Path) -> None:
