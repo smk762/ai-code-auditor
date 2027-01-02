@@ -323,7 +323,7 @@ _EXCLUDE = [f":(glob,exclude)**/{d}/**" for d in _NOT_SHIPPED] + [
     ":(glob,exclude)**/test_*", ":(glob,exclude)**/*_test.*", ":(glob,exclude)**/*.test.*",
     ":(glob,exclude)**/*.spec.*", ":(glob,exclude)**/conftest.py"]
 _SOURCE_EXT = {"py", "js", "jsx", "ts", "tsx", "mjs", "cjs"}
-_ROUTE_FILE = re.compile(r"(^|/)(app/.*/route|pages/api/.*)\.(ts|tsx|js|jsx|mjs)$")
+_ROUTE_FILE = re.compile(r"(^|/)(app/(?:.*/)?route|pages/api/.*)\.(ts|tsx|js|jsx|mjs)$")
 _DEP_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 
