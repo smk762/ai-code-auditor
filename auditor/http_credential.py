@@ -78,7 +78,7 @@ def request(url: str, *, bearer: str = "", credential: tuple[str, str] | None = 
     an empty value is no credential. None follows a redirect to another origin. Open the request with
     ``auditor.http_open.urlopen``, which is what keeps them on a redirect to the same one. ValueError for a URL that
     isn't http(s): urllib also opens ``file:`` and ``ftp:``, and :func:`check` judges plain http only.
-    :class:`CredentialRefused` for one that can't be read."""
+    :class:`CredentialRefused` for one that can't be read. ValueError for a header name given twice."""
     try:
         urlsplit(url)
     except ValueError:
@@ -86,10 +86,14 @@ def request(url: str, *, bearer: str = "", credential: tuple[str, str] | None = 
     if urlsplit(url).scheme not in ("http", "https"):  # written out: argus-ci's urllib-scheme-allowlist reads this form
         raise ValueError("only http(s) URLs are requested")
     req = urllib.request.Request(url, data=data, method=method, headers=dict(headers or {}))
-    given = dict([*credentials, *([credential] if credential else [])])
-    if bearer:
-        given["Authorization"] = f"Bearer {bearer}"
-    sent = {name: value for name, value in given.items() if value}
+    pairs = [*credentials, *([credential] if credential else []), *([("Authorization", f"Bearer {bearer}")] if bearer else [])]
+    sent: dict[str, str] = {}
+    for name, value in pairs:
+        if not value:  # an empty value is no credential
+            continue
+        if any(name.lower() == other.lower() for other in sent):  # one of two would be dropped: refuse both
+            raise ValueError(f"the {name} header is given twice: each credential needs its own header")
+        sent[name] = value
     if sent:
         check(url, what=what or ("the bearer token" if bearer and len(sent) == 1
                                  else f"the {', '.join(sent)} header"))
