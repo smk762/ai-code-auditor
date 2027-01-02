@@ -66,6 +66,7 @@ Rule                    Closes an open finding pack when
                         packs carry no file: TTL is the only rule that closes them, and only from ``open``.
                         The days a pack is blocked on something elsewhere, or waits for a person's
                         decision, don't count, and it gets the whole time again after (``blocked_packs.expiry_from``).
+                        One only a person may work (``person_packs.person_only``) never expires.
                         Nor does the time a dead claim held it (:func:`release_clock`).
 ``rule_excluded``       (semgrep and bandit packs.) The scanner rule the pack records (``provenance``:
                         :func:`static_tools.recorded_rule`, never a rule id quoted in prose) is dropped
