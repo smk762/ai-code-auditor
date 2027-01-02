@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
-from typing import Any, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
 from argus_cortex.server import env_flag
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -27,6 +27,9 @@ from pydantic import BaseModel
 
 from auditor import action_log
 from auditor.config import load_ecosystem_config
+
+if TYPE_CHECKING:
+    from auditor.agent_tokens import Grant
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +261,17 @@ def _refuse_other_agent(declared: str | None) -> None:
 _PERSON_ONLY = {"X-Person-Only": "1"}
 
 
+def _agent_grant(x_api_token: str | None) -> Grant | None:
+    """The grant of the agent token given, None when it is no agent's; 401 for one that may not act."""
+    from auditor import agent_tokens
+
+    try:
+        return agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        action_log.refuse("token_refused")
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+
 def _require_person_auth(
     request: Request,
     _auth: None = Depends(_require_mutating_auth),
@@ -266,13 +280,7 @@ def _require_person_auth(
     """A person only: the shared token, an auth code or an admin JWT. Every agent token is refused, an admin one
     included. For a person's own decisions (``PERSON_ROUTES``): a harm label (#546), agent token management, a
     timeout circuit clear, a credit reading and an extraction decision. Builds on ``_require_mutating_auth``."""
-    from auditor import agent_tokens
-
-    try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused as exc:
-        action_log.refuse("token_refused")
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    grant = _agent_grant(x_api_token)
     if grant is not None or action_log.agent():
         action_log.refuse("agent_not_person")
         who = grant.agent if grant is not None else action_log.agent()
@@ -465,13 +473,7 @@ def _require_admin_auth(
     """The token list: a person (the shared token, an auth code, an admin JWT) or an ``admin`` agent token (issuing,
     revoking and rotating are a person's only: ``_require_person_auth``). A ``work`` or ``read`` token gets 403, no credentials 401. Builds on ``_require_mutating_auth``
     (which already refuses a non-admin agent token here: no token route is a work route) and checks the scope again."""
-    from auditor import agent_tokens
-
-    try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused as exc:
-        action_log.refuse("token_refused")
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    grant = _agent_grant(x_api_token)
     if grant is not None and grant.scope != "admin":
         action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}; "
@@ -510,13 +512,7 @@ def _require_person(
     """A person only (the shared token, an auth code, an admin JWT): every agent token is refused, admin included,
     so no agent can grant itself anything. Returns the person the credential names: an admin JWT's subject, or ""
     for the shared token and an auth code, which name nobody."""
-    from auditor import agent_tokens
-
-    try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused as exc:
-        action_log.refuse("token_refused")
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    grant = _agent_grant(x_api_token)
     if grant is not None or action_log.agent():
         action_log.refuse("agent_not_person")
         raise HTTPException(status_code=403, detail="merge and tag grants are a person's: no agent token may add or "

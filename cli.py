@@ -2658,15 +2658,15 @@ def _run_agent_token(args: argparse.Namespace) -> None:
             print(f"replacement {new['sha256']} for {new['agent']} saved as a hash; {new['old_sha256']} stops "
                   f"working at {new['old_revoked_at']}. This is the only time the new token is shown", file=sys.stderr)
             return
+        rows, old = agent_tokens.listing(), agent_tokens.unlisted_holders()
     except ValueError as exc:
         raise SystemExit(f"agent-token: {exc}") from exc
-    rows = agent_tokens.listing()
     if args.json:
         print(json.dumps(rows, indent=1))
         return
     for row in rows:
         print("  ".join(f"{k}={v}" for k, v in row.items()))
-    if old := agent_tokens.unlisted_holders():
+    if old:
         held = ", ".join(f"{agent} ({sha})" for agent, sha in old)
         print(f"warning: work tokens held by models not in LISTED_MODELS, which may not work packs: {held}. "
               "They still work; revoke one with `agent-token revoke --sha <sha256>`", file=sys.stderr)

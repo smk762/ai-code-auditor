@@ -4,6 +4,8 @@ On the protected list (``auditor/protected_paths.py``). ``auditor/api_app.py`` p
 """
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -15,6 +17,8 @@ from auditor.api_models import answers
 from auditor.api_models.packs import StatusSaved
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.routes import UI_TAG
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -190,8 +194,16 @@ def post_pack_move(pack_id: str, request: _PackMoveRequest, background_tasks: Ba
     except ValueError as exc:  # MoveRefused, and a refused keeper or bulk note
         action_log.refuse("move_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    out = _output_dir()
+
+    def _refresh(pid: str) -> None:
+        try:
+            refresh_pack_rag(out, load_pack(out, pid))
+        except Exception:  # the move stands; the next emit re-syncs
+            logger.warning("post-move RAG refresh failed for %s", pid, exc_info=True)
+
     for pid in (pack_id, moved["moved_to"]):
-        background_tasks.add_task(refresh_pack_rag, _output_dir(), load_pack(_output_dir(), pid))
+        background_tasks.add_task(_refresh, pid)
     return JSONResponse({**moved, "attribution": _attribution()})
 
 
