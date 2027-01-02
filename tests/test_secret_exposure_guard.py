@@ -205,6 +205,7 @@ def _bind_target(
     value: ast.AST | None,
     env: ConstEnv,
     sessions: set[str],
+    shared_sessions: set[str],
     http_modules: set[str],
     http_submodules: set[str],
     http_names: Mapping[str, str],
@@ -213,17 +214,32 @@ def _bind_target(
 ) -> None:
     if isinstance(target, ast.Starred):
         _bind_target(
-            target.value, None, env, sessions, http_modules, http_submodules, http_names, merge=merge
+            target.value,
+            None,
+            env,
+            sessions,
+            shared_sessions,
+            http_modules,
+            http_submodules,
+            http_names,
+            merge=merge,
         )
         return
     if isinstance(target, (ast.Tuple, ast.List)):
-        elts = value.elts if isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts) else None
+        elts = (
+            value.elts
+            if isinstance(value, (ast.Tuple, ast.List))
+            and len(value.elts) == len(target.elts)
+            and not any(isinstance(e, ast.Starred) for e in (*target.elts, *value.elts))
+            else None
+        )
         for idx, sub_t in enumerate(target.elts):
             _bind_target(
                 sub_t,
                 elts[idx] if elts is not None else None,
                 env,
                 sessions,
+                shared_sessions,
                 http_modules,
                 http_submodules,
                 http_names,
@@ -245,7 +261,9 @@ def _bind_target(
     else:
         env.pop(name, None)
 
-    is_sess = _is_session_ctor(value, http_modules, http_submodules, http_names)
+    is_sess = value is not None and _is_session_expr(
+        value, sessions, shared_sessions, http_modules, http_submodules, http_names
+    )
     if merge:
         if is_sess:
             sessions.add(name)
@@ -266,7 +284,9 @@ def _bind_iter_target(
 ) -> None:
     """Bind comprehension or ``for``-loop *target* when *iter_node* is a literal collection of constants."""
     src_env = iter_env if iter_env is not None else env
-    if isinstance(iter_node, (ast.Tuple, ast.List, ast.Set)):
+    if isinstance(iter_node, (ast.Tuple, ast.List, ast.Set)) and not any(
+        isinstance(e, ast.Starred) for e in iter_node.elts
+    ):
         if isinstance(target, ast.Name):
             vals: set[str] = set()
             for elt in iter_node.elts:
@@ -279,11 +299,15 @@ def _bind_iter_target(
                 env.pop(target.id, None)
             sessions.discard(target.id)
             return
-        if isinstance(target, (ast.Tuple, ast.List)):
+        if isinstance(target, (ast.Tuple, ast.List)) and not any(isinstance(t, ast.Starred) for t in target.elts):
             col_vals: list[set[str]] = [set() for _ in target.elts]
             matched = False
             for elt in iter_node.elts:
-                if isinstance(elt, (ast.Tuple, ast.List)) and len(elt.elts) == len(target.elts):
+                if (
+                    isinstance(elt, (ast.Tuple, ast.List))
+                    and len(elt.elts) == len(target.elts)
+                    and not any(isinstance(se, ast.Starred) for se in elt.elts)
+                ):
                     matched = True
                     for idx, sub_elt in enumerate(elt.elts):
                         col_vals[idx].update(_const_strs(sub_elt, src_env))
@@ -372,6 +396,34 @@ def findings(path: Path) -> list[int]:
 
     hits: list[int] = []
 
+    def bind_param_defaults(
+        fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+        def_env: ConstEnv,
+        def_sessions: set[str],
+        target_env: ConstEnv,
+        target_sessions: set[str],
+    ) -> None:
+        pos_args = [*fn.args.posonlyargs, *fn.args.args]
+        if fn.args.defaults:
+            for arg, default in zip(pos_args[-len(fn.args.defaults):], fn.args.defaults, strict=True):
+                consts = _const_strs(default, def_env)
+                if consts:
+                    target_env[arg.arg] = consts
+                if _is_session_expr(
+                    default, def_sessions, shared_sessions, http_modules, http_submodules, http_names
+                ):
+                    target_sessions.add(arg.arg)
+        for arg, default in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True):
+            if default is None:
+                continue
+            consts = _const_strs(default, def_env)
+            if consts:
+                target_env[arg.arg] = consts
+            if _is_session_expr(
+                default, def_sessions, shared_sessions, http_modules, http_submodules, http_names
+            ):
+                target_sessions.add(arg.arg)
+
     def check_expr(
         node: ast.AST | None,
         env: ConstEnv,
@@ -391,17 +443,21 @@ def findings(path: Path) -> list[int]:
             for p in _param_names(node):
                 lam_env.pop(p, None)
                 lam_sessions.discard(p)
+            bind_param_defaults(node, env, sessions, lam_env, lam_sessions)
             check_expr(node.body, lam_env, lam_sessions, lam_env, lam_sessions)
             return
         if isinstance(node, ast.NamedExpr):
             check_expr(node.value, env, sessions, lexical_env, lexical_sessions, walrus_target=walrus_target)
-            _bind_target(node.target, node.value, env, sessions, http_modules, http_submodules, http_names)
+            _bind_target(
+                node.target, node.value, env, sessions, shared_sessions, http_modules, http_submodules, http_names
+            )
             if walrus_target is not None:
                 _bind_target(
                     node.target,
                     node.value,
                     walrus_target[0],
                     walrus_target[1],
+                    shared_sessions,
                     http_modules,
                     http_submodules,
                     http_names,
@@ -416,29 +472,27 @@ def findings(path: Path) -> list[int]:
                 check_expr(v, env, sessions, lexical_env, lexical_sessions, walrus_target=walrus_target)
             return
         if isinstance(node, _COMPREHENSIONS):
-            comp_env = dict(env)
-            comp_sessions = set(sessions)
-            comp_lex_env = comp_env if lexical_env is env else lexical_env
-            comp_lex_sess = comp_sessions if lexical_sessions is sessions else lexical_sessions
-            outer_walrus = walrus_target if walrus_target is not None else (lexical_env, lexical_sessions)
+            comp_env = dict(lexical_env)
+            comp_sessions = set(lexical_sessions)
+            outer_walrus = walrus_target if walrus_target is not None else (env, sessions)
             for idx, gen in enumerate(node.generators):
                 if idx == 0:
                     check_expr(gen.iter, env, sessions, lexical_env, lexical_sessions, walrus_target=walrus_target)
                     _bind_iter_target(gen.target, gen.iter, comp_env, comp_sessions, iter_env=env)
                 else:
                     check_expr(
-                        gen.iter, comp_env, comp_sessions, comp_lex_env, comp_lex_sess, walrus_target=outer_walrus
+                        gen.iter, comp_env, comp_sessions, comp_env, comp_sessions, walrus_target=outer_walrus
                     )
                     _bind_iter_target(gen.target, gen.iter, comp_env, comp_sessions, iter_env=comp_env)
                 for cond in gen.ifs:
-                    check_expr(cond, comp_env, comp_sessions, comp_lex_env, comp_lex_sess, walrus_target=outer_walrus)
+                    check_expr(cond, comp_env, comp_sessions, comp_env, comp_sessions, walrus_target=outer_walrus)
             if isinstance(node, ast.DictComp):
-                check_expr(node.key, comp_env, comp_sessions, comp_lex_env, comp_lex_sess, walrus_target=outer_walrus)
+                check_expr(node.key, comp_env, comp_sessions, comp_env, comp_sessions, walrus_target=outer_walrus)
                 if _is_credential(node.key, comp_env):
                     hits.append(node.key.lineno)
-                check_expr(node.value, comp_env, comp_sessions, comp_lex_env, comp_lex_sess, walrus_target=outer_walrus)
+                check_expr(node.value, comp_env, comp_sessions, comp_env, comp_sessions, walrus_target=outer_walrus)
             else:
-                check_expr(node.elt, comp_env, comp_sessions, comp_lex_env, comp_lex_sess, walrus_target=outer_walrus)
+                check_expr(node.elt, comp_env, comp_sessions, comp_env, comp_sessions, walrus_target=outer_walrus)
             return
         if isinstance(node, ast.Call):
             for child in ast.iter_child_nodes(node):
@@ -484,6 +538,7 @@ def findings(path: Path) -> list[int]:
         for p in _param_names(fn):
             fn_env.pop(p, None)
             fn_sessions.discard(p)
+        bind_param_defaults(fn, def_env, def_sessions, fn_env, fn_sessions)
         scan_block(fn.body, fn_env, fn_sessions, fn_env, fn_sessions)
 
     def apply_store_target(
@@ -500,7 +555,9 @@ def findings(path: Path) -> list[int]:
         if isinstance(target, (ast.Tuple, ast.List)):
             elts = (
                 value.elts
-                if isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts)
+                if isinstance(value, (ast.Tuple, ast.List))
+                and len(value.elts) == len(target.elts)
+                and not any(isinstance(e, ast.Starred) for e in (*target.elts, *value.elts))
                 else None
             )
             wrote_auth = False
@@ -532,7 +589,9 @@ def findings(path: Path) -> list[int]:
                     target.value, sessions, shared_sessions, http_modules, http_submodules, http_names
                 )
             )
-        _bind_target(target, value, env, sessions, http_modules, http_submodules, http_names)
+        _bind_target(
+            target, value, env, sessions, shared_sessions, http_modules, http_submodules, http_names
+        )
         return False
 
     def check_pattern(
@@ -703,21 +762,38 @@ def findings(path: Path) -> list[int]:
             sessions.update(case_sess)
             return
         if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
-            pre_env = dict(env)
-            loop_env, loop_sess = dict(env), set(sessions)
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                check_expr(stmt.iter, env, sessions, lexical_env, lexical_sessions)
+                pre_env, pre_sess = dict(env), set(sessions)
+                loop_env, loop_sess = dict(pre_env), set(pre_sess)
+                _bind_iter_target(stmt.target, stmt.iter, loop_env, loop_sess, iter_env=pre_env, merge=False)
+            else:
+                pre_env, pre_sess = dict(env), set(sessions)
+                loop_env, loop_sess = dict(pre_env), set(pre_sess)
+                check_expr(
+                    stmt.test,
+                    loop_env,
+                    loop_sess,
+                    loop_env if lexical_env is env else lexical_env,
+                    loop_sess if lexical_sessions is sessions else lexical_sessions,
+                )
             loop_lex_env = loop_env if lexical_env is env else lexical_env
             loop_lex_sess = loop_sess if lexical_sessions is sessions else lexical_sessions
-            if isinstance(stmt, (ast.For, ast.AsyncFor)):
-                check_expr(stmt.iter, loop_env, loop_sess, loop_lex_env, loop_lex_sess)
-                _bind_iter_target(stmt.target, stmt.iter, loop_env, loop_sess, iter_env=pre_env, merge=True)
-            else:
-                check_expr(stmt.test, loop_env, loop_sess, loop_lex_env, loop_lex_sess)
             scan_block(stmt.body, loop_env, loop_sess, loop_lex_env, loop_lex_sess)
-            scan_block(stmt.orelse, loop_env, loop_sess, loop_lex_env, loop_lex_sess)
-            merged_loop = _merge_envs(pre_env, loop_env)
+            after_loop_env = _merge_envs(pre_env, loop_env)
+            after_loop_sess = pre_sess | loop_sess
+            if stmt.orelse:
+                scan_block(
+                    stmt.orelse,
+                    after_loop_env,
+                    after_loop_sess,
+                    after_loop_env if lexical_env is env else lexical_env,
+                    after_loop_sess if lexical_sessions is sessions else lexical_sessions,
+                )
             env.clear()
-            env.update(merged_loop)
-            sessions.update(loop_sess)
+            env.update(after_loop_env)
+            sessions.clear()
+            sessions.update(after_loop_sess)
             return
         if isinstance(stmt, (ast.Try, ast.TryStar)):
             pre_try, pre_sess = dict(env), set(sessions)
@@ -753,8 +829,8 @@ def findings(path: Path) -> list[int]:
                     else_env if lexical_env is env else lexical_env,
                     else_sess if lexical_sessions is sessions else lexical_sessions,
                 )
-            after_env = _merge_envs(else_env, *h_envs)
-            after_sess = else_sess | h_sess_all
+            after_env = _merge_envs(*( [pre_try] if stmt.finalbody else [] ), else_env, *h_envs)
+            after_sess = (pre_sess if stmt.finalbody else set()) | else_sess | h_sess_all
             if stmt.finalbody:
                 scan_block(
                     stmt.finalbody,
@@ -843,7 +919,7 @@ def test_ast_scope_and_control_flow_cases(tmp_path: Path) -> None:
             headers[hdr] += token
     """) == [5, 5, 8]
 
-    # 3. Nested function closure inheritance + parameter shadowing + ClassDef lambda/default scoping
+    # 3. Nested function closure inheritance + parameter shadowing + ClassDef lambda/body vs default-arg scoping
     assert check("""
         import requests
         MODULE_HDR = "Authorization"
@@ -854,20 +930,30 @@ def test_ast_scope_and_control_flow_cases(tmp_path: Path) -> None:
         class C:
             CLS_HDR = "Authorization"
             lam = lambda self, url, tok: requests.get(url, headers={CLS_HDR: tok}, timeout=5)
-            def m_default(self, url: str, tok: str, h: str = CLS_HDR) -> None:
-                requests.get(url, headers={h: tok}, timeout=5)
+            def m_body(self, url: str, tok: str) -> None:
+                requests.get(url, headers={CLS_HDR: tok}, timeout=5)
     """) == []
+
+    assert check("""
+        import requests
+        class C:
+            CLS_HDR = "Authorization"
+            def m_default(self, url: str, tok: str, h: str = CLS_HDR, *, s: requests.Session = requests.Session()) -> None:
+                requests.get(url, headers={h: tok}, timeout=5)
+                s.post(url, auth=("u", tok), timeout=5)
+    """) == [6, 7]
 
     assert check("""
         from requests import sessions
         def outer(url: str, token: str) -> None:
             hdr = "X-API-Key"
             sess = sessions.Session()
+            alias = sess
             def inner() -> None:
-                sess.get(url, auth=("u", token), timeout=5)
-                sess.headers[hdr] = token
+                alias.get(url, auth=("u", token), timeout=5)
+                alias.headers[hdr] = token
             inner()
-    """) == [7, 8]
+    """) == [8, 9]
 
     # 4. try / except-as / else / finally flow propagation
     assert check("""
@@ -886,16 +972,18 @@ def test_ast_scope_and_control_flow_cases(tmp_path: Path) -> None:
                 s.get(url, auth=("u", token), timeout=5)
     """) == [12, 14]
 
-    # 5. ListComp/SetComp/GeneratorExp shadowing vs literal constant iteration + walrus session
+    # 5. For-loop & ListComp/SetComp/GeneratorExp target shadowing vs literal constant iteration + walrus session
     assert check("""
         import requests
-        def f(url: str, pairs: list[tuple[str, str]], token: str) -> None:
+        def f(url: str, headers: dict[str, str], pairs: list[tuple[str, str]], token: str) -> None:
             k = "Authorization"
+            for k, v in pairs:
+                headers[k] = v
             _ = [{k: v} for k, v in pairs]
             _ = [requests.get(url, headers={h: token}, timeout=5) for h in ("X-API-Token",)]
             (s := requests.Session()).post(url, auth=("u", token), timeout=5)
             _ = s
-    """) == [6, 7]
+    """) == [8, 9]
 
 
 @functools.cache  # one scan for the tests that read it
