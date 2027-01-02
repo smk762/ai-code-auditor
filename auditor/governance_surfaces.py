@@ -42,10 +42,10 @@ logger = logging.getLogger(__name__)
 
 CLI_COMMANDS: frozenset[str] = frozenset({"rankings", "eval-bot", "chancellor"})
 
-GroupByMode = Literal["task_severity", "task", "severity"]
+GroupByMode = Literal["task_severity", "task", "severity", "subclass_severity"]
 DeferDuration = Literal["3d", "7d", "14d", "until-change"]
 
-GROUP_BY_MODES: tuple[str, ...] = ("task_severity", "task", "severity")
+GROUP_BY_MODES: tuple[str, ...] = ("task_severity", "task", "severity", "subclass_severity")
 TASK_TYPES: tuple[str, ...] = ("bug_security", "architecture", "module_cycle", "cortex_dedupe")
 PRESET_DAYS: dict[str, int | None] = {
     "3d": 3,
@@ -603,6 +603,7 @@ class _FallbackLifecycleRow:
     initial_usd: float
     cleanup_usd: float
     started_at: str = ""
+    subclass: str = ""
 
     @property
     def total_lifecycle_usd(self) -> float:
@@ -779,6 +780,12 @@ def _read_fallback_lifecycle_rows(out_dir: Path) -> list[_FallbackLifecycleRow]:
         pack_cleanup = cleanup_by_pack.pop(pack_id, 0.0) if pack_id else 0.0
         cleanup_usd = _float_field(row, "cleanup_usd") + pr_cleanup + pack_cleanup
         started_at = str(row.get("started_at") or row.get("timestamp") or row.get("created_at") or "")
+        fc_raw = str(row.get("finding_class") or meta.get("finding_class") or "").strip()
+        sub = (
+            str(row.get("subclass") or "").strip().lower()
+            if str(row.get("subclass") or "").strip().lower() in risk.BUG_SECURITY_SUBCLASSES
+            else risk.classify_bug_security_subclass(fc_raw)
+        ) if task_type == "bug_security" else ""
         records.append(
             _FallbackLifecycleRow(
                 pack_id=pack_id or f"row-{len(records) + 1}",
@@ -791,6 +798,7 @@ def _read_fallback_lifecycle_rows(out_dir: Path) -> list[_FallbackLifecycleRow]:
                 initial_usd=round(initial_usd, 6),
                 cleanup_usd=round(cleanup_usd, 6),
                 started_at=started_at,
+                subclass=sub,
             )
         )
     return records
@@ -801,6 +809,7 @@ def _fallback_compute_rankings(
     *,
     by: str = "task_severity",
     task_type: str = "",
+    subclass: str = "",
     severity: str = "",
     min_sample: int = 1,
     since: str = "",
@@ -814,6 +823,9 @@ def _fallback_compute_rankings(
     want_task = task_type.strip().lower()
     if want_task and want_task not in TASK_TYPES:
         raise ValueError(f"task_type must be one of {TASK_TYPES}, got {task_type!r}")
+    want_subclass = subclass.strip().lower()
+    if want_subclass and want_subclass not in risk.BUG_SECURITY_SUBCLASSES:
+        raise ValueError(f"subclass must be one of {risk.BUG_SECURITY_SUBCLASSES}, got {subclass!r}")
     want_sev = risk.tier_of(severity) if severity.strip() else ""
 
     out_dir = Path(output_dir)
@@ -822,6 +834,7 @@ def _fallback_compute_rankings(
         r
         for r in all_rows
         if (not want_task or r.task_type == want_task)
+        and (not want_subclass or (r.task_type == "bug_security" and r.subclass == want_subclass))
         and (not want_sev or r.severity == want_sev)
         and _within_window(r.started_at, since=since, until=until)
     ]
@@ -829,24 +842,26 @@ def _fallback_compute_rankings(
     tripped_entries = _read_tripped_circuits(out_dir)
     autonomy_units = _read_autonomy_units(out_dir)
 
-    grouped: dict[tuple[str | None, str | None], dict[tuple[str, str], list[_FallbackLifecycleRow]]] = defaultdict(
+    grouped: dict[tuple[str | None, str | None, str | None], dict[tuple[str, str], list[_FallbackLifecycleRow]]] = defaultdict(
         lambda: defaultdict(list)
     )
     for row in filtered:
-        g_key: tuple[str | None, str | None]
-        if by == "task_severity":
-            g_key = (row.task_type, row.severity)
+        g_key: tuple[str | None, str | None, str | None]
+        if by == "subclass_severity":
+            g_key = (row.task_type, row.severity, row.subclass if row.task_type == "bug_security" else None)
+        elif by == "task_severity":
+            g_key = (row.task_type, row.severity, None)
         elif by == "task":
-            g_key = (row.task_type, None)
+            g_key = (row.task_type, None, None)
         else:
-            g_key = (None, row.severity)
+            g_key = (None, row.severity, None)
         grouped[g_key][(row.agent, row.model)].append(row)
 
     groups: list[dict[str, Any]] = []
     confident_cells = 0
     tripped_models: set[str] = set()
 
-    for (g_task, g_sev), by_model in sorted(grouped.items(), key=lambda kv: (kv[0][0] or "", kv[0][1] or "")):
+    for (g_task, g_sev, g_sub), by_model in sorted(grouped.items(), key=lambda kv: (kv[0][0] or "", kv[0][2] or "", kv[0][1] or "")):
         ranked_models: list[dict[str, Any]] = []
         for (agent, model), recs in by_model.items():
             n_total = len(recs)
@@ -992,11 +1007,17 @@ def _fallback_compute_rankings(
                 "autonomy_rank": r["autonomy_rank"],
             }
 
-        group_key = f"{g_task}|{g_sev}" if by == "task_severity" else str(g_task or g_sev)
+        if by == "subclass_severity":
+            group_key = f"{g_task}:{g_sub}|{g_sev}" if g_sub else f"{g_task}|{g_sev}"
+        elif by == "task_severity":
+            group_key = f"{g_task}|{g_sev}"
+        else:
+            group_key = str(g_task or g_sev)
         groups.append(
             {
                 "key": group_key,
                 "task_type": g_task,
+                "subclass": g_sub,
                 "severity": g_sev,
                 "ranked_models": ranked_models,
                 "recommended_primary": _brief(primary_row) if primary_row else None,
@@ -1010,6 +1031,7 @@ def _fallback_compute_rankings(
         "by": by,
         "filters": {
             "task_type": want_task or None,
+            "subclass": want_subclass or None,
             "severity": want_sev or None,
             "min_sample": min_sample,
             "min_confident_n": MIN_CONFIDENT_N,
@@ -1033,6 +1055,7 @@ def get_rankings(
     *,
     by: str = "task_severity",
     task_type: str = "",
+    subclass: str = "",
     severity: str = "",
     min_sample: int = 1,
     since: str = "",
@@ -1047,6 +1070,7 @@ def get_rankings(
                 output_dir,
                 by=by,
                 task_type=task_type,
+                subclass=subclass,
                 severity=severity,
                 min_sample=min_sample,
                 since=since,
@@ -1057,6 +1081,7 @@ def get_rankings(
         output_dir,
         by=by,
         task_type=task_type,
+        subclass=subclass,
         severity=severity,
         min_sample=min_sample,
         since=since,
@@ -2141,6 +2166,7 @@ def build_router(*, person_auth: Callable[..., Any]) -> APIRouter:
     def get_rankings_route(
         by: GroupByMode = Query(default="task_severity"),
         task_type: str = Query(default=""),
+        subclass: str = Query(default=""),
         severity: str = Query(default=""),
         min_sample: int = Query(default=1, ge=1),
         since: str = Query(default=""),
@@ -2152,6 +2178,7 @@ def build_router(*, person_auth: Callable[..., Any]) -> APIRouter:
                 out_dir,
                 by=by,
                 task_type=task_type,
+                subclass=subclass,
                 severity=severity,
                 min_sample=min_sample,
                 since=since,
@@ -2230,11 +2257,13 @@ def register_mcp_tools(
         ctx: Context,
         by: GroupByMode = "task_severity",
         task_type: str = "",
+        subclass: str = "",
         severity: str = "",
         min_sample: int = 1,
     ) -> dict[str, Any]:
-        """Lifecycle economic and accuracy rankings by task_type x severity (usd_per_resolved, resolve_rate,
-        95% Clopper-Pearson intervals, circuit breaker health, and read-only autonomy context)."""
+        """Lifecycle economic and accuracy rankings by task_type x severity or bug_security subclass_severity
+        (usd_per_resolved, resolve_rate, 95% Clopper-Pearson intervals, circuit breaker health, and read-only
+        autonomy context)."""
         return (
             await _call(
                 ctx,
@@ -2243,6 +2272,7 @@ def register_mcp_tools(
                 params={
                     "by": by,
                     "task_type": task_type,
+                    "subclass": subclass,
                     "severity": severity,
                     "min_sample": min_sample,
                 },
@@ -2311,9 +2341,10 @@ def register_cli_parsers(sub: argparse._SubParsersAction[Any]) -> None:
         "--by",
         choices=GROUP_BY_MODES,
         default="task_severity",
-        help="Grouping axis: task_severity (default), task, or severity",
+        help="Grouping axis: task_severity (default), task, severity, or subclass_severity",
     )
     rk.add_argument("--task-type", default="", help="Filter by task_type (bug_security, architecture, module_cycle, cortex_dedupe)")
+    rk.add_argument("--subclass", default="", help="Filter by bug_security sub-class family (concurrency_async, boundary_validation, resource_lifecycle, test_repair, general)")
     rk.add_argument("--severity", default="", help="Filter by severity tier (LOW, MEDIUM, HIGH)")
     rk.add_argument("--min-sample", type=int, default=1, help="Minimum lifecycle records per model cell (default: 1)")
     rk.add_argument("--since", default="", help="Include records at or after ISO date/timestamp")
@@ -2468,6 +2499,7 @@ def run_cli(args: argparse.Namespace, output_dir: str | Path) -> None:
                 output_dir,
                 by=args.by,
                 task_type=args.task_type,
+                subclass=getattr(args, "subclass", ""),
                 severity=args.severity,
                 min_sample=args.min_sample,
                 since=args.since,

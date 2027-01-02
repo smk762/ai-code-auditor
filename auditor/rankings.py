@@ -34,8 +34,10 @@ from auditor.contracts import utc_now_iso
 logger = logging.getLogger(__name__)
 
 TASK_TYPES: tuple[str, ...] = ("bug_security", "architecture", "module_cycle", "cortex_dedupe")
+BUG_SECURITY_SUBCLASSES: tuple[str, ...] = risk.BUG_SECURITY_SUBCLASSES
+classify_bug_security_subclass = risk.classify_bug_security_subclass
 SEVERITY_TIERS: tuple[str, ...] = ("LOW", "MEDIUM", "HIGH")
-GROUP_BY_MODES: tuple[str, ...] = ("task_severity", "task", "severity")
+GROUP_BY_MODES: tuple[str, ...] = ("task_severity", "task", "severity", "subclass_severity")
 
 MIN_CONFIDENT_N = 30
 SHORT_SAMPLE_N = 10
@@ -78,6 +80,8 @@ class LifecycleRecord:
     pr_url: str = ""
     plan_usd_estimate: float = 0.0
     has_plan_billing: bool = False
+    finding_class: str = ""
+    subclass: str = ""
 
     @property
     def total_lifecycle_usd(self) -> float:
@@ -232,13 +236,26 @@ def _normalize_lifecycle_item(item: dict[str, Any], index: dict[str, dict[str, A
     if not model:
         model = agent
 
+    fc = str(
+        item.get("finding_class")
+        or item.get("class")
+        or idx.get("finding_class")
+        or idx.get("class")
+        or ""
+    ).strip()
     task_type = classify_task_type(
         task_type=str(item.get("task_type") or ""),
         kind=str(item.get("kind") or idx.get("kind") or ""),
-        finding_class=str(item.get("finding_class") or item.get("class") or idx.get("class") or ""),
+        finding_class=fc,
         rule=str(item.get("rule") or idx.get("rule") or ""),
         title=str(item.get("title") or idx.get("title") or ""),
         pack_id=pack_id,
+    )
+    explicit_sub = str(item.get("subclass") or "").strip().lower()
+    subclass = (
+        (explicit_sub if explicit_sub in BUG_SECURITY_SUBCLASSES else classify_bug_security_subclass(fc))
+        if task_type == "bug_security"
+        else ""
     )
     raw_sev = item.get("severity_tier") or item.get("severity") or item.get("tier") or item.get("raw_severity") or idx.get("severity") or ""
     severity = classify_severity(raw_sev)
@@ -287,6 +304,8 @@ def _normalize_lifecycle_item(item: dict[str, Any], index: dict[str, dict[str, A
         pr_url=str(item.get("pr_url") or ""),
         plan_usd_estimate=round(plan_usd_estimate, 6),
         has_plan_billing=has_plan_billing,
+        finding_class=fc,
+        subclass=subclass,
     )
 
 
@@ -482,16 +501,18 @@ def _load_fallback_lifecycles(
 
         if lc_key not in lifecycles:
             raw_sev = pick.get("severity") or row.get("severity") or row.get("tier") or idx.get("severity") or ""
+            fc = str(
+                pick.get("class")
+                or pick.get("finding_class")
+                or row.get("finding_class")
+                or idx.get("finding_class")
+                or idx.get("class")
+                or ""
+            ).strip()
             task_type = classify_task_type(
                 task_type=str(pick.get("task_type") or row.get("task_type") or ""),
                 kind=str(pick.get("kind") or row.get("kind") or idx.get("kind") or ""),
-                finding_class=str(
-                    pick.get("class")
-                    or pick.get("finding_class")
-                    or row.get("finding_class")
-                    or idx.get("class")
-                    or ""
-                ),
+                finding_class=fc,
                 rule=str(pick.get("rule") or row.get("rule") or idx.get("rule") or ""),
                 title=str(pick.get("title") or row.get("title") or idx.get("title") or ""),
                 pack_id=pack_id,
@@ -501,6 +522,8 @@ def _load_fallback_lifecycles(
                 "agent": agent,
                 "model": model,
                 "task_type": task_type,
+                "finding_class": fc,
+                "subclass": classify_bug_security_subclass(fc) if task_type == "bug_security" else "",
                 "severity": classify_severity(raw_sev),
                 "initial_usd": 0.0 if is_plan else cost,
                 "cleanup_usd": 0.0,
@@ -583,6 +606,8 @@ def _load_fallback_lifecycles(
             pr_url=e["pr_url"],
             plan_usd_estimate=round(e["plan_usd_estimate"], 6),
             has_plan_billing=bool(e["has_plan_billing"]),
+            finding_class=str(e.get("finding_class") or ""),
+            subclass=str(e.get("subclass") or ""),
         )
         for e in lifecycles.values()
     ]
@@ -840,6 +865,7 @@ def compute_rankings(
     by: str = "task_severity",
     task_type: str = "",
     severity: str = "",
+    subclass: str = "",
     min_sample: int = 1,
     since: str = "",
     until: str = "",
@@ -869,40 +895,51 @@ def compute_rankings(
 
     want_task = str(task_type or "").strip().lower()
     want_sev = str(severity or "").strip().upper()
+    want_sub = str(subclass or "").strip().lower()
     if want_sev and want_sev not in SEVERITY_TIERS:
         want_sev = classify_severity(want_sev)
 
     filtered = [
         r
         for r in records
-        if (not want_task or r.task_type == want_task) and (not want_sev or r.severity == want_sev)
+        if (not want_task or r.task_type == want_task)
+        and (not want_sev or r.severity == want_sev)
+        and (by != "subclass_severity" or r.task_type == "bug_security")
+        and (not want_sub or r.subclass == want_sub)
     ]
 
     autonomy_units = load_autonomy_context(out_path)
     tripped_entries = load_routing_circuit(out_path)
 
-    grouped: dict[tuple[str | None, str | None], dict[tuple[str, str], list[LifecycleRecord]]] = defaultdict(
+    grouped: dict[tuple[str | None, str | None, str | None], dict[tuple[str, str], list[LifecycleRecord]]] = defaultdict(
         lambda: defaultdict(list)
     )
     for rec in filtered:
         if by == "task_severity":
-            gkey: tuple[str | None, str | None] = (rec.task_type, rec.severity)
+            gkey: tuple[str | None, str | None, str | None] = (rec.task_type, rec.severity, None)
+        elif by == "subclass_severity":
+            gkey = (rec.task_type, rec.severity, rec.subclass or "general")
         elif by == "task":
-            gkey = (rec.task_type, None)
+            gkey = (rec.task_type, None, None)
         else:
-            gkey = (None, rec.severity)
+            gkey = (None, rec.severity, None)
         grouped[gkey][(rec.agent, rec.model)].append(rec)
 
     task_order = {t: i for i, t in enumerate(TASK_TYPES)}
     sev_order = {s: i for i, s in enumerate(SEVERITY_TIERS)}
+    sub_order = {sub: i for i, sub in enumerate(BUG_SECURITY_SUBCLASSES)}
 
     groups: list[dict[str, Any]] = []
     confident_cells = 0
     tripped_models: set[str] = set()
 
-    for (g_task, g_sev), by_candidate in sorted(
+    for (g_task, g_sev, g_sub), by_candidate in sorted(
         grouped.items(),
-        key=lambda kv: (task_order.get(kv[0][0] or "", 99), sev_order.get(kv[0][1] or "", 99)),
+        key=lambda kv: (
+            task_order.get(kv[0][0] or "", 99),
+            sub_order.get(kv[0][2] or "", 99),
+            sev_order.get(kv[0][1] or "", 99),
+        ),
     ):
         ranked_models: list[dict[str, Any]] = []
         for (agent, model), recs in by_candidate.items():
@@ -1018,34 +1055,40 @@ def compute_rankings(
 
         if by == "task_severity":
             group_key = f"{g_task}|{g_sev}"
+        elif by == "subclass_severity":
+            group_key = f"{g_task}:{g_sub}|{g_sev}"
         elif by == "task":
             group_key = str(g_task)
         else:
             group_key = str(g_sev)
 
-        groups.append(
-            {
-                "key": group_key,
-                "task_type": g_task,
-                "severity": g_sev,
-                "ranked_models": ranked_models,
-                "recommended_primary": _brief_recommendation(primary_row) if primary_row else None,
-                "recommended_standby": _brief_recommendation(standby_row) if standby_row else None,
-            }
-        )
+        group_row: dict[str, Any] = {
+            "key": group_key,
+            "task_type": g_task,
+            "severity": g_sev,
+            **({"subclass": g_sub} if g_sub is not None else {}),
+            "ranked_models": ranked_models,
+            "recommended_primary": _brief_recommendation(primary_row) if primary_row else None,
+            "recommended_standby": _brief_recommendation(standby_row) if standby_row else None,
+        }
+        groups.append(group_row)
+
+    filters_out: dict[str, Any] = {
+        "task_type": want_task or None,
+        "severity": want_sev or None,
+        "min_sample": min_sample,
+        "min_confident_n": min_confident_n,
+        "since": since or None,
+        "until": until or None,
+    }
+    if by == "subclass_severity" or want_sub:
+        filters_out["subclass"] = want_sub or None
 
     return {
         "generated_at": utc_now_iso(),
         "source": source,
         "by": by,
-        "filters": {
-            "task_type": want_task or None,
-            "severity": want_sev or None,
-            "min_sample": min_sample,
-            "min_confident_n": min_confident_n,
-            "since": since or None,
-            "until": until or None,
-        },
+        "filters": filters_out,
         "groups": groups,
         "summary": {
             "total_groups": len(groups),

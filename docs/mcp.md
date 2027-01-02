@@ -58,9 +58,9 @@ prompts as a supported capability; where it offers no way to pick one, paste the
 Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it. The API's
 `/ui/mcp` page shows the same tools with each argument's type and default.
 
-### `agent_rankings(by, task_type, severity, min_sample)`
+### `agent_rankings(by, task_type, subclass, severity, min_sample)`
 
-**Read-only.** Lifecycle economic and accuracy rankings by task_type x severity (usd_per_resolved, resolve_rate, 95% Clopper-Pearson intervals, circuit breaker health, and read-only autonomy context).
+**Read-only.** Lifecycle economic and accuracy rankings by task_type x severity or bug_security subclass_severity (usd_per_resolved, resolve_rate, 95% Clopper-Pearson intervals, circuit breaker health, and read-only autonomy context).
 
 ### `chancellor_digest(include_deferred, limit)`
 
