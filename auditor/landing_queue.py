@@ -1007,6 +1007,10 @@ def run(output_dir: str | Path | None = None, *, cfg: Config | None = None, hub:
                     "by_rank": True, "direct": True}, sort_keys=True))
         except (OSError, ValueError):  # the PRs in the queue don't wait for it: the next pass tries again
             logger.exception("landing queue: couldn't send the queued fixes to PRs")
+        try:
+            landing_submissions.record_landed(output_dir=out)
+        except (OSError, ValueError):
+            logger.exception("landing queue: couldn't record a landed fix for trust")
         if not cfg.enabled:
             return {"stopped": "the landing queue is off (config/landing_queue.yaml)", "repos": {}}
         state = read_state(out)

@@ -900,6 +900,25 @@ def test_a_conflicting_fix_is_taken_again_once_after_a_new_validation(
     assert submit(T0 + 7 * minute, "c" * 40)["codes"] == ["left_queue"]
 
 
+@pytest.mark.parametrize("body", [
+    "Evidence: waiver", "Why.\n\nPack: pack-demo-s1\nEvidence: waiver",
+    "Pack: pack-demo-s2\n\nEvidence: repro",  # without its last paragraph, the one above would be the trailers
+    "Pack: pack-demo-s2\n\nAgent: someone",
+])
+def test_the_landed_commit_names_the_evidence_the_server_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    from auditor import trailers
+
+    cfg, patch = _stage2_on(tmp_path, monkeypatch), _make_patch("pkg/a.py")
+    _validate(tmp_path, patch, T0 - timedelta(minutes=1))
+    got = landing_submissions.submit("demo", patch=patch, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                     message=body, agent=AGENT, output_dir=tmp_path, cfg=cfg, codeowners="", now=T0)
+    assert got["accepted"], got
+    found = trailers.parse(got["submission"]["commit_message"])
+    assert (found["Pack"], found["Evidence"]) == (["pack-demo-s1"], ["repro"])
+
+
 def test_a_fix_updated_to_dev_keeps_its_conflicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An update to ``dev`` that removes another line has another fingerprint, and is the same fix."""
     cfg = _stage2_on(tmp_path, monkeypatch)
@@ -946,6 +965,26 @@ def test_submitting_on_the_same_base_again_keeps_when_the_pack_last_conflicted(
     _validate(tmp_path, patch, T0 + 2 * minute)
     assert submit(patch, T0 + 3 * minute)["submission"]["id"] == sid  # replaces the record that left
     assert submit(rewritten, T0 + 4 * minute)["codes"] == ["needs_revalidation"]  # validated before the conflict
+
+
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired("git", 5), OSError("no git")])
+def test_a_mirror_that_cannot_be_read_refuses_the_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Unread owners are not "no owners", and not a crash either."""
+    from auditor import repo_paths
+
+    cfg, patch = _stage2_on(tmp_path, monkeypatch), _make_patch("pkg/a.py")
+    _validate(tmp_path, patch, T0 - timedelta(minutes=1))
+    monkeypatch.setattr(repo_paths, "mirror_paths", lambda: {"demo": tmp_path})
+
+    def no_answer(*a: object, **k: object) -> None:
+        raise error
+
+    monkeypatch.setattr(subprocess, "run", no_answer)
+    got = landing_submissions.submit("demo", patch=patch, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                     agent=AGENT, output_dir=tmp_path, cfg=cfg, now=T0)
+    assert (got["accepted"], got["codes"]) == (False, ["codeowners_unreadable"])
 
 
 def test_a_validation_made_during_the_pass_is_older_than_its_conflict(
@@ -1116,3 +1155,44 @@ def test_switched_off_the_queued_fixes_go_to_prs(tmp_path: Path, monkeypatch: py
     queue(now_off, 3)
     assert state(held) == ("left", "direct_off")
     assert submit(patch, 1) == tested and state(tested)[0] == "queued"  # switched on again, it isn't shut out
+
+
+def test_a_landed_fix_whose_trust_row_failed_to_write_gets_it_on_the_next_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor import fsutil
+
+    cfg, patch, hub, minute = _stage2_on(tmp_path, monkeypatch), _make_patch("pkg/a.py"), DirectForge(), timedelta(minutes=1)
+    _validate(tmp_path, patch, T0 - minute)
+    sid = landing_submissions.submit("demo", patch=patch, base_sha=BASE_SHA, title="fix: pkg/a.py (pack-demo-s1)",
+                                     agent=AGENT, output_dir=tmp_path, cfg=cfg, codeowners="", now=T0)["submission"]["id"]
+
+    def queue(at: datetime) -> dict:
+        return landing_queue.run(tmp_path, cfg=cfg, hub=hub, now=at, sleep=lambda s: None)["repos"]["demo"]
+
+    queue(T0 + minute)
+    hub.green(landing_queue.read_state(tmp_path)["demo"]["batch"]["sha"])
+    append = fsutil.append_line
+
+    def disk_full(path: Path, line: str, **k: str) -> None:
+        if Path(path).name == landing_submissions.LANDED_COMMITS_NAME:
+            raise OSError("No space left on device")
+        append(path, line, **k)
+
+    with monkeypatch.context() as full:
+        full.setattr(fsutil, "append_line", disk_full)
+        assert queue(T0 + 2 * minute) == {"failed": "OSError"}
+    landed = landing_submissions.get_submission(sid, output_dir=tmp_path)
+    assert landed and landed["state"] == "landed" and not trust_metrics.load_landed_commits(tmp_path)
+
+    queue(T0 + 3 * minute)
+    queue(T0 + 4 * minute)
+    rows = trust_metrics.load_landed_commits(tmp_path)
+    assert [(r["submission_id"], r["commit_sha"], r["slug"], r["merged_at"]) for r in rows] == [
+        (sid, landed["commit_sha"], "owner/demo", landed["stages"]["landed"])]
+
+    # Marked again for the same commit, as a retry would: no second row, and it landed when it landed
+    again = landing_submissions.mark_landed(sid, slug="owner/demo", commit_sha=landed["commit_sha"], batch_id="b",
+                                            output_dir=tmp_path, now=T0 + 9 * minute)
+    assert again["stages"]["landed"] == landed["stages"]["landed"]
+    assert len(trust_metrics.load_landed_commits(tmp_path)) == 1
