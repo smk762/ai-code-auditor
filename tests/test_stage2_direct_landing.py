@@ -613,7 +613,7 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     )
     assert late_hold.status_code == 409
 
-    # JSON UI contract routes expose stage timestamps, landed commits, and stale-base detection cleanly
+    # JSON UI contract routes expose stage timestamps and landed commits cleanly
     from auditor import repo_paths, ui_contract
 
     list_resp = client.get("/audit/landing/submissions")
@@ -625,7 +625,7 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     one_route = ui_contract.route_for(api_app.app, "GET", "/audit/landing/submissions/{submission_id}")
     assert one_route is not None and ui_contract.mismatch(one_route, one_resp.json()) == ""
 
-    # Check stale flag on an unlanded submission when dev_tip differs from base_sha
+    # A queued submission isn't stale because dev moved on from its base: its batch tests it on current dev
     _write_pack(tmp_path, "pack-demo-s3", severity="LOW", title="Third low pack")
     patch3 = _make_patch("pkg/c.py", added_count=1)
     assert merge_trust.record(tmp_path, repo="demo", patch=patch3, agent=AGENT, base_sha=BASE_SHA,
@@ -643,8 +643,7 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     )
     sid3 = r3.json()["submission"]["id"]
     assert trailers.pack_ids(r3.json()["submission"]["commit_message"]) == ["pack-demo-s3"]
-    stale_json = client.get(f"/audit/landing/submissions/{sid3}?dev_tip={'b' * 40}").json()
-    assert stale_json["stale"] is True and "older dev commit" in stale_json["stale_reason"]
+    assert client.get(f"/audit/landing/submissions/{sid3}").json()["stale"] is False
 
     # Another agent cannot queue a second concurrent submission for pack-demo-s3 while sid3 is queued
     (tmp_path / autonomy.STATE_NAME).write_text(
@@ -697,12 +696,9 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     subprocess.run(["git", "-C", str(co_mirror), "commit", "-q", "-m", "owners"], check=True, env=git_env)
     monkeypatch.setattr(repo_paths, "mirror_paths", lambda: {"demo": co_mirror})
 
-    # Default GET /audit/landing/submissions (no query string) auto-detects stale base_sha against local mirror dev tip!
+    # Also with a mirror that knows a newer dev
     auto_list = client.get("/audit/landing/submissions").json()
-    sid3_row = next(s for s in auto_list["submissions"] if s["id"] == sid3)
-    assert sid3_row["stale"] is True and "older dev commit" in sid3_row["stale_reason"]
-    auto_one = client.get(f"/audit/landing/submissions/{sid3}").json()
-    assert auto_one["stale"] is True and "older dev commit" in auto_one["stale_reason"]
+    assert next(s for s in auto_list["submissions"] if s["id"] == sid3)["stale"] is False
     _write_pack(tmp_path, "pack-demo-owned", severity="LOW", title="Owned file pack")
     p_owned = _make_patch("pkg/owned.py", added_count=1)
     assert merge_trust.record(tmp_path, repo="demo", patch=p_owned, agent=AGENT, base_sha=BASE_SHA,
@@ -745,3 +741,134 @@ def test_person_hold_and_end_to_end_batch_lands_one_commit_per_fix(
     hub.modes_by_ref["dev_exec"] = {"pkg/c.py": "100755"}
     with pytest.raises(landing_queue.Conflict):
         hub.create_patch_commit("owner/demo", "dev_exec", patch3, "fix: exec")
+
+
+def _git(cwd: Path, *args: str, stdin: str | None = None) -> str:
+    return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.invalid", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True, input=stdin).stdout
+
+
+def _diff(tmp_path: Path, before: str, after: str) -> landing_submissions.FilePatch:
+    """*before* to *after* as git writes it."""
+    repo = tmp_path / "r"
+    if not repo.exists():
+        _git(tmp_path, "init", "-q", str(repo))
+    (repo / "m.py").write_text(before, encoding="utf-8")
+    _git(repo, "add", "m.py")
+    (repo / "m.py").write_text(after, encoding="utf-8")
+    return landing_submissions.parse_text_patch(_git(repo, "diff", "--no-ext-diff"))[0]
+
+
+_BODY = "".join(f"line {i}\n" for i in range(30))
+
+
+def test_shifted_lines_apply_only_where_they_match_once(tmp_path: Path) -> None:
+    fixed = _BODY.replace("line 8\n", "eight\n").replace("line 20\n", "twenty\nmore\n")
+    fp = _diff(tmp_path, _BODY, fixed)
+    assert len(fp.hunks) == 2
+    apply = landing_submissions.apply_file_patch
+    assert apply("new\n" * 5 + _BODY, fp) == "new\n" * 5 + fixed
+    # dev changed only what is between the hunks: the second shifts, the first doesn't
+    assert apply(_BODY.replace("line 14\n", "a\nb\n"), fp) == fixed.replace("line 14\n", "a\nb\n")
+
+    conflicts = {
+        "two copies of the lines": "new\n" + _BODY + _BODY,
+        # the first hunk still sits at its line, the second is gone
+        "a context line changed": _BODY.replace("line 22\n", "other\n"),
+        "the hunks swapped places": "".join(f"line {i}\n" for i in [*range(15, 30), *range(15)]),
+    }
+    for why, dev in conflicts.items():
+        with pytest.raises(landing_submissions.PatchConflict):
+            pytest.fail(f"{why}: applied as {apply(dev, fp)!r}")
+
+    # A copy of the second hunk's lines now sits at its stated line while the first hunk shifted: no guess
+    lines = ("new\n" * 2 + _BODY).splitlines(keepends=True)
+    block = _BODY.splitlines(keepends=True)[17:24]
+    with pytest.raises(landing_submissions.PatchConflict):
+        apply("".join([*lines[:15], "x\n", "x\n", *block, *lines[15:]]), fp)
+
+    # Hunks anchored to an end of the file don't move away from it
+    for before, after, dev in ((_BODY, "top\n" + _BODY, "new\n" + _BODY), (_BODY, _BODY + "end\n", "new\n" + _BODY + "more\n"),
+                               ("a\nb\nc\nd", "a\nb\nc\nD", "new\na\nb\nc\nd\n e\n")):
+        with pytest.raises(landing_submissions.PatchConflict):
+            apply(dev, _diff(tmp_path, before, after))
+
+
+def test_a_shifted_patch_is_the_one_git_makes(tmp_path: Path) -> None:
+    """The oracle: wherever a shifted patch applies, ``git apply`` gives the same file."""
+    import random
+
+    rng, applied = random.Random(2660), 0
+    for _ in range(60):
+        base = [f"v{rng.randrange(12)}\n" for _ in range(40)]
+        fixed, dev = list(base), list(base)
+        for at in sorted(rng.sample(range(4, 36), 2), reverse=True):
+            fixed[at:at + rng.randrange(2)] = [f"fix{at}\n"]
+        for at in sorted(rng.sample(range(40), rng.randrange(1, 3)), reverse=True):
+            dev[at:at] = ["dev\n"] * rng.randrange(1, 4)
+        fp = _diff(tmp_path, "".join(base), "".join(fixed))
+        patch = _git(tmp_path / "r", "diff", "--no-ext-diff")
+        try:
+            got = landing_submissions.apply_file_patch("".join(dev), fp)
+        except landing_submissions.PatchConflict:
+            continue
+        (tmp_path / "r" / "m.py").write_text("".join(dev), encoding="utf-8")
+        _git(tmp_path / "r", "apply", "-", stdin=patch)
+        assert got == (tmp_path / "r" / "m.py").read_text(encoding="utf-8")
+        applied += 1
+    assert applied >= 15
+
+
+def test_a_conflicting_fix_is_taken_again_once_after_a_new_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", "ghs_" + "m" * 30)
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "owner/demo")
+    monkeypatch.setattr(repo_readiness, "ci_merge_signal", lambda *a, **k: repo_readiness.MergeSignal(True, "ok"))
+    cfg = replace(CFG, by_rank=True, direct_enabled=True, direct_trial_share=1.0)
+    policy = replace(autonomy.load_config(), ceiling="merge")
+    monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: policy)
+    _set_rank(tmp_path, AGENT, "merge")
+    _write_pack(tmp_path, "pack-demo-s1")
+    patch = _make_patch("pkg/a.py")
+    runs = tmp_path / merge_trust.RECORD_NAME
+
+    def validate(at: datetime) -> None:
+        assert merge_trust.record(tmp_path, repo="demo", patch=patch, agent=AGENT, base_sha=BASE_SHA,
+                                  packs=[{"id": "pack-demo-s1", "class": "silent_failure"}])
+        rows = [json.loads(ln) for ln in runs.read_text(encoding="utf-8").splitlines()]
+        rows[-1]["at"] = at.isoformat(timespec="seconds")
+        runs.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    def submit(at: datetime, base: str = BASE_SHA) -> dict:
+        return landing_submissions.submit("demo", patch=patch, base_sha=base, title="fix: pkg/a.py (pack-demo-s1)",
+                                          agent=AGENT, output_dir=tmp_path, cfg=cfg, codeowners="", now=at)
+
+    hub = DirectForge()
+    hub.files_by_ref["dev0"]["pkg/a.py"] = "ctx = 0\nold = 2\n"  # dev changed the very line
+
+    def queue(at: datetime) -> None:
+        landing_queue.run(tmp_path, cfg=cfg, hub=hub, now=at, sleep=lambda s: None)
+
+    minute = timedelta(minutes=1)
+    validate(T0 - minute)
+    first = submit(T0)
+    assert first["accepted"], first
+    queue(T0 + minute)
+    left = landing_submissions.get_submission(first["submission"]["id"], output_dir=tmp_path)
+    assert left and (left["state"], left["left_code"], left["conflicts"]) == ("left", "conflict", 1)
+    assert "submit it again" in left["left_reason"]
+
+    # The same evidence isn't enough, whatever base the agent names
+    for base in (BASE_SHA, "b" * 40):
+        assert submit(T0 + 2 * minute, base)["codes"] == ["needs_revalidation"]
+
+    validate(T0 + 3 * minute)
+    again = submit(T0 + 4 * minute, "b" * 40)
+    assert again["accepted"] and again["submission"]["conflicts"] == 1
+    queue(T0 + 5 * minute)
+    left = landing_submissions.get_submission(again["submission"]["id"], output_dir=tmp_path)
+    assert left and left["conflicts"] == landing_submissions.CONFLICT_TRIES and "Open a PR" in left["left_reason"]
+
+    validate(T0 + 6 * minute)
+    assert "left_queue" in submit(T0 + 7 * minute, "c" * 40)["codes"]

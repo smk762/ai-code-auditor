@@ -217,11 +217,11 @@ def get_landing_submissions(repo: str = "") -> JSONResponse:
 
 
 @router.get("/audit/landing/submissions/{submission_id}", tags=["ui"], responses=answers(LandingSubmissionView))
-def get_landing_submission(submission_id: str, dev_tip: str = "") -> JSONResponse:
+def get_landing_submission(submission_id: str) -> JSONResponse:
     """Inspect one Stage 2 PR-free submission (#2660). Read-only."""
     from auditor import landing_submissions
 
-    got = landing_submissions.get_submission(submission_id, output_dir=_output_dir(), dev_tip=dev_tip)
+    got = landing_submissions.get_submission(submission_id, output_dir=_output_dir())
     if got is None:
         raise HTTPException(status_code=404, detail=f"no submission {submission_id!r}")
     return JSONResponse(got)

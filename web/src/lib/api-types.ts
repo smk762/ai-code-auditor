@@ -6472,6 +6472,11 @@ export interface components {
             commit_sha: string;
             /** Commit Url */
             commit_url: string;
+            /**
+             * Conflicts
+             * @default 0
+             */
+            conflicts: number;
             /** Context Fingerprint */
             context_fingerprint: string;
             /** Evidence */
@@ -6490,6 +6495,11 @@ export interface components {
             hold_reason: string;
             /** Id */
             id: string;
+            /**
+             * Left At
+             * @default
+             */
+            left_at: string;
             /** Left Code */
             left_code: string;
             /** Left Reason */
@@ -14477,9 +14487,7 @@ export interface operations {
     };
     get_landing_submission_audit_landing_submissions__submission_id__get: {
         parameters: {
-            query?: {
-                dev_tip?: string;
-            };
+            query?: never;
             header?: never;
             path: {
                 submission_id: string;

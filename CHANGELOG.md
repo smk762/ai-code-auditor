@@ -210,6 +210,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Landing without a PR validates less (still off, #2660):** a fix whose lines `dev` only shifted now lands, where its lines
+  match in exactly one place, instead of counting as a conflict. One that does conflict may be submitted again once, after a
+  new `validate_patch` run. A queued fix is no longer shown as stale because `dev` moved: its batch tests it on current `dev`.
 - **A pre-merge review survives a merge of `dev`:** the `pre-merge review` status stays green on the new head when only
   clean merges of `dev` came after the reviewed commit and the PR's own change is the same, and it names that commit.
   Anything else still needs a new review (`auditor/review_carry.py`).

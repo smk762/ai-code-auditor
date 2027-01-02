@@ -726,9 +726,9 @@ class _Pass:
                         )
                     else:
                         merged = self.hub.merge_into(self.slug, work, p.head, f"Test #{p.number} for landing")
-                except Conflict:
+                except Conflict as exc:
                     if not members:
-                        self.leave(p, "conflict", "it conflicts with dev")
+                        self.leave(p, "conflict", f"it conflicts with dev ({exc})" if p.is_submission else "it conflicts with dev")
                     continue  # it conflicts with a PR before it: it stays approved, for a later batch
                 except urllib.error.HTTPError as exc:
                     if exc.code >= 500 or exc.code in OUTAGE:  # GitHub or the token, not this PR
