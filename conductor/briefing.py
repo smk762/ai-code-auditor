@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from conductor.publish import count_words, md_passes_tts_rules
+from conductor.publish import count_words, md_passes_tts_rules, spoken_paths
 from conductor.scanner_failures import describe
 from conductor.schemas import DecisionNeeded, DraftPr, MithrandirStatus
 
@@ -116,7 +116,8 @@ def render_speakable_markdown(status: MithrandirStatus) -> str:
 
     decisions: Sequence[DecisionNeeded] = status.decisions_needed[:2]
     if decisions:
-        said = _spoken_decisions([d.summary for d in decisions], room())
+        # A path would make the whole briefing unspeakable; the night page has it in full.
+        said = _spoken_decisions([spoken_paths(d.summary) for d in decisions], room())
         if said:
             parts.append(said)
         else:  # no room for any of them: the tail, which the body gives way to, still says they are waiting

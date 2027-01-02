@@ -103,6 +103,11 @@ def count_words(text: str) -> int:
     return len(_WORD_RE.findall(text or ""))
 
 
+def spoken_paths(text: str) -> str:
+    """*text* with each path :func:`md_passes_tts_rules` refuses cut to its last name, so it can be read out."""
+    return _PATH_RE.sub(lambda m: re.split(r"[\\/]", m[0])[-1], text)
+
+
 def md_passes_tts_rules(md: str) -> tuple[bool, list[str]]:
     """Return (ok, reasons) for Holly TTS constraints."""
     reasons: list[str] = []

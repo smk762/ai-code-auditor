@@ -6,7 +6,10 @@
 # in exit-codes.txt, not in this script's status. The script exits 1 when a scanner isn't installed, ran but left
 # no SARIF (a crash, a config or network error; that SARIF is then absent, never an empty "clean" stub), or left one
 # beside an exit code that means it failed (that SARIF is kept, but it isn't the whole scan).
+# SECURITY_TOOLS names the scanners to run (default: all three); one left out writes nothing and isn't a failure.
 set -u
+TOOLS=" ${SECURITY_TOOLS:-semgrep gitleaks osv} "
+wanted() { [[ "$TOOLS" == *" $1 "* ]]; }
 # The night conductor runs from a systemd unit whose PATH has neither the venv nor ~/.local/bin,
 # so without this every scanner was "missing" (exit 127) and every night read as clean.
 _repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -62,14 +65,16 @@ missing() {
   failed=1
 }
 
-if command -v semgrep >/dev/null 2>&1; then
+if ! wanted semgrep; then :
+elif command -v semgrep >/dev/null 2>&1; then
   (cd "$ROOT" && semgrep scan --config p/default --metrics=off --error --sarif-output="$out/semgrep.sarif")
   done_tool semgrep $? 0
 else
   missing semgrep semgrep
 fi
 
-if command -v gitleaks >/dev/null 2>&1; then
+if ! wanted gitleaks; then :
+elif command -v gitleaks >/dev/null 2>&1; then
   # git mode reads history; a ROOT that isn't a git repository has none, so scan its files instead
   mode=dir
   git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 && mode=git
@@ -79,7 +84,8 @@ else
   missing gitleaks gitleaks
 fi
 
-if command -v osv-scanner >/dev/null 2>&1; then
+if ! wanted osv; then :
+elif command -v osv-scanner >/dev/null 2>&1; then
   osv-scanner scan source -r --format sarif --output-file "$out/osv.sarif" "$ROOT"
   # 128: no lockfile or manifest to scan, which is a clean result for a repo without dependencies
   done_tool osv $? 0 128

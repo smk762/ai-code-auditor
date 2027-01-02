@@ -51,6 +51,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tasks: list[WorkerTa
     monkeypatch.setattr(cs, "load_rest_windows", lambda: cfg)
     monkeypatch.setattr(cs, "should_freeze_launches", _freeze)
     monkeypatch.setattr(cs, "sync_mirrors", list)
+    monkeypatch.setattr(cs.secret_sweep, "sweep", lambda _out, _disp: cs.secret_sweep.SweepResult())  # it clones
     monkeypatch.setattr(cs, "load_dispositions", dict)
     monkeypatch.setattr(cs, "fetch_repo_awareness", lambda _p, repo_slug="": RepoAwareness(repo="a"))
     monkeypatch.setattr(cs, "run_scanners", lambda p, o: ScannerResult(Path(o), {}, [], "", {}))

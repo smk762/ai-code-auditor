@@ -12,16 +12,18 @@ import pytest
 
 import conductor.session as cs
 from auditor import suspension
-from conductor import rotation
+from conductor import rotation, secret_sweep
 from conductor.github_awareness import RepoAwareness
 from conductor.missions import WorkerResult, WorkerTask
 from conductor.rest_window import RestWindowConfig
 from conductor.scanners import ScannerResult
+from conductor.schemas import DecisionNeeded
 
 REASON = "a reason of at least twenty characters"
 
 
-def _night(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: list[str], *, missing: set[str]) -> dict[str, Any]:
+def _night(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: list[str], *, missing: set[str],
+           dry_run: bool = True) -> dict[str, Any]:
     """One session over *names*, with the mirror dirs of *missing* not created; returns the status."""
     repos = [SimpleNamespace(name=n, path=str(tmp_path / "m" / n)) for n in names]
     for r in repos:
@@ -55,7 +57,7 @@ def _night(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: list[str], *,
     monkeypatch.setattr(cs, "emit_packs_from_worker_results", lambda **_k: [])
     monkeypatch.setattr(cs, "wrap_up", lambda status, **_k: {"status": status.to_dict()})
     monkeypatch.setattr(rotation, "head_sha", lambda _p: "")
-    return cs.run_rest_session(force=True, dry_run=True, enable_pr_review=False, enable_draft_prs=False,
+    return cs.run_rest_session(force=True, dry_run=dry_run, enable_pr_review=False, enable_draft_prs=False,
                                send_webhook=False, ingest_rag=False)["status"]
 
 
@@ -71,3 +73,17 @@ def test_a_suspended_repo_is_not_reported_as_scanned(monkeypatch: pytest.MonkeyP
     status = _night(monkeypatch, tmp_path, ["r0", "r1"], missing=set())
     assert status["repos"] == ["r0"]
     assert any(d["id"] == "suspended-r1" for d in status["decisions_needed"])
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_night_reports_the_secret_sweep_and_a_dry_run_skips_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                                 dry_run: bool):
+    swept = secret_sweep.SweepResult(scanned=["demo"], errors=["two: gitleaks did not run: x"], hits=1,
+                                     decisions=[DecisionNeeded(id="secret-demo", summary="s", repo="demo")])
+    monkeypatch.setattr(secret_sweep, "sweep", lambda _out, _disp: swept)
+    status = _night(monkeypatch, tmp_path, ["r0"], missing=set(), dry_run=dry_run)
+    ran = not dry_run
+    assert status["repos"] == ["r0"]  # a swept repo is not an audited one
+    assert status["worker_stats"]["secret_scan_only"] == (["demo"] if ran else [])
+    assert ("two: gitleaks did not run: x" in status["scanner_errors"]) is ran
+    assert any(d["id"] == "secret-demo" for d in status["decisions_needed"]) is ran
