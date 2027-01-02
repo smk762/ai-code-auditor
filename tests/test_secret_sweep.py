@@ -12,7 +12,10 @@ import conductor.mirrors as cm
 import conductor.scanners as sc
 import conductor.secret_sweep as sw
 from auditor.contracts import Finding
+from conductor.briefing import build_briefing
 from conductor.scanner_failures import scanner_keys
+from conductor.schemas import FindingsSummary, RestWindowInfo
+from conductor.wrapup import build_status
 
 ROOT = Path(__file__).resolve().parents[1]
 URL = "https://github.com/o/demo.git"
@@ -55,6 +58,21 @@ def test_a_hit_is_a_decision_without_its_value(monkeypatch: pytest.MonkeyPatch, 
     assert [d.id for d in res.decisions] == ["secret-demo"]
     assert "a.py:1" in res.decisions[0].summary and "and 2 more" in res.decisions[0].summary
     assert "VALUE" not in res.decisions[0].summary
+
+
+def test_a_hit_names_its_rule_and_commit_and_the_briefing_stays_speakable(monkeypatch: pytest.MonkeyPatch,
+                                                                         tmp_path: Path) -> None:
+    hit = _finding()
+    hit.file_path = "web/vendor/dh/manifest.json"
+    hit.title = f"generic-api-key has detected secret for file {hit.file_path} at commit {'ab' * 20}."
+    _scan(monkeypatch, [hit])
+    res = sw.sweep(tmp_path, {}, _list(tmp_path))
+    assert "generic-api-key in web/vendor/dh/manifest.json:3 at commit abababababab." in res.decisions[0].summary
+    status = build_status(run_id="r", ended_reason="completed", window=RestWindowInfo("22:00", "06:00"), repos=[],
+                          scanner_counts={}, findings=FindingsSummary(), draft_prs=[], decisions_needed=res.decisions,
+                          worker_stats={})
+    said, speakable = build_briefing(status)
+    assert speakable and "manifest.json:3" in said and "web/vendor" not in said
 
 
 def test_a_dispositioned_hit_is_dropped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -5,9 +5,9 @@ They are listed in ``config/secret_scan_only.yaml``, and private ones, which tha
 ``~/mirrors``: nothing here enters the scan set, and no model reads it. gitleaks runs through
 ``scanners.run_scanners``, so a proved checksum and a dispositioned hit are dropped as in the full scan.
 
-What is left is a decision for a person, naming the rule and the place, never the value. A repo that couldn't be
-fetched or scanned is an error in the night's ``scanner_errors``, never a clean result. An audit profile has its own
-repo set, so the sweep does nothing in one.
+What is left is a decision for a person, naming the rule, the place and the commit, never the value. A repo that
+couldn't be fetched or scanned is an error in the night's ``scanner_errors``, never a clean result. An audit profile
+has its own repo set, so the sweep does nothing in one.
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ import yaml
 from argus_cortex.fs import safe_join
 
 from auditor import profile, yamlio
+from auditor.contracts import Finding
 from conductor.mirrors import fetch_bare_clone
 from conductor.scanners import filter_by_dispositions, run_scanners
 from conductor.schemas import DecisionNeeded
@@ -31,6 +32,9 @@ CONFIG = Path("config/secret_scan_only.yaml")
 HOST_LIST = Path("~/.config/ai-code-auditor/secret_scan_only.yaml")
 SHOWN = 5  # places named in one decision
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# gitleaks' own message, which run_scanners keeps as the title (cut, so the commit can be short or gone)
+_TITLE = re.compile(r"(?P<rule>\S+) has detected secret for file .*?(?: at commit (?P<commit>[0-9a-f]{7,64})\.?)?",
+                    re.DOTALL)
 
 
 @dataclass
@@ -63,6 +67,14 @@ def load_repos(paths: list[Path]) -> dict[str, str]:
     return repos
 
 
+def _place(f: Finding) -> str:
+    """Where a hit is: rule, file and line, and the commit, since the line may be gone from the branch's tip."""
+    m = _TITLE.fullmatch(f.title)
+    rule = f"{m['rule']} in " if m else ""
+    commit = f" at commit {m['commit'][:12]}" if m and m["commit"] else ""
+    return f"{rule}{f.file_path}:{f.line}{commit}"
+
+
 def sweep(output_dir: str | Path, dispositions: dict[str, dict[str, Any]],
           lists: list[Path] | None = None) -> SweepResult:
     """Fetch and scan every listed repo. One repo's failure never stops the others, or the night."""
@@ -93,7 +105,7 @@ def sweep(output_dir: str | Path, dispositions: dict[str, dict[str, Any]],
             res.scanned.append(name)
         if kept := filter_by_dispositions(scan.findings, dispositions):
             res.hits += len(kept)
-            places = ", ".join(dict.fromkeys(f"{f.file_path}:{f.line}" for f in kept[:SHOWN]))
+            places = ", ".join(dict.fromkeys(_place(f) for f in kept[:SHOWN]))
             more = f" and {len(kept) - SHOWN} more" if len(kept) > SHOWN else ""
             res.decisions.append(DecisionNeeded(
                 id=f"secret-{name}", repo=name,
