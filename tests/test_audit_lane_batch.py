@@ -20,6 +20,7 @@ from auditor.config import ModelProviderConfig
 from auditor.contracts import CodeUnit
 from auditor.llm_client import BatchQueue, LLMClient
 from auditor.spend_ledger import SpendLedger, get_ledger
+from tests.api_config import patch_api_config
 
 MODEL = "claude-haiku-5-5"
 
@@ -350,10 +351,10 @@ def test_audit_diff_answers_pending_only_when_asked_for_background(monkeypatch: 
                                                                    tmp_path: Path) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import agent_pack, audit_api, repo_resolver
+    from auditor import agent_pack, api_app, repo_resolver
 
     cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
-    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
+    patch_api_config(monkeypatch, lambda: cfg)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
     changed = str(tmp_path / "x.py")
@@ -370,7 +371,7 @@ def test_audit_diff_answers_pending_only_when_asked_for_background(monkeypatch: 
     monkeypatch.setattr(diff_auditor, "run_diff_audit", fake_audit)
     emitted: list[object] = []
     monkeypatch.setattr(agent_pack, "emit_packs_from_findings", lambda findings, **kw: emitted.append(1) or [])
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     body = {"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}
     out = client.post("/audit/diff", json=body).json()
     assert seen == [False] and out["status"] == "audited" and emitted == [1]

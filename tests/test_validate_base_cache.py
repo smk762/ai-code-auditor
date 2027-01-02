@@ -252,7 +252,7 @@ def _second_pack(mono_: dict) -> str:
 
 
 def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_itself(mono, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     repo = Path(mono["out"]).parent / "mono"
     _commit_env_failure(repo)
@@ -303,7 +303,7 @@ def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_i
 
 
 def test_the_route_keeps_nothing_when_switched_off(mono, monkeypatch) -> None:
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_VALIDATE_KEEP_BASE_RUNS", "0")
     _commit_env_failure(Path(mono["out"]).parent / "mono")

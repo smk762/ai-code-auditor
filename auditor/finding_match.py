@@ -59,3 +59,29 @@ def came_back_score(title_a: str, title_b: str, line_a: int | None = None, line_
         near = bool(line_a and line_b) and abs(int(line_a) - int(line_b)) <= REWORD_NEAR_LINES
         return 1.0 if near and (title_a or "").strip() == (title_b or "").strip() else 0.0
     return 1.0 if title_a == title_b else reworded_score(title_a, title_b, line_a, line_b)
+
+
+_SNIPPET_LINE_RE = re.compile(r"^\s*(\d+)\| ?(.*)$")
+CORE_RADIUS = 2
+
+
+def squeeze(line: str) -> str:
+    return " ".join(line.split())
+
+
+def numbered_lines(snippet: str) -> list[tuple[int, str]]:
+    """The non-blank lines of a numbered snippet with their numbers, whitespace-normalised."""
+    found = (_SNIPPET_LINE_RE.match(raw) for raw in snippet.splitlines())
+    return [(int(m.group(1)), t) for m in found if m and (t := squeeze(m.group(2)))]
+
+
+def telling(lines: list[str]) -> bool:
+    """Whether *lines* hold more than trivial ones (``}``, ``)``…)."""
+    return any(len(t) >= 4 and re.search(r"\w", t) for t in lines)
+
+
+def cited_core(snippet: str, line: int) -> list[str]:
+    """The non-blank lines within ±CORE_RADIUS of *line* in a numbered snippet, whitespace-normalised.
+    Empty when the snippet has no numbered lines there or they are all trivial."""
+    core = [t for n, t in numbered_lines(snippet) if abs(n - line) <= CORE_RADIUS]
+    return core if telling(core) else []

@@ -27,12 +27,12 @@ unknown. The count comes from a snapshot a minute or so old, so two agents may p
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from auditor import limits, pr_lease, pr_sort, review_records, unblock
+from auditor import agent_pack, agent_tokens, limits, pr_lease, pr_sort, review_records, unblock
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +127,8 @@ def check(output_dir: str | Path, repo: str, agent: str, *, severity: str = "", 
           fixes_dev: bool = False, held: bool = False) -> Gate:
     """Whether *agent* may take a new pack of *severity* in *repo*. *held*: somebody has the pack already. An *agent*
     of "" is a person, or a page reading for one: never refused, but told the count. Never raises."""
+    if agent_tokens.is_job(agent):  # a job's token only releases: for what is offered it is nobody
+        agent = ""
     if held or named or severity.upper() in TOP:
         code = "held_already" if held else "named" if named else "severity"
         return Gate(repo, code=code)
@@ -189,6 +191,17 @@ def raised(output_dir: str | Path) -> frozenset[str]:
     except Exception:  # a store that can't be read raises no pack
         logger.exception("pr_cap: which packs were raised to HIGH isn't known")
         return frozenset()
+
+
+def holds_back(output_dir: str | Path) -> Callable[[Mapping[str, Any]], bool]:
+    """Whether the cap, once it holds, keeps an index entry from being claimed: one below HIGH that nobody holds."""
+    top = raised(output_dir)
+
+    def held_back(entry: Mapping[str, Any]) -> bool:
+        return (str(entry.get("severity") or "").upper() not in TOP and str(entry.get("id")) not in top
+                and str(entry.get("status") or "open") in agent_pack.CLAIMABLE_STATUSES)
+
+    return held_back
 
 
 def for_claim(output_dir: str | Path, pack_id: str, pack: Mapping[str, Any], agent: str, *, held: bool, named: bool,

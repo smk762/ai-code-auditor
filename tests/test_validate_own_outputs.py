@@ -95,7 +95,7 @@ def envs(mono, monkeypatch) -> list[Path]:
 
 
 def _post(pack: str, patch: str):
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     return TestClient(app).post(
         "/audit/validate_patch", headers={"X-API-Token": agent_tokens.add("cursor", "work")},

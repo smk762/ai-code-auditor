@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completed, fitting, hitPath, hitRows, meaningQuery, menuRows, readRecent, unfence, withRecent } from "./search";
+import { completed, fitting, hitPath, hitRows, meaningQuery, menuRows, readRecent, withRecent } from "./search";
 
 describe("the search box", () => {
   it("finds menu pages, best match first, and none for a filter", () => {
@@ -7,12 +7,6 @@ describe("the search box", () => {
     expect(menuRows("labelling").length).toBeGreaterThan(1); // by group
     expect(menuRows("repo:forge")).toEqual([]);
     expect(menuRows("  ")).toEqual([]);
-  });
-
-  it("takes the agents' fence off a title, whatever its length, and leaves other text alone", () => {
-    expect(unfence("```untrusted-repo-data\nA title\n```")).toBe("A title");
-    expect(unfence("````untrusted-repo-data\nA ``` in it\n````")).toBe("A ``` in it");
-    expect(unfence("plain")).toBe("plain");
   });
 
   it("links a hit only inside this app", () => {

@@ -53,7 +53,7 @@ KIND_LABEL = {
     "nightly": "Finding", "finding": "Finding", "diff_audit": "Diff review", "architecture": "Architecture",
     "module_cycle": "Module cycle", "private_import": "Private import", "extraction": "Extraction",
     "class_guard": "Class guard", "invariants": "Invariant", "readiness": "Readiness",
-    "rule_fix": "Rule fix",
+    "rule_fix": "Rule fix", "verification": "Verification",
 }
 # Status → the group the page counts it in. Unknown statuses count as open work.
 GROUP = {"open": "todo", "claimed": "in_flight", "in_progress": "in_flight", "unverified": "unverified",
@@ -251,6 +251,9 @@ KIND_NOTES = {
                  "moves one to in_progress, and the nightly readiness check resolves it once it passes on dev.",
     "rule_fix": "Rule-fix packs ask for a scanner rule (or its exclusion) to be fixed after pack-loop sessions judged its "
                 "findings false positives; the brief lists them. A rule change needs a harness-change record.",
+    "verification": "Verification packs (#917) ask for an executable property-based or stateful model test on the cited "
+                    "module; validate_patch resolves them when the new property test runs and passes (or repros a latent "
+                    "bug you also fix).",
     "diff_audit": "Diff-review packs come from a review of one change; check the finding still applies on dev first.",
 }
 
@@ -290,10 +293,18 @@ LOOP_CHOICE = ("If what to do is a person's choice (a breaking change, a version
                "needs_human and the message has the question, the options and what each costs.")
 USER_CHOICE = ("If what to do is the user's choice (a breaking change, a version bump, a design question), ask them: the "
                "question, two to four options with what each gains, costs and breaks, and the one you recommend. "
-               "Then act on their answer. If agents had refused the pack (it was named as needing a decision), first send the "
-               "answer as feedback with \"category\": \"decided\"; on any other pack the API refuses that. If they can't answer now, or choose to "
+               "Then act on their answer. If agents had refused the pack (it was named as needing a decision), only the user "
+               "can record it, on the decision page: no agent's token may. If they can't answer now, or choose to "
                "wait for something, send \"needs_human\" with the same question and options (or what it waits for), and set "
-               "the pack back to \"open\": \"decided\" would offer it to agents again at once.")
+               "the pack back to \"open\". A pack a person closed is only theirs to reopen: send \"reconsider\" with what "
+               "they didn't have.")
+
+
+def decision_page(base: str, pack_id: str = "") -> str:
+    """Where a person answers what a refused pack waits on (``/ui/decisions``), at *pack_id* when given. Under the API's
+    own base, which sends ``/ui`` addresses on to the web app."""
+    return f"{base.rstrip('/')}/ui/decisions" + (f"?item={quote(pack_id, safe='')}" if pack_id else "")
+
 
 # Without it a hand-off of 25 packs became one commit and one PR, so a revert or a harm label (#546) covered fixes
 # that had nothing to do with each other. The agent judges what belongs together: no rule by file or class.
@@ -413,8 +424,9 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
             skipped.append({"id": pid, "why": f"status is {e.get('status')}: only open or unverified packs are handed over"})
         elif output_dir is not None and (blocked := pack_feedback.blocked_on_repo(output_dir, pid)):
             # an agent already said the fix lives elsewhere (#346): don't make the next one re-check it
-            skipped.append({"id": pid, "why": f"blocked on another repo ({str(blocked.get('at') or '')[:10]}): "
-                                              f"{str(blocked.get('message') or '')[:160]}"})
+            # the report itself is an agent's text: it stays in the brief, where it is fenced
+            where = blocked.get("blocked_on") or "no PR or issue named"
+            skipped.append({"id": pid, "why": f"blocked on another repo ({str(blocked.get('at') or '')[:10]}): {where}"})
         elif pid in held_for:
             skipped.append({"id": pid, "why": held_for[pid]})
         elif output_dir is not None and (refusal := pack_feedback.refused(output_dir, pid)):
@@ -469,12 +481,14 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                   "brief and check them against origin/dev. Then ask the user: say in a sentence or two what is wrong and "
                   "why agents stopped, give two to four options, each with what it gains, costs and breaks (fix it "
                   "despite the objection, a smaller fix, wait for a named event, wontfix: whichever are real here), and "
-                  "say which you recommend. Never choose for them. Record the answer: "
-                  f"POST {base}/audit/packs/<id>/feedback with \"category\": \"decided\" and the option chosen and why "
-                  "as the message. Then act on it: work the pack by the steps above, or set it \"wontfix\" with a note. "
-                  "\"decided\" offers the pack to agents again at once, so if the user chooses to wait for an event, send "
-                  "\"needs_human\" that names it instead. If the user puts it off, record nothing. Either way it stays on "
-                  "the list. With nobody to ask, leave these packs."]
+                  "say which you recommend. Never choose for them, and don't record the answer: only the user can, and the "
+                  "API refuses it from any agent's token. Once they have chosen, give them the page for that pack, which "
+                  "answer to press there (fix it, not a defect, or leave it) and a one or two line note to paste that says "
+                  f"which way and why: {decision_page(base)}?item=<id>. Their own shell does the same: `ai-audit decide "
+                  "answer <id> fix --version <as ai-audit decide list shows it> --note \"<which way>\"`. Then read the brief again: when it ends with a `decided` report "
+                  "from a person, claim the pack and work it by the steps above. An answer not to fix it closes the pack, "
+                  "with nothing left to do. If the user chooses to wait for an event, send \"needs_human\" that names it; if "
+                  "they put it off, record nothing. Either way it stays on the page. With nobody to ask, leave these packs."]
     rows = []
     for e in packs:
         # repo-relative: the agent works in its own checkout, and a host path names this machine's layout

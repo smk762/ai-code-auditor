@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, audit_api
+from auditor import action_log, agent_tokens, api_app, api_core
 from auditor.agent_pack import load_pack, rebuild_index, write_pack
 from tests.test_agent_pack import _mk_pack
 
@@ -23,7 +23,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     rebuild_index(tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
-    return TestClient(audit_api.app, raise_server_exceptions=False)
+    return TestClient(api_app.app, raise_server_exceptions=False)
 
 
 def _h(token: str) -> dict[str, str]:
@@ -114,7 +114,7 @@ def test_the_attempt_takes_the_tokens_agent(tmp_path: Path, monkeypatch) -> None
     out = _validate_setup(tmp_path, monkeypatch, passed=False)
     write_pack(_mk_pack("pack-fixme"), out)
     rebuild_index(out)
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     tok = agent_tokens.add("claude-code:claude-opus-5.5", "work")
     body = {"repo": "argus-cortex", "patch": PATCH, "pack_id": "pack-fixme", "agent": "cursor"}
     r = client.post("/audit/validate_patch", headers=_h(tok), json=body)
@@ -146,7 +146,7 @@ def test_the_audit_log_tells_the_shared_token_from_an_agents(api: TestClient) ->
 def test_the_shared_token_can_be_refused_on_work_routes_but_is_not_by_default(api: TestClient, request: pytest.FixtureRequest) -> None:
     tok = agent_tokens.add("cursor", "work")
     assert api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "open"}).status_code == 200
-    flags = audit_api.app.state
+    flags = api_app.app.state
     # put back by hand: monkeypatch's undo deletes an attribute of a Starlette State rather than restoring it
     request.addfinalizer(lambda was=flags.refuse_shared_on_work_routes: setattr(flags, "refuse_shared_on_work_routes", was))
     flags.refuse_shared_on_work_routes = True
@@ -160,7 +160,7 @@ def test_the_shared_token_can_be_refused_on_work_routes_but_is_not_by_default(ap
 def test_the_shared_token_never_takes_a_pack_whatever_the_flag(api: TestClient, status: str, force: bool) -> None:
     """A claim on the shared token credits nobody: refused with the way on, flag off, forced or not. An agent's own
     token takes the pack, and the shared token can still release it."""
-    assert audit_api.app.state.refuse_shared_on_work_routes is False
+    assert api_app.app.state.refuse_shared_on_work_routes is False
     r = api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": status, "force": force})
     assert r.status_code == 403 and "AI_AUDIT_AGENT_TOKEN" in r.json()["detail"]
     assert action_log.read()[-1]["detail"]["refusal"] == "shared_token_claim"
@@ -172,11 +172,11 @@ def test_the_shared_token_never_takes_a_pack_whatever_the_flag(api: TestClient, 
 @pytest.mark.parametrize(("value", "out"), [("", "False"), ("0", "False"), ("1", "True"), ("Yes", "True"), ("enabled", None)])
 def test_the_flag_that_refuses_it_is_read_at_startup_and_a_typo_stops_the_api(value: str, out: str | None) -> None:
     """#952: a mistyped value read as off, so the protection someone had set was silently missing."""
-    code = "from auditor.audit_api import app; print(app.state.refuse_shared_on_work_routes)"
+    code = "from auditor.api_app import app; print(app.state.refuse_shared_on_work_routes)"
     p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False,
-                       cwd=Path(__file__).parents[1], env={**os.environ, audit_api.REFUSE_SHARED_ON_WORK_ROUTES: value})
+                       cwd=Path(__file__).parents[1], env={**os.environ, api_core.REFUSE_SHARED_ON_WORK_ROUTES: value})
     if out is None:
-        assert p.returncode != 0 and audit_api.REFUSE_SHARED_ON_WORK_ROUTES in p.stderr and "enabled" in p.stderr
+        assert p.returncode != 0 and api_core.REFUSE_SHARED_ON_WORK_ROUTES in p.stderr and "enabled" in p.stderr
     else:
         assert p.returncode == 0 and p.stdout.strip().splitlines()[-1] == out, p.stderr
 
@@ -221,10 +221,38 @@ def test_agent_tokens_alone_turn_auth_on(tmp_path: Path, monkeypatch) -> None:
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
-    c = TestClient(audit_api.app)
+    c = TestClient(api_app.app)
     assert c.post("/audit/packs/pack-a/status", json={"status": "claimed"}).status_code == 200  # no auth configured
     agent_tokens.add("cursor", "work")
     assert c.post("/audit/packs/pack-a/status", json={"status": "open"}).status_code == 401
+
+
+@pytest.mark.parametrize("content", [
+    b"\xff\xfe", b"- x\n", b"just text\n", b"tokens: {a: 1}\n", b"tokens: [oops]\n",
+    b"tokens:\n- {agent: cursor, scope: work}\n- oops\n", b"token:\n- {agent: cursor, scope: work}\n",
+], ids=["not utf-8", "a list", "a string", "tokens is a mapping", "no entry is a mapping", "one entry is not",
+        "a misspelt key"])
+def test_a_malformed_token_file_keeps_auth_on_and_is_never_written_over(content: bytes) -> None:
+    """A store that isn't `tokens:` with a list of mappings refuses every agent token, as an unreadable one does; it
+    doesn't count as "no tokens", and an edit leaves it for a person instead of dropping what it can't read."""
+    p = agent_tokens.path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(content)
+    assert agent_tokens.configured() is True
+    with pytest.raises(agent_tokens.TokenRefused):
+        agent_tokens.resolve("aat_x")
+    with pytest.raises(ValueError):
+        agent_tokens.add("cursor", "work")
+    assert p.read_bytes() == content
+
+
+@pytest.mark.parametrize("content", ["", "{}\n", "tokens:\n", "tokens: []\n"])
+def test_an_empty_token_file_holds_no_tokens(content: str) -> None:
+    p = agent_tokens.path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content)
+    assert agent_tokens.configured() is False and agent_tokens.resolve("aat_x") is None
+    assert agent_tokens.resolve(agent_tokens.add("cursor", "work")).agent == "cursor"
 
 
 def test_an_unreadable_token_file_opens_nothing(api: TestClient) -> None:

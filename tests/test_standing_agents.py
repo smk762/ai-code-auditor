@@ -315,11 +315,11 @@ def test_a_profile_has_only_its_own_jobs(tmp_path: Path, monkeypatch: pytest.Mon
 def test_the_routes(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from auditor import audit_api
+    from auditor import api_app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(standing_agents, "CONFIG_PATH", _cfg(tmp_path))
-    client = TestClient(audit_api.app)
+    client = TestClient(api_app.app)
     [row] = client.get("/audit/standing-agents.json").json()["agents"]
     assert row["id"] == "job" and row["status"] == "expired"
     text = client.get("/audit/standing-agents/job/handoff", params={"format": "text"})

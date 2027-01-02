@@ -18,9 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The PRs ready for you to approve, in one list:** the pull requests page (and `GET /audit/prs/approvals.json`) shows the held
   PRs that miss only the owner's word, with the steps that land each, and counts what the other held ones still miss. It
   only reads.
+- **Ask an agent to propose a fix for a module cycle:** the cycle page has a "Request proposed fix" button and a list of
+  agents. It copies a line for the one picked, which fetches its instructions from `GET /audit/cycles/{id}/handoff?agent=`;
+  the proposal it posts shows on the page for a person to approve, edit or dismiss.
 - **Packs held by a dead claim are released every night** (`ai-audit release-stuck`, `--dry-run` to look): a pack claimed
   or in progress for 7 days with no status change, no open PR that names it and nobody on it goes back to `open`. Before,
   only the pack loop did that, and only for a pack it was about to work. Feedback stays, so a refused pack is still refused.
+  One whose fix already merged goes to `unverified` instead, and the nightly revalidation proves it first; pack GC gives the
+  others their whole 30 days from the release, once.
 - **Stale agent PRs are the nightly sweeper's (`ai-audit stale-prs`):** an agent PR with no commit, review or comment for
   5 days (`nightly.stale_pr_days`) is closed when merging it would change nothing on `dev`, is told when other commits
   fixed its packs, gets `dev` merged in when it is behind, or is listed for the cleanup bots, which until now passed over
@@ -53,6 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Checksums of vendored files are no longer reported as leaked keys:** a gitleaks hit on a `.dh-shared.json` or vendored
+  `manifest.json` line is left out when the value is the sha256 of the file that line names, at the same commit. Any other
+  hit stands. The frozen rule files in `tests/fixtures/pack_awareness_drift` are no longer scanned as live instructions.
+- **A `torch.load` without `weights_only=True` is reported again:** semgrep's rule for it is left out because it also
+  flags the safe calls, and nothing replaced it. The scans now run bandit's B614, which tells them apart.
 - **Trust ranks read every merged agent PR again:** the list came from a GitHub search per repo and month, and a search
   returns at most 1000 results without saying so. This repo passed that in December, so about 600 merged PRs fell off
   their agents' records. A range over the cap is now split by date, and a listing that can't be whole,
@@ -243,12 +253,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   v0.3.0's `.env.example` set `AI_AUDIT_PUBLIC_BASE_URL=http://<AGENT_HOST>:8765`, so an install that kept that line is
   affected. At an unlisted plain-http address these stop: the merge refreshes `ai-audit merge-poll` and `merge-refresh`
   schedule and the calls of `ai-audit revalidate` (a token set), `ai-audit pack-loop` and `ai-audit compare run` (they
-  refuse to start with a token set), a status webhook with a token (skipped), search and
-  repair with a `RAG_CHAT_API_KEY`, and an LLM or code embedding endpoint on the LAN with an API key. This machine
-  (`localhost`, `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or, if you trust that network, list
-  its `host:port` (comma-separated) in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, in the suite file or `.env`. `merge-poll` now exits
-  1 when it could send none of the merges it found for this reason; it keeps them, and the next poll after the fix
-  sends them.
+  refuse to start with a token set), `ai-audit merge-bot` (it refuses to start), a status webhook with a token
+  (skipped), search and repair with a `RAG_CHAT_API_KEY`, and an LLM or code embedding endpoint on the LAN with an API
+  key. This machine (`localhost`, `127.0.0.1`) is not affected. To migrate, either give the address as `https://`, or,
+  if you trust that network, list its `host:port` (comma-separated) in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, in the suite file
+  or `.env`. `merge-poll` now exits 1 when it could send none of the merges it found for this reason; it keeps them,
+  and the next poll after the fix sends them.
 - **OpenRouter may work 80 packs of a severity a night, up from 40:** the 80 sessions left in the `low-openrouter-1`
   sample can fit one night. Its $3 night budget and its month cap are unchanged.
 - **`ai-audit prompt-gate` counts only the waivers given on that run:** one kept in the gate file from an earlier run is

@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, audit_api, limits, opened_prs, pack_feedback, pack_loop, pr_cap, pr_lease, pre_escalation, review_findings
-from auditor.agent_pack import rebuild_index, write_pack
+from auditor import action_log, agent_tokens, api_app, limits, opened_prs, pack_feedback, pack_loop, pr_cap, pr_lease, pre_escalation, review_findings
+from auditor.agent_pack import rebuild_index, update_pack_status, write_pack
 from tests.open_pr_board import GROK, HAIKU, NOW, OPUS, Board, check, install, review
 from tests.test_agent_pack import _mk_pack
 
@@ -39,7 +39,7 @@ def full(board: Board) -> Board:
 
 class Api:
     def __init__(self) -> None:
-        self.http, self.tokens = TestClient(audit_api.app, raise_server_exceptions=False), {}
+        self.http, self.tokens = TestClient(api_app.app, raise_server_exceptions=False), {}
 
     def headers(self, agent: str) -> dict[str, str]:
         if agent and agent not in self.tokens:
@@ -127,6 +127,18 @@ def test_work_already_taken_goes_on(board: Board, api: Api) -> None:
 def test_a_person_is_never_held_back(full: Board) -> None:
     gate = pr_cap.check(full.out, "demo", "", severity="LOW")
     assert not gate.capped and gate.code == "person" and gate.count == LIMIT and gate.over
+    assert pr_cap.check(full.out, "demo", agent_tokens.JOB_AGENT, severity="LOW") == gate, "a job's token takes no pack"
+
+
+def test_a_pack_a_person_closed_is_refused_as_theirs_and_not_for_the_cap(full: Board, api: Api) -> None:
+    update_pack_status(full.out, "pack-medium", "wontfix", "Read it, and it is meant to be so.", person="token")
+    for body in ({}, {"take_past_cap": True}):
+        r = api.claim(OPUS, "pack-medium", **body)
+        assert r.status_code == 403 and "clear_first" not in r.text, r.text
+        assert action_log.read(full.out)[-1]["detail"]["refusal"] == "person_closed"
+    update_pack_status(full.out, "pack-medium", "open", person="token")
+    assert api.claim(OPUS, "pack-medium").status_code == 409, "reopened, it is a new pack like any other"
+    assert api.claim(OPUS, "pack-medium", take_past_cap=True).status_code == 200
 
 
 @pytest.mark.parametrize("broken", ["github", "the code"])

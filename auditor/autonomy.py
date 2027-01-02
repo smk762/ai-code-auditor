@@ -1180,7 +1180,7 @@ class DirectDecision:
         }
 
 
-_DIRECT_EVIDENCE_KINDS = frozenset({"repro", "tests", "test_only", "structure"})
+_DIRECT_EVIDENCE_KINDS = frozenset({"repro", "property", "tests", "test_only", "structure"})
 
 
 def _pack_has_direct_evidence(output_dir: str | Path | None, pid: str) -> bool:

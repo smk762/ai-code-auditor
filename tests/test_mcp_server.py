@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, mcp_server, untrusted
+from auditor import agent_tokens, api_app, mcp_server, untrusted
 from auditor.agent_pack import load_pack, rebuild_index, write_pack
 from tests.test_agent_pack import _client, _mk_pack, _seed_world
 
@@ -22,7 +22,7 @@ def mcp(tmp_path: Path, monkeypatch):
     write_pack(_mk_pack("pack-two"), tmp_path)
     rebuild_index(tmp_path)
     _client(tmp_path, monkeypatch)  # points the API at tmp_path, auth open, no RAG
-    with TestClient(audit_api.app) as client:  # runs the lifespan, which starts the MCP session manager
+    with TestClient(api_app.app) as client:  # runs the lifespan, which starts the MCP session manager
         yield client
 
 

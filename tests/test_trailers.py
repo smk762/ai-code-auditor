@@ -247,7 +247,7 @@ def test_pr_bound_text_never_carries_the_api_host(tmp_path: Path, monkeypatch) -
     """#128: PR bodies are public; the audit API's base URL is a private host."""
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
     from conductor.draft_pr import finding_to_pr_body
 
     host = "http://10.9.8.7:8765"

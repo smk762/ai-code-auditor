@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import approval_list, audit_api, landing_entries, pre_merge_review, review_carry, review_findings
+from auditor import api_app, approval_list, landing_entries, pre_merge_review, review_carry, review_findings
 from tests.open_pr_board import GROK, NOW, OPUS, Board, check, install, review
 
 HELD = ("needs-human", "touches-auth")
@@ -47,7 +47,7 @@ def test_a_review_that_still_counts_after_a_merge_of_dev_names_its_reviewer(boar
                "body": pre_merge_review.MARKER.format(sha=read, level="high")}
     board.add(7, labels=HELD)
     head = board.nodes[0]["headRefOid"]
-    status = pre_merge_review.check({"head": {"sha": head}, "base": {"ref": "dev"}}, ["auditor/audit_api.py"], [comment],
+    status = pre_merge_review.check({"head": {"sha": head}, "base": {"ref": "dev"}}, ["auditor/api_core.py"], [comment],
                                     carry=lambda: review_carry.Carry(read))
     assert status.state == "success"
     board.nodes[0]["tip"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] = [
@@ -105,7 +105,7 @@ def test_only_a_repo_in_the_landing_queue_is_approved_by_label() -> None:
 
 def test_the_list_is_read_only(board: Board) -> None:
     board.add(1, labels=HELD)
-    http = TestClient(audit_api.app)
+    http = TestClient(api_app.app)
     assert [r["number"] for r in http.get("/audit/prs/approvals.json").json()["ready"]] == [1]
     for method in ("POST", "PUT", "PATCH", "DELETE"):
         assert http.request(method, "/audit/prs/approvals.json").status_code == 405

@@ -15,8 +15,8 @@ from fastapi.testclient import TestClient
 
 from auditor import (
     agent_tokens,
+    api_app,
     approval_list,
-    audit_api,
     github_auth,
     http_open,
     landing_queue,
@@ -740,7 +740,7 @@ def test_the_summary_answers_the_trials_bar(world) -> None:
 def test_only_the_hosts_jobs_and_people_may_start_a_pass_and_anyone_may_read_it(world, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)
     monkeypatch.setattr(landing_queue, "run", lambda out: {"stopped": "", "repos": {}})
-    client = TestClient(audit_api.app, raise_server_exceptions=False)
+    client = TestClient(api_app.app, raise_server_exceptions=False)
     agent = agent_tokens.add("claude-code:claude-opus-5.6", "work", note="test")
     job = agent_tokens.add(agent_tokens.JOB_AGENT, "work")
     assert client.post("/audit/landing/run").status_code == 401

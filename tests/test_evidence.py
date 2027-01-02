@@ -13,12 +13,13 @@ from fastapi.testclient import TestClient
 from auditor import evidence, validator
 from auditor.evidence import ReproResult, classify_changes, decide
 from tests.toy_env import toy_python
+from tests.api_config import patch_api_config
 
 
 def _client() -> TestClient:
     """The API, imported by the first test that calls it: this module is a conftest plugin, so an import above would
     cost every pytest run, and every ``-n`` worker, the whole API (over a second)."""
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     return TestClient(app)
 
@@ -790,7 +791,7 @@ def mono(tmp_path: Path, monkeypatch, host_python):
         auth_code_env = "AI_AUDIT_AUTH_CODE"
         repos = [_RepoCfg()]
 
-    monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
+    patch_api_config(monkeypatch, lambda: _Cfg())
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(_Cfg.output_dir))
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
@@ -1392,7 +1393,7 @@ def test_a_failed_validation_touches_none_of_the_listed_packs(mono) -> None:
 
 
 def test_pack_ids_are_capped(monkeypatch) -> None:
-    from auditor.audit_api import MAX_PACKS_PER_VALIDATION
+    from auditor.api_evidence import MAX_PACKS_PER_VALIDATION
 
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
 

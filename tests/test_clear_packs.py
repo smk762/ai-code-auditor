@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api, clear_packs, comparisons, pack_loop, trailers
+from auditor import api_app, clear_packs, comparisons, pack_loop, trailers
 from auditor.agent_pack import rebuild_index, update_pack_status, write_pack
 from tests.test_agent_pack import _client, _mk_pack
 from tests.test_mcp_server import HEADERS, _call, _rpc
@@ -155,7 +155,7 @@ def test_the_one_at_a_time_loop_keeps_the_single_pack_call_and_its_step_numbers(
 def test_the_route_the_prompt_and_the_page_serve_one_text(tmp_path, mirrored, monkeypatch) -> None:
     _client(tmp_path, monkeypatch)
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")
-    with TestClient(audit_api.app) as c:
+    with TestClient(api_app.app) as c:
         params = {"severity": "high", "count": "44", "repo": REPO}
         j = c.get("/audit/work/clear-packs", params=params).json()
         t = c.get("/audit/work/clear-packs", params={**params, "format": "text"})
@@ -202,7 +202,7 @@ def test_the_usage_names_every_argument_and_choice() -> None:
 
 def test_the_slash_command_and_the_route_answer_help_with_the_usage(tmp_path, mirrored, monkeypatch) -> None:
     _client(tmp_path, monkeypatch)
-    with TestClient(audit_api.app) as c:
+    with TestClient(api_app.app) as c:
         for params in ({"severity": "help"}, {"repo": "help"}, {"severity": "hgih", "repo": "nope"}):
             r = c.get("/audit/work/clear-packs", params=params)
             assert r.status_code == 422 and r.json()["detail"].endswith(clear_packs.USAGE), params
@@ -341,7 +341,7 @@ def test_a_decision_ends_the_hold_on_the_agent_that_refused(tmp_path, mirrored, 
     pack_feedback.record(tmp_path, "pack-crit", category="needs_human", agent=agent, message="drop the route, or keep it?")
     got = clear_packs.next_pack(tmp_path, REPO, agent=agent)
     assert got["pack"]["id"] == "pack-high-a" and got["needs_decision"] == 1 and got["held_back"] == {}
-    pack_feedback.record(tmp_path, "pack-crit", category="decided", agent=agent, message="the user: keep the route")
+    pack_feedback.record(tmp_path, "pack-crit", category="decided", message="the user: keep the route", by="token")
     assert clear_packs.next_pack(tmp_path, REPO, agent=agent)["pack"]["id"] == "pack-crit"
     pack_feedback.record(tmp_path, "pack-crit", category="unclear", agent=agent, message="keep it where? two places fit")
     assert clear_packs.next_pack(tmp_path, REPO, agent=agent)["held_back"] == {clear_packs.GAVE_UP: 1}

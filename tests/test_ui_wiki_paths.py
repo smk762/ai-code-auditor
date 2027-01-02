@@ -61,7 +61,7 @@ def test_a_url_repo_with_dotdot_or_a_traversal_suffix_is_not_opened(out: Path, m
     pattern is a full match so a prefix like ``argus-cortex`` cannot accept ``/../../secret``."""
     from fastapi.testclient import TestClient
 
-    from auditor.audit_api import app
+    from auditor.api_app import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     plain = out / "wiki" / "argus-x"
