@@ -23,7 +23,9 @@ from auditor import (
     repo_paths,
     repo_visibility,
     suspension,
+    trailers,
     triage,
+    untrusted,
     work,
 )
 from auditor.agent_pack import (
@@ -419,6 +421,79 @@ def test_a_move_never_gives_a_finding_more_readers(suite, monkeypatch, seen: dic
     with pytest.raises(pack_move.MoveRefused, match="more readers"):
         _move(suite)
     assert packs() == before and _status(out, "pack-one") == "open"
+
+
+def _refusal(suite, **kw) -> str:
+    with pytest.raises(pack_move.MoveRefused, match="more readers") as refused:
+        _move(suite, **kw)
+    return str(refused.value)
+
+
+@pytest.mark.parametrize("path", ["src/server.py:2", ""])
+def test_a_refused_move_points_at_the_owners_answer(suite, monkeypatch, path: str) -> None:
+    out, _ = suite
+    title = "Drafts are readable without a token"
+    for pid, repo, said, status in (
+        ("pack-answer", "argus-mint", title, "wontfix"),
+        ("pack-open", "argus-mint", title, "open"),
+        ("pack-other", "argus-mint", "Another finding", "wontfix"),
+        ("pack-elsewhere", "argus-iris", title, "wontfix"),
+    ):
+        write_pack(_mk_pack(pid, repo=repo, kind="diff_audit", title=said), out)
+        if status != "open":
+            update_pack_status(out, pid, status, f"by design, says {pid}")
+    rebuild_index(out)
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    said = _refusal(suite, path=path)
+    assert "pack-answer there" in said and "by design, says pack-answer" in said and "blocked_on_repo" in said
+    assert not any(pid in said for pid in ("pack-open", "pack-other", "pack-elsewhere"))
+    assert untrusted.block("by design, says pack-answer") in said  # whoever closed it wrote that: data, not advice
+    assert _status(out, "pack-one") == "open"  # it points, it never closes
+
+
+@pytest.mark.parametrize("source, named", [("suite", False), ("heuristic", False), ("llm", True)])
+def test_another_hit_of_a_scanners_rule_is_no_answer(suite, monkeypatch, source: str, named: bool) -> None:
+    """A suite rule's title is its message, the same sentence on every hit, so an equal one is no sign of the same finding."""
+    out, _ = suite
+    for pid, repo in (("pack-hit", "argus-assay"), ("pack-other-hit", "argus-mint")):
+        pack = _mk_pack(pid, repo=repo, kind="nightly", title="inter-path-join: a path passed from outside is joined")
+        pack.provenance["source"] = source
+        write_pack(pack, out)
+    update_pack_status(out, "pack-other-hit", "wontfix", "the one caller here passes a constant")
+    rebuild_index(out)
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    assert ("pack-other-hit there" in _refusal(suite, pid="pack-hit")) is named
+
+
+def test_a_refused_move_with_no_answer_there_names_none(suite, monkeypatch) -> None:
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    said = _refusal(suite)
+    assert "wontfix" not in said and "Send blocked_on_repo feedback" in said
+
+
+def test_the_owners_answer_is_the_one_in_the_same_file_then_the_latest(suite, monkeypatch) -> None:
+    out, mirrors = suite
+    for pid, rel, note in (("pack-same-file", "src/server.py", "by design, the older answer"),
+                           ("pack-later", "src/other.py", "by design, the later answer"),
+                           ("pack-copy", "src/server.py", "Duplicate of pack-same-file: said twice")):
+        pack = _mk_pack(pid, repo="argus-mint", kind="diff_audit", title="Drafts are  readable without a Token")
+        pack.location["file_path"] = str(mirrors["argus-mint"] / rel)
+        write_pack(pack, out)
+        update_pack_status(out, pid, "wontfix", note)
+    rebuild_index(out)
+    monkeypatch.setattr(model_scope, "wider", lambda _target, _source: True)
+    monkeypatch.setattr(repo_paths, "mirror_paths", lambda: mirrors)
+    assert "pack-same-file there" in _refusal(suite)
+    assert "pack-later there" in _refusal(suite, path="")
+
+
+def test_every_text_that_offers_a_move_says_its_limit() -> None:
+    from auditor import mcp_server, pack_awareness
+
+    agents_md = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")
+    for text in (pack_awareness.render_flow("argus-mint"), " ".join(work.pack_steps("https://audit.example", "argus-mint")),
+                 mcp_server.pack_move.__doc__ or "", agents_md):
+        assert trailers.MOVE_LIMIT in " ".join(text.split())
 
 
 @pytest.mark.parametrize("titles, lines, path", [

@@ -547,7 +547,8 @@ async def pack_move(ctx: Context, pack_id: str, owner_repo: str, reason: str, pa
     generated file, a shared library's behaviour, another service's API. The finding becomes a pack there, or joins
     the one that already says it, and this pack closes as its duplicate, so don't release or close it yourself.
     Check first that the finding is real: a wrong one is a wontfix, not a move. owner_repo is that repo's name, reason
-    (20-1000 chars) why the fix lives there, path its path[:line] there when you know it."""
+    (20-1000 chars) why the fix lives there, path its path[:line] there when you know it. A move to a repo more people
+    can read (a private repo's pack to a public one) is refused, and the refusal says what to do instead."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/move",
                         body={"owner_repo": owner_repo, "reason": reason, "path": path})).json()
 

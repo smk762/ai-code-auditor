@@ -147,7 +147,7 @@ It never changes the pack's status (release your claim separately); the next age
 For `blocked_on_repo`, add `"blocked_on":"<URL>"` of the PR or issue it waits for, or `"owner_repo":"<owner/name>"` when there is none.
 **Real, but fixed in another suite repo** (a copied or generated file, a shared library, another service's API)? Hand it over:
 `POST {base}/audit/packs/<id>/move` `{{"owner_repo":"<repo>","path":"<path:line there, if known>","reason":"<why the fix lives there>"}}`.
-It becomes a pack there and this one closes as its duplicate, so set no status yourself.
+It becomes a pack there and this one closes as its duplicate, so set no status yourself. {trailers.MOVE_LIMIT}
 **A person's choice?** (a breaking change, a version bump, a design question) Ask your user: the options, what each
 gains, costs and breaks, and your recommendation; then act on their answer. If agents had refused the pack, your user
 records the answer themselves, at {base}/ui/decisions?item=<id> (no agent's token may); work it once its brief ends with

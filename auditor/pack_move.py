@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from auditor import finding_match, model_scope, pack_feedback, repo_paths
+from auditor import finding_match, model_scope, pack_feedback, repo_paths, rule_hold, untrusted
 from auditor.blocked_packs import MOVABLE
 
 if TYPE_CHECKING:
@@ -26,6 +26,9 @@ NOT_MOVED = frozenset({"world_model", "class_guard", "readiness", "architecture"
                        "extraction", "cortex_dedupe", "rule_fix", "verification"})
 MIN_REASON = 20
 MAX_REASON = 1000
+_REASON_SHOWN = 500
+# Whose titles name the rule that fired, the same on every hit: a suite rule's is its message, a sentence to is_rule_id
+_RULE_TITLED = rule_hold.SCANNER_SOURCES | {"heuristic"}
 
 
 class MoveRefused(ValueError):
@@ -91,8 +94,13 @@ def move(output_dir: str | Path, pack_id: str, *, owner_repo: str, reason: str, 
         if owner_repo == source_repo:
             raise MoveRefused(f"pack {pack_id} is {owner_repo}'s already")
         if more_readers:
+            answer = "" if pack.provenance.get("source") in _RULE_TITLED else _closed_there(
+                work.work_entries(Path(output_dir)), owner_repo, pack.narrative.get("title"),
+                str(known[owner_repo] / rel) if rel else "")
             raise MoveRefused(f"{owner_repo} is, or may be, open to more readers than {source_repo or 'the repo this is in'}, "
-                              "and a move copies the finding there. Send blocked_on_repo feedback instead, with "
+                              "and a move copies the finding there. "
+                              + (_answered(answer, load_pack(output_dir, answer) or {}) if answer else "")
+                              + f"{'Otherwise send' if answer else 'Send'} blocked_on_repo feedback instead, with "
                               "owner_repo, and leave the hand-over to a person")
         said, loc = pack.narrative, pack.location
 
@@ -187,6 +195,33 @@ def _same_finding(entries: list[dict[str, Any]], new: AgentCodingPack) -> str:
             and (not finding_match.is_rule_id(title) or (line and e.get("line") == line))]
     order = ("in_progress", "claimed", "unverified", "open", "wontfix", "obsolete")
     return str(min(same, key=lambda e: order.index(str(e.get("status") or "open")))["id"]) if same else ""
+
+
+def _closed_there(entries: list[dict[str, Any]], owner_repo: str, title: Any, file_path: str) -> str:
+    """The id of *owner_repo*'s ``wontfix`` pack with the same title, or "": one in *file_path* first, then the last
+    closed. Looser than :func:`_same_finding` (a caller may name no file), because it only points: nothing closes on it.
+    A rule id names a rule, not a finding, so it points at nothing, as does a scanner's pack: the caller leaves those
+    out (:data:`_RULE_TITLED`)."""
+    wanted = _title(title)
+    if not wanted or finding_match.is_rule_id(wanted):
+        return ""
+    rel = repo_paths.rel_path(owner_repo, file_path) if file_path else ""
+    same = [e for e in entries if e.get("repo") == owner_repo and e.get("status") == "wontfix"
+            and not e.get("duplicate_of") and _title(e.get("title")) == wanted]
+    return str(max(same, key=lambda e: (bool(rel) and repo_paths.rel_path(owner_repo, str(e.get("file_path") or "")) == rel,
+                                        str(e.get("status_updated_at") or "")))["id"]) if same else ""
+
+
+def _answered(pack_id: str, pack: dict[str, Any]) -> str:
+    """What points a refused move at *pack_id*, closed in the owner's repo, and the reason it gives. Whoever closed it
+    wrote that, and an agent reads this, so it goes in an untrusted block."""
+    reason = " ".join(str(pack.get("status_note") or "").split())
+    if len(reason) > _REASON_SHOWN:
+        reason = reason[:_REASON_SHOWN].rstrip() + "..."
+    why = f", for this reason:\n{untrusted.block(reason)}\n" if reason else ", with no reason given. "
+    return (f"{pack_id} there has the same title and was closed as wontfix{why}Read it, and "
+            "check that its reason holds for this repo's copy too: if it does, close this pack as wontfix with a note "
+            "naming it. ")
 
 
 def _in_step(file: Path, on_dev: list[str] | None) -> bool:
