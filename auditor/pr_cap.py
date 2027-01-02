@@ -15,7 +15,9 @@ at all: releasing, resolving and validating don't.
 holds only PRs somebody may work, but most are their author's alone, so an agent none of them is open to would
 otherwise wait for others. Its claim goes through, and the answer says so. A review of a PR the same agent opened is
 listed but doesn't refuse it: a session may not review its own work, and the server can't tell two sessions of one
-agent apart. Nor does one it reviewed already and found fault with: what is left there is its author's. A PR an agent gives up on (``needs-human``) or takes (a lease) leaves the count.
+agent apart. Nor does one whose newest commit it has reviewed, or whose merge the route refused it within the hour: what
+is left there is its author's, CI's or the route's. A PR an agent gives up on (``needs-human``) or takes (a lease) leaves
+the count, and so does one whose missing test is in, until the nightly sweep has tried it.
 Green PRs leave it while ``dev`` is red, when the merge route refuses them all. A night loop waits only while it can run
 a session on one of the PRs, or the merge bot would ask for one (:func:`for_loop`).
 
@@ -29,13 +31,13 @@ unknown. The count comes from a snapshot a minute or so old, so two agents may p
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from auditor import agent_pack, agent_tokens, limits, pr_sort, review_records, unblock
+from auditor import agent_pack, agent_tokens, limits, pr_sort, review_records, server_merge, unblock
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +46,9 @@ TOP = frozenset({"CRITICAL", "HIGH"})
 LISTED = 10  # PRs an answer names; the rest are counted
 # Why a claim wasn't held back, as the action log and the answers give it.
 EXEMPT = ("severity", "named", "held_already", "person", "fixes_dev")
+ASKED_FOR = timedelta(hours=1)  # how long a merge the route refused holds nobody back
+REVIEWED = "has your review: waits for its author's answer, or for CI to read your marker"
+ASKED = "the merge route refused it within the hour: its answer says why"
 NEEDS = {
     "red": "red CI: fix it",
     "conflict": "conflicts with dev: merge origin/dev into it",
@@ -86,24 +91,56 @@ def _own_review(agent: str, row: Mapping[str, Any]) -> bool:
     return row["need"] == "review" and unblock.may_push_commits(agent, str(row["author"]))
 
 
-def _reviewed(out: Path, repo: str, agent: str, work: Sequence[Mapping[str, Any]]) -> frozenset[int]:
-    """The PRs of *work* whose newest commit *agent* has reviewed and found fault with: its part there is done until
-    somebody pushes. Only ever lets a claim through."""
-    waiting = {(r["number"], r["head"]) for r in work if r["need"] == "review"}
-    if not agent or not waiting:
-        return frozenset()
-    return frozenset(r["pr"] for r in review_records.listing(out, repo=repo, limit=1000)["records"]
-                     if (r["pr"], r["head"]) in waiting and r["findings"] and unblock.may_push_commits(agent, r["reviewer"]))
+def _done(out: Path, repo: str, agent: str, work: Sequence[Mapping[str, Any]]) -> dict[int, str]:
+    """The PRs of *work* on whose newest commit *agent* has done its part, each with what they wait for now. Only ever
+    lets a claim through."""
+    return {**_reviewed(out, repo, agent, work), **dict.fromkeys(_refused(out, repo, agent, work), ASKED)} if agent else {}
 
 
-def _listed(agent: str, row: Mapping[str, Any], done: Collection[int] = ()) -> dict[str, Any]:
-    need = NEEDS[row["need"]]
-    if row["number"] in done:
-        need = "waits for its author to answer your review"
+def _reviewed(out: Path, repo: str, agent: str, work: Sequence[Mapping[str, Any]]) -> dict[int, str]:
+    """Those *agent* reviewed, or pushed its review's fixes to. Most records name no findings (the command agents are
+    given doesn't) and say nothing more is owed: a review that left a finding posts no marker, and one with a marker waits
+    for CI to read it. Only a review that says it found nothing, on a commit with no marker, still owes that."""
+    at = {r["number"]: r["head"] for r in work if r["need"] == "review"}
+    if not at:
+        return {}
+    return {r["pr"]: REVIEWED for r in review_records.listing(out, repo=repo, limit=1000)["records"]
+            if (head := at.get(r["pr"])) and unblock.may_push_commits(agent, r["reviewer"])
+            and (head == r["fix_head"] or head == r["head"] and not _owes_marker(r))}
+
+
+def _owes_marker(record: Mapping[str, Any]) -> bool:
+    return record["findings"] == 0 and record["marked"] is False
+
+
+def _refused(out: Path, repo: str, agent: str, work: Sequence[Mapping[str, Any]], *, now: datetime | None = None) -> set[int]:
+    """Those whose merge *agent* asked for in the last :data:`ASKED_FOR` and the route refused, or couldn't settle: it
+    checks more when asked than it says ahead (``server_merge.NOT_PREVIEWED``), and asking again at once changes nothing."""
+    at = {r["number"]: r["head"] for r in work if r["need"] == pr_sort.MERGE}
+    since = (now or datetime.now(UTC)) - ASKED_FOR
+    return {r["pr"] for r in (server_merge.read_log(out) if at else ())
+            if r.get("repo") == repo and r.get("head") and at.get(r.get("pr")) == r["head"]
+            and r.get("outcome") in ("refused", "error") and _after(r.get("at"), since)
+            and unblock.may_push_commits(agent, str(r.get("agent") or ""))}
+
+
+def _after(at: Any, since: datetime) -> bool:
+    try:
+        return datetime.fromisoformat(str(at)) >= since
+    except (TypeError, ValueError):
+        return False
+
+
+def _listed(agent: str, row: Mapping[str, Any], done: Mapping[int, str] | None = None) -> dict[str, Any]:
+    need, mine = NEEDS[row["need"]], (done or {}).get(row["number"])
+    if mine:
+        need = mine
     elif _own_review(agent, row):
         need += " in a subagent with a fresh context if this session wrote it"
+    elif row["need"] == "review":
+        need += ", and post its marker comment if it left nothing to fix"
     return {"number": row["number"], "url": row["url"], "days": row["days"], "need": row["need"], "what": need,
-            "author": row["author"], "yours": bool(agent) and row["number"] not in done and _can_take(agent, row)}
+            "author": row["author"], "yours": bool(agent) and not mine and _can_take(agent, row)}
 
 
 def _gate(out: Path, repo: str, *, fixes_dev: bool = False) -> tuple[Gate, list[dict[str, Any]], bool]:
@@ -137,7 +174,7 @@ def check(output_dir: str | Path, repo: str, agent: str, *, severity: str = "", 
         return Gate(repo, code=code)
     try:
         gate, work, past = _gate(Path(output_dir), repo, fixes_dev=fixes_dev)
-        done = _reviewed(Path(output_dir), repo, agent, work) if gate.capped else frozenset()
+        done = _done(Path(output_dir), repo, agent, work) if gate.capped else {}
         listed = [_listed(agent, r, done) for r in work]
         if not gate.capped:
             return _allow(gate, "under", gate.why, listed)
@@ -195,7 +232,8 @@ def _loop_can_clear(out: Path, repo: str, work: Sequence[Mapping[str, Any]], *, 
             return not pack_loop.session_for(out, p, row["need"], classes=classes, per_pack_usd=per_pack_usd,
                                              budget_left=budget_left).why
         author = pack_loop.pr_author(p)  # the row names the agent the route credits
-        return (not bot_off and merge_bot.asks_for(author, row["url"], followed)
+        return (not bot_off and row["number"] not in _refused(out, repo, author, [row])
+                and merge_bot.asks_for(author, row["url"], followed)
                 and merge_bot.credited(author, {"agent": row["author"]})
                 and not suspension.covering(repo, "", author, output_dir=out))
 
@@ -282,7 +320,8 @@ def clear_first(gate: Gate, base_url: str) -> str:
         f"then POST {base}/audit/work/unblock/{gate.repo}/<number>/claim. Its `steps` say what to do. A green one is on no "
         "such list: ask the merge route for it. One that only waits, for dev to be green, for CI or for another PR, needs "
         "no label from you: leave it and go on. One whose own fault you can't fix gets needs-human with the reason, as "
-        "the steps say, and no longer counts. If none of them is yours to take, claim the pack: the server sees that and lets it through.",
+        "the steps say, and no longer counts. The count can be 90 seconds old: claim again after that. If none of them is "
+        "yours to take, claim the pack: the server sees that and lets it through.",
         "Not held back: a HIGH or CRITICAL pack. Nor a pack a person named to you (claim it with \"take_past_cap\": true) "
         "or the fix for a red dev (\"fixes_dev\": true); both are recorded.",
     ]

@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, agent_tokens, api_app, limits, opened_prs, pack_feedback, pack_loop, pr_cap, pr_lease, pr_scanner, pre_escalation, review_findings, suspension
+from auditor import action_log, agent_tokens, api_app, limits, opened_prs, pack_feedback, pack_loop, pr_cap, pr_lease, pr_scanner, pre_escalation, review_records, server_merge, suspension, unblock
 from auditor.agent_pack import rebuild_index, update_pack_status, write_pack
 from tests.open_pr_board import GROK, HAIKU, MODEL, NOW, OPUS, Board, check, install, review
 from tests.test_agent_pack import _mk_pack
@@ -181,24 +183,115 @@ def test_one_review_it_may_do_is_enough_to_hold_it(full: Board, api: Api) -> Non
     assert "#14" in got["prompt"] and "#12" not in got["prompt"] and "3 more" in got["prompt"]
 
 
-def test_a_review_that_found_faults_doesnt_hold_back_who_made_it(board: Board, api: Api, monkeypatch) -> None:
+def _record_review(api: Api, board: Board, agent: str, number: int, *, marker: bool = False, head: str = "", **more) -> None:
+    """Send the command ``unblock.steps`` gives a reviewer, with the fields it has and no others, to the real route."""
+    node = next(n for n in board.nodes if n["number"] == number)
+    item = {"repo": "demo", "number": number, "url": node["url"], "branch": node["headRefName"], "state": "review"}
+    [sent] = re.findall(r"/audit/prs/reviewed .*? -d '(\{.*?\})'", " ".join(unblock.steps("https://audit.example", item)))
+    body = json.loads(sent)
+    assert set(body) == {"repo", "pr", "head", "level"}
+    read = body["head"] = head or node["headRefOid"]
+    comments = [{"author_association": "OWNER", "user": {"login": "o", "type": "User"},
+                 "body": f"<!-- pre-merge-review head={read} level=high -->\nread"}] if marker else []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(review_records, "lookup", lambda repo, pr: review_records.Forge(
+            url=node["url"], head=node["headRefOid"], commits=(read, node["headRefOid"]), comments=comments))
+        r = api.http.post("/audit/prs/reviewed", headers=api.headers(agent), json={**body, **more})
+    assert r.status_code == 200 and r.json()["recorded"], r.text
+
+
+def _again(board: Board) -> None:
+    (board.out / "pr_sort" / "demo.json").unlink(missing_ok=True)
+
+
+def _push(board: Board, number: int, head: str) -> None:
+    node = next(n for n in board.nodes if n["number"] == number)
+    node["headRefOid"] = node["tip"]["nodes"][0]["commit"]["oid"] = head
+    _again(board)
+
+
+def test_a_review_done_as_told_no_longer_holds_back_who_made_it(full: Board, api: Api) -> None:
+    """The command names no findings, and a review that left one has no marker: that is how most are recorded."""
+    full.add(14, author=GROK, checks=[check(), review("FAILURE", "needs a review")])
+    assert api.claim(SONNET, "pack-medium").status_code == 409
+    _record_review(api, full, SONNET, 14, head="e" * 40)  # an older commit: the newest is still to be read
+    assert api.claim(SONNET, "pack-medium").status_code == 409
+    _record_review(api, full, SONNET, 14)
+    got = api.get("/audit/work/clear-first", SONNET, repo="demo")
+    assert got["code"] == "none_workable" and "your review" in next(p for p in got["prs"] if p["number"] == 14)["what"]
+    assert api.claim(SONNET, "pack-medium").status_code == 200
+    _push(full, 14, "d" * 40)  # its author answers: that is new to read
+    assert api.claim(SONNET, "pack-low").status_code == 409
+
+
+def test_a_review_that_pushed_its_fixes_is_done_at_the_fixed_commit(full: Board, api: Api) -> None:
+    full.add(14, author=GROK, checks=[check(), review("FAILURE", "needs a review")])
+    _record_review(api, full, SONNET, 14, head="e" * 40, fix_head=full.nodes[-1]["headRefOid"])
+    assert api.claim(SONNET, "pack-medium").status_code == 200, "its own fixes wait for a second reviewer"
+
+
+def test_a_review_that_says_it_found_nothing_still_owes_its_marker(full: Board, api: Api) -> None:
+    full.add(14, author=GROK, checks=[check(), review("FAILURE", "needs a review")])
+    _record_review(api, full, SONNET, 14, findings=[])
+    got = api.claim(SONNET, "pack-medium")
+    assert got.status_code == 409 and "post its marker comment" in got.json()["detail"]["error"]
+
+
+def test_a_review_whose_marker_ci_hasnt_read_yet_is_done(full: Board, api: Api) -> None:
+    full.add(14, author=GROK, checks=[check(), review("FAILURE", "needs a review")])
+    _record_review(api, full, SONNET, 14, marker=True)
+    assert api.claim(SONNET, "pack-medium").status_code == 200
+
+
+def _merges(out: Path, *rows: dict) -> None:
+    (out / server_merge.LOG_NAME).write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_a_merge_the_route_just_refused_holds_back_neither_who_asked_nor_the_loop(board: Board, api: Api) -> None:
     for number in (1, 2, 3):
-        board.add(number, author=GROK, checks=[check(), review("FAILURE", "needs a review")])
-    heads = {n["number"]: n["headRefOid"] for n in board.nodes}
+        board.add(number, author=HAIKU)
+        board.routed[number] = {"would_merge": True, "agent": HAIKU, "codes": [], "reasons": []}
 
-    def reviewed(head_of: dict, status: str = "left") -> None:
-        monkeypatch.setattr(review_findings, "reviews", lambda out: [
-            {"at": "2027-01-02T00:00:00+00:00", "repo": "demo", "pr": n, "reviewer": OPUS, "author": GROK, "level": "high",
-             "head": head, "findings": [{"status": status}] if status else []} for n, head in head_of.items()])
+    def refused(minutes: int, **more) -> None:
+        at = (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+        _merges(board.out, *({"at": at, "repo": "demo", "pr": n, "head": f"{n:040x}", "agent": HAIKU, "outcome": "refused",
+                              "codes": ["dev_unreadable"], **more} for n in (1, 2, 3)))
 
-    reviewed({**heads, 3: "f" * 40})  # an older commit of #3: its newest is still to be reviewed
+    for kw in ({"minutes": 90}, {"minutes": 5, "head": "f" * 40}, {"minutes": 5, "repo": "other"}):
+        refused(**kw)
+        assert api.claim(HAIKU, "pack-medium").status_code == 409, kw
+        assert pr_cap.for_loop(board.out, "demo", **MEANS).capped, kw
+    refused(5)
+    assert not pr_cap.for_loop(board.out, "demo", **MEANS).capped
+    assert api.claim(HAIKU, "pack-medium").status_code == 200
+
+
+FAILING = [check(conclusion="FAILURE"), review()]
+
+
+def _node(board: Board, **fields) -> None:
+    board.nodes[0].update(fields)
+
+
+@pytest.mark.parametrize("kw, follow", [
+    ({"checks": FAILING}, lambda b: _node(b, tip={"nodes": [{"commit": {"oid": b.nodes[0]["headRefOid"], "statusCheckRollup": {
+        "contexts": {"pageInfo": {"hasNextPage": False}, "nodes": [check(conclusion=None)]}}}}]})),
+    ({"checks": FAILING}, lambda b: _node(b, labels={"nodes": [{"name": "blocked-by-dev"}]})),
+    ({"checks": FAILING}, lambda b: _node(b, labels={"nodes": [{"name": "waiting-for-pr"}]})),
+    ({"checks": FAILING}, lambda b: _node(b, labels={"nodes": [{"name": "needs-human"}, {"name": "agent-cant-fix"}]})),
+    ({"mergeable": "CONFLICTING"}, lambda b: _node(b, mergeable="MERGEABLE")),
+    ({"labels": ("test-missing",)}, lambda b: _push(b, 1, "d" * 40)),
+    ({"labels": ("test-failing",)}, lambda b: _push(b, 1, "d" * 40)),
+], ids=["pushed or rerun", "blocked by dev", "waits for a PR", "given up", "dev merged in", "test added", "test fixed"])
+def test_each_step_an_agent_is_told_to_take_clears_what_it_was_told_about(board: Board, api: Api, kw: dict, follow) -> None:
+    """The refusal's steps, one PR each way: followed, the repo is under its limit. Reviews and merges: the tests above."""
+    board.add(1, body="| `pack-high` |", **kw)
+    board.red(2), board.red(3)
+    (board.out / "awaiting_evidence.json").write_text(json.dumps({"prs": {
+        board.nodes[0]["url"]: {"head": board.nodes[0]["headRefOid"], "result": "weak"}}}))
     assert api.claim(OPUS, "pack-medium").status_code == 409
-    reviewed(heads, "")  # found nothing, so its marker is what is missing
-    assert api.claim(OPUS, "pack-medium").status_code == 409
-    reviewed(heads)
-    assert api.claim(SONNET, "pack-medium").status_code == 409, "another model may still review them"
-    got = api.get("/audit/work/clear-first", OPUS, repo="demo")
-    assert got["code"] == "none_workable" and "your review" in got["prs"][0]["what"]
+    follow(board)
+    _again(board)
     assert api.claim(OPUS, "pack-medium").status_code == 200
 
 

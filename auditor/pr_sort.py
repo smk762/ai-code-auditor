@@ -478,8 +478,19 @@ def _someone(item: Mapping[str, Any]) -> bool:
     return any(unblock.may_take(a, item) for _, a, _ in LISTED_MODELS) or bool(pr_lease.unattended_model(item)[0])
 
 
+def _sweep_next(f: Mapping[str, Any], out: Path, swept: str) -> bool:
+    """Whether the test a label asks for seems to be in, so its author has nothing left to do: only the nightly sweep takes
+    the label off. So it is once a commit came after *swept*, the one the sweep turned down; where it turned none down,
+    once validate_patch resolved every pack the PR names. It tries each commit once (``awaiting_evidence.selected``)."""
+    from auditor.agent_pack import load_pack
+
+    if swept:
+        return swept != f["head"]
+    return bool(f["packs"]) and all((load_pack(out, pid) or {}).get("status") == "resolved" for pid in f["packs"])
+
+
 def _sort(f: Mapping[str, Any], p: Mapping[str, Any] | None, *, out: Path, leased: bool, queued: bool, stale: bool,
-          dev_red: bool, route: Mapping[str, Any] | None) -> dict[str, Any]:
+          dev_red: bool, swept: str, route: Mapping[str, Any] | None) -> dict[str, Any]:
     have = set(f["labels"])
 
     def to(group: str, why: str, **more: Any) -> dict[str, Any]:
@@ -501,6 +512,8 @@ def _sort(f: Mapping[str, Any], p: Mapping[str, Any] | None, *, out: Path, lease
     if p.get("handed"):
         return to("person", "the pack loop gave it to a person")
     state = dev_moved.shown(out, p["url"], f["head"], f["stale_state"] if stale else f["state"])
+    if set(f["labels"]) & awaiting_evidence.NOT_RERUN and f["ci"] != "red" and state in ("test_missing", "red") and _sweep_next(f, out, swept):
+        return to("moving", "its test is in: the nightly evidence sweep tries this commit and takes the label off")
     if state in unblock.STATES:
         if _someone({**p, "state": state}):
             return to("agent", "", need=state)
@@ -534,6 +547,7 @@ def rows(output_dir: str | Path, repo: str, snap: Mapping[str, Any], *, now: dat
     held = pr_lease.leases(out, now=now)
     queue = landing_entries.read_entries(out).get(repo, {})
     stale = stale_grants.active(out, now)
+    swept = _load(out / awaiting_evidence.REPORT_NAME).get("prs") or {}
     got = []
     for f in snap["prs"]:
         p = known.get(f["number"])
@@ -542,7 +556,7 @@ def rows(output_dir: str | Path, repo: str, snap: Mapping[str, Any], *, now: dat
         got.append({**f, "repo": repo, "days": int(age // 86400) if 0 <= age < float("inf") else 0,
                     **_sort(f, p, out=out, leased=(p["url"] if p else f["url"]) in held,
                             queued=bool(entry) and entry.get("head") == f["head"], stale=f["url"] in stale,
-                            dev_red=bool(snap.get("dev_red")),
+                            dev_red=bool(snap.get("dev_red")), swept=str((swept.get(f["url"]) or {}).get("head") or ""),
                             route=(snap.get("route") or {}).get(f["head"]))})
     return sorted(got, key=lambda r: (r["created_at"], r["number"]))
 

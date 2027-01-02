@@ -1,6 +1,7 @@
 """Open PRs sorted into what an agent can do, what waits for a person, and what only the owner's word holds up."""
 from __future__ import annotations
 
+import json
 import subprocess
 import threading
 import urllib.error
@@ -12,7 +13,9 @@ from types import SimpleNamespace
 import pytest
 
 from auditor import pr_lease, pr_sort, stale_grants
+from auditor.agent_pack import write_pack
 from tests.open_pr_board import GROK, HAIKU, NOW, OPUS, Board, check, install, review
+from tests.test_agent_pack import _mk_pack
 
 READ = pr_sort.read_github  # the real one: every test gets one that refuses to (conftest)
 RED = [check(conclusion="FAILURE"), review()]
@@ -76,6 +79,22 @@ def test_a_pr_with_a_live_lease_is_being_worked(board: Board) -> None:
     assert board.rows()[1]["group"] == "moving"
     pr_lease.release(board.out, url, OPUS, lease["token"])
     assert board.rows()[1]["group"] == "agent"
+
+
+@pytest.mark.parametrize("label", ["test-missing", "test-failing"])
+def test_a_pr_whose_test_is_in_waits_for_the_sweep_that_takes_its_label_off(board: Board, label: str) -> None:
+    def group(status: str, swept: str) -> str:
+        write_pack(_mk_pack("pack-a", repo="demo", status=status), board.out, preserve_status=False)
+        prs = {board.nodes[0]["url"]: {"head": swept, "result": "weak"}} if swept else {}
+        (board.out / "awaiting_evidence.json").write_text(json.dumps({"prs": prs}))
+        return board.rows()[1]["group"]
+
+    board.add(1, labels=(label,), body="| `pack-a` |")
+    head = board.nodes[0]["headRefOid"]
+    assert group("unverified", "") == "agent", "its test is still to be written"
+    assert group("unverified", head) == group("resolved", head) == "agent", "the sweep tries a commit once"
+    assert group("resolved", "") == "moving", "proven by validate_patch"
+    assert group("unverified", "f" * 40) == "moving", "a commit the sweep hasn't tried"
 
 
 def test_work_nobody_may_take_is_a_persons(board: Board) -> None:
