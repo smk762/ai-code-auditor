@@ -215,6 +215,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new `validate_patch` run. A queued fix is no longer shown as stale because `dev` moved: its batch tests it on current `dev`.
   The limit counts per pack, a rewritten fix included. `packs_next` tells an agent of its fixes that left the queue
   (`unlanded`), a hold outlasts a conflict, and a file only a PR can change no longer asks for another validation (#3219).
+  Switching it off sends the fixes still queued to PRs.
 - **Packs only a person may work no longer expire:** the nightly pack GC closed them 30 days after they were last reported,
   though no agent may take them. They now stay open until someone works them or the code they cite is gone.
 - **A pre-merge review survives a merge of `dev`:** the `pre-merge review` status stays green on the new head when only

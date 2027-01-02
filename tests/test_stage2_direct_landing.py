@@ -1073,3 +1073,46 @@ def test_an_agent_asking_for_work_hears_of_its_fixes_that_left_the_queue(
 
     (tmp_path / landing_submissions.SUBMISSIONS_NAME).write_text("{", encoding="utf-8")
     assert told() is None  # a damaged store keeps nobody from the next pack
+
+
+@pytest.mark.parametrize("off", [{"direct_enabled": False}, {"enabled": False}, {"repos": ("other",)}])
+def test_switched_off_the_queued_fixes_go_to_prs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: dict) -> None:
+    """Also one whose batch has just passed, and a held one only once a person lifts the hold."""
+    cfg, hub, minute = _stage2_on(tmp_path, monkeypatch), DirectForge(), timedelta(minutes=1)
+    _write_pack(tmp_path, "pack-demo-s2")
+    other = _make_patch("pkg/b.py")
+    assert merge_trust.record(tmp_path, repo="demo", patch=other, agent=AGENT, base_sha=BASE_SHA,
+                              packs=[{"id": "pack-demo-s2", "class": "silent_failure"}])
+    patch = _make_patch("pkg/a.py")
+    _validate(tmp_path, patch, T0 - minute)
+
+    def submit(text: str, n: int) -> str:
+        return landing_submissions.submit("demo", patch=text, base_sha=BASE_SHA, title=f"fix: it (pack-demo-s{n})", agent=AGENT,
+                                          output_dir=tmp_path, cfg=cfg, codeowners="", now=T0)["submission"]["id"]
+
+    def queue(using: landing_entries.Config, at: int) -> None:
+        landing_queue.run(tmp_path, cfg=using, hub=hub, now=T0 + at * minute, sleep=lambda s: None)
+
+    def state(sid: str) -> tuple[str, str]:
+        got = landing_submissions.get_submission(sid, output_dir=tmp_path)
+        assert got
+        return got["state"], got["left_code"]
+
+    tested, held = submit(patch, 1), submit(other, 2)
+    landing_submissions.set_hold(held, hold=True, by="owner", reason="look first", output_dir=tmp_path, now=T0)
+    queue(cfg, 1)
+    assert state(tested) == ("testing", "")
+    hub.green(landing_queue.read_state(tmp_path)["demo"]["batch"]["sha"])
+
+    now_off = replace(cfg, **off)
+    queue(now_off, 2)
+    assert hub.branches["dev"] == "dev0"
+    assert state(tested) == ("left", "direct_off") and state(held) == ("held", "")
+    told = landing_submissions.unlanded_first("demo", AGENT, "https://audit.example", output_dir=tmp_path)
+    assert told and told["ids"] == [tested] and "open a PR" in told["prompt"]
+    assert [r["code"] for r in landing_queue.read_log(tmp_path) if r["event"] == "left"] == ["direct_off"]
+
+    landing_submissions.set_hold(held, hold=False, by="owner", output_dir=tmp_path, now=T0)
+    queue(now_off, 3)
+    assert state(held) == ("left", "direct_off")
+    assert submit(patch, 1) == tested and state(tested)[0] == "queued"  # switched on again, it isn't shut out

@@ -993,14 +993,22 @@ def run(output_dir: str | Path | None = None, *, cfg: Config | None = None, hub:
 
     profile.refuse("the landing queue (it merges the suite's PRs on GitHub)")
     cfg, now, out = cfg or load_config(), now or datetime.now(UTC), landing_entries.out_dir(output_dir)
-    if not cfg.enabled:
-        return {"stopped": "the landing queue is off (config/landing_queue.yaml)", "repos": {}}
     out.mkdir(parents=True, exist_ok=True)
     with (out / LOCK_NAME).open("w", encoding="utf-8") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {"stopped": "another pass is still running", "repos": {}}
+        try:
+            for rec in landing_submissions.send_to_prs(cfg, output_dir=out, now=now):
+                fsutil.append_line(out / LOG_NAME, json.dumps({
+                    "at": now.isoformat(timespec="seconds"), "repo": rec["repo"], "event": "left", "pr": rec["id"],
+                    "submission": rec["id"], "code": "direct_off", "why": "landing without a PR was switched off",
+                    "by_rank": True, "direct": True}, sort_keys=True))
+        except (OSError, ValueError):  # the PRs in the queue don't wait for it: the next pass tries again
+            logger.exception("landing queue: couldn't send the queued fixes to PRs")
+        if not cfg.enabled:
+            return {"stopped": "the landing queue is off (config/landing_queue.yaml)", "repos": {}}
         state = read_state(out)
 
         def save() -> None:

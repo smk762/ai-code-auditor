@@ -170,7 +170,7 @@ def post_landing_submit(body: LandingSubmitRequest) -> JSONResponse:
     out = {**res, "attribution": _attribution()}
     if res.get("accepted"):
         landed = res["submission"]["state"] == "landed"
-        out["next"] = "Already landed: nothing left to do." if landed else (
+        out["next"] = "This fix already landed. If it was reverted since, open a PR for it." if landed else (
                        f"Queued, not landed: GET /audit/landing/submissions/{res['submission']['id']} says when it is. If it "
                        "leaves the queue, the next pack you ask for comes with what to do (`unlanded`).")
         return JSONResponse(status_code=202, content=out)

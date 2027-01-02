@@ -18,7 +18,7 @@ fix to ``POST /audit/landing/submit`` instead of opening a GitHub PR:
 4. **No repeated validation.** Evidence is for the change and the lines around it, not for one ``dev`` commit, so a
    queued fix isn't validated again because ``dev`` moved: its batch's CI tests it on the ``dev`` it lands on. Lines that
    only shifted still apply (:func:`_places`). A fix that conflicts with ``dev`` leaves, and is taken again once after a
-   newer ``validate_patch`` run (:data:`CONFLICT_TRIES`); after that it needs a PR.
+   newer ``validate_patch`` run (:data:`CONFLICT_TRIES`); after that it needs a PR. Fixes still queued when this is switched off go to PRs too (:func:`send_to_prs`).
 5. **Per-commit trust record**: each landed submission writes one line to ``reports/landed_commits.jsonl``, which
    ``trust_metrics`` and ``autonomy`` read strictly alongside merged PRs so any revert or harmful fix-forward breaks
    the agent's harm run and demotes it back to ``pr``.
@@ -498,6 +498,11 @@ def _after(at: str, then: str) -> bool:
         return False
 
 
+def _takes(cfg: landing_entries.Config, repo: str) -> bool:
+    """Whether fixes for *repo* may land without a PR now."""
+    return cfg.enabled and cfg.direct_enabled and repo in cfg.repos
+
+
 def submit(
     repo: str,
     *,
@@ -528,7 +533,7 @@ def submit(
             "codes": ["no_agent_token"],
             "reasons": ["submit requires a work-scoped per-agent token"],
         }
-    if not cfg.enabled or not cfg.direct_enabled or repo not in cfg.repos:
+    if not _takes(cfg, repo):
         why = (
             "Stage 2 PR-free direct landing is off in config/landing_queue.yaml (open a PR instead)"
             if not cfg.direct_enabled
@@ -880,6 +885,17 @@ def list_submissions(
             landed.append(item)
     landed.sort(key=lambda r: str(r.get("landed_at") or ""), reverse=True)
     return {"submissions": rows, "landed": landed[:100]}
+
+
+def send_to_prs(cfg: landing_entries.Config, *, output_dir: str | Path | None, now: datetime) -> list[dict[str, Any]]:
+    """Once landing without a PR is switched off, for a repo or for all, its queued fixes leave for a PR each (owner,
+    2027-01-02), and :func:`unlanded` tells their agents. A held one stays held until a person lifts the hold. They may
+    be submitted again if it is switched on."""
+    out = landing_entries.out_dir(output_dir)
+    why = "landing without a PR was switched off. Open a PR for it"
+    return [rec for rec in _store_raw(out)["submissions"].values()
+            if rec.get("state") in ("queued", "testing") and not _takes(cfg, str(rec.get("repo") or ""))
+            and mark_left(str(rec["id"]), code="direct_off", why=why, output_dir=out, now=now)]
 
 
 def unlanded(repo: str, agent: str, *, output_dir: str | Path | None = None) -> list[dict[str, Any]]:
